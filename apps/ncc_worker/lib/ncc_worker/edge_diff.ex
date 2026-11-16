@@ -58,6 +58,8 @@ defmodule NccWorker.EdgeDiff do
     end
   end
 
+  # The beams the harness's own untraced and traced compiles wrote.
+  # sobelow_skip ["Misc.BinToTerm"]
   defp normalized(bytes) do
     case :beam_lib.all_chunks(bytes) do
       {:ok, _module, chunks} ->

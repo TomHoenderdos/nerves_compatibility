@@ -178,31 +178,24 @@ defmodule NccWorker.Portability.CallEdges do
   # Mix VM's lines and a child VM's name facts the resolver gave a member.
   defp looked(by_app, children, resolve, order) do
     Map.new(order, fn app ->
-      main =
-        by_app
-        |> Map.get(app, [])
-        |> Enum.flat_map(fn
-          %{"looked_truncated" => true} -> [:many]
-          %{"looked" => pairs} when is_list(pairs) -> for [n, m] <- pairs, do: {n, m}
-          _ -> [:many]
-        end)
-
-      child =
-        case Map.get(children, app) do
-          %{facts: facts} ->
-            for %{"kind" => "name", "name" => name} <- facts,
-                is_binary(name),
-                not String.starts_with?(name, "app:"),
-                {:member, m} <- [resolve.(name)],
-                do: {name, m}
-
-          _ ->
-            []
-        end
-
-      {app, main ++ child}
+      main = by_app |> Map.get(app, []) |> Enum.flat_map(&line_looked/1)
+      {app, main ++ child_looked(Map.get(children, app), resolve)}
     end)
   end
+
+  defp line_looked(%{"looked_truncated" => true}), do: [:many]
+  defp line_looked(%{"looked" => pairs}) when is_list(pairs), do: for([n, m] <- pairs, do: {n, m})
+  defp line_looked(_line), do: [:many]
+
+  defp child_looked(%{facts: facts}, resolve) do
+    for %{"kind" => "name", "name" => name} <- facts,
+        is_binary(name),
+        not String.starts_with?(name, "app:"),
+        {:member, m} <- [resolve.(name)],
+        do: {name, m}
+  end
+
+  defp child_looked(_child, _resolve), do: []
 
   # --- reading -------------------------------------------------------------
 
