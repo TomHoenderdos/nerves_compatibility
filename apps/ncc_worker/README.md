@@ -685,9 +685,13 @@ is the manager the trace says Mix built the package with (`"mix"`, `"rebar3"`, `
 closure line names none and for `error`. `call_edges` (judge revision 21, spec #108) is what the trace's second
 session (`:ncc_tracer_edges`) says the package's compile reached: `{"v": 1, "complete": false, "reason": "...",
 "scoped": []}` when anything could not be accounted for, else `{"v": 1, "complete": true, "reached": [...] | "all",
-"names": [...] | "many", "loud": [...], "scoped": [...]}`, where `scoped` lists the host-tainted closure
-dependencies a `pass` let through because the package never reached them (the portal publishes such a build only
-under `builds_with_edges`). `NCC_TRACE_EDGES=0` in the worker's environment turns the second session off: every
+"names": [...] | "many", "apps": {...}, "loud": [...], "scoped": [...]}`: `names` is every module name the
+package's compile, or any window it reached, looked up but its own and the toolchain's (those nothing defined
+included), `apps` the OTP app of each direct dependency (both for a client's closure drift rule), and `scoped` lists
+the closure dependencies tainted only by a baked build path that a `pass` let through because the package never
+reached them (the portal publishes such a build only under `builds_with_edges`). A host read is never scoped.
+`NccWorker.EdgeDiff` is the spec's 8.2/8.3 differential (an unreached member relocated or swapped, recompiled in
+place, against an untraced control). `NCC_TRACE_EDGES=0` in the worker's environment turns the second session off: every
 build's edges are then incomplete and the judge refuses on any taint, as before revision 21. A skip
 reason from the trace starts with one of the prefixes in
 `Compatibility.Portability.refusal_prefixes/0` and wins over a static one; "portability could not be judged" means
