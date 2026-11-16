@@ -195,7 +195,8 @@ defmodule NccWorker.Tracer.Report do
   end
 
   # A child VM's write-through lines (`:ncc_tracer_edges` child_open/3).
-  @edge_facts ~w(name touch all program problem mark)
+  # The Mix VM's `edges_pre` line: what loading the dependencies left.
+  @edge_facts ~w(name touch all program problem mark edges_pre)
   @max_edge_bytes 16 * 1024 * 1024
   @max_edge_lines 100_000
 

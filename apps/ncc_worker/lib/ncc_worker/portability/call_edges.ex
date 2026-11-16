@@ -167,7 +167,19 @@ defmodule NccWorker.Portability.CallEdges do
       main.ending == nil -> {:incomplete, "the edge file has no end line"}
       problems(main.ending) != [] -> {:incomplete, hd(problems(main.ending))}
       gap = Enum.find(main.gaps, &(problems(&1) != [])) -> {:incomplete, hd(problems(gap))}
+      (pre = pre_changes(main)) != [] -> {:incomplete, "before the first window: " <> hd(pre)}
       true -> {:ok, main}
+    end
+  end
+
+  # What Mix's loading of the dependencies left that no window owns
+  # (`:ncc_tracer_edges` pre_changes/2): exactly one `edges_pre` line, and
+  # it must list nothing.
+  defp pre_changes(main) do
+    case for(%{"kind" => "edges_pre"} = l <- main.facts, do: l) do
+      [%{"changed" => []}] -> []
+      [%{"changed" => [why | _]}] when is_binary(why) -> [why]
+      _ -> ["no single pre-window line"]
     end
   end
 

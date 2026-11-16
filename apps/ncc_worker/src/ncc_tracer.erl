@@ -1593,6 +1593,7 @@ start_edges(Role, Dir, App) ->
     {Prefixes, Lib} = child_dirs(Role),
     Info = #{roots => get(roots), preloaded_md5 => get(preloaded_md5),
              owned_md5 => get(owned_md5), owned => tracer_owned(), main => self(),
+             driver => get(driver),
              prefixes => Prefixes, lib => Lib},
     case (try ncc_tracer_edges:start(Role, Dir, App, Info) catch _:_ -> error end) of
         {ok, Pid} -> Pid;
@@ -1636,7 +1637,10 @@ edges_init(Role, Edges, Session, Depth, St) ->
 
 edges_closure(_Deps, #st{edges = none} = St) -> St;
 edges_closure(Deps, #st{session = Session, set_depth = Depth} = St0) ->
-    St = case ncc_tracer_edges:call(St0#st.edges, {closure, Deps}) of
+    %% A process package code started while Mix loaded the dependencies
+    %% (a mix.exs) and that still runs: state no window owns.
+    Users = [P || {P, true} <- maps:to_list(St0#st.procs), is_process_alive(P)],
+    St = case ncc_tracer_edges:call(St0#st.edges, {closure, Deps, length(Users)}) of
              ok -> St0;
              _ -> St0#st{edges = none}
          end,

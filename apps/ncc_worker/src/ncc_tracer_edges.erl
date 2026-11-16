@@ -243,6 +243,8 @@ mix_lock(_Path, _Project) -> false.
 
 init(Parent, Role, Dir, App, Info) ->
     [put(K, maps:get(K, Info)) || K <- [roots, preloaded_md5, owned_md5]],
+    put(driver, maps:get(driver, Info, undefined)),
+    put(initial_tables, maps:from_keys([T || T <- ets:all(), is_atom(T)], true)),
     File = filename:join(Dir, file_name(Role, App)),
     {ok, Fd} = file:open(File, [write, raw, binary]),
     Main = maps:get(main, Info),
@@ -262,7 +264,7 @@ init(Parent, Role, Dir, App, Info) ->
     write(St0, #{kind => edges_start, role => Role, app => bin(App), ts => now_ns()}),
     St = case Role of
              child -> child_open(St0, maps:get(prefixes, Info, []), maps:get(lib, Info, none));
-             main -> St0
+             main -> St0#e{snap = snapshot(St0)}
          end,
     Parent ! {self(), ready},
     loop(St).
@@ -399,8 +401,11 @@ file_lookup(File) ->
 
 %% --- requests --------------------------------------------------------------------
 
-request({closure, Deps}, St) when is_list(Deps) ->
+request({closure, Deps, UserProcs}, St) when is_list(Deps) ->
     Members = maps:from_list([{bin(maps:get(app, D)), D} || D <- Deps, is_map(D)]),
+    Changed = pre_changes(St#e.snap, snapshot(St))
+        ++ [<<"process: started by package code">> || UserProcs > 0],
+    write(St, #{kind => edges_pre, ts => now_ns(), changed => Changed}),
     {ok, St#e{members = Members, prefixes = member_prefixes(Deps)}};
 request({open, App, Kind}, St) -> {ok, open(bin(App), Kind, St)};
 request({close, App, Kind, Touch}, St) -> {ok, close(bin(App), Kind, Touch, St)};
@@ -718,6 +723,7 @@ toolchain(M) -> ncc_tracer:toolchain_module(M).
 
 snapshot(St) ->
     #{modules => loaded_modules(St), procs => maps:from_keys(erlang:processes(), true),
+      tables => public_tables(),
       ets => maps:from_keys(ets:all(), true), env => erlang:phash2(lists:sort(os:getenv())),
       pt => pt_hash(), registered => lists:sort(registered()),
       global => (catch lists:sort(global:registered_names())),
@@ -738,8 +744,77 @@ mix_cache({'Elixir.Mix.State', {cached_deps, _Project}}) -> true;
 mix_cache({'Elixir.Mix.State', {app, _App}}) -> true;
 mix_cache(_Key) -> false.
 
+%% Every named ETS table any process can read, with a digest of its
+%% contents: state a compile can leave for a later one. Bounded: a table
+%% over 100 000 objects digests as `big`. Not the tables the toolchain
+%% writes in every window itself (?TOOLCHAIN_TABLES): the application
+%% controller's (app specs Mix loads, read back through the application
+%% calls the edges count, and the env, whose writes the judge traces) and
+%% Mix's task registry.
+-define(TOOLCHAIN_TABLES, [ac_tab, 'Elixir.Mix.TasksServer']).
+%% Written by Mix while it loads the project's dependencies, before the
+%% first window (pre_changes/2).
+-define(PRE_TABLES, ['Elixir.Mix.State']).
+
+%% Which tables: every public one, and a protected one that package code
+%% can write, the driver's (Mix's main process, where a mix.exs runs) or
+%% one named since the start. A protected table of the toolchain's own
+%% processes (the code server's) is written by that process alone.
+public_tables() ->
+    Driver = get(driver),
+    Known = case get(initial_tables) of
+                undefined -> #{};
+                Ts -> Ts
+            end,
+    maps:from_list([{T, table_digest(T)}
+                    || T <- ets:all(), is_atom(T), not lists:member(T, ?TOOLCHAIN_TABLES),
+                       readable(T, Driver, Known)]).
+
+readable(T, Driver, Known) ->
+    case catch ets:info(T, protection) of
+        public -> true;
+        protected -> (catch ets:info(T, owner)) =:= Driver orelse not is_map_key(T, Known);
+        _ -> false
+    end.
+
+table_digest(T) ->
+    try
+        case ets:info(T, size) of
+            N when is_integer(N), N =< 100000 -> erlang:phash2(lists:sort(ets:tab2list(T)));
+            _ -> big
+        end
+    catch _:_ -> gone
+    end.
+
 compiler_options() ->
     try erlang:phash2('Elixir.Code':compiler_options()) catch _:_ -> none end.
+
+%% What Mix's loading of the dependencies (every mix.exs evaluated, before
+%% the first window) left that a window could read and no window owns: a
+%% changed persistent term (not Mix's per-project caches, not the
+%% tracer's), a new or changed readable named ETS table (not Mix.State,
+%% which that loading writes), the logger's config or the compiler's
+%% options. A process a package started there is the tracer's to see
+%% (ncc_tracer edges_closure/2: user lineage); environment and
+%% application-env writes there are the judge's (`:outside`).
+pre_changes(none, _Now) -> [<<"no snapshot">>];
+pre_changes(Before, Now) ->
+    Tables = [T || {T, D} <- maps:to_list(maps:get(tables, Now)),
+                   not lists:member(T, ?PRE_TABLES),
+                   maps:get(T, maps:get(tables, Before), none) =/= D],
+    PtB = maps:get(pt, Before),
+    PtN = maps:get(pt, Now),
+    Pts = case {PtB, PtN} of
+              {B, N} when is_map(B), is_map(N) ->
+                  [K || K <- lists:usort(maps:keys(B) ++ maps:keys(N)),
+                        K =/= {ncc_tracer, collector},
+                        maps:get(K, B, none) =/= maps:get(K, N, none)];
+              _ -> [unreadable]
+          end,
+    [<<"ets: ", (detail(Tables))/binary>> || Tables =/= []]
+        ++ [<<"persistent_term: ", (detail(Pts))/binary>> || Pts =/= []]
+        ++ [K || {K, Key} <- [{<<"logger">>, logger}, {<<"compiler_options">>, compiler}],
+                 maps:get(Key, Before) =/= maps:get(Key, Now)].
 
 %% What a segment left for later ones: a process it started that is still
 %% alive, a named ETS table it created, a changed OS environment, persistent
@@ -750,7 +825,11 @@ loud(Before, Now) ->
                       not is_map_key(P, maps:get(procs, Before)), is_process_alive(P)],
     Tables = [T || T <- maps:keys(maps:get(ets, Now)), not is_map_key(T, maps:get(ets, Before)),
                    ets:info(T, named_table) =:= true],
-    [<<"process: ", (detail(Survivors))/binary>> || Survivors =/= []]
+    TablesBefore = maps:get(tables, Before),
+    Changed = [T || {T, D} <- maps:to_list(maps:get(tables, Now)),
+                    maps:get(T, TablesBefore, none) =/= D],
+    [<<"public ets: ", (detail(Changed))/binary>> || Changed =/= []]
+        ++ [<<"process: ", (detail(Survivors))/binary>> || Survivors =/= []]
         ++ [<<"ets: ", (detail(Tables))/binary>> || Tables =/= []]
         ++ [<<"persistent_term: ", (pt_detail(maps:get(pt, Before), maps:get(pt, Now)))/binary>>
             || maps:get(pt, Before) =/= maps:get(pt, Now)]

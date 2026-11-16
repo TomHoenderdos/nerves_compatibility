@@ -55,6 +55,17 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
 
   defp mod(name), do: Macro.camelize(name)
 
+  # A dependency mix.exs that runs `expr` when Mix loads it.
+  defp pre_mix_exs(expr) do
+    """
+    defmodule FxD.MixProject do
+      use Mix.Project
+      _ = #{expr}
+      def project, do: [app: :fx_d, version: "0.1.0", deps: []]
+    end
+    """
+  end
+
   @shared_packages %{
     # Reached: refuse.
     "fx_p_macro" => "require FxD\n  def x, do: FxD.os_m()",
@@ -164,6 +175,36 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
                  def project, do: [app: :fx_d, version: "0.1.0", deps: []]
                end
                """
+             }),
+           "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
+         }, "fx_p"},
+      # Mix evaluates every dependency's mix.exs before the first window:
+      # what it leaves there (a persistent term, a named ETS table, a
+      # process) no window owns.
+      "pre_pt" =>
+        {%{
+           "fx_d" =>
+             lib("fx_d", "defmodule FxD do\nend\n", %{
+               mix_exs: pre_mix_exs(":persistent_term.put(:fx_pre, :os.type())")
+             }),
+           "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
+         }, "fx_p"},
+      "pre_ets" =>
+        {%{
+           "fx_d" =>
+             lib("fx_d", "defmodule FxD do\nend\n", %{
+               mix_exs:
+                 pre_mix_exs(
+                   ":ets.new(:fx_pre, [:named_table, :public]) |> :ets.insert({:os, :os.type()})"
+                 )
+             }),
+           "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
+         }, "fx_p"},
+      "pre_proc" =>
+        {%{
+           "fx_d" =>
+             lib("fx_d", "defmodule FxD do\nend\n", %{
+               mix_exs: pre_mix_exs("Agent.start(fn -> :os.type() end, name: :fx_pre)")
              }),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
@@ -373,6 +414,16 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
     for run <- ["agent", "persistent_term"] do
       v = refused(ctx, "fx_p", run)
       assert "fx_d" in v.call_edges["loud"], "#{run}: #{inspect(v.call_edges)}"
+    end
+  end
+
+  test "state a mix.exs left before the first window scopes nothing", ctx do
+    for run <- ["pre_pt", "pre_ets", "pre_proc"] do
+      v = verdict(ctx, "fx_p", run)
+      assert %{status: :skip} = v, run
+      assert v.call_edges["scoped"] in [nil, []], "#{run}: #{inspect(v.call_edges)}"
+      assert v.call_edges["complete"] == false, run
+      assert v.call_edges["reason"] =~ "before the first window", run
     end
   end
 
