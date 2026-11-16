@@ -33,7 +33,7 @@ defmodule Portal.Catalog.CallEdgesTest do
 
   test "a strict pass with call edges stays under builds" do
     name = name()
-    tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 17, call_edges: @strict)
+    tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: @strict)
     assert tb.call_edges["scoped"] == []
     refute ToolchainBuild.scoped?(tb)
 
@@ -44,7 +44,7 @@ defmodule Portal.Catalog.CallEdgesTest do
 
   test "a scoped pass is published nowhere while the switch is off" do
     name = name()
-    tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 17, call_edges: @scoped)
+    tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: @scoped)
     assert ToolchainBuild.scoped?(tb)
     publish(false)
 
@@ -54,7 +54,7 @@ defmodule Portal.Catalog.CallEdgesTest do
 
   test "a scoped pass is listed under builds_with_edges only, while the switch is on" do
     name = name()
-    ingest_toolchain_build(name, "0.1.0", judge_revision: 17, call_edges: @scoped)
+    ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: @scoped)
     publish(true)
 
     manifest = Catalog.precompiled_manifest_v2(name)
@@ -68,10 +68,10 @@ defmodule Portal.Catalog.CallEdgesTest do
     assert Catalog.precompiled_manifest(name) == nil
   end
 
-  test "a revision 17 pass without usable edges is published nowhere" do
+  test "a revision 21 pass without usable edges is published nowhere" do
     name = name()
     publish(true)
-    tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 17, call_edges: %{"v" => 2})
+    tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: %{"v" => 2})
     assert tb.call_edges == nil
     assert ToolchainBuild.scoped?(tb)
 
@@ -79,9 +79,9 @@ defmodule Portal.Catalog.CallEdgesTest do
     assert v == nil or (v["builds"] == [] and not Map.has_key?(v, "builds_with_edges"))
   end
 
-  test "incomplete edges are a strict pass, a pass before revision 17 needs none" do
+  test "incomplete edges are a strict pass, a pass before revision 21 needs none" do
     for {opts, scoped?} <- [
-          {[judge_revision: 17, call_edges: @incomplete], false},
+          {[judge_revision: 21, call_edges: @incomplete], false},
           {[judge_revision: 15], false}
         ] do
       name = name()
@@ -96,7 +96,7 @@ defmodule Portal.Catalog.CallEdgesTest do
 
     tb =
       ingest_toolchain_build(name, "0.1.0",
-        judge_revision: 17,
+        judge_revision: 21,
         call_edges: @strict,
         compile_observations: %{"taint" => %{"fine" => "bakes the build path: x"}}
       )
@@ -108,7 +108,7 @@ defmodule Portal.Catalog.CallEdgesTest do
 
   test "the switch is part of every fingerprint" do
     name = name()
-    ingest_toolchain_build(name, "0.1.0", judge_revision: 17, call_edges: @scoped)
+    ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: @scoped)
     publish(false)
     off = Catalog.precompiled_fingerprints()[name]
     publish(true)

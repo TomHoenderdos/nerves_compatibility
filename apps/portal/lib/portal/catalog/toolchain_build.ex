@@ -122,7 +122,7 @@ defmodule Portal.Catalog.ToolchainBuild do
 
   # The first judge revision that can scope a closure taint by its call
   # edges (`NccWorker.Portability`, spec #108).
-  @edges_revision 17
+  @edges_revision 21
 
   @doc """
   Whether a build may have passed only because its call edges scoped a

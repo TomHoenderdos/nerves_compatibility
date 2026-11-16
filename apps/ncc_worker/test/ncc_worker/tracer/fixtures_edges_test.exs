@@ -1,7 +1,7 @@
 defmodule NccWorker.Tracer.FixturesEdgesTest do
   # Spec #108 (compile-time call edges), section 8.1: one fixture per path
   # by which a package's beams can depend on a closure member, each with a
-  # confined host taint (`@os :os.type()`) in the member, judged with
+  # taint the edges may scope (a baked build path, `Path.expand("lib")`) in the member, judged with
   # `call_edges: true`. Every path must keep the refusal; only a package
   # whose compile provably never reached the tainted member, through any
   # channel, passes with it scoped (`call_edges.scoped`). Negative twins (an
@@ -23,7 +23,7 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
 
   @d_source """
   defmodule FxD do
-    @os :os.type()
+    @os Path.expand("lib")
     @type t :: atom()
     def os, do: @os
     defmacro os_m, do: Macro.escape(@os)
@@ -94,6 +94,27 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
     Map.merge(
       %{
         "fx_d" => @d,
+        # Tom's ruling on D2: a host read is never scoped on the reach
+        # argument alone, not even beside a baked path.
+        "fx_d_host" =>
+          lib(
+            "fx_d_host",
+            "defmodule FxDHost do\n  @a :erlang.system_info(:system_architecture)\n  def a, do: @a\nend\n"
+          ),
+        "fx_d_mixed" =>
+          lib(
+            "fx_d_mixed",
+            "defmodule FxDMixed do\n  @p Path.expand(\"lib\")\n  @a :erlang.system_info(:system_architecture)\n" <>
+              "  def a, do: {@p, @a}\nend\n"
+          ),
+        "fx_p_host_none" =>
+          lib("fx_p_host_none", "defmodule FxPHostNone do\n  def x, do: 1\nend\n", %{
+            deps: ["fx_d_host"]
+          }),
+        "fx_p_mixed_none" =>
+          lib("fx_p_mixed_none", "defmodule FxPMixedNone do\n  def x, do: 1\nend\n", %{
+            deps: ["fx_d_mixed"]
+          }),
         "fx_a_clean" =>
           lib("fx_a_clean", "defmodule FxAClean do\n  def a, do: :a\nend\n", %{
             deps: ["fx_d"]
@@ -151,7 +172,7 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
            "fx_d" =>
              lib("fx_d", """
              defmodule FxD do
-               @os :os.type()
+               @os Path.expand("lib")
                {:ok, _} = Agent.start(fn -> @os end, name: :fx_agent)
                def os, do: @os
              end
@@ -161,21 +182,28 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
       "persistent_term" =>
         {%{
            "fx_d" =>
-             lib("fx_d", "defmodule FxD do\n  :persistent_term.put(:fx_os, :os.type())\nend\n"),
+             lib(
+               "fx_d",
+               "defmodule FxD do\n  @os Path.expand(\"lib\")\n  :persistent_term.put(:fx_os, @os)\n  def os, do: @os\nend\n"
+             ),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
       "env_write" =>
         {%{
            "fx_d" =>
-             lib("fx_d", "defmodule FxD do\n  @os :os.type()\n  def os, do: @os\nend\n", %{
-               mix_exs: """
-               defmodule FxD.MixProject do
-                 use Mix.Project
-                 System.put_env("FX_D_SET", "1")
-                 def project, do: [app: :fx_d, version: "0.1.0", deps: []]
-               end
-               """
-             }),
+             lib(
+               "fx_d",
+               "defmodule FxD do\n  @os Path.expand(\"lib\")\n  def os, do: @os\nend\n",
+               %{
+                 mix_exs: """
+                 defmodule FxD.MixProject do
+                   use Mix.Project
+                   System.put_env("FX_D_SET", "1")
+                   def project, do: [app: :fx_d, version: "0.1.0", deps: []]
+                 end
+                 """
+               }
+             ),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
       # Mix evaluates every dependency's mix.exs before the first window:
@@ -184,28 +212,40 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
       "pre_pt" =>
         {%{
            "fx_d" =>
-             lib("fx_d", "defmodule FxD do\nend\n", %{
-               mix_exs: pre_mix_exs(":persistent_term.put(:fx_pre, :os.type())")
-             }),
+             lib(
+               "fx_d",
+               "defmodule FxD do\n  @os Path.expand(\"lib\")\n  def os, do: @os\nend\n",
+               %{
+                 mix_exs: pre_mix_exs(":persistent_term.put(:fx_pre, :os.type())")
+               }
+             ),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
       "pre_ets" =>
         {%{
            "fx_d" =>
-             lib("fx_d", "defmodule FxD do\nend\n", %{
-               mix_exs:
-                 pre_mix_exs(
-                   ":ets.new(:fx_pre, [:named_table, :public]) |> :ets.insert({:os, :os.type()})"
-                 )
-             }),
+             lib(
+               "fx_d",
+               "defmodule FxD do\n  @os Path.expand(\"lib\")\n  def os, do: @os\nend\n",
+               %{
+                 mix_exs:
+                   pre_mix_exs(
+                     ":ets.new(:fx_pre, [:named_table, :public]) |> :ets.insert({:os, :os.type()})"
+                   )
+               }
+             ),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
       "pre_proc" =>
         {%{
            "fx_d" =>
-             lib("fx_d", "defmodule FxD do\nend\n", %{
-               mix_exs: pre_mix_exs("Agent.start(fn -> :os.type() end, name: :fx_pre)")
-             }),
+             lib(
+               "fx_d",
+               "defmodule FxD do\n  @os Path.expand(\"lib\")\n  def os, do: @os\nend\n",
+               %{
+                 mix_exs: pre_mix_exs("Agent.start(fn -> :os.type() end, name: :fx_pre)")
+               }
+             ),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
       # A write is not confined: it refuses whatever the package reached.
@@ -219,9 +259,9 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
              """),
            "fx_p" => p("fx_p", "defmodule FxP do\n  def x, do: 1\nend\n")
          }, "fx_p"},
-      # A rebar3 member with a confined taint (its parse transform reads the
-      # OS in rebar3's VM), one module per source file: the package's absent
-      # names cannot be its.
+      # A rebar3 member whose parse transform bakes its own src dir into
+      # fx_r3 (a taint the edges may scope), one module per source file: the
+      # package's absent names cannot be its.
       "rebar3" =>
         {%{
            "fx_r3" => %{
@@ -229,10 +269,13 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
              files: %{
                "src/fx_r3_pt.erl" =>
                  "-module(fx_r3_pt).\n-export([parse_transform/2]).\n" <>
-                   "parse_transform(F, _) -> _ = os:type(), F.\n",
+                   "parse_transform(F, _) ->\n" <>
+                   "  {eof, L} = lists:last(F), D = filename:absname(\"src\"),\n" <>
+                   "  Fun = {function, L, dir, 0, [{clause, L, [], [], [erl_parse:abstract(D)]}]},\n" <>
+                   "  lists:droplast(F) ++ [Fun, {eof, L}].\n",
                "src/fx_r3.erl" =>
                  "-module(fx_r3).\n-compile({parse_transform, fx_r3_pt}).\n" <>
-                   "-export([f/0]).\nf() -> ok.\n"
+                   "-export([f/0, dir/0]).\nf() -> ok.\n"
              }
            },
            "fx_p" =>
@@ -328,8 +371,7 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
   end
 
   test "the tainted member refuses on its own", ctx do
-    assert %{status: :skip, reason: "compile-time host read: os:type/0" <> _} =
-             verdict(ctx, "fx_d")
+    assert %{status: :skip, reason: "bakes the build path: " <> _} = verdict(ctx, "fx_d")
   end
 
   test "every path by which the package's compile reaches the member keeps the refusal", ctx do
@@ -379,6 +421,16 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
     end
 
     assert "fx_a_clean" in verdict(ctx, "fx_p_via_clean").call_edges["reached"]
+  end
+
+  test "a host read is never scoped, even when the package never reached it (D2)", ctx do
+    for {app, member} <- [{"fx_p_host_none", "fx_d_host"}, {"fx_p_mixed_none", "fx_d_mixed"}] do
+      v = verdict(ctx, app)
+      assert %{status: :skip} = v, app
+      assert tainted?(v, member), "#{app}: #{v.reason}"
+      assert %{"complete" => true, "scoped" => [], "reached" => reached} = v.call_edges, app
+      refute member in reached, "#{app}: #{inspect(v.call_edges)}"
+    end
   end
 
   test "without call_edges: true the old refusal stands", ctx do

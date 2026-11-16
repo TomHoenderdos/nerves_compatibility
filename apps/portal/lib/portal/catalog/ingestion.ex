@@ -941,7 +941,7 @@ defmodule Portal.Catalog.Ingestion do
   # closure dependencies whose taint the edges let through (names, at most
   # the build's own lock's), `reached` names or "all", `names` names or
   # "many", `loud` names; anything else is nil, which a build of judge
-  # revision 17 or later reads as possibly scoped
+  # revision 21 or later reads as possibly scoped
   # (`Portal.Catalog.ToolchainBuild.scoped?/1`). Defence in depth: a pass
   # whose observations name a tainted dependency passed only because the
   # edges scoped it, whatever `scoped` says, so those names are added.

@@ -655,7 +655,7 @@ What it lists:
   compiles the package against a closure without it. A world build whose `deps` came out equal
   to the version's build with or without its optional dependencies is not listed at all.
 - `versions[v].builds_with_edges` — toolchain builds that passed only because the trace's
-  compile-time call edges (spec #108, judge revision 17) proved the package's compile never
+  compile-time call edges (spec #108, judge revision 21) proved the package's compile never
   reached a closure dependency whose own compile observed the host (a confined taint: a host
   read, a baked build path, a rebar3 `platform_define`): no call into its code, no load, no
   lookup of its modules, no read under its dirs, no call naming its application, nothing it

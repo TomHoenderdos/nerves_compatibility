@@ -669,7 +669,7 @@ defmodule NccWorker.Portability do
   defp facts(project_dir, package, report, native, opts) do
     ctx = Context.build(project_dir, package, report, native, opts)
     scope = MapSet.new(Context.closure_of(ctx, ctx.package))
-    {decided, kinds} = decide_all(report, ctx, scope)
+    decided = decide_all(report, ctx, scope)
     unjudged = for {_owner, {:unjudged, why}} <- decided, do: why
     decided = for {owner, decision} <- decided, in_scope?(owner, scope), do: {owner, decision}
 
@@ -709,7 +709,6 @@ defmodule NccWorker.Portability do
       scope: scope,
       report: report,
       decided: decided,
-      refusal_kinds: kinds,
       edges: call_edges(report, decided, ctx, opts),
       config: config,
       inputs: CompileInputs.build(decided, config.inputs ++ rebar_inputs, endian, os_type),
@@ -832,45 +831,13 @@ defmodule NccWorker.Portability do
     owned = Enum.flat_map(vms, &elem(&1, 1))
     slices = Events.mix_exs_slices(ctx, Enum.reject(owned, &match?({:quiet, _}, &1)))
 
-    pairs =
-      for {vm_name, vm} <- vms,
-          vm_ctx = %{ctx | ensured: Probes.ensured(vm)},
-          {owner, event} <- vm,
-          decision = event |> Events.decide(vm_ctx, owner, slices) |> in_vm(vm_name),
-          kept = keep(owner, decision, scope),
-          kept != nil,
-          do: {kept, event["channel"]}
-
-    {Enum.map(pairs, &elem(&1, 0)), refusal_kinds(pairs)}
-  end
-
-  # Spec #108, section 7, rule 1: which refusals are confined to what the
-  # dependency's own compile produced, by the channel of the event behind
-  # each (`{owner, reason}`): a read of the host (OS identity, a file, an
-  # install location, the environment, a version, config, crypto support,
-  # Mix's target, a probe of what the tracer loaded). Running a program,
-  # the network, native code, a write, a link, a cwd change, a call into a
-  # native dependency and the trace's own integrity are not: their effects
-  # reach past the dependency's own outputs, so they refuse whatever the
-  # package reached.
-  @confined_channels ~w(os_identity file_read install env elixir_version config crypto
-                        mix_state probe app_call loaded_modules)
-
-  defp refusal_kinds(pairs) do
-    Enum.reduce(pairs, %{confined: MapSet.new(), other: MapSet.new()}, fn
-      {{owner, {:refuse, reason}}, channel}, acc ->
-        key = if channel in @confined_channels, do: :confined, else: :other
-        Map.update!(acc, key, &MapSet.put(&1, {owner, reason}))
-
-      # A native beam read, which `beam_reads/5` may turn into its refusal:
-      # a read.
-      {{owner, {:observe, "native_beam_reads", %{"refusal" => reason}}}, _channel}, acc
-      when is_binary(reason) ->
-        Map.update!(acc, :confined, &MapSet.put(&1, {owner, reason}))
-
-      _pair, acc ->
-        acc
-    end)
+    for {vm_name, vm} <- vms,
+        vm_ctx = %{ctx | ensured: Probes.ensured(vm)},
+        {owner, event} <- vm,
+        decision = event |> Events.decide(vm_ctx, owner, slices) |> in_vm(vm_name),
+        kept = keep(owner, decision, scope),
+        kept != nil,
+        do: kept
   end
 
   # The call edges (`CallEdges`), only when `call_edges: true`; the writers
@@ -1573,7 +1540,7 @@ defmodule NccWorker.Portability do
   # The first dependency in compile order that is host-tainted, or whose
   # beams R2 cannot read or whose rebar3 build could not be judged, with
   # the tainted dependencies before it that the call edges scope out
-  # (`scopable?/3`, judge revision 17): `{reason | nil, scoped}`.
+  # (`scopable?/3`, judge revision 21): `{reason | nil, scoped}`.
   defp closure(%{deps: deps} = facts) do
     reach = package_reach(facts)
 
@@ -1608,8 +1575,8 @@ defmodule NccWorker.Portability do
   # Spec #108, section 7. A host-tainted closure dependency D does not
   # refuse the package when the trace proves the package's compile never
   # reached it, and that nothing it reached could carry D's taint:
-  #   1. D's taint is confined (`confined?/3`): it came from reads alone,
-  #      a build path baked into D's beams, or a rebar3 `platform_define`;
+  #   1. D's taint is a build path baked into D's beams and nothing else
+  #      (`confined?/3`): a host read never is;
   #   2. D is not in reach*(P), the members P's compile reached through any
   #      channel (calls, loads, lookups, file reads, application calls,
   #      child VMs), transitively, with every loud member before each;
@@ -1632,36 +1599,22 @@ defmodule NccWorker.Portability do
       (absent == [] or (is_list(absent) and erlang_only?(facts.ctx, app)))
   end
 
-  # Rule 1: every source of D's taint is confined. Its window intact and no
-  # call into a native dependency; every refusal in its window a confined
-  # event's or a native beam read's (`refusal_kinds/1`), a config read's
-  # or an Elixir version read's (`ConfigReads`, `ElixirVersion`); R2's
-  # refusal (a baked build path) is confined, R2's error is not; of the
-  # rebar3 rules only `platform_define`.
+  # Rule 1 (Tom's ruling on D2: no host read is scoped on the reach
+  # argument alone): D's taint is a baked build path and nothing else. R2
+  # refused D's beams for holding its own build or source path, which the
+  # host-perturbation differential checks by building D in another dir
+  # (`NccWorker.EdgeDiff`); no event of D's compile refused (no host read,
+  # write, program, network, native load, config or version read), its
+  # window is intact, it called no natively built dependency, and the rebar3
+  # rules refused nothing (a `platform_define` is decided by the host).
   defp confined?(facts, app, result) do
-    refusals = for {^app, {:refuse, reason}} <- facts.decided, uniq: true, do: reason
+    refusals = for {^app, {:refuse, _reason}} <- facts.decided, do: :refused
 
-    window_problem(facts.report, app) == nil and native_call(facts.decided, app) == nil and
-      not match?({:error, _}, result.r2) and confined_rebar?(result.rebar) and
-      Enum.all?(refusals, &confined_refusal?(facts, app, &1))
-  end
-
-  defp confined_rebar?({:refuse, "rebar3 build uses platform_define"}), do: true
-  defp confined_rebar?({:refuse, _reason}), do: false
-  defp confined_rebar?({:error, _why}), do: false
-  defp confined_rebar?({:unjudged, _why}), do: false
-  defp confined_rebar?(_result), do: true
-
-  defp confined_refusal?(facts, app, reason) do
-    kinds = facts.refusal_kinds
-
-    cond do
-      MapSet.member?(kinds.other, {app, reason}) -> false
-      MapSet.member?(kinds.confined, {app, reason}) -> true
-      String.starts_with?(reason, "compile-time config read: ") -> true
-      String.starts_with?(reason, "compile-time Elixir patch dependence: ") -> true
-      true -> false
-    end
+    refusals == [] and window_problem(facts.report, app) == nil and
+      native_call(facts.decided, app) == nil and
+      match?({:refuse, "bakes the build path: " <> _}, result.r2) and
+      not match?({:refuse, _}, result.rebar) and not match?({:error, _}, result.rebar) and
+      not match?({:unjudged, _}, result.rebar)
   end
 
   @doc false

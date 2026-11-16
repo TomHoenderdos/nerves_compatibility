@@ -682,13 +682,13 @@ verdict before rule 2) would have said, `null` when it passes: a `pass` with a `
 publishes. `judge_revision` is the worker's judge revision (`NccWorker.Portability.judge_revision/1`), present for
 `pass` and `skipped` and `null` for `error`; the portal reopens skipped rows below the newest revision once. `manager`
 is the manager the trace says Mix built the package with (`"mix"`, `"rebar3"`, `"make"`), `null` when the trace's
-closure line names none and for `error`. `call_edges` (judge revision 17, spec #108) is what the trace's second
+closure line names none and for `error`. `call_edges` (judge revision 21, spec #108) is what the trace's second
 session (`:ncc_tracer_edges`) says the package's compile reached: `{"v": 1, "complete": false, "reason": "...",
 "scoped": []}` when anything could not be accounted for, else `{"v": 1, "complete": true, "reached": [...] | "all",
 "names": [...] | "many", "loud": [...], "scoped": [...]}`, where `scoped` lists the host-tainted closure
 dependencies a `pass` let through because the package never reached them (the portal publishes such a build only
 under `builds_with_edges`). `NCC_TRACE_EDGES=0` in the worker's environment turns the second session off: every
-build's edges are then incomplete and the judge refuses on any taint, as before revision 17. A skip
+build's edges are then incomplete and the judge refuses on any taint, as before revision 21. A skip
 reason from the trace starts with one of the prefixes in
 `Compatibility.Portability.refusal_prefixes/0` and wins over a static one; "portability could not be judged" means
 the trace itself failed and is never held against the package (the worker reports it as `skipped`, and the portal
