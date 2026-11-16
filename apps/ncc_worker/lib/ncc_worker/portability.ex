@@ -83,6 +83,7 @@ defmodule NccWorker.Portability do
 
   alias NccWorker.Portability.{
     BuildRoot,
+    CallEdges,
     CompileInputs,
     ConfigReads,
     Context,
@@ -103,7 +104,8 @@ defmodule NccWorker.Portability do
           required(:observations) => map(),
           optional(:compile_env) => [ConfigReads.item()] | nil,
           optional(:compile_inputs) => [map()] | nil,
-          optional(:manager) => String.t() | nil
+          optional(:manager) => String.t() | nil,
+          optional(:call_edges) => map() | nil
         }
 
   @default_timeout_ms 30 * 60 * 1000
@@ -338,7 +340,8 @@ defmodule NccWorker.Portability do
       hex_home: home,
       declassified: declassified,
       trees: trees,
-      hook_scripts: hooks
+      hook_scripts: hooks,
+      call_edges: Keyword.get(opts, :call_edges) == true
     ]
 
     project_dir
@@ -659,7 +662,7 @@ defmodule NccWorker.Portability do
   defp facts(project_dir, package, report, native, opts) do
     ctx = Context.build(project_dir, package, report, native, opts)
     scope = MapSet.new(Context.closure_of(ctx, ctx.package))
-    decided = decide_all(report, ctx, scope)
+    {decided, kinds} = decide_all(report, ctx, scope)
     unjudged = for {_owner, {:unjudged, why}} <- decided, do: why
     decided = for {owner, decision} <- decided, in_scope?(owner, scope), do: {owner, decision}
 
@@ -699,6 +702,8 @@ defmodule NccWorker.Portability do
       scope: scope,
       report: report,
       decided: decided,
+      refusal_kinds: kinds,
+      edges: call_edges(report, decided, ctx, opts),
       config: config,
       inputs: CompileInputs.build(decided, config.inputs ++ rebar_inputs, endian, os_type),
       trace_problems:
@@ -820,13 +825,138 @@ defmodule NccWorker.Portability do
     owned = Enum.flat_map(vms, &elem(&1, 1))
     slices = Events.mix_exs_slices(ctx, Enum.reject(owned, &match?({:quiet, _}, &1)))
 
-    for {vm_name, vm} <- vms,
-        vm_ctx = %{ctx | ensured: Probes.ensured(vm)},
-        {owner, event} <- vm,
-        decision = event |> Events.decide(vm_ctx, owner, slices) |> in_vm(vm_name),
-        kept = keep(owner, decision, scope),
-        kept != nil,
-        do: kept
+    pairs =
+      for {vm_name, vm} <- vms,
+          vm_ctx = %{ctx | ensured: Probes.ensured(vm)},
+          {owner, event} <- vm,
+          decision = event |> Events.decide(vm_ctx, owner, slices) |> in_vm(vm_name),
+          kept = keep(owner, decision, scope),
+          kept != nil,
+          do: {kept, event["channel"]}
+
+    {Enum.map(pairs, &elem(&1, 0)), refusal_kinds(pairs)}
+  end
+
+  # Spec #108, section 7, rule 1: which refusals are confined to what the
+  # dependency's own compile produced, by the channel of the event behind
+  # each (`{owner, reason}`): a read of the host (OS identity, a file, an
+  # install location, the environment, a version, config, crypto support,
+  # Mix's target, a probe of what the tracer loaded). Running a program,
+  # the network, native code, a write, a link, a cwd change, a call into a
+  # native dependency and the trace's own integrity are not: their effects
+  # reach past the dependency's own outputs, so they refuse whatever the
+  # package reached.
+  @confined_channels ~w(os_identity file_read install env elixir_version config crypto
+                        mix_state probe app_call loaded_modules)
+
+  defp refusal_kinds(pairs) do
+    Enum.reduce(pairs, %{confined: MapSet.new(), other: MapSet.new()}, fn
+      {{owner, {:refuse, reason}}, channel}, acc ->
+        key = if channel in @confined_channels, do: :confined, else: :other
+        Map.update!(acc, key, &MapSet.put(&1, {owner, reason}))
+
+      # A native beam read, which `beam_reads/5` may turn into its refusal:
+      # a read.
+      {{owner, {:observe, "native_beam_reads", %{"refusal" => reason}}}, _channel}, acc
+      when is_binary(reason) ->
+        Map.update!(acc, :confined, &MapSet.put(&1, {owner, reason}))
+
+      _pair, acc ->
+        acc
+    end)
+  end
+
+  # The call edges (`CallEdges`), only when `call_edges: true`; the writers
+  # are the owners of every environment or application-env write the
+  # judge saw (`env_writes`, `config_writes`).
+  defp call_edges(report, decided, ctx, opts) do
+    if Keyword.get(opts, :call_edges) == true do
+      writers =
+        for {owner, {:observe, kind, _item}} <- decided,
+            kind in ["env_writes", "config_writes"],
+            owner != :wrapper,
+            uniq: true,
+            do: owner
+
+      CallEdges.compute(report, writers, name_resolver(ctx, report))
+    end
+  end
+
+  # A module name a child VM looked up (`CallEdges`): a closure member's
+  # when its ebin holds that beam (checked first, so no member module passes
+  # for the toolchain's), the toolchain's when the OTP or Elixir install
+  # or the rebar3 the child ran from holds it, or the tracer's own; else
+  # absent.
+  defp name_resolver(ctx, report) do
+    ebins = for app <- Map.keys(ctx.deps), ebin = Context.ebin(ctx, app), do: {app, ebin}
+    toolchain = toolchain_names(ctx, report)
+
+    fn name ->
+      beam = name <> ".beam"
+
+      case Enum.find(ebins, fn {_app, ebin} -> beam_file?(Path.join(ebin, beam)) end) do
+        {app, _ebin} ->
+          {:member, app}
+
+        nil ->
+          if MapSet.member?(toolchain, name) or install_beam?(ctx, beam),
+            do: :ignore,
+            else: :absent
+      end
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp beam_file?(path), do: File.regular?(path)
+
+  # A beam of that name on this VM's code path under the OTP or Elixir
+  # install the trace ran with (the worker runs in the same image).
+  defp install_beam?(ctx, beam) do
+    case :code.where_is_file(String.to_charlist(beam)) do
+      path when is_list(path) ->
+        real = Context.realpath(List.to_string(path))
+
+        Enum.any?([ctx.otp_root, ctx.elixir_root], fn root ->
+          is_binary(root) and is_binary(real) and Context.under?(real, root)
+        end)
+
+      _ ->
+        false
+    end
+  end
+
+  # The tracer's own modules, and the modules of every rebar3 escript under
+  # the MIX_HOME a child VM named among its roots.
+  defp toolchain_names(_ctx, report) do
+    own =
+      ~w(ncc_tracer ncc_tracer_channels ncc_tracer_stack ncc_tracer_config
+             ncc_tracer_digest ncc_tracer_edges ncc_tracer_probe Elixir.Mix.Tasks.Ncc.TraceCompile)
+
+    escripts =
+      for {_app, child} <- report.children,
+          home = child.start && child.start["mix_home"],
+          is_binary(home),
+          path <- Path.wildcard(Path.join([home, "elixir", "*", "rebar3"])),
+          uniq: true,
+          do: path
+
+    MapSet.new(own ++ Enum.flat_map(escripts, &escript_modules/1))
+  end
+
+  # The beams an escript's archive holds, by module name.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp escript_modules(path) do
+    with {:ok, sections} <- :escript.extract(String.to_charlist(path), []),
+         {:archive, zip} when is_binary(zip) <- List.keyfind(sections, :archive, 0),
+         {:ok, entries} <- :zip.list_dir(zip) do
+      for {:zip_file, name, _info, _comment, _offset, _size} <- entries,
+          Path.extname(to_string(name)) == ".beam",
+          do: Path.basename(to_string(name), ".beam")
+    else
+      _ -> []
+    end
+  rescue
+    _ -> []
   end
 
   # Env reads and writes keep the VM they were made in: timestamps compare
@@ -1389,6 +1519,8 @@ defmodule NccWorker.Portability do
   defp verdict_of(facts) do
     problems = problems(facts)
 
+    {closure_reason, scoped} = closure(facts)
+
     reason =
       Enum.find_value(
         [
@@ -1400,22 +1532,27 @@ defmodule NccWorker.Portability do
           fn -> if facts.package_window, do: Reasons.could_not_judge() end,
           fn -> package_r2(facts.package_r2) end,
           fn -> package_rebar(facts.package_rebar) end,
-          fn -> closure(facts.deps) end
+          fn -> closure_reason end
         ],
         & &1.()
       )
 
     status = if reason, do: :skip, else: :pass
+    edges = edges_field(facts, if(status == :pass, do: scoped, else: []))
 
     %{
       status: status,
       reason: reason,
-      observations: observations(facts, problems),
+      observations: put_edges(observations(facts, problems), edges),
       compile_env: if(status == :pass, do: facts.config.items),
       compile_inputs: if(status == :pass, do: facts.inputs),
-      manager: Context.manager(facts.ctx, facts.ctx.package)
+      manager: Context.manager(facts.ctx, facts.ctx.package),
+      call_edges: edges
     }
   end
+
+  defp put_edges(observations, nil), do: observations
+  defp put_edges(observations, edges), do: Map.put(observations, "call_edges", edges)
 
   defp package_r2({:refuse, reason}), do: reason
   defp package_r2({:error, _why}), do: Reasons.could_not_judge()
@@ -1427,22 +1564,163 @@ defmodule NccWorker.Portability do
   defp package_rebar(_result), do: nil
 
   # The first dependency in compile order that is host-tainted, or whose
-  # beams R2 cannot read or whose rebar3 build could not be judged.
-  defp closure(deps) do
-    Enum.find_value(deps, fn
-      {app, %{taint: taint}} when is_binary(taint) ->
-        "closure dependency observed the host: #{app} (#{taint})"
+  # beams R2 cannot read or whose rebar3 build could not be judged, with
+  # the tainted dependencies before it that the call edges scope out
+  # (`scopable?/3`, judge revision 17): `{reason | nil, scoped}`.
+  defp closure(%{deps: deps} = facts) do
+    reach = package_reach(facts)
 
-      {_app, %{r2: {:error, _}}} ->
-        Reasons.could_not_judge()
+    Enum.reduce_while(deps, {nil, []}, fn
+      {app, %{taint: taint} = result}, {nil, scoped} when is_binary(taint) ->
+        if scopable?(facts, reach, {app, result}),
+          do: {:cont, {nil, scoped ++ [app]}},
+          else: {:halt, {"closure dependency observed the host: #{app} (#{taint})", scoped}}
 
-      {_app, %{rebar: {:unjudged, _}}} ->
-        Reasons.could_not_judge()
+      {_app, %{r2: {:error, _}}}, {nil, scoped} ->
+        {:halt, {Reasons.could_not_judge(), scoped}}
 
-      _ ->
-        nil
+      {_app, %{rebar: {:unjudged, _}}}, {nil, scoped} ->
+        {:halt, {Reasons.could_not_judge(), scoped}}
+
+      _dep, acc ->
+        {:cont, acc}
     end)
   end
+
+  # reach*(P) and the names P's compile, or any window it reached, looked
+  # up that nothing defined (`CallEdges`); nil without complete edges.
+  defp package_reach(%{edges: %{complete: true} = edges, ctx: ctx}) do
+    case CallEdges.reach(edges, ctx.package) do
+      :all -> nil
+      reached -> %{reached: reached, absent: CallEdges.absent(edges, ctx.package, reached)}
+    end
+  end
+
+  defp package_reach(_facts), do: nil
+
+  # Spec #108, section 7. A host-tainted closure dependency D does not
+  # refuse the package when the trace proves the package's compile never
+  # reached it, and that nothing it reached could carry D's taint:
+  #   1. D's taint is confined (`confined?/3`): it came from reads alone,
+  #      a build path baked into D's beams, or a rebar3 `platform_define`;
+  #   2. D is not in reach*(P), the members P's compile reached through any
+  #      channel (calls, loads, lookups, file reads, application calls,
+  #      child VMs), transitively, with every loud member before each;
+  #   3. D is not loud: it left no state a later compile can read;
+  #   4. reach*(P) holds no tainted dependency at all;
+  #   5. no name P's compile or anything it reached looked up and did not
+  #      find could be D's: there was no such name, or D is built by rebar3
+  #      from one module per source file (`erlang_only?/2`), so its module
+  #      set does not depend on the host.
+  # Any edge the trace could not account for makes the edges incomplete,
+  # and incomplete edges scope nothing.
+  defp scopable?(_facts, nil, _dep), do: false
+
+  defp scopable?(facts, %{reached: reached, absent: absent}, {app, result}) do
+    tainted = for {a, %{taint: t}} when is_binary(t) <- facts.deps, do: a
+
+    confined?(facts, app, result) and not MapSet.member?(reached, app) and
+      not MapSet.member?(facts.edges.loud, app) and
+      not Enum.any?(tainted, &MapSet.member?(reached, &1)) and
+      (absent == [] or (is_list(absent) and erlang_only?(facts.ctx, app)))
+  end
+
+  # Rule 1: every source of D's taint is confined. Its window intact and no
+  # call into a native dependency; every refusal in its window a confined
+  # event's or a native beam read's (`refusal_kinds/1`), a config read's
+  # or an Elixir version read's (`ConfigReads`, `ElixirVersion`); R2's
+  # refusal (a baked build path) is confined, R2's error is not; of the
+  # rebar3 rules only `platform_define`.
+  defp confined?(facts, app, result) do
+    refusals = for {^app, {:refuse, reason}} <- facts.decided, uniq: true, do: reason
+
+    window_problem(facts.report, app) == nil and native_call(facts.decided, app) == nil and
+      not match?({:error, _}, result.r2) and confined_rebar?(result.rebar) and
+      Enum.all?(refusals, &confined_refusal?(facts, app, &1))
+  end
+
+  defp confined_rebar?({:refuse, "rebar3 build uses platform_define"}), do: true
+  defp confined_rebar?({:refuse, _reason}), do: false
+  defp confined_rebar?({:error, _why}), do: false
+  defp confined_rebar?({:unjudged, _why}), do: false
+  defp confined_rebar?(_result), do: true
+
+  defp confined_refusal?(facts, app, reason) do
+    kinds = facts.refusal_kinds
+
+    cond do
+      MapSet.member?(kinds.other, {app, reason}) -> false
+      MapSet.member?(kinds.confined, {app, reason}) -> true
+      String.starts_with?(reason, "compile-time config read: ") -> true
+      String.starts_with?(reason, "compile-time Elixir patch dependence: ") -> true
+      true -> false
+    end
+  end
+
+  @doc false
+  # Rule 5's exception (spec #108, section 7, rule 3): a rebar3 dependency
+  # whose built modules are exactly the base names of its `src` sources
+  # (`.erl`, `.yrl`, `.xrl`) and exactly its `.app`'s `modules`: one module
+  # per file, fixed by name, so no host can give it a module of another
+  # name. Anything unreadable is false.
+  @spec erlang_only?(Context.t(), String.t()) :: boolean()
+  # The run's own project dirs.
+  # sobelow_skip ["Traversal.FileModule"]
+  def erlang_only?(ctx, app) do
+    with "rebar3" <- Context.manager(ctx, app),
+         dest when is_binary(dest) <- Context.dest(ctx, app),
+         ebin when is_binary(ebin) <- Context.ebin(ctx, app),
+         {:ok, [{:application, _, props}]} <- :file.consult(Path.join(ebin, app <> ".app")),
+         modules when is_list(modules) <- props[:modules] do
+      sources =
+        ["erl", "yrl", "xrl"]
+        |> Enum.flat_map(&Path.wildcard(Path.join([dest, "src", "**", "*." <> &1])))
+        |> Enum.map(&Path.basename(&1, Path.extname(&1)))
+
+      beams =
+        ebin |> Path.join("*.beam") |> Path.wildcard() |> Enum.map(&Path.basename(&1, ".beam"))
+
+      listed = Enum.map(modules, &to_string/1)
+
+      sources != [] and Enum.sort(sources) == Enum.uniq(Enum.sort(sources)) and
+        Enum.sort(sources) == Enum.sort(beams) and Enum.sort(beams) == Enum.sort(listed)
+    else
+      _ -> false
+    end
+  rescue
+    _ -> false
+  end
+
+  # The verdict's `call_edges` (result.json, the portal's `call_edges`):
+  # nil when the judge was not asked for them.
+  defp edges_field(%{edges: nil}, _scoped), do: nil
+
+  defp edges_field(%{edges: %{complete: false} = edges}, _scoped),
+    do: %{"v" => 1, "complete" => false, "reason" => edges.reason}
+
+  defp edges_field(%{edges: edges, ctx: ctx}, scoped) do
+    {reached, names} =
+      case CallEdges.reach(edges, ctx.package) do
+        :all ->
+          {"all", "many"}
+
+        set ->
+          {set |> MapSet.to_list() |> Enum.sort(),
+           names_field(CallEdges.absent(edges, ctx.package, set))}
+      end
+
+    %{
+      "v" => 1,
+      "complete" => true,
+      "reached" => reached,
+      "names" => names,
+      "loud" => edges.loud |> MapSet.to_list() |> Enum.sort(),
+      "scoped" => scoped
+    }
+  end
+
+  defp names_field(:many), do: "many"
+  defp names_field(names), do: Enum.take(names, 200)
 
   defp problems(facts) do
     package = facts.ctx.package

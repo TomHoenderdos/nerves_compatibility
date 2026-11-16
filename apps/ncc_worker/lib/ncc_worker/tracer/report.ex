@@ -36,6 +36,13 @@ defmodule NccWorker.Tracer.Report do
   elixir_make, whose app is `unknown`) is kept in `children` under its app
   and adds no problem: the judge reads children only for closure apps.
 
+  The call-edge files (`trace-edges-main.jsonl` and one
+  `trace-edges-child-<app>-<pid>.jsonl` per child VM, `:ncc_tracer_edges`)
+  are read into `edges` under a budget of their own (`max_edge_bytes:`,
+  default 16 MiB, and `max_edge_lines:`, 100 000). Nothing in them is ever
+  a problem of the report: what cannot be read or used makes the build's
+  edges incomplete (`NccWorker.Portability.CallEdges`), never the trace.
+
   The Mix VM's `config_env` line, the application env before anything
   compiled (`ncc_tracer_config`), is kept as `config_env`: its entries by
   `{app, key}`, each value the base64url text the tracer wrote (never decoded
@@ -91,7 +98,23 @@ defmodule NccWorker.Tracer.Report do
             # returned lines; values: value_id => value of its value lines. Both
             # are resolved onto events in finalize/2.
             returns: %{},
-            values: %{}
+            values: %{},
+            edges: nil
+
+  @type edges :: %{
+          main: edge_file() | nil,
+          children: %{String.t() => edge_file()},
+          problems: [String.t()]
+        }
+
+  @type edge_file :: %{
+          start: map() | nil,
+          lines: [map()],
+          gaps: [map()],
+          facts: [map()],
+          ending: map() | nil,
+          problems: [String.t()]
+        }
 
   @type window :: %{
           app: String.t() | nil,
@@ -139,7 +162,8 @@ defmodule NccWorker.Tracer.Report do
             }
           },
           over_budget: boolean(),
-          problems: [String.t()]
+          problems: [String.t()],
+          edges: edges() | nil
         }
 
   @doc """
@@ -167,6 +191,93 @@ defmodule NccWorker.Tracer.Report do
     %{main | children: children}
     |> finalize(items)
     |> over_budget(budget)
+    |> Map.put(:edges, read_edges(dir, opts))
+  end
+
+  # A child VM's write-through lines (`:ncc_tracer_edges` child_open/3).
+  @edge_facts ~w(name touch all program problem mark)
+  @max_edge_bytes 16 * 1024 * 1024
+  @max_edge_lines 100_000
+
+  # The edge files, under their own budget. A file the budget cut short, or
+  # a line that does not parse, is a problem of the edges only.
+  defp read_edges(dir, opts) do
+    budget = %{
+      bytes: Keyword.get(opts, :max_edge_bytes, @max_edge_bytes),
+      lines: Keyword.get(opts, :max_edge_lines, @max_edge_lines),
+      exceeded: false
+    }
+
+    main_path = Path.join(dir, "trace-edges-main.jsonl")
+
+    {main, budget} =
+      if File.exists?(main_path),
+        do: edge_file(main_path, budget),
+        else: {nil, budget}
+
+    {children, budget} =
+      dir
+      |> Path.join("trace-edges-child-*.jsonl")
+      |> Path.wildcard()
+      |> Enum.sort()
+      |> Enum.reduce({%{}, budget}, fn path, {acc, b} ->
+        {file, b} = edge_file(path, b)
+        app = (file.start && file.start["app"]) || edge_file_app(path)
+        {Map.update(acc, app, file, &merge_edge_files(&1, file)), b}
+      end)
+
+    problems =
+      if budget.exceeded, do: ["the edge files exceed their read budget"], else: []
+
+    %{main: main, children: children, problems: problems}
+  rescue
+    e ->
+      %{main: nil, children: %{}, problems: ["edge files unreadable: " <> Exception.message(e)]}
+  end
+
+  defp edge_file(path, budget) do
+    {items, budget} = read_lines(path, budget)
+
+    file =
+      Enum.reduce(
+        items,
+        %{start: nil, lines: [], gaps: [], facts: [], ending: nil, problems: []},
+        fn
+          {:problem, why}, f -> %{f | problems: [why | f.problems]}
+          {:line, %{"kind" => "edges_start"} = l}, f -> %{f | start: f.start || l}
+          {:line, %{"kind" => "edges"} = l}, f -> %{f | lines: [l | f.lines]}
+          {:line, %{"kind" => "edges_gap"} = l}, f -> %{f | gaps: [l | f.gaps]}
+          {:line, %{"kind" => "edges_end"} = l}, f -> %{f | ending: f.ending || l}
+          {:line, %{"kind" => k} = l}, f when k in @edge_facts -> %{f | facts: [l | f.facts]}
+          {:line, l}, f -> %{f | problems: ["unexpected edge line #{l["kind"]}" | f.problems]}
+        end
+      )
+
+    {%{
+       file
+       | lines: Enum.reverse(file.lines),
+         gaps: Enum.reverse(file.gaps),
+         facts: Enum.reverse(file.facts),
+         problems: Enum.reverse(file.problems)
+     }, budget}
+  end
+
+  defp edge_file_app(path) do
+    case Regex.run(~r/^trace-edges-child-(.+)-\d+\.jsonl$/, Path.basename(path)) do
+      [_, app] -> app
+      nil -> "unknown"
+    end
+  end
+
+  defp merge_edge_files(a, b) do
+    %{
+      start: a.start || b.start,
+      lines: a.lines ++ b.lines,
+      gaps: a.gaps ++ b.gaps,
+      facts: a.facts ++ b.facts,
+      ending: a.ending || b.ending,
+      problems: a.problems ++ b.problems ++ ["more than one edge file for one child app"]
+    }
   end
 
   @doc "The traced compile's mode, from its start line: `:host` or `:judge`."

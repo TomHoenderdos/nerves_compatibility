@@ -35,6 +35,7 @@ defmodule NccWorker.Tracer do
     :ncc_tracer_stack,
     :ncc_tracer_config,
     :ncc_tracer_digest,
+    :ncc_tracer_edges,
     :"Elixir.Mix.Tasks.Ncc.TraceCompile"
   ]
   @default_timeout_ms 30 * 60 * 1000

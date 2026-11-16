@@ -10,6 +10,8 @@
 %% Exported for the tests: stage-1 classification that never crashes.
 -export([safe_extent/4, maps_libs/1, built_fields/2, loaded_by_mix/0, object_verdict/4,
          installed_app/3, cache_hit/2, canary_patterns/0]).
+%% For ncc_tracer_edges, which keeps the same process-dictionary entries.
+-export([toolchain_module/1]).
 
 -define(DEPTH, 64).
 -define(COLLECTOR, {?MODULE, collector}).
@@ -61,7 +63,15 @@
              calls = 0, user = 0, truncated = 0, unjudged = 0, spawned = 0, path_os_reads = 0,
              max_calls, max_user, max_queue, overflow = false, final = false,
              returns = #{}, values = #{}, value_bytes = 0, max_value_bytes,
-             consolidated = none}).
+             consolidated = none,
+             %% Call edges (spec #108, ncc_tracer_edges): its collector, the
+             %% segment open now (an app, or none), what this collector saw
+             %% for it (edges_touch/7), the member dirs paths map to, each
+             %% member's source dir, the code server, the project dir and the
+             %% edge patterns this session set ({MFA, loaded when set}).
+             edges = none, eseg = none, etouch = #{}, eprefixes = [], edests = #{},
+             ecode = undefined, eproject = none, ewanted = [], erole = main,
+             ecompiles = 0, efile = undefined}).
 
 %% --- API used by the driver ---------------------------------------------
 
@@ -289,6 +299,8 @@ init(Parent, Role, Dir, App, Depth, Script, Libs, Before) ->
     Unloaded = load_uses(),
     put(preloaded_md5, preloaded_md5s()),
     put(owned_md5, owned_md5s()),
+    %% Before `preloaded` is taken: what starting it loads is the tracer's.
+    Edges = start_edges(Role, Dir, App),
     Patterns = ncc_tracer_channels:patterns() ++ spawn_patterns() ++ role_patterns(Role),
     Canaries = canary_patterns(),
     _ = [quietly(fun() -> code:ensure_loaded(M) end) || {M, _, _} <- Patterns ++ Canaries],
@@ -308,7 +320,9 @@ init(Parent, Role, Dir, App, Depth, Script, Libs, Before) ->
     write(St0, maps:merge((start_line(Role, App, Depth))#{mix_script => script_bin(Script),
                                                           preloaded => Preloaded},
                           libs_fields(Libs))),
-    St = watcher(St0#st{wanted = Wanted ++ ProbeWanted, libs = Libs, unloaded = Unloaded}),
+    St1 = edges_init(Role, Edges, Session, Depth,
+                     St0#st{wanted = Wanted ++ ProbeWanted, libs = Libs, unloaded = Unloaded}),
+    St = watcher(St1),
     Parent ! {self(), ready, Token},
     loop(St).
 
@@ -850,7 +864,12 @@ call_event(Pid, M, F, Args, Stack, Ts, #st{calls = Calls} = St0) ->
                                  is_script(Pid)),
             %% The call's id is its own count, taken here once.
             Info = {Pid, M, F, Args, Ts, {caller(Stack), bottom(Stack, St#st.depth)}, Calls + 1},
-            classified(M, F, Args, Extent, Info, Stack, St)
+            St3 = edges_touch(Pid, M, F, Args, Stack, Extent, St),
+            %% A pattern set for the edges alone is never judged here.
+            case ncc_tracer_edges:edge_only(M, F, length(Args)) of
+                true -> St3;
+                false -> classified(M, F, Args, Extent, Info, Stack, St3)
+            end
     end.
 
 classified(erlang, F, _Args, Extent, {Pid, _, _, _, _, _, _}, _Stack, St)
@@ -1173,7 +1192,7 @@ compiled(Pid, Result, Ts, St) ->
     Source = ncc_tracer_channels:chars(maps:get(Pid, St#st.sources, null)),
     write(St, #{kind => compile, ts => Ts, source => Source,
                 result => compile_result(Result), module => compile_module(Result)}),
-    libs_line(St#st{sources = maps:remove(Pid, St#st.sources)}).
+    edges_mark(libs_line(St#st{sources = maps:remove(Pid, St#st.sources)})).
 
 %% A child VM has no end line (rebar3 halts): it writes its mapped
 %% libraries after every compile and flush, whenever they changed, and once
@@ -1239,15 +1258,15 @@ compile_module(_Result) -> null.
 
 request({window_open, App, Ts}, _From, St) ->
     write(St, #{kind => window_open, app => App, ts => Ts}),
-    {ok, St};
+    {ok, edges_open(App, window, St)};
 request({window_close, App, Ts, Delivered}, _From, St0) ->
     {Checks, St} = closing_checks(St0, Delivered),
     write(St, (maps:merge(Checks, libs_fields(mapped_libs())))#{kind => window_close, app => App,
                                                                 ts => Ts}),
-    {ok, St};
+    {ok, edges_close(App, window, St)};
 request({closure, Packages, Deps}, _From, St) ->
     write(St, #{kind => closure, packages => Packages, deps => Deps, ts => now_ns()}),
-    {ok, St};
+    {ok, edges_closure(Deps, St)};
 request({built, App, Dir}, _From, St) ->
     Fields = built_fields(ncc_tracer_digest, Dir),
     write(St, Fields#{kind => built, app => App, ts => now_ns()}),
@@ -1282,8 +1301,9 @@ built_fields(Mod, Dir) ->
 %% closure dependency, set before any later dependency compiles. Loading them
 %% can run on_load (a NIF load) in a traced process; those events fall inside
 %% the quiet interval written around it, which the judge drops.
-native(App, Ebin, #st{session = Session, set_depth = Depth} = St) ->
-    write(St, #{kind => quiet_open, app => App, ts => now_ns()}),
+native(App, Ebin, #st{session = Session, set_depth = Depth} = St0) ->
+    write(St0, #{kind => quiet_open, app => App, ts => now_ns()}),
+    St = edges_open(App, quiet, St0),
     _ = case lists:member(Ebin, code:get_path()) of
             true -> true;
             false -> code:add_pathz(Ebin)
@@ -1292,8 +1312,8 @@ native(App, Ebin, #st{session = Session, set_depth = Depth} = St) ->
     Wanted = [wanted(Session, {M, '_', '_'}, match_spec(M, main, Depth)) || M <- Mods],
     Delivered = delivered(),
     write(St, #{kind => quiet_close, app => App, ts => now_ns(), delivered => Delivered =:= ok}),
-    St#st{native = maps:merge(St#st.native, maps:from_keys(Mods, App)),
-          wanted = St#st.wanted ++ Wanted}.
+    edges_close(App, quiet, St#st{native = maps:merge(St#st.native, maps:from_keys(Mods, App)),
+                                  wanted = St#st.wanted ++ Wanted}).
 
 beam_modules(Ebin) ->
     [list_to_atom(filename:basename(F, ".beam")) || F <- filelib:wildcard("*.beam", Ebin)].
@@ -1315,6 +1335,7 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
                       late_loaded => Late}),
     ok = write_out(Fd),
     _ = file:close(Fd),
+    _ = ncc_tracer_edges:call(St#st.edges, finish),
     _ = quietly(fun() -> trace:session_destroy(Session) end),
     ok.
 
@@ -1562,6 +1583,282 @@ norm_part(".", Acc) -> Acc;
 norm_part("..", ["/"] = Acc) -> Acc;
 norm_part("..", [_ | Acc]) -> Acc;
 norm_part(Part, Acc) -> [Part | Acc].
+
+%% --- call edges (spec #108) ---------------------------------------------------
+
+%% The edges collector (ncc_tracer_edges), started from init/8 before the
+%% `preloaded` snapshot. Anything that goes wrong costs only the edges:
+%% `none`, and the worker reads a missing edges file as incomplete.
+start_edges(Role, Dir, App) ->
+    {Prefixes, Lib} = child_dirs(Role),
+    Info = #{roots => get(roots), preloaded_md5 => get(preloaded_md5),
+             owned_md5 => get(owned_md5), owned => tracer_owned(), main => self(),
+             prefixes => Prefixes, lib => Lib},
+    case (try ncc_tracer_edges:start(Role, Dir, App, Info) catch _:_ -> error end) of
+        {ok, Pid} -> Pid;
+        _ -> none
+    end.
+
+%% A child VM (rebar3 compiling one dependency) maps paths to the apps
+%% already in the build's lib dir (REBAR_BARE_COMPILER_OUTPUT_DIR is
+%% <lib>/<app>) and their source dirs beside its own (Mix runs rebar3 in
+%% the dependency's dest).
+child_dirs(main) -> {[], none};
+child_dirs(child) ->
+    try
+        Lib = ncc_tracer_edges:norm(filename:dirname(os:getenv("REBAR_BARE_COMPILER_OUTPUT_DIR"))),
+        {ok, Cwd} = file:get_cwd(),
+        Deps = ncc_tracer_edges:norm(filename:dirname(Cwd)),
+        {ncc_tracer_edges:child_prefixes(Lib, Deps), Lib}
+    catch _:_ -> {[], none}
+    end.
+
+%% The Mix VM waits for the closure for its member dirs and edge patterns;
+%% a child VM has its dirs now, patterns its application calls for any
+%% application, and its one segment is open from the start.
+edges_init(_Role, none, _Session, _Depth, St) -> St;
+edges_init(Role, Edges, Session, Depth, St) ->
+    Project = case file:get_cwd() of
+                  {ok, Cwd} -> ncc_tracer_edges:norm(Cwd);
+                  _ -> none
+              end,
+    St1 = St#st{edges = Edges, ecode = whereis(code_server), efile = whereis(file_server_2),
+                eproject = Project, erole = Role},
+    case Role of
+        main -> St1;
+        child ->
+            {Prefixes, _Lib} = child_dirs(child),
+            App = list_to_binary(child_app()),
+            St2 = St1#st{eprefixes = Prefixes, edests = #{App => Project}, eseg = App,
+                         etouch = no_touch()},
+            edge_patterns(any, Session, Depth, St2)
+    end.
+
+edges_closure(_Deps, #st{edges = none} = St) -> St;
+edges_closure(Deps, #st{session = Session, set_depth = Depth} = St0) ->
+    St = case ncc_tracer_edges:call(St0#st.edges, {closure, Deps}) of
+             ok -> St0;
+             _ -> St0#st{edges = none}
+         end,
+    Apps = [A || D <- Deps, is_map(D), A <- [maps:get(app, D, undefined)], is_atom(A),
+                 A =/= undefined],
+    Dests = maps:from_list([{bin(maps:get(app, D)), ncc_tracer_edges:norm(to_list(Dest))}
+                            || D <- Deps, is_map(D), Dest <- [maps:get(dest, D, null)],
+                               is_binary(Dest)]),
+    edge_patterns(Apps, Session, Depth,
+                  St#st{eprefixes = ncc_tracer_edges:member_prefixes(Deps), edests = Dests}).
+
+%% The application-argument and listing patterns the edges need beyond the
+%% judge's own (ncc_tracer_edges:edge_mfas/1), on modules loaded now only:
+%% one loaded later without its pattern fails the edges' check
+%% (edge_patterns_ok/1), never the judge's integrity check.
+edge_patterns(Apps, Session, Depth, St) ->
+    Wanted = [begin
+                  Loaded = erlang:module_loaded(M),
+                  _ = Loaded andalso quietly(fun() ->
+                                                     trace:function(Session, MFA, MS, [global])
+                                             end),
+                  {MFA, Loaded}
+              end || {{M, _, _} = MFA, MS} <- ncc_tracer_edges:edge_mfas({Apps, Depth})],
+    St#st{ewanted = St#st.ewanted ++ Wanted}.
+
+edge_patterns_ok(#st{session = Session, ewanted = Wanted}) ->
+    try lists:all(fun({{M, F, A} = MFA, Loaded}) ->
+                          case erlang:module_loaded(M) of
+                              false -> not Loaded;
+                              true -> (not erlang:function_exported(M, F, A))
+                                          orelse trace:info(Session, MFA, traced)
+                                              =:= {traced, global}
+                          end
+                  end, Wanted)
+    catch _:_ -> false
+    end.
+
+edges_open(_App, _Kind, #st{edges = none} = St) -> St;
+edges_open(App, Kind, St) ->
+    case ncc_tracer_edges:call(St#st.edges, {open, App, Kind}) of
+        ok -> St#st{eseg = bin(App), etouch = no_touch()};
+        _ -> St#st{edges = none, eseg = none}
+    end.
+
+edges_close(_App, _Kind, #st{edges = none} = St) -> St;
+edges_close(App, Kind, St) ->
+    case ncc_tracer_edges:call(St#st.edges, {close, App, Kind, touch_out(St)}) of
+        ok -> St#st{eseg = none, etouch = #{}};
+        _ -> St#st{edges = none, eseg = none}
+    end.
+
+%% A child's mark after each compile: every trace message generated so far
+%% delivered, so the edges collector writes every lookup made before it,
+%% then the mark (ncc_tracer_edges child_open/3). A lost pattern goes with it.
+edges_mark(#st{edges = none} = St) -> St;
+edges_mark(#st{ecompiles = N} = St1) ->
+    Delivered = delivered(),
+    St0 = settle_echoes(St1),
+    St = case Delivered =:= ok andalso edge_patterns_ok(St0) of
+             true -> St0;
+             false -> efact(#{kind => problem, why => <<"undelivered or unpatterned">>}, St0)
+         end,
+    case ncc_tracer_edges:call(St#st.edges, {mark, N + 1}) of
+        ok -> St#st{ecompiles = N + 1};
+        _ -> St#st{edges = none, eseg = none}
+    end.
+
+%% A child's fact, written by the edges collector at once.
+efact(_Map, #st{edges = none} = St) -> St;
+efact(Map, St) ->
+    case ncc_tracer_edges:call(St#st.edges, {fact, Map}) of
+        ok -> St;
+        _ -> St#st{edges = none, eseg = none}
+    end.
+
+no_touch() -> #{members => #{}, all => [], programs => [], problems => []}.
+
+touch_out(#st{etouch = Touch0} = St0) ->
+    St = settle_echoes(St0#st{etouch = Touch0}),
+    Touch = St#st.etouch,
+    Problems = [<<"the trace overflowed">> || St#st.overflow]
+        ++ [<<"an edge pattern was lost">> || not edge_patterns_ok(St)],
+    Touch#{members => maps:map(fun(_K, V) -> lists:usort(V) end, maps:get(members, Touch, #{})),
+           problems => maps:get(problems, Touch, []) ++ Problems}.
+
+%% The file server's reads under a member's dirs that no exempted read of
+%% the same path explains are touches.
+settle_echoes(#st{etouch = T} = St) ->
+    Exempt = maps:get(exempt, T, #{}),
+    Counted = [{Path, M} || {Path, M} <- maps:to_list(maps:get(echoes, T, #{})),
+                            not is_map_key(Path, Exempt)],
+    lists:foldl(fun({Path, M}, Acc) -> etouch_hit(M, <<"touch">>, sample(M, Path, [], Acc)) end,
+                St#st{etouch = maps:without([echoes, exempt], T)}, Counted).
+
+%% What one traced call means for the edges of the segment open now,
+%% whatever its extent (ncc_tracer_edges:touch_kind/3): a read under a
+%% member's dirs touches it, a call naming a member's application reaches
+%% it, a listing of every version reaches every member unless the
+%% toolchain alone made it, and a program is recorded. Exempt: what the
+%% code server reads (its loads and lookups are the edges collector's), and
+%% Mix's own application loading (ncc_tracer_edges:app_loader/1) when no
+%% package frame or process made the call.
+edges_touch(_Pid, _M, _F, _Args, _Stack, _Extent, #st{eseg = none} = St) -> St;
+edges_touch(Pid, M, F, Args, Stack, Extent, St) ->
+    try ncc_tracer_edges:touch_kind(M, F, Args) of
+        none -> St;
+        Kind -> etouch(Kind, Pid, Stack, Extent, St)
+    catch _:_ -> etouch_problem(<<"a call could not be classified">>, St)
+    end.
+
+etouch({read, _Path}, Pid, _Stack, _Extent, #st{ecode = Pid} = St) -> St;
+%% The file server reads for whoever asked it: file:read_file/1 and friends
+%% are traced in the caller too, with the caller's stack. Its read of a
+%% path Mix's own application loading read in this segment is that read
+%% again (settled at the close, either order: touch_out/1); any other is
+%% counted.
+etouch({read, Path}, Pid, _Stack, _Extent, #st{efile = Pid, etouch = T} = St) ->
+    Abs = touch_path(Path, St),
+    case ncc_tracer_edges:member_of(Abs, St#st.eprefixes) of
+        none -> St;
+        Member ->
+            Echoes = maps:get(echoes, T, #{}),
+            St#st{etouch = T#{echoes => Echoes#{Abs => Member}}}
+    end;
+etouch({read, Path}, _Pid, Stack, Extent, St) ->
+    case Extent =:= toolchain andalso ncc_tracer_edges:app_loader(Stack) of
+        true ->
+            #st{etouch = T} = St,
+            Exempt = maps:get(exempt, T, #{}),
+            St#st{etouch = T#{exempt => Exempt#{touch_path(Path, St) => true}}};
+        false ->
+            Abs = touch_path(Path, St),
+            St1 = case Extent =/= toolchain andalso
+                       ncc_tracer_edges:mix_lock(Abs, St#st.eproject) of
+                      true -> etouch_all(<<"listing: mix.lock">>, St);
+                      false -> St
+                  end,
+            case ncc_tracer_edges:member_of(Abs, St1#st.eprefixes) of
+                none -> St1;
+                Member -> etouch_hit(Member, <<"touch">>, sample(Member, Abs, Stack, St1))
+            end
+    end;
+etouch({app, App}, _Pid, Stack, Extent, St) ->
+    case Extent =:= toolchain andalso (ncc_tracer_edges:app_loader(Stack)
+                                       orelse ncc_tracer_edges:checker_apps(Stack)) of
+        true -> St;
+        false ->
+            case lists:keymember(App, 2, St#st.eprefixes) of
+                true -> etouch_hit(App, <<"app">>, sample(App, <<"app">>, Stack, St));
+                false -> St
+            end
+    end;
+etouch({listing, _Why}, _Pid, _Stack, toolchain, St) -> St;
+etouch({listing, Why}, _Pid, _Stack, _Extent, St) -> etouch_all(<<"listing: ", Why/binary>>, St);
+etouch({program, Cmd}, _Pid, Stack, Extent, #st{etouch = T} = St) ->
+    Programs = maps:get(programs, T, []),
+    Entry = #{cmd => Cmd, rebar3 => Extent =:= toolchain andalso
+                                       ncc_tracer_edges:rebar3_run(Stack)},
+    case length(Programs) >= 50 of
+        true -> etouch_all(<<"programs">>, St);
+        false -> echild(Entry#{kind => program}, St#st{etouch = T#{programs => Programs ++ [Entry]}})
+    end;
+etouch(_Kind, _Pid, _Stack, _Extent, St) -> St.
+
+%% A relative path is read against the segment's dependency's dir, where
+%% Mix runs its compile (as the judge reads it, NccWorker.Portability.Context).
+touch_path(Path, #st{eseg = App, edests = Dests}) ->
+    case filename:pathtype(Path) of
+        absolute -> Path;
+        _ ->
+            case Dests of
+                #{App := Dest} -> filename:join(Dest, Path);
+                _ -> Path
+            end
+    end.
+
+%% Up to three examples per member, for the admin and for a reviewer: what
+%% was touched and the first frames of the call.
+sample(Member, What, Stack, #st{etouch = T} = St) ->
+    Samples = maps:get(samples, T, #{}),
+    Have = maps:get(Member, Samples, []),
+    case length(Have) >= 3 of
+        true -> St;
+        false ->
+            Frames = case is_list(Stack) of
+                         true -> [ncc_tracer_stack:mfa_bin(M, F, if is_list(A) -> length(A);
+                                                                   true -> A end)
+                                  || {M, F, A, _} <- lists:sublist(Stack, 6)];
+                         false -> []
+                     end,
+            Text = iolist_to_binary([ncc_tracer_channels:chars(What), " <- ",
+                                     lists:join(" <- ", Frames)]),
+            St#st{etouch = T#{samples => Samples#{Member => Have ++ [Text]}}}
+    end.
+
+etouch_hit(Member, Why, #st{etouch = T} = St) ->
+    Members = maps:get(members, T, #{}),
+    Seen = lists:member(Why, maps:get(Member, Members, [])),
+    St1 = St#st{etouch = T#{members => maps:update_with(Member, fun(L) -> [Why | L] end, [Why],
+                                                        Members)}},
+    case St#st.erole =:= child andalso not Seen of
+        true -> efact(#{kind => touch, member => Member, why => Why}, St1);
+        false -> St1
+    end.
+
+etouch_all(Why, #st{etouch = T} = St) ->
+    All = maps:get(all, T, []),
+    case lists:member(Why, All) of
+        true -> St;
+        false -> echild(#{kind => all, why => Why}, St#st{etouch = T#{all => All ++ [Why]}})
+    end.
+
+echild(Map, #st{erole = child} = St) -> efact(Map, St);
+echild(_Map, St) -> St.
+
+etouch_problem(Why, #st{etouch = T} = St) ->
+    Problems = maps:get(problems, T, []),
+    case lists:member(Why, Problems) of
+        true -> St;
+        false -> echild(#{kind => problem, why => Why},
+                        St#st{etouch = T#{problems => Problems ++ [Why]}})
+    end.
 
 %% --- helpers ---------------------------------------------------------------
 

@@ -9,11 +9,20 @@ defmodule NccWorker.TracerFixtures do
   alias NccWorker.Tracer
   alias NccWorker.Tracer.Report
 
-  @spec project(String.t(), [String.t()], %{String.t() => map()}) :: String.t()
-  def project(root, top, deps) do
+  @doc """
+  `opts`: `fetchable: true` declares every dependency through a fetchable
+  SCM the wrapper's `mix.exs` registers (`fixture:`, a dir under `deps/`),
+  as Hex dependencies are: Mix's compile of a dependency then never checks
+  the others for staleness, which it does only for path dependencies
+  (`Mix.Compilers.Elixir`'s local deps), as on a real build.
+  """
+  @spec project(String.t(), [String.t()], %{String.t() => map()}, keyword()) :: String.t()
+  def project(root, top, deps, opts \\ []) do
     proj = Path.join(root, "proj")
     File.mkdir_p!(Path.join(proj, "deps"))
-    File.write!(Path.join(proj, "mix.exs"), wrapper_mix_exs(top, deps))
+    scm = if opts[:fetchable], do: {:fixture, proj}, else: :path
+    deps = Map.new(deps, fn {name, spec} -> {name, Map.put(spec, :scm, scm)} end)
+    File.write!(Path.join(proj, "mix.exs"), wrapper_mix_exs(top, deps, scm))
     Enum.each(deps, fn {name, spec} -> write_dep(proj, name, spec, deps) end)
     proj
   end
@@ -132,14 +141,38 @@ defmodule NccWorker.TracerFixtures do
   @spec erl_module(String.t()) :: String.t()
   def erl_module(name), do: "-module(#{name}).\n-export([f/0]).\nf() -> ok.\n"
 
-  defp wrapper_mix_exs(top, deps) do
+  defp wrapper_mix_exs(top, deps, scm) do
     entries = Enum.map_join(top, ", ", &dep_entry(&1, "deps/" <> &1, deps))
 
+    fixture_scm(scm) <>
+      """
+      defmodule FixtureWrapper.MixProject do
+        use Mix.Project
+        def project, do: [app: :fixture_wrapper, version: "0.1.0", deps: [#{entries}]]
+      end
+      """
+  end
+
+  defp fixture_scm(:path), do: ""
+
+  defp fixture_scm({:fixture, _proj}) do
     """
-    defmodule FixtureWrapper.MixProject do
-      use Mix.Project
-      def project, do: [app: :fixture_wrapper, version: "0.1.0", deps: [#{entries}]]
+    defmodule FixtureSCM do
+      @behaviour Mix.SCM
+      def fetchable?, do: true
+      def format(opts), do: opts[:fixture]
+      def format_lock(_opts), do: nil
+      def accepts_options(_app, opts), do: if(raw = opts[:fixture], do: Keyword.put(opts, :dest, raw))
+      def checked_out?(opts), do: File.dir?(opts[:dest])
+      def checkout(_opts), do: nil
+      def update(_opts), do: nil
+      def lock_status(_opts), do: :ok
+      def equal?(a, b), do: a[:dest] == b[:dest]
+      def managers(_opts), do: []
     end
+
+    Mix.SCM.prepend(FixtureSCM)
+
     """
   end
 
@@ -149,9 +182,15 @@ defmodule NccWorker.TracerFixtures do
     spec = Map.get(deps, name, %{})
     hex = if h = spec[:hex_name], do: ", hex: :#{h}", else: ""
 
+    source =
+      case spec[:scm] do
+        {:fixture, proj} -> "fixture: #{inspect(Path.join([proj, "deps", name]))}"
+        _ -> "path: #{inspect(path)}"
+      end
+
     case spec[:manager] do
-      :rebar3 -> "{:#{name}, path: #{inspect(path)}, manager: :rebar3#{hex}}"
-      _ -> "{:#{name}, path: #{inspect(path)}#{hex}}"
+      :rebar3 -> "{:#{name}, #{source}, manager: :rebar3#{hex}}"
+      _ -> "{:#{name}, #{source}#{hex}}"
     end
   end
 
