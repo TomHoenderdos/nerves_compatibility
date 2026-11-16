@@ -30,7 +30,7 @@
 %% Between windows nothing should run: a counter that moved there names its
 %% owner (an `edges_gap` line: that owner is loud), and one whose owner is
 %% unknown, or a program there, is a problem.
--export([start/4, call/2, lookup_name/3, owner_of_path/3, member_prefixes/1,
+-export([start/4, call/2, cast/2, lookup_name/3, owner_of_path/3, member_prefixes/1,
          child_prefixes/2, member_of/2, touch_kind/3, app_loader/1, rebar3_run/1,
          mix_lock/2, norm/1, edge_mfas/1, edge_only/3, checker_apps/1]).
 
@@ -127,6 +127,12 @@ call(Pid, Req) ->
         {'DOWN', Ref, process, Pid, _} -> error
     after ?TIMEOUT -> erlang:demonitor(Ref, [flush]), exit(Pid, kill), error
     end.
+
+%% A request no one waits for (a child VM's facts and marks).
+cast(none, _Req) -> ok;
+cast(Pid, Req) ->
+    Pid ! {edges_cast, self(), Req},
+    ok.
 
 %% The MFAs ncc_tracer's session patterns for the edges once the closure is
 %% known, with their match specs: the application calls only for a
@@ -325,6 +331,7 @@ member_of(Path, Prefixes) ->
 loop(St) ->
     receive
         {trace, _Pid, call, {M, F, Args}} -> loop(counted(lookup(M, F, Args, St)));
+        {edges_cast, From, Req} when From =:= St#e.main -> loop(cast_req(Req, St));
         {edges_call, From, Ref, Req} when From =:= St#e.main ->
             {Reply, St1} = request(Req, St),
             From ! {Ref, Reply},
@@ -401,6 +408,27 @@ file_lookup(File) ->
 
 %% --- requests --------------------------------------------------------------------
 
+%% A child's mark: every trace message generated before it is delivered
+%% and handled first (so every lookup the compile made is written), then
+%% the mark with the compiles so far.
+cast_req({mark, Compiles}, #e{role = child} = St0) ->
+    Ref = erlang:trace_delivered(all),
+    Delivered = receive {trace_delivered, all, Ref} -> true after ?TIMEOUT -> false end,
+    St = drain(St0),
+    write(St, #{kind => mark, compiles => Compiles,
+                problems => [<<"overflow">> || St#e.overflow]
+                    ++ [<<"undelivered">> || not Delivered]
+                    ++ [<<"a lookup pattern was lost">> || not patterns_ok(St)]}),
+    St;
+cast_req({fact, Map}, #e{role = child} = St) when is_map(Map) -> write(St, Map), St;
+cast_req(_Req, St) -> St.
+
+drain(St) ->
+    receive
+        {trace, _Pid, call, {M, F, Args}} -> drain(counted(lookup(M, F, Args, St)))
+    after 0 -> St
+    end.
+
 request({closure, Deps, UserProcs}, St) when is_list(Deps) ->
     Members = maps:from_list([{bin(maps:get(app, D)), D} || D <- Deps, is_map(D)]),
     Changed = pre_changes(St#e.snap, snapshot(St))
@@ -409,12 +437,6 @@ request({closure, Deps, UserProcs}, St) when is_list(Deps) ->
     {ok, St#e{members = Members, prefixes = member_prefixes(Deps)}};
 request({open, App, Kind}, St) -> {ok, open(bin(App), Kind, St)};
 request({close, App, Kind, Touch}, St) -> {ok, close(bin(App), Kind, Touch, St)};
-request({mark, Compiles}, #e{role = child} = St) ->
-    write(St, #{kind => mark, compiles => Compiles,
-                problems => [<<"overflow">> || St#e.overflow]
-                    ++ [<<"a lookup pattern was lost">> || not patterns_ok(St)]}),
-    {ok, St};
-request({fact, Map}, #e{role = child} = St) when is_map(Map) -> write(St, Map), {ok, St};
 request(finish, St) -> {ok, finish(St)};
 request(_Req, St) -> {error, St}.
 

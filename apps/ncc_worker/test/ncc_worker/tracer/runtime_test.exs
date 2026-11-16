@@ -465,7 +465,7 @@ defmodule NccWorker.Tracer.RuntimeTest do
 
   # The non-legacy session, as a package would find it.
   @find_session ~S"""
-  [weak] = for {name, _} = w <- :trace.session_info(:all), name != :legacy, do: w
+  [weak] = for {name, _} = w <- :trace.session_info(:all), match?("ncc_tracer_" <> _, Atom.to_string(name)), do: w
   """
 
   test "a package untracing a function through the session's BIF is recorded and fails the window",

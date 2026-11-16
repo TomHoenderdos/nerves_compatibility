@@ -191,6 +191,15 @@ defmodule NccWorker.Worker do
           # "build_root_source_path", "build_root_recompile_dir", "refusals", "taint", "native_libs",
           # "nif_check", "problems"; nil for an "error" build.
           compile_observations: map() | nil,
+          # The trace's compile-time call edges (spec #108,
+          # `NccWorker.Portability`'s `call_edges`): `%{"v" => 1, "complete" =>
+          # false, "reason" => ...}`, or complete with `"reached"` (the closure
+          # members the package's compile reached, or `"all"`), `"names"` (the
+          # module names it looked up that nothing defined, or `"many"`),
+          # `"loud"` and `"scoped"`, the host-tainted members a pass let
+          # through because the package never reached them; nil when the
+          # judge did not compute them.
+          call_edges: map() | nil,
           file_manifest:
             %{
               String.t() => [
@@ -226,6 +235,15 @@ defmodule NccWorker.Worker do
           # line; nil when unknown or for an "error" build.
           manager: String.t() | nil,
           compile_observations: map() | nil,
+          # The trace's compile-time call edges (spec #108,
+          # `NccWorker.Portability`'s `call_edges`): `%{"v" => 1, "complete" =>
+          # false, "reason" => ...}`, or complete with `"reached"` (the closure
+          # members the package's compile reached, or `"all"`), `"names"` (the
+          # module names it looked up that nothing defined, or `"many"`),
+          # `"loud"` and `"scoped"`, the host-tainted members a pass let
+          # through because the package never reached them; nil when the
+          # judge did not compute them.
+          call_edges: map() | nil,
           file_manifest:
             %{
               String.t() => [
@@ -1773,7 +1791,10 @@ defmodule NccWorker.Worker do
           ),
         run_started_at: input[:started_at],
         log_tail_bytes: log_tail_bytes,
-        makefile_rule2: rule2
+        makefile_rule2: rule2,
+        # Spec #108: the judge reads the trace's call edges and may scope a
+        # confined closure taint the package never reached.
+        call_edges: true
       ] ++ opts
 
     with {:ok, compiled} <-
@@ -2303,7 +2324,8 @@ defmodule NccWorker.Worker do
       rule1_reason: nil,
       judge_revision: nil,
       manager: nil,
-      compile_observations: nil
+      compile_observations: nil,
+      call_edges: nil
     }
 
     case host_result do
@@ -2381,7 +2403,8 @@ defmodule NccWorker.Worker do
         portability_rule: 2,
         rule1_reason: rule1_reason(rule1),
         manager: portability[:manager],
-        compile_observations: with_host_time(portability.observations, host_result)
+        compile_observations: with_host_time(portability.observations, host_result),
+        call_edges: portability[:call_edges]
     }
 
     case combine(static, portability) do

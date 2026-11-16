@@ -202,7 +202,7 @@ defmodule NccWorker.ToolchainModeTest do
 
       for verdict <- [@traced_pass, @refused, @not_judged, @unfinished, nil] do
         build = Worker.toolchain_build(project, "sample", passing_host(), @toolchain, verdict)
-        assert build.judge_revision == 17, inspect(verdict)
+        assert build.judge_revision == 21, inspect(verdict)
         assert build.judge_revision == Portability.judge_revision()
       end
 
@@ -264,9 +264,9 @@ defmodule NccWorker.ToolchainModeTest do
           makefile_rule2: true
         )
 
-      assert %{judge_revision: 18, manager: "mix"} = build
-      assert Portability.judge_revision(makefile_rule2: true) == 18
-      assert Portability.judge_revision(makefile_rule2: "true") == 17
+      assert %{judge_revision: 22, manager: "mix"} = build
+      assert Portability.judge_revision(makefile_rule2: true) == 22
+      assert Portability.judge_revision(makefile_rule2: "true") == 21
 
       unfinished = Map.put(@unfinished, :manager, "rebar3")
 
@@ -1042,9 +1042,9 @@ defmodule NccWorker.ToolchainModeTest do
   test "NCC_INPUT.judge.makefile_rule2 reaches the compile and the revision only when true",
        %{tmp_dir: dir} do
     for {judge, want, revision} <- [
-          {%{makefile_rule2: true}, true, 18},
-          {%{makefile_rule2: "yes"}, false, 17},
-          {nil, false, 17}
+          {%{makefile_rule2: true}, true, 22},
+          {%{makefile_rule2: "yes"}, false, 21},
+          {nil, false, 21}
         ] do
       parent = self()
       sub = Path.join(dir, "case#{System.unique_integer([:positive])}")
@@ -1052,6 +1052,8 @@ defmodule NccWorker.ToolchainModeTest do
 
       host_trace = fn _project_dir, _package, _paths, opts ->
         send(parent, {:flag, Keyword.get(opts, :makefile_rule2)})
+        # Every toolchain build asks the judge for its call edges (spec #108).
+        send(parent, {:call_edges, Keyword.get(opts, :call_edges)})
         passing_host_trace()
       end
 
@@ -1061,6 +1063,7 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
+      assert_received {:call_edges, true}
       assert result.toolchain_build.judge_revision == revision
     end
   end

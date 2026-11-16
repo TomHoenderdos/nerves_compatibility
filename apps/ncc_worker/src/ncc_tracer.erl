@@ -1589,7 +1589,15 @@ norm_part(Part, Acc) -> [Part | Acc].
 %% The edges collector (ncc_tracer_edges), started from init/8 before the
 %% `preloaded` snapshot. Anything that goes wrong costs only the edges:
 %% `none`, and the worker reads a missing edges file as incomplete.
+%% NCC_TRACE_EDGES=0 turns it off: every build's edges are then incomplete
+%% and the judge is the strict one it was before them (the rollback).
 start_edges(Role, Dir, App) ->
+    case os:getenv("NCC_TRACE_EDGES") of
+        "0" -> none;
+        _ -> start_edges1(Role, Dir, App)
+    end.
+
+start_edges1(Role, Dir, App) ->
     {Prefixes, Lib} = child_dirs(Role),
     Info = #{roots => get(roots), preloaded_md5 => get(preloaded_md5),
              owned_md5 => get(owned_md5), owned => tracer_owned(), main => self(),
@@ -1696,25 +1704,25 @@ edges_close(App, Kind, St) ->
 %% delivered, so the edges collector writes every lookup made before it,
 %% then the mark (ncc_tracer_edges child_open/3). A lost pattern goes with it.
 edges_mark(#st{edges = none} = St) -> St;
+%% Never waited for: a child VM halts the moment rebar3 is done, and its
+%% compile lines must not wait on the edges. The edges collector waits for
+%% every earlier trace message itself before it writes the mark
+%% (ncc_tracer_edges mark/2); messages between two processes keep their
+%% order, so every fact sent before it is written first.
 edges_mark(#st{ecompiles = N} = St1) ->
-    Delivered = delivered(),
     St0 = settle_echoes(St1),
-    St = case Delivered =:= ok andalso edge_patterns_ok(St0) of
+    St = case edge_patterns_ok(St0) of
              true -> St0;
-             false -> efact(#{kind => problem, why => <<"undelivered or unpatterned">>}, St0)
+             false -> efact(#{kind => problem, why => <<"an edge pattern was lost">>}, St0)
          end,
-    case ncc_tracer_edges:call(St#st.edges, {mark, N + 1}) of
-        ok -> St#st{ecompiles = N + 1};
-        _ -> St#st{edges = none, eseg = none}
-    end.
+    ncc_tracer_edges:cast(St#st.edges, {mark, N + 1}),
+    St#st{ecompiles = N + 1}.
 
-%% A child's fact, written by the edges collector at once.
+%% A child's fact, written by the edges collector as it comes.
 efact(_Map, #st{edges = none} = St) -> St;
 efact(Map, St) ->
-    case ncc_tracer_edges:call(St#st.edges, {fact, Map}) of
-        ok -> St;
-        _ -> St#st{edges = none, eseg = none}
-    end.
+    ncc_tracer_edges:cast(St#st.edges, {fact, Map}),
+    St.
 
 no_touch() -> #{members => #{}, all => [], programs => [], problems => []}.
 

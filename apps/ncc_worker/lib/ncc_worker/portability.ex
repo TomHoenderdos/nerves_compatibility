@@ -179,8 +179,15 @@ defmodule NccWorker.Portability do
   # `system_info(os_type)`; kino's `Kino.JS.__before_compile__/1` through
   # `File.rm_rf!/1`) is an `os_type` compile input the client compares,
   # valued from the tracer's start line, instead of a host read (bumped by
-  # two while `makefile_rule2` exists).
-  @judge_revision 17
+  # two while `makefile_rule2` exists). 21 (19 is the firmware env inputs'):
+  # with `call_edges: true` (every toolchain build), a closure dependency
+  # tainted only by a baked build path no longer refuses a package whose
+  # compile the trace proves never reached it, through any channel, and
+  # that reached no tainted dependency (spec #108, `CallEdges`,
+  # `scopable?/3`); a host read never is scoped this way. Such a pass names
+  # them in `call_edges.scoped` and is published only under
+  # `builds_with_edges` (bumped by two while `makefile_rule2` exists).
+  @judge_revision 21
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on
@@ -1696,7 +1703,7 @@ defmodule NccWorker.Portability do
   defp edges_field(%{edges: nil}, _scoped), do: nil
 
   defp edges_field(%{edges: %{complete: false} = edges}, _scoped),
-    do: %{"v" => 1, "complete" => false, "reason" => edges.reason}
+    do: %{"v" => 1, "complete" => false, "reason" => edges.reason, "scoped" => []}
 
   defp edges_field(%{edges: edges, ctx: ctx}, scoped) do
     {reached, names} =
