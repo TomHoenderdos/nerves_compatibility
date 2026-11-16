@@ -294,32 +294,27 @@ defmodule NccWorker.Portability.CallEdges do
   end
 
   defp child(app, file, traced, resolve, members) do
-    compiles = length((traced && traced.compiles) || [])
-    facts = file.facts
-    marks = for %{"kind" => "mark"} = m <- facts, do: m
-
     {direct, absent} =
-      facts
-      |> Enum.reduce({MapSet.new(), []}, fn fact, acc -> fact(fact, acc, resolve, members) end)
-
-    last = List.last(marks)
+      Enum.reduce(file.facts, {MapSet.new(), []}, fn fact, acc ->
+        fact(fact, acc, resolve, members)
+      end)
 
     cond do
-      file.problems != [] or file.start == nil ->
-        {:all, []}
-
-      Enum.any?(facts, &(&1["kind"] in ["problem", "all", "program"])) ->
-        {:all, absent}
-
-      Enum.any?(marks, &(problems(&1) != [])) ->
-        {:all, absent}
-
-      compiles > 0 and not match?(%{"compiles" => ^compiles}, last) ->
-        {:all, absent}
-
-      true ->
-        {:ok, MapSet.delete(direct, app), absent}
+      file.problems != [] or file.start == nil -> {:all, []}
+      not whole_child?(file.facts, traced) -> {:all, absent}
+      true -> {:ok, MapSet.delete(direct, app), absent}
     end
+  end
+
+  # No fact that reaches everything, no mark with a problem, and the last
+  # mark covering every compile the child's trace recorded.
+  defp whole_child?(facts, traced) do
+    compiles = length((traced && traced.compiles) || [])
+    marks = for %{"kind" => "mark"} = m <- facts, do: m
+
+    not Enum.any?(facts, &(&1["kind"] in ["problem", "all", "program"])) and
+      Enum.all?(marks, &(problems(&1) == [])) and
+      (compiles == 0 or match?(%{"compiles" => ^compiles}, List.last(marks)))
   end
 
   # Only closure members are edges. A touch the tracer mapped is always

@@ -898,20 +898,20 @@ defmodule NccWorker.Portability do
     ebins = for app <- Map.keys(ctx.deps), ebin = Context.ebin(ctx, app), do: {app, ebin}
     toolchain = toolchain_names(ctx, report)
 
-    fn name ->
-      beam = name <> ".beam"
+    &resolve_name(&1, ctx, ebins, toolchain)
+  end
 
-      case Enum.find(ebins, fn {_app, ebin} -> beam_file?(Path.join(ebin, beam)) end) do
-        {app, _ebin} ->
-          {:member, app}
+  defp resolve_name(name, ctx, ebins, toolchain) do
+    beam = name <> ".beam"
 
-        nil ->
-          if MapSet.member?(toolchain, name) or install_beam?(ctx, beam),
-            do: :ignore,
-            else: :absent
-      end
+    case Enum.find(ebins, fn {_app, ebin} -> beam_file?(Path.join(ebin, beam)) end) do
+      {app, _ebin} -> {:member, app}
+      nil -> if toolchain_name?(name, beam, ctx, toolchain), do: :ignore, else: :absent
     end
   end
+
+  defp toolchain_name?(name, beam, ctx, toolchain),
+    do: MapSet.member?(toolchain, name) or install_beam?(ctx, beam)
 
   # sobelow_skip ["Traversal.FileModule"]
   defp beam_file?(path), do: File.regular?(path)
