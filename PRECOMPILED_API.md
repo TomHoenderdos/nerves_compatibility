@@ -654,6 +654,17 @@ What it lists:
   locks, so it would take one in a project that has, say, `decimal` only in `:test`, where Mix
   compiles the package against a closure without it. A world build whose `deps` came out equal
   to the version's build with or without its optional dependencies is not listed at all.
+- `versions[v].builds_with_edges` — toolchain builds that passed only because the trace's
+  compile-time call edges (spec #108, judge revision 17) proved the package's compile never
+  reached a closure dependency whose own compile observed the host (a confined taint: a host
+  read, a baked build path, a rebar3 `platform_define`): no call into its code, no load, no
+  lookup of its modules, no read under its dirs, no call naming its application, nothing it
+  left behind, nothing reached that is tainted. Read only by clients 0.7.1 and later, which
+  match such a build exactly like one under `builds`: the user's tainted dependency is then
+  compiled from source at the same version, and the package's beams never depended on it.
+  Listed only while the portal's `publish_call_edges` setting is on; turning it off drops every
+  such build from the next batch. Never in `builds`, `builds_with_inputs`, `builds_closure` or
+  format 1, and never a world build. Absent when empty.
 - One build per target, toolchain (`"<elixir minor>/<otp>"`),
   `system_version`, `deps` and config variant: the newest wins. A toolchain
   build with and one without the package's optional dependencies differ in

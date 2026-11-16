@@ -94,6 +94,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
       builder_version: Portal.Toolchains.builder_version(),
       worlds_enabled: Portal.Settings.get().world_variants_enabled,
       firmware_world_enabled: Portal.Settings.get().firmware_world_enabled,
+      publish_call_edges: Portal.Settings.get().publish_call_edges,
       worlds: Portal.Toolchains.worlds(),
       world_top_packages: Portal.Toolchains.world_top_packages(),
       rows:
@@ -176,6 +177,26 @@ defmodule PortalWeb.Admin.MaintenanceLive do
            |> put_flash(
              :info,
              "Firmware world builds turned #{if enabled, do: "on", else: "off"}."
+           )
+           |> load_panels()}
+
+        {:error, reason} ->
+          {:noreply, socket |> put_flash(:error, AdminMessages.error(reason)) |> load_panels()}
+      end
+    end)
+  end
+
+  def handle_event("toggle_call_edges", params, socket) do
+    as_admin(socket, fn socket, user ->
+      enabled = params["enabled"] == "true"
+
+      case Portal.Admin.set_publish_call_edges(enabled, user) do
+        {:ok, _setting} ->
+          {:noreply,
+           socket
+           |> put_flash(
+             :info,
+             "Call-edge builds #{if enabled, do: "published", else: "withdrawn"}."
            )
            |> load_panels()}
 
@@ -766,6 +787,39 @@ defmodule PortalWeb.Admin.MaintenanceLive do
               {if @toolchains.firmware_world_enabled,
                 do: "Turn firmware world builds off",
                 else: "Turn firmware world builds on"}
+            </button>
+          </div>
+
+          <div
+            id="call-edge-builds"
+            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+          >
+            <div>
+              <h3 class="font-semibold">Call-edge builds</h3>
+              <p class="mt-1 text-sm leading-6 text-base-content/70">
+                <span id="call-edges-state">
+                  Call-edge builds are {if @toolchains.publish_call_edges,
+                    do: "published",
+                    else: "not published"}.
+                </span>
+                A toolchain build that passed only because its compile-time call edges showed
+                the package never reached a tainted closure dependency is served under <code>builds_with_edges</code>, which clients 0.7.1 and later read.
+                Turning this off withdraws them all at the next batch.
+              </p>
+            </div>
+            <button
+              type="button"
+              id="call-edges-toggle"
+              phx-click="toggle_call_edges"
+              phx-value-enabled={to_string(not @toolchains.publish_call_edges)}
+              class={[
+                "btn btn-sm",
+                if(@toolchains.publish_call_edges, do: "btn-ghost", else: "btn-primary")
+              ]}
+            >
+              {if @toolchains.publish_call_edges,
+                do: "Withdraw call-edge builds",
+                else: "Publish call-edge builds"}
             </button>
           </div>
 

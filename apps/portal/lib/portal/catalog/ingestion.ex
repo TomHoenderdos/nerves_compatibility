@@ -923,6 +923,7 @@ defmodule Portal.Catalog.Ingestion do
       manager: manager(build["manager"]),
       compile_observations: compile_observations(build["compile_observations"]),
       compile_env_rule: compile_env_rule(Map.get(build, "compile_env_rule"), compiled_env),
+      call_edges: call_edges(build),
       transient_attempts: attempts,
       finished_at: parse_datetime(result["finished_at"])
     })
@@ -931,6 +932,64 @@ defmodule Portal.Catalog.Ingestion do
 
   defp optional_deps(%{} = optional_deps), do: optional_deps
   defp optional_deps(_), do: nil
+
+  @max_edge_names 1000
+
+  @doc false
+  # Public for tests. A toolchain build's compile-time call edges (spec
+  # #108), shape-checked: version 1, `complete` a boolean, `scoped` the
+  # closure dependencies whose taint the edges let through (names, at most
+  # the build's own lock's), `reached` names or "all", `names` names or
+  # "many", `loud` names; anything else is nil, which a build of judge
+  # revision 17 or later reads as possibly scoped
+  # (`Portal.Catalog.ToolchainBuild.scoped?/1`). Defence in depth: a pass
+  # whose observations name a tainted dependency passed only because the
+  # edges scoped it, whatever `scoped` says, so those names are added.
+  @spec call_edges(map()) :: map() | nil
+  def call_edges(%{"call_edges" => %{"v" => 1, "complete" => complete} = edges} = build)
+      when is_boolean(complete) do
+    with {:ok, scoped} <- edge_names(edges["scoped"]),
+         {:ok, reached} <- edge_names_or(edges["reached"], "all", complete),
+         {:ok, names} <- edge_names_or(edges["names"], "many", complete),
+         {:ok, loud} <- edge_names_or(edges["loud"], nil, complete) do
+      tainted = tainted_on_pass(build)
+
+      %{
+        "v" => 1,
+        "complete" => complete,
+        "scoped" => Enum.sort(Enum.uniq(scoped ++ tainted)),
+        "reached" => reached,
+        "names" => names,
+        "loud" => loud,
+        "reason" => bounded_reason(edges["reason"])
+      }
+      |> Map.reject(fn {_k, v} -> is_nil(v) end)
+    else
+      _ -> nil
+    end
+  end
+
+  def call_edges(_build), do: nil
+
+  defp edge_names(list) when is_list(list) and length(list) <= @max_edge_names do
+    if Enum.all?(list, &(is_binary(&1) and byte_size(&1) in 1..300)),
+      do: {:ok, list},
+      else: :error
+  end
+
+  defp edge_names(_list), do: :error
+
+  # An incomplete build carries no reach; a complete one must.
+  defp edge_names_or(nil, _word, false), do: {:ok, nil}
+  defp edge_names_or(word, word, true) when is_binary(word), do: {:ok, word}
+  defp edge_names_or(list, _word, true), do: edge_names(list)
+  defp edge_names_or(_value, _word, _complete), do: :error
+
+  defp tainted_on_pass(%{"status" => "pass", "compile_observations" => %{"taint" => taint}})
+       when is_map(taint),
+       do: taint |> Map.keys() |> Enum.filter(&is_binary/1)
+
+  defp tainted_on_pass(_build), do: []
 
   @max_observation_bytes 256 * 1024
 

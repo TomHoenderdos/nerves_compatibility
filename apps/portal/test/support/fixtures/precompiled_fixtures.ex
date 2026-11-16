@@ -113,7 +113,9 @@ defmodule Portal.PrecompiledFixtures do
           :declared,
           :manager,
           :judge_revision,
-          :compile_inputs
+          :compile_inputs,
+          :call_edges,
+          :compile_observations
         ])
         |> Map.new(fn {k, v} -> {Atom.to_string(k), v} end)
       )

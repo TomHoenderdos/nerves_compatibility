@@ -1178,8 +1178,9 @@ defmodule Portal.Catalog do
     GROUP BY r.package_id
   ), toolchain AS (
     SELECT t.package_id,
-           md5(string_agg(format('%s|%s|%s|%s|%s|%s', t.id, t.xmin, t.updated_at, t.status,
-                                 t.revoked_at, md5(t.compile_inputs::text)),
+           md5(string_agg(format('%s|%s|%s|%s|%s|%s|%s', t.id, t.xmin, t.updated_at, t.status,
+                                 t.revoked_at, md5(t.compile_inputs::text),
+                                 md5(t.call_edges::text)),
                           ',' ORDER BY t.id)) AS fp
     FROM catalog_toolchain_builds t
     WHERE t.variant IN #{ToolchainBuild.variants_sql()}
@@ -1193,8 +1194,9 @@ defmodule Portal.Catalog do
     GROUP BY t.package_id
   )
   SELECT p.name,
-         md5(format('%s/%s/%s/%s/%s/%s/%s/%s', p.id, runs.fp, results.fp, rf.n, rf.h,
-                    tc.fp, tf.n, tf.h))
+         md5(format('%s/%s/%s/%s/%s/%s/%s/%s/%s', p.id, runs.fp, results.fp, rf.n, rf.h,
+                    tc.fp, tf.n, tf.h,
+                    (SELECT coalesce(bool_or(st.publish_call_edges), false) FROM settings st)))
   FROM catalog_packages p
   LEFT JOIN runs ON runs.package_id = p.id
   LEFT JOIN results ON results.package_id = p.id
@@ -1212,7 +1214,8 @@ defmodule Portal.Catalog do
   `beam_scan` value, for `Portal.Precompiled.Batches`. Read it before the
   manifests it vouches for: a write in between then only makes the next
   fingerprint differ. The withheld package list (`Portal.Precompiled.Withheld`)
-  is part of every fingerprint, so a change to it renders every package again.
+  is part of every fingerprint, so a change to it renders every package again; so is
+  the `publish_call_edges` setting (`builds_with_edges`).
   """
   @spec precompiled_fingerprints() :: %{String.t() => String.t()}
   def precompiled_fingerprints do
@@ -3244,10 +3247,12 @@ defmodule Portal.Catalog do
   # Builds are `{version, finished_at, build}` until the end, so the newest of
   # each key can be picked and `updated_at` taken over what is published.
   defp manifest_v2(sources) do
-    {closure, builds} =
+    {edges, rest} =
       (run_builds(sources) ++ toolchain_builds_v2(sources))
       |> Enum.filter(&matchable?/1)
-      |> Enum.split_with(&closure_build?/1)
+      |> Enum.split_with(&edges_build?/1)
+
+    {closure, builds} = Enum.split_with(rest, &closure_build?/1)
 
     builds =
       builds
@@ -3257,6 +3262,7 @@ defmodule Portal.Catalog do
           Enum.map(newest_per_key(plain), &{:plain, &1})
       end)
       |> Kernel.++(Enum.map(newest_per_key(closure), &{:closure, &1}))
+      |> Kernel.++(Enum.map(newest_per_key(published_edges(edges)), &{:edges, &1}))
 
     if builds == [] do
       nil
@@ -3288,6 +3294,33 @@ defmodule Portal.Catalog do
   defp needs_check?({_version, _at, %{"build" => build}}),
     do: CompileInputs.needs_check?(build["compile_inputs"])
 
+  # Spec #108. A build that passed only because its call edges scoped a
+  # closure dependency's host taint (`ToolchainBuild.scoped?/1`) is listed
+  # under `builds_with_edges` alone, which only a client that knows call
+  # edges reads (elixir_precompiled 0.7.1 and later), and only while the
+  # `publish_call_edges` setting is on: off, the next batch drops every such
+  # build and clients fall back to the builds strict matching serves. Never
+  # in `builds`, `builds_with_inputs` or `builds_closure`, which earlier
+  # clients read, and never a world build or one whose edges do not say
+  # what they scoped. Such a build is matched strictly (its whole closure at
+  # the versions it was built against), as every other build: the user's
+  # tainted dependency is then compiled from source at that same version,
+  # and the package's beams never depended on it.
+  defp edges_build?({_version, _at, %{edges: _tag}}), do: true
+  defp edges_build?(_build), do: false
+
+  defp published_edges([]), do: []
+
+  defp published_edges(edges) do
+    if Portal.Settings.get().publish_call_edges do
+      for {_version, _at, %{edges: :publish} = files} = build <- edges,
+          not closure_build?(build),
+          do: put_elem(build, 2, Map.delete(files, :edges))
+    else
+      []
+    end
+  end
+
   defp version_builds(list) do
     pick = fn tag ->
       for({^tag, {_version, _at, build}} <- list, do: Map.delete(build, :closure_only))
@@ -3297,6 +3330,7 @@ defmodule Portal.Catalog do
     %{"builds" => pick.(:plain)}
     |> put_list("builds_with_inputs", pick.(:checked))
     |> put_list("builds_closure", pick.(:closure))
+    |> put_list("builds_with_edges", pick.(:edges))
   end
 
   defp put_list(version, _key, []), do: version
@@ -3437,10 +3471,19 @@ defmodule Portal.Catalog do
         |> put_manager(tb.manager)
         |> put_inputs(tb.compile_inputs)
 
+      files =
+        if ToolchainBuild.scoped?(tb), do: Map.put(files, :edges, edges_tag(tb)), else: files
+
       {tb.version, tb.finished_at,
        Map.merge(files, %{"target" => "pure_elixir", "build" => build})}
     end
   end
+
+  # A build that passed only because its call edges scoped a closure taint
+  # (`ToolchainBuild.scoped?/1`): `:publish` when its edges name what they
+  # scoped, `:unknown` when nothing says (then it is published nowhere).
+  defp edges_tag(%{call_edges: %{"scoped" => [_ | _]}}), do: :publish
+  defp edges_tag(_tb), do: :unknown
 
   # Informational, and only for a world build, which `manifest_v2/1` lists
   # under `builds_closure` by it: a client matches the build by its `deps`
@@ -3563,7 +3606,9 @@ defmodule Portal.Catalog do
       :compile_env_rule,
       :compile_env_run_id,
       :file_manifest,
-      :finished_at
+      :finished_at,
+      :judge_revision,
+      :call_edges
     ])
     |> Ash.read!(domain: __MODULE__)
   end

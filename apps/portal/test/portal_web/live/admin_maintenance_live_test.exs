@@ -373,6 +373,22 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
     end
   end
 
+  describe "call-edge builds" do
+    test "the toggle publishes and withdraws them", %{conn: conn} do
+      {view, html} = live_maintenance(conn)
+
+      refute Portal.Settings.get().publish_call_edges
+      assert html =~ "Call-edge builds are not published"
+
+      html = view |> element("#call-edges-toggle") |> render_click()
+      assert html =~ "Call-edge builds are published"
+      assert Portal.Settings.get().publish_call_edges
+
+      view |> element("#call-edges-toggle") |> render_click()
+      refute Portal.Settings.get().publish_call_edges
+    end
+  end
+
   describe "firmware world builds" do
     test "the toggle turns the firmware world on and off", %{conn: conn} do
       {view, html} = live_maintenance(conn)

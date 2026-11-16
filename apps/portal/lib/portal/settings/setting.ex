@@ -56,7 +56,8 @@ defmodule Portal.Settings.Setting do
         :remote_backlog_threshold,
         :remote_auto_on,
         :world_variants_enabled,
-        :firmware_world_enabled
+        :firmware_world_enabled,
+        :publish_call_edges
       ])
 
       upsert?(true)
@@ -153,6 +154,17 @@ defmodule Portal.Settings.Setting do
     # web host runs a release that ingests world variants and every firmware
     # builder runs a worker image that builds them.
     attribute :firmware_world_enabled, :boolean do
+      allow_nil?(false)
+      default(false)
+      public?(true)
+    end
+
+    # The kill switch of compile-time call edges (spec #108): whether a
+    # toolchain build that passed only because its call edges scoped a
+    # closure dependency's taint is published, under `builds_with_edges`
+    # (`Portal.Catalog`). Off by default; turning it off drops every such
+    # build from the next batch, and clients fall back to the strict builds.
+    attribute :publish_call_edges, :boolean do
       allow_nil?(false)
       default(false)
       public?(true)

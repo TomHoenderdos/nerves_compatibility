@@ -94,7 +94,8 @@ defmodule Portal.Catalog.ToolchainBuild do
     :manager,
     :compile_observations,
     :compile_env_rule,
-    :transient_attempts
+    :transient_attempts,
+    :call_edges
   ]
 
   @transient_cap 5
@@ -118,6 +119,27 @@ defmodule Portal.Catalog.ToolchainBuild do
   @doc "The world variants (`Compatibility.Worlds.variants/0`)."
   @spec world_variants() :: [atom()]
   def world_variants, do: @world_variants
+
+  # The first judge revision that can scope a closure taint by its call
+  # edges (`NccWorker.Portability`, spec #108).
+  @edges_revision 17
+
+  @doc """
+  Whether a build may have passed only because its call edges scoped a
+  closure dependency's host taint (spec #108): its `call_edges.scoped` lists
+  a dependency, or it was judged at revision #{@edges_revision} or later and
+  carries no `scoped` list, so nothing says it did not. Such a build is
+  never listed where a client that does not read call edges looks
+  (`builds`, `builds_with_inputs`, `builds_closure`).
+  """
+  @spec scoped?(map()) :: boolean()
+  def scoped?(%{call_edges: %{"scoped" => []}}), do: false
+  def scoped?(%{call_edges: %{"scoped" => [_ | _]}}), do: true
+
+  def scoped?(%{judge_revision: revision}) when is_integer(revision),
+    do: revision >= @edges_revision
+
+  def scoped?(_build), do: false
 
   @doc "Whether `variant`, an atom or its text, is a world variant."
   @spec world?(term()) :: boolean()
@@ -380,6 +402,15 @@ defmodule Portal.Catalog.ToolchainBuild do
     end
 
     attribute :file_manifest, :map do
+      public?(true)
+    end
+
+    # The trace's compile-time call edges (spec #108), as the worker sent
+    # them and `Portal.Catalog.Ingestion` shape-checked them; nil before they
+    # were recorded. A pass whose `scoped` list is not empty passed only
+    # because the edges let a closure dependency's taint through
+    # (`scoped?/1`): it is published under `builds_with_edges` alone.
+    attribute :call_edges, :map do
       public?(true)
     end
 

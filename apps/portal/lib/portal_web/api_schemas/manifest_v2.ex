@@ -35,6 +35,16 @@ defmodule PortalWeb.ApiSchemas.ManifestV2 do
                     "depth, that a common application shape (a world) has. Only clients " <>
                     "0.7.0 and later, which require a build's whole `deps` closure to equal " <>
                     "their env closure, read this key. Absent when empty."
+              },
+              builds_with_edges: %Schema{
+                type: :array,
+                items: ManifestBuild,
+                description:
+                  "Builds that passed only because the trace's compile-time call edges " <>
+                    "showed the package never reached a closure dependency that observed " <>
+                    "the host. Matched like `builds`, exactly. Only clients 0.7.1 and " <>
+                    "later read this key. Absent when empty or while the portal does not " <>
+                    "publish them."
               }
             },
             required: [:builds],

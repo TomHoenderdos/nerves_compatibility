@@ -609,6 +609,24 @@ defmodule Portal.Admin do
     end
   end
 
+  @doc """
+  Turns the publication of call-edge builds (spec #108) on or off: the
+  `publish_call_edges` setting under which a toolchain build that passed only
+  because its call edges scoped a closure dependency's taint is listed under
+  `builds_with_edges`. Off drops every such build from the next batch.
+  """
+  @spec set_publish_call_edges(boolean(), %{username: String.t()}) ::
+          {:ok, Portal.Settings.Setting.t()} | {:error, term()}
+  def set_publish_call_edges(enabled, actor) when is_boolean(enabled) do
+    with {:ok, setting} <- Portal.Settings.save(%{publish_call_edges: enabled}) do
+      Logger.warning(
+        "Call-edge builds #{if enabled, do: "published", else: "withdrawn"} by #{actor.username}"
+      )
+
+      {:ok, setting}
+    end
+  end
+
   defp remote_mode(mode) when mode in ~w(auto on off), do: {:ok, String.to_existing_atom(mode)}
   defp remote_mode(_mode), do: :error
 
