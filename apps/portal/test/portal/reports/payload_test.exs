@@ -164,7 +164,7 @@ defmodule Portal.Reports.PayloadTest do
   end
 
   test "known codes are the shared table" do
-    assert length(Payload.known_codes()) == 47
+    assert length(Payload.known_codes()) == 50
     assert "not_built_target" in Payload.known_codes()
 
     # In the client's table order (`Precompiled.Reason`).
@@ -173,10 +173,10 @@ defmodule Portal.Reports.PayloadTest do
 
     refute "unknown" in Payload.known_codes()
     # Appended: earlier codes keep their place.
-    assert List.last(Payload.known_codes()) == "os_type_differs"
+    assert List.last(Payload.known_codes()) == "closure_drift_app"
 
-    assert Enum.take(Payload.known_codes(), -3) ==
-             ~w(platform_define_differs endian_differs os_type_differs)
+    assert Enum.take(Payload.known_codes(), -5) ==
+             ~w(endian_differs os_type_differs closure_drift_unserved closure_drift_clash closure_drift_app)
   end
 
   describe "type confusion" do

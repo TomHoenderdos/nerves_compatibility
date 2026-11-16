@@ -933,7 +933,7 @@ defmodule Portal.Catalog.Ingestion do
   defp optional_deps(%{} = optional_deps), do: optional_deps
   defp optional_deps(_), do: nil
 
-  @max_edge_names 1000
+  @max_edge_names 4096
 
   @doc false
   # Public for tests. A toolchain build's compile-time call edges (spec
@@ -951,7 +951,8 @@ defmodule Portal.Catalog.Ingestion do
     with {:ok, scoped} <- edge_names(edges["scoped"]),
          {:ok, reached} <- edge_names_or(edges["reached"], "all", complete),
          {:ok, names} <- edge_names_or(edges["names"], "many", complete),
-         {:ok, loud} <- edge_names_or(edges["loud"], nil, complete) do
+         {:ok, loud} <- edge_names_or(edges["loud"], nil, complete),
+         {:ok, apps} <- edge_apps(edges["apps"]) do
       tainted = tainted_on_pass(build)
 
       %{
@@ -961,6 +962,7 @@ defmodule Portal.Catalog.Ingestion do
         "reached" => reached,
         "names" => names,
         "loud" => loud,
+        "apps" => apps,
         "reason" => bounded_reason(edges["reason"])
       }
       |> Map.reject(fn {_k, v} -> is_nil(v) end)
@@ -978,6 +980,17 @@ defmodule Portal.Catalog.Ingestion do
   end
 
   defp edge_names(_list), do: :error
+
+  # The OTP app of each of the package's direct dependencies, names both.
+  defp edge_apps(nil), do: {:ok, nil}
+
+  defp edge_apps(apps) when is_map(apps) and map_size(apps) <= @max_edge_names do
+    with {:ok, _} <- edge_names(Map.keys(apps)),
+         {:ok, _} <- edge_names(Map.values(apps)),
+         do: {:ok, apps}
+  end
+
+  defp edge_apps(_apps), do: :error
 
   # An incomplete build carries no reach; a complete one must.
   defp edge_names_or(nil, _word, false), do: {:ok, nil}

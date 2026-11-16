@@ -42,6 +42,41 @@ defmodule Portal.Catalog.CallEdgesTest do
     refute Map.has_key?(v, "builds_with_edges")
   end
 
+  test "a complete build carries its edges while the switch is on, and only then" do
+    name = name()
+    edges = Map.put(@strict, "apps", %{"decimal" => "decimal"})
+    ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: edges)
+
+    [off] = Catalog.precompiled_manifest_v2(name)["versions"]["0.1.0"]["builds"]
+    refute Map.has_key?(off["build"], "edges")
+
+    publish(true)
+    manifest = Catalog.precompiled_manifest_v2(name)
+    [on] = manifest["versions"]["0.1.0"]["builds"]
+
+    assert on["build"]["edges"] == %{
+             "v" => 1,
+             "reached" => ["decimal"],
+             "names" => [],
+             "apps" => %{"decimal" => "decimal"}
+           }
+
+    assert_api_schema(manifest, "ManifestV2")
+  end
+
+  test "edges that reached everything are never published" do
+    name = name()
+    publish(true)
+
+    ingest_toolchain_build(name, "0.1.0",
+      judge_revision: 21,
+      call_edges: %{@strict | "reached" => "all"}
+    )
+
+    [build] = Catalog.precompiled_manifest_v2(name)["versions"]["0.1.0"]["builds"]
+    refute Map.has_key?(build["build"], "edges")
+  end
+
   test "a scoped pass is published nowhere while the switch is off" do
     name = name()
     tb = ingest_toolchain_build(name, "0.1.0", judge_revision: 21, call_edges: @scoped)

@@ -521,6 +521,10 @@ seg_line(App, Kind, Touch0, Loud, St) ->
       reached => maps:map(fun(_K, V) -> lists:usort(V) end, Reached),
       absent => lists:sublist(AbsentList, ?MAX_ABSENT),
       absent_truncated => length(AbsentList) > ?MAX_ABSENT,
+      %% Every looked-up name a member defines, with that member: the
+      %% names a client holds a drifted member's modules against.
+      looked => lists:sublist(lists:sort(get_looked()), ?MAX_ABSENT),
+      looked_truncated => length(get_looked()) > ?MAX_ABSENT,
       all => maps:get(all, Touch, []), programs => maps:get(programs, Touch, []),
       loud => LoudWhy, problems => Problems,
       samples => maps:merge_with(fun(_K, A, B) -> A ++ B end, maps:get(samples, Touch, #{}),
@@ -659,7 +663,14 @@ project(P) ->
 %% project's are not counted; a loaded module nobody owns is odd (a
 %% problem); any other name is absent.
 resolve_names(Names, St) ->
+    put(looked, []),
     app_names(resolve_atoms(Names, St), Names, St).
+
+get_looked() ->
+    case get(looked) of
+        L when is_list(L) -> L;
+        _ -> []
+    end.
 
 resolve_atoms(Names, St) ->
     lists:foldl(fun(Name, {P, A, O}) ->
@@ -671,6 +682,7 @@ resolve_atoms(Names, St) ->
                                                                            undefined -> [];
                                                                            _ -> Seen
                                                                        end]),
+                                put(looked, [[atom_to_binary(Name), M] | get_looked()]),
                                 {lists:usort([M | P]), A, O};
                             ignore -> {P, A, O};
                             absent -> {P, [atom_to_binary(Name) | A], O};
@@ -749,12 +761,23 @@ snapshot(St) ->
       ets => maps:from_keys(ets:all(), true), env => erlang:phash2(lists:sort(os:getenv())),
       pt => pt_hash(), registered => lists:sort(registered()),
       global => (catch lists:sort(global:registered_names())),
-      logger => (catch erlang:phash2(logger:get_config())),
+      logger => logger_digest(),
       compiler => compiler_options()}.
+
+%% The logger's primary config and the handlers of non-toolchain modules:
+%% an OTP application that starts adds its own handler (ssl's, when Hex
+%% starts ssl while Mix loads the dependencies).
+logger_digest() ->
+    try
+        #{primary := Primary, handlers := Handlers} = logger:get_config(),
+        erlang:phash2({Primary, lists:sort([{Id, M} || #{id := Id, module := M} <- Handlers,
+                                                       not toolchain(M)])})
+    catch _:_ -> error
+    end.
 
 pt_hash() ->
     try maps:from_list([{K, erlang:phash2(V)} || {K, V} <- persistent_term:get(),
-                                                not mix_cache(K)])
+                                                not mix_cache(K), not toolchain_key(K)])
     catch _:_ -> error
     end.
 
@@ -765,6 +788,14 @@ pt_hash() ->
 mix_cache({'Elixir.Mix.State', {cached_deps, _Project}}) -> true;
 mix_cache({'Elixir.Mix.State', {app, _App}}) -> true;
 mix_cache(_Key) -> false.
+
+%% A term keyed in a toolchain module's namespace (`{logger_config, Id}`,
+%% `{logger_olp, Id}`, `{Mix.State, _}`, ...): the toolchain's own state,
+%% as the spec's digest covers non-toolchain tables only (U6).
+toolchain_key(K) when is_tuple(K), tuple_size(K) >= 2, is_atom(element(1, K)) ->
+    M = element(1, K),
+    erlang:module_loaded(M) andalso (catch toolchain(M)) =:= true;
+toolchain_key(_K) -> false.
 
 %% Every named ETS table any process can read, with a digest of its
 %% contents: state a compile can leave for a later one. Bounded: a table
@@ -790,7 +821,32 @@ public_tables() ->
             end,
     maps:from_list([{T, table_digest(T)}
                     || T <- ets:all(), is_atom(T), not lists:member(T, ?TOOLCHAIN_TABLES),
-                       readable(T, Driver, Known)]).
+                       readable(T, Driver, Known), not toolchain_owner(T)]).
+
+%% A table owned by a process of an application the toolchain installs
+%% (OTP, Elixir, MIX_HOME: ssl's and inets' tables, which Hex starts): the
+%% spec's digest covers non-toolchain tables only (U6). A process package
+%% code started belongs to no such application.
+%% By the code loaded for its modules (Mix prunes the code path in each
+%% window, so code:lib_dir/1 may not find the application): one of them
+%% loaded and the toolchain's, the verdict kept per application.
+toolchain_owner(T) ->
+    try
+        Owner = ets:info(T, owner),
+        {ok, App} = application:get_application(Owner),
+        case get({toolchain_app, App}) of
+            undefined ->
+                {ok, Mods} = application:get_key(App, modules),
+                V = case [M || M <- Mods, erlang:module_loaded(M)] of
+                        [M | _] -> toolchain(M) =:= true;
+                        [] -> false
+                    end,
+                put({toolchain_app, App}, V),
+                V;
+            V -> V
+        end
+    catch _:_ -> false
+    end.
 
 readable(T, Driver, Known) ->
     case catch ets:info(T, protection) of

@@ -37,6 +37,7 @@ defmodule NccWorker.Portability.CallEdges do
           reason: String.t() | nil,
           direct: %{String.t() => MapSet.t() | :all},
           absent: %{String.t() => [String.t()]},
+          looked: %{String.t() => [{String.t(), String.t()} | :many]},
           loud: MapSet.t(),
           order: [String.t()]
         }
@@ -69,6 +70,7 @@ defmodule NccWorker.Portability.CallEdges do
         reason: nil,
         direct: direct,
         absent: absent,
+        looked: looked(by_app, edges.children, resolve, order),
         loud: MapSet.union(loud, MapSet.new(writers ++ gap_owners(main), &to_string/1)),
         order: order
       }
@@ -87,6 +89,7 @@ defmodule NccWorker.Portability.CallEdges do
       reason: why,
       direct: %{},
       absent: %{},
+      looked: %{},
       loud: MapSet.new(),
       order: order
     }
@@ -146,6 +149,60 @@ defmodule NccWorker.Portability.CallEdges do
   end
 
   def absent(_e, _app, _reached), do: :many
+
+  @doc """
+  Every module name the package's compile, or any window it reached, looked
+  up, other than the package's own and the toolchain's: those nothing
+  defined (`absent/3`) and those a closure member defined. What a client
+  holds a drifted member's modules against. `:many` past #{@max_names}.
+  """
+  @spec names(t(), String.t(), MapSet.t() | :all) :: [String.t()] | :many
+  def names(%{complete: true} = e, app, reached) when is_struct(reached, MapSet) do
+    looked =
+      [app | MapSet.to_list(reached)]
+      |> Enum.flat_map(&Map.get(e.looked, &1, []))
+
+    with absent when is_list(absent) <- absent(e, app, reached),
+         false <- :many in looked do
+      names = absent ++ for({name, member} <- looked, member != app, do: name)
+      names = names |> Enum.uniq() |> Enum.sort()
+      if length(names) > @max_names, do: :many, else: names
+    else
+      _ -> :many
+    end
+  end
+
+  def names(_e, _app, _reached), do: :many
+
+  # Per app, the looked-up names a member defined, as `{name, member}`: the
+  # Mix VM's lines and a child VM's name facts the resolver gave a member.
+  defp looked(by_app, children, resolve, order) do
+    Map.new(order, fn app ->
+      main =
+        by_app
+        |> Map.get(app, [])
+        |> Enum.flat_map(fn
+          %{"looked_truncated" => true} -> [:many]
+          %{"looked" => pairs} when is_list(pairs) -> for [n, m] <- pairs, do: {n, m}
+          _ -> [:many]
+        end)
+
+      child =
+        case Map.get(children, app) do
+          %{facts: facts} ->
+            for %{"kind" => "name", "name" => name} <- facts,
+                is_binary(name),
+                not String.starts_with?(name, "app:"),
+                {:member, m} <- [resolve.(name)],
+                do: {name, m}
+
+          _ ->
+            []
+        end
+
+      {app, main ++ child}
+    end)
+  end
 
   # --- reading -------------------------------------------------------------
 

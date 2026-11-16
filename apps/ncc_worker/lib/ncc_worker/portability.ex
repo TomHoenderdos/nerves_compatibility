@@ -1666,7 +1666,7 @@ defmodule NccWorker.Portability do
 
         set ->
           {set |> MapSet.to_list() |> Enum.sort(),
-           names_field(CallEdges.absent(edges, ctx.package, set))}
+           names_field(CallEdges.names(edges, ctx.package, set))}
       end
 
     %{
@@ -1674,13 +1674,23 @@ defmodule NccWorker.Portability do
       "complete" => true,
       "reached" => reached,
       "names" => names,
+      "apps" => direct_apps(ctx),
       "loud" => edges.loud |> MapSet.to_list() |> Enum.sort(),
       "scoped" => scoped
     }
   end
 
+  # The OTP app of each of the package's direct dependencies, Mix's own
+  # app names from the closure line, which a client's lock keys are.
+  defp direct_apps(ctx) do
+    case Map.get(ctx.deps, ctx.package) do
+      %{children: children} when is_list(children) -> Map.new(children, &{&1, &1})
+      _ -> %{}
+    end
+  end
+
   defp names_field(:many), do: "many"
-  defp names_field(names), do: Enum.take(names, 200)
+  defp names_field(names), do: names
 
   defp problems(facts) do
     package = facts.ctx.package

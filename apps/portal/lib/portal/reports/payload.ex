@@ -30,7 +30,8 @@ defmodule Portal.Reports.Payload do
                   symbol_version_missing system_unknown system_bound_compile
                   env_differs env_set_at_build env_all config_unrecorded
                   config_order_differs rebar3_global_config erl_compiler_options
-                  platform_define_differs endian_differs os_type_differs)
+                  platform_define_differs endian_differs os_type_differs
+                  closure_drift_unserved closure_drift_clash closure_drift_app)
 
   @top ~w(format client built_at elixir otp os target system system_version lines lock contact)
   @os_keys ~w(family arch)

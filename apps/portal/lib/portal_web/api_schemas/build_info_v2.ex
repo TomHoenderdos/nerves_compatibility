@@ -49,6 +49,23 @@ defmodule PortalWeb.ApiSchemas.BuildInfoV2 do
           type: :string,
           description: "The package's own outer Hex checksum."
         },
+        edges: %Schema{
+          type: :object,
+          description:
+            "Optional: the compile-time call edges of a toolchain build (version 1): the " <>
+              "closure members its package's compile reached, every module name it looked " <>
+              "up but its own, and the OTP app of each direct dependency. A member not in " <>
+              "`reached` may be at another version where it is itself precompiled " <>
+              "(clients 0.7.1 and later). Present only while the portal publishes them.",
+          properties: %{
+            v: %Schema{type: :integer, enum: [1]},
+            reached: %Schema{type: :array, items: %Schema{type: :string}},
+            names: %Schema{type: :array, items: %Schema{type: :string}},
+            apps: %Schema{type: :object, additionalProperties: %Schema{type: :string}}
+          },
+          required: [:v, :reached, :names, :apps],
+          additionalProperties: false
+        },
         variant: %Schema{
           type: :string,
           enum: Enum.map(Compatibility.Worlds.variants(), &Atom.to_string/1),

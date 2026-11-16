@@ -416,11 +416,19 @@ defmodule NccWorker.Tracer.FixturesEdgesTest do
   test "a package whose compile never reached the member passes with it scoped", ctx do
     for app <- ["fx_p_none", "fx_p_alias", "fx_p_doc", "fx_p_typespec", "fx_p_via_clean"] do
       v = scoped(ctx, app)
-      assert v.call_edges["names"] == [], "#{app}: #{inspect(v.call_edges)}"
+      assert v.call_edges["apps"] == %{"fx_d" => "fx_d"} or app == "fx_p_via_clean", app
+      # Its own modules and the toolchain's are never names; nothing of fx_d's.
+      names = v.call_edges["names"]
+      refute Enum.any?(names, &String.starts_with?(&1, "Elixir.FxD")), "#{app}: #{inspect(names)}"
+      refute ("Elixir." <> Macro.camelize(app)) in names, app
       assert v.observations["call_edges"] == v.call_edges
     end
 
-    assert "fx_a_clean" in verdict(ctx, "fx_p_via_clean").call_edges["reached"]
+    v = verdict(ctx, "fx_p_via_clean")
+    assert "fx_a_clean" in v.call_edges["reached"]
+    # The reached member's module it looked up is a name a drifted member must not define.
+    assert "Elixir.FxAClean" in v.call_edges["names"]
+    assert v.call_edges["apps"] == %{"fx_a_clean" => "fx_a_clean"}
   end
 
   test "a host read is never scoped, even when the package never reached it (D2)", ctx do

@@ -665,6 +665,15 @@ What it lists:
   Listed only while the portal's `publish_call_edges` setting is on; turning it off drops every
   such build from the next batch. Never in `builds`, `builds_with_inputs`, `builds_closure` or
   format 1, and never a world build. Absent when empty.
+- `build.edges` (toolchain builds, while `publish_call_edges` is on) — `{"v": 1, "reached":
+  [...], "names": [...], "apps": {...}}`: the closure members the package's compile reached,
+  every module name it looked up except its own and the toolchain's (those nothing defined
+  included), and the OTP app of each direct dependency. Clients 0.7.1 and later let a member
+  not in `reached` be at another version when it is itself a HIT of the same run, none of its
+  modules is in `names`, the package's own or the toolchain's, its OTP app is unchanged, and the
+  package's own requirement accepts it (reason codes `closure_drift_unserved`,
+  `closure_drift_clash`, `closure_drift_app`). Left out when the edges reached everything or
+  looked up too many names; earlier clients ignore it and match every member exactly.
 - One build per target, toolchain (`"<elixir minor>/<otp>"`),
   `system_version`, `deps` and config variant: the newest wins. A toolchain
   build with and one without the package's optional dependencies differ in

@@ -3173,7 +3173,8 @@ defmodule Portal.Catalog do
           toolchain_builds: toolchain_builds,
           shas_by_toolchain_build_id: shas_by_toolchain_build_id,
           present_shas: present,
-          absent_shas: stored |> MapSet.difference(present) |> Enum.sort()
+          absent_shas: stored |> MapSet.difference(present) |> Enum.sort(),
+          publish_edges: Portal.Settings.get().publish_call_edges
         }
 
       _ ->
@@ -3262,7 +3263,12 @@ defmodule Portal.Catalog do
           Enum.map(newest_per_key(plain), &{:plain, &1})
       end)
       |> Kernel.++(Enum.map(newest_per_key(closure), &{:closure, &1}))
-      |> Kernel.++(Enum.map(newest_per_key(published_edges(edges)), &{:edges, &1}))
+      |> Kernel.++(
+        Enum.map(
+          newest_per_key(published_edges(edges, Map.get(sources, :publish_edges, false))),
+          &{:edges, &1}
+        )
+      )
 
     if builds == [] do
       nil
@@ -3309,10 +3315,10 @@ defmodule Portal.Catalog do
   defp edges_build?({_version, _at, %{edges: _tag}}), do: true
   defp edges_build?(_build), do: false
 
-  defp published_edges([]), do: []
+  defp published_edges([], _publish), do: []
 
-  defp published_edges(edges) do
-    if Portal.Settings.get().publish_call_edges do
+  defp published_edges(edges, publish) do
+    if publish do
       for {_version, _at, %{edges: :publish} = files} = build <- edges,
           not closure_build?(build),
           do: put_elem(build, 2, Map.delete(files, :edges))
@@ -3470,6 +3476,7 @@ defmodule Portal.Catalog do
         |> put_declared(tb.declared)
         |> put_manager(tb.manager)
         |> put_inputs(tb.compile_inputs)
+        |> put_edges(tb, Map.get(sources, :publish_edges, false))
 
       files =
         if ToolchainBuild.scoped?(tb), do: Map.put(files, :edges, edges_tag(tb)), else: files
@@ -3484,6 +3491,31 @@ defmodule Portal.Catalog do
   # scoped, `:unknown` when nothing says (then it is published nowhere).
   defp edges_tag(%{call_edges: %{"scoped" => [_ | _]}}), do: :publish
   defp edges_tag(_tb), do: :unknown
+
+  # Spec #108, section 5.2: a toolchain build whose call edges are complete
+  # carries `build.edges` (`v`, `reached`, `names`, `apps`) while the
+  # `publish_call_edges` setting is on, for a client's closure drift rule
+  # (elixir_precompiled 0.7.1 and later): a member the build's compile
+  # never reached may be at another version there. Left out when the edges
+  # reached everything or looked up too many names (`"all"`, `"many"`),
+  # and while the setting is off, so clients match strictly. Clients before
+  # 0.7.1 ignore the key.
+  defp put_edges(build, %{call_edges: %{"complete" => true} = edges}, true) do
+    case edges do
+      %{"reached" => reached, "names" => names} when is_list(reached) and is_list(names) ->
+        Map.put(build, "edges", %{
+          "v" => 1,
+          "reached" => reached,
+          "names" => names,
+          "apps" => Map.get(edges, "apps") || %{}
+        })
+
+      _ ->
+        build
+    end
+  end
+
+  defp put_edges(build, _tb, _publish), do: build
 
   # Informational, and only for a world build, which `manifest_v2/1` lists
   # under `builds_closure` by it: a client matches the build by its `deps`
