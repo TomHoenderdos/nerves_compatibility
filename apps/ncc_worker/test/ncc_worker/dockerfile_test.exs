@@ -106,6 +106,7 @@ defmodule NccWorker.DockerfileTest do
     # The three the main image installs itself rather than inherit.
     for package <- ~w(libnl-3-dev libnl-genl-3-dev libsrtp2-dev), do: assert(main =~ package)
   end
+
   # Both images that run toolchain builds (this one is the 1.20/29 image)
   # carry the same gleam (`NccWorker.GleamBuild`): its release is every gleam
   # build's compile input, so two images with two releases would serve two
