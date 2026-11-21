@@ -48,6 +48,14 @@ defmodule NccWorker.Gleam do
     end
   end
 
+  @doc """
+  Whether the locked dependency `app` (its lock `entry`) is a Gleam one, as
+  the moduledoc says: no manager Mix has, no Mix build file in its `deps/`
+  dir, and `:gleam` in its lock entry or a `gleam.toml` in that dir.
+  """
+  @spec gleam_dep?(String.t(), String.t(), term()) :: boolean()
+  def gleam_dep?(project_dir, app, entry), do: gleam?(project_dir, app, entry)
+
   defp gleam?(project_dir, app, {:hex, _pkg, _version, _inner, managers, _deps, _repo, _outer})
        when is_list(managers) do
     dir = Path.join([project_dir, "deps", app])
