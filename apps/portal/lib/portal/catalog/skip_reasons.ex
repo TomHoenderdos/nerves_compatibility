@@ -151,11 +151,11 @@ defmodule Portal.Catalog.SkipReasons do
   # word after the prefix, up to a space or a `/`.
   defp gleam_refusal(reason) do
     Enum.find_value(@gleam_refusals, fn {prefix, detail} ->
-      with ^prefix <> rest <- reason do
-        [app | _] = String.split(rest, [" ", "/"], parts: 2)
+      if String.starts_with?(reason, prefix) do
+        [app | _] =
+          reason |> String.replace_prefix(prefix, "") |> String.split([" ", "/"], parts: 2)
+
         {detail, if(app == "", do: nil, else: app)}
-      else
-        _ -> nil
       end
     end)
   end

@@ -63,45 +63,44 @@ defmodule NccWorker.GleamBuildTest do
         out = value(args, "--out")
         app = Path.basename(out)
 
-        if app in fail do
-          {"error: Unknown module\n  ┌─ src/#{app}.gleam:1:1\n", 1}
-        else
-          literal = if app in bake, do: out, else: "same"
-
-          # The source file names the root, as an FFI file's does: it reaches
-          # `Dbgi` and `Line` only.
-          forms = [
-            {:attribute, 1, :file, {String.to_charlist(Path.join(out, "x.erl")), 1}},
-            {:attribute, 1, :module, String.to_atom(app)},
-            {:attribute, 1, :export, [f: 0]},
-            {:function, 1, :f, 0,
-             [
-               {:clause, 1, [], [],
-                [
-                  {:bin, 1,
-                   [
-                     {:bin_element, 1, {:string, 1, String.to_charlist(literal)}, :default,
-                      :default}
-                   ]}
-                ]}
-             ]}
-          ]
-
-          {:ok, _, beam} = :compile.forms(forms, [:debug_info])
-          File.mkdir_p!(Path.join(out, "ebin"))
-          File.write!(Path.join([out, "ebin", app <> ".beam"]), beam)
-
-          File.write!(
-            Path.join([out, "ebin", app <> ".app"]),
-            ~s({application, #{app}, [{vsn, "1.0.0"}, {modules, [#{app}]}]}.\n)
-          )
-
-          File.mkdir_p!(Path.join(out, "_gleam_artefacts"))
-          File.write!(Path.join([out, "_gleam_artefacts", app <> ".cache"]), out)
-          {"Compiled in 0.01s\n", 0}
-        end
+        if app in fail,
+          do: {"error: Unknown module\n  ┌─ src/#{app}.gleam:1:1\n", 1},
+          else: fake_build(out, app, literal(app, bake, out))
     end
   end
+
+  defp literal(app, bake, out), do: if(app in bake, do: out, else: "same")
+
+  # What the fake writes for `app` into `out`: a beam whose one function
+  # returns `literal`, its `.app`, and a `.cache` naming the out dir.
+  defp fake_build(out, app, literal) do
+    # The source file names the root, as an FFI file's does: it reaches
+    # `Dbgi` and `Line` only.
+    forms = [
+      {:attribute, 1, :file, {String.to_charlist(Path.join(out, "x.erl")), 1}},
+      {:attribute, 1, :module, String.to_atom(app)},
+      {:attribute, 1, :export, [f: 0]},
+      {:function, 1, :f, 0, [{:clause, 1, [], [], [string_form(literal)]}]}
+    ]
+
+    {:ok, _, beam} = :compile.forms(forms, [:debug_info])
+    File.mkdir_p!(Path.join(out, "ebin"))
+    File.write!(Path.join([out, "ebin", app <> ".beam"]), beam)
+
+    File.write!(
+      Path.join([out, "ebin", app <> ".app"]),
+      ~s({application, #{app}, [{vsn, "1.0.0"}, {modules, [#{app}]}]}.\n)
+    )
+
+    File.mkdir_p!(Path.join(out, "_gleam_artefacts"))
+    File.write!(Path.join([out, "_gleam_artefacts", app <> ".cache"]), out)
+    {"Compiled in 0.01s\n", 0}
+  end
+
+  defp string_form(literal),
+    do:
+      {:bin, 1,
+       [{:bin_element, 1, {:string, 1, String.to_charlist(literal)}, :default, :default}]}
 
   defp gleam_call do
     receive do

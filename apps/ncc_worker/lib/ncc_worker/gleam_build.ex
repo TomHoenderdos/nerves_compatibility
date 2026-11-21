@@ -332,11 +332,12 @@ defmodule NccWorker.GleamBuild do
       extra = (files_a -- files_b) ++ (files_b -- files_a)
       "#{app}/#{hd(Enum.sort(extra))}"
     else
-      Enum.find_value(files_a, fn rel ->
-        unless same_file?(Path.join(a, rel), Path.join(b, rel)), do: "#{app}/#{rel}"
-      end)
+      Enum.find_value(files_a, &differing(a, b, app, &1))
     end
   end
+
+  defp differing(a, b, app, rel),
+    do: unless(same_file?(Path.join(a, rel), Path.join(b, rel)), do: "#{app}/#{rel}")
 
   # What a build serves or a dependent's Erlang reads, relative to the app's
   # build dir: `ebin/` and `include/`, sorted.
