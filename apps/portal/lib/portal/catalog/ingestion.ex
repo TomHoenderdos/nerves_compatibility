@@ -1433,7 +1433,7 @@ defmodule Portal.Catalog.Ingestion do
 
   defp judge_revision(_revision), do: nil
 
-  defp manager(manager) when manager in ["mix", "rebar3", "make"], do: manager
+  defp manager(manager) when manager in ["mix", "rebar3", "make", "gleam"], do: manager
   defp manager(_manager), do: nil
 
   @doc """

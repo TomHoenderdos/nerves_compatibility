@@ -13,7 +13,8 @@ defmodule PortalWeb.ApiSchemas.CompileInputItem do
           "`config_order` items carry `app`, `path`, `reader`, `default` and `seen`; " <>
           "`platform_define` items carry `regex` and `matched`; `endian` items carry `value`, " <>
           "the build's byte order (`little` or `big`); `os_type` items carry `family` and, " <>
-          "unless only the family can reach the build, `name`: the build's `:os.type/0`.",
+          "unless only the family can reach the build, `name`: the build's `:os.type/0`; " <>
+          "`gleam` items carry `version`, the gleam release a gleam build was compiled by.",
       type: :object,
       properties: %{
         kind: %Schema{
@@ -25,8 +26,15 @@ defmodule PortalWeb.ApiSchemas.CompileInputItem do
             "config_order",
             "platform_define",
             "endian",
-            "os_type"
+            "os_type",
+            "gleam"
           ]
+        },
+        version: %Schema{
+          type: :string,
+          description:
+            "For `gleam`: the release `gleam --version` printed when the build was made " <>
+              "(`1.19.2`); a client compares the one its own Mix runs."
         },
         regex: %Schema{
           type: :string,

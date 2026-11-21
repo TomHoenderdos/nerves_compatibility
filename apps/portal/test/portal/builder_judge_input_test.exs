@@ -27,6 +27,20 @@ defmodule Portal.BuilderJudgeInputTest do
         do: assert(Builder.judge_input(mode) == nil, inspect(mode))
   end
 
+  test "NCC_JUDGE_GLEAM on: toolchain builds are asked to build Gleam packages",
+       %{previous: previous} do
+    Application.put_env(
+      :portal,
+      Builder,
+      previous |> Keyword.delete(:judge_makefile_rule2) |> Keyword.put(:judge_gleam, true)
+    )
+
+    assert Builder.judge_input("toolchain") == %{"gleam" => true}
+
+    for mode <- [nil, "argus_only", "warm_nerves"],
+        do: assert(Builder.judge_input(mode) == nil, inspect(mode))
+  end
+
   test "on: toolchain builds only", %{previous: previous} do
     Application.put_env(:portal, Builder, Keyword.put(previous, :judge_makefile_rule2, true))
     assert Builder.judge_input("toolchain") == %{"makefile_rule2" => true}

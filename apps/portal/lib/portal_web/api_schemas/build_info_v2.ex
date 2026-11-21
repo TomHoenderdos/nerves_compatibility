@@ -82,11 +82,12 @@ defmodule PortalWeb.ApiSchemas.BuildInfoV2 do
         },
         manager: %Schema{
           type: :string,
-          enum: ["mix", "rebar3", "make"],
+          enum: ["mix", "rebar3", "make", "gleam"],
           description:
-            "Optional: the manager Mix built the package with, from the build's trace. A " <>
-              "client skips a build whose manager differs from its own dependency's. Absent " <>
-              "on builds made before it was recorded."
+            "Optional: the manager Mix built the package with, from the build's trace, or " <>
+              "`gleam` for a Gleam package built with `gleam compile-package` as Mix's gleam " <>
+              "manager builds it. A client skips a build whose manager differs from its own " <>
+              "dependency's. Absent on builds made before it was recorded."
         },
         native: %Schema{
           type: :boolean,

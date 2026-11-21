@@ -240,6 +240,7 @@ defmodule Portal.Builder do
     %{}
     |> put_on("makefile_rule2", config(:judge_makefile_rule2, false) == true)
     |> put_on("foreign_priv", Portal.Precompiled.ForeignPriv.enabled?())
+    |> put_on("gleam", config(:judge_gleam, false) == true)
     |> case do
       options when map_size(options) == 0 -> nil
       options -> options

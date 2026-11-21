@@ -94,6 +94,23 @@ defmodule Compatibility.CompileInputsTest do
     assert CompileInputs.needs_check?([%{"kind" => "config_unrecorded"}])
   end
 
+  @gleam %{"kind" => "gleam", "version" => "1.19.2"}
+
+  test "a gleam item is accepted in its exact shape and needs a check" do
+    rc = %{@gleam | "version" => "1.19.0-rc3"}
+    assert CompileInputs.validate([@gleam, rc]) == {:ok, [@gleam, rc]}
+    assert CompileInputs.needs_check?([@gleam])
+
+    for bad <- [
+          %{@gleam | "version" => "1.19"},
+          %{@gleam | "version" => "gleam 1.19.2"},
+          %{@gleam | "version" => 1},
+          Map.put(@gleam, "x", 1),
+          %{"kind" => "gleam"}
+        ],
+        do: assert(CompileInputs.validate([bad]) == :error, inspect(bad))
+  end
+
   @endian %{"kind" => "endian", "value" => "little"}
 
   test "an endian item is accepted in its exact shape and needs a check" do

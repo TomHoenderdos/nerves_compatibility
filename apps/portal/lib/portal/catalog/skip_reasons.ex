@@ -25,6 +25,10 @@ defmodule Portal.Catalog.SkipReasons do
       full run's Gleam skip, and `NccWorker.Gleam`'s for a toolchain
       build) and `"dependency uses gleam build tool: <apps>"`, whose first
       app is the `blocker`;
+    * a gleam build's refusal (`Compatibility.Gleam`: a closure package gleam
+      does not build, Elixir FFI, a parse transform, code that differs
+      between build roots, a tree not verified), still not a Mix build, the
+      closure package it names the `blocker`;
     * a failed host compile (a `fail` row, `"compile failed: ..."`), whose
       compiler error (`Compatibility.Portability.compile_error_of/1`) is
       the `detail`;
@@ -116,6 +120,13 @@ defmodule Portal.Catalog.SkipReasons do
     %{class: class, detail: detail, blocker: blocker}
   end
 
+  def classify("gleam " <> _ = reason) do
+    case gleam_refusal(reason) do
+      {detail, blocker} -> %{class: :not_mix, detail: detail, blocker: blocker}
+      nil -> %{class: :other, detail: nil, blocker: nil}
+    end
+  end
+
   def classify(@gleam_dependency <> apps) do
     blocker = apps |> String.split(", ") |> hd() |> String.trim()
     %{class: :not_mix, detail: "gleam", blocker: if(blocker == "", do: nil, else: blocker)}
@@ -127,6 +138,27 @@ defmodule Portal.Catalog.SkipReasons do
   end
 
   def classify(_reason), do: %{class: :other, detail: nil, blocker: nil}
+
+  @gleam_refusals [
+    {"gleam closure has a non-Gleam dependency: ", "gleam: non-Gleam dependency"},
+    {"gleam package compiles Elixir: ", "gleam: Elixir FFI"},
+    {"gleam FFI uses a parse transform: ", "gleam: parse transform"},
+    {"gleam build differs between build roots: ", "gleam: differs between build roots"},
+    {"gleam dependency tree not verified: ", "gleam: tree not verified"}
+  ]
+
+  # The detail and blocker of a gleam build's refusal: the app is the first
+  # word after the prefix, up to a space or a `/`.
+  defp gleam_refusal(reason) do
+    Enum.find_value(@gleam_refusals, fn {prefix, detail} ->
+      with ^prefix <> rest <- reason do
+        [app | _] = String.split(rest, [" ", "/"], parts: 2)
+        {detail, if(app == "", do: nil, else: app)}
+      else
+        _ -> nil
+      end
+    end)
+  end
 
   # "<app> (<reason>)": the app has no spaces, the reason is everything in
   # the outer parentheses.

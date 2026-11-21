@@ -50,6 +50,9 @@ defmodule Compatibility.CompileInputs do
     * `%{"kind" => "mix_target", "value"}`: a firmware build's compile read
       `Mix.target/0`; `value` is the target it was built for. A client
       compares its own. Judge revision 19 and later.
+    * `%{"kind" => "gleam", "version"}`: a gleam build (`NccWorker.GleamBuild`,
+      manager `"gleam"`) was compiled by that gleam release. A client compares
+      the release its own `gleam --version` prints (`Compatibility.Gleam`).
 
   An env item's `value` is a recorded value (`Compatibility.RecordedValue`: base64url ETF
   of `:error` or `{:ok, binary}`) or `"unrecordable"`, which matches nothing.
@@ -156,6 +159,11 @@ defmodule Compatibility.CompileInputs do
 
   defp item?(%{"kind" => "mix_target", "value" => value} = item),
     do: map_size(item) == 2 and name?(value)
+
+  defp item?(%{"kind" => "gleam", "version" => version} = item),
+    do:
+      map_size(item) == 2 and
+        Compatibility.Gleam.parse_version("gleam #{version}") == {:ok, version}
 
   defp item?(%{"kind" => "platform_define", "regex" => regex, "matched" => matched} = item)
        when is_boolean(matched),

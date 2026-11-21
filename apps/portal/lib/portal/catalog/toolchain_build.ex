@@ -449,7 +449,8 @@ defmodule Portal.Catalog.ToolchainBuild do
 
     # The manager Mix built the package with ("mix", "rebar3" or "make"), as
     # the worker's trace recorded it (precompiled judge refinements, item
-    # 1); nil when unknown. Published as the format-2 `build.manager`, which
+    # 1), or "gleam" for a gleam build (`NccWorker.GleamBuild`); nil when
+    # unknown. Published as the format-2 `build.manager`, which
     # a client compares with its own `Mix.Dep.manager`.
     attribute :manager, :string do
       public?(true)

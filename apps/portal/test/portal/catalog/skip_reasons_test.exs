@@ -98,6 +98,30 @@ defmodule Portal.Catalog.SkipReasonsTest do
     assert SkipReasons.label(:not_mix) == "Not a Mix build (Gleam)"
   end
 
+  # A gleam build's refusals (`NccWorker.GleamBuild`, `Compatibility.Gleam`):
+  # still not a Mix build, the detail saying what kept gleam from serving it
+  # and the blocker the closure package that did.
+  test "a gleam build's refusal is not a Mix build, by cause and blocker" do
+    alias Compatibility.Gleam
+
+    assert SkipReasons.classify(Gleam.mixed("pgo")) ==
+             c(:not_mix, "gleam: non-Gleam dependency", "pgo")
+
+    assert SkipReasons.classify(Gleam.elixir("x")) == c(:not_mix, "gleam: Elixir FFI", "x")
+
+    assert SkipReasons.classify(Gleam.transform("x", "src/x.erl")) ==
+             c(:not_mix, "gleam: parse transform", "x")
+
+    assert SkipReasons.classify(Gleam.differs("x/ebin/x.beam")) ==
+             c(:not_mix, "gleam: differs between build roots", "x")
+
+    assert SkipReasons.classify(Gleam.unverified("x", "not checked")) ==
+             c(:not_mix, "gleam: tree not verified", "x")
+
+    for prefix <- Gleam.refusal_prefixes(),
+        do: assert(%{class: :not_mix} = SkipReasons.classify(prefix <> "x"), prefix)
+  end
+
   test "a failed compile's compiler error is its detail" do
     failed = "compile failed: host compile failed: mix compile exited with code 1"
 
