@@ -465,6 +465,20 @@ full run's reason, `Package uses gleam build tool`, or `dependency uses gleam bu
 dependencies are Gleam ones, with the judge revision and no files. One Mix can build (a manager it has in the lock,
 or a build file) is compiled as any other.
 
+With `"judge": {"gleam": true}` (`NCC_JUDGE_GLEAM=1` on the portal) a Gleam package itself is built instead, the way
+Mix's own `:gleam` manager (Elixir 1.22, elixir-lang/elixir#14262) builds a Gleam dependency (`NccWorker.GleamBuild`):
+the rest of its locked closure is fetched at its locked versions, every closure package must be a Gleam one whose tree is
+its verified tarball, with no Elixir FFI (`src/**/*.ex`) and no parse or core transform in its Erlang FFI, and each is
+compiled with `gleam compile-package --no-dev --target erlang --package deps/<d> --out _build/host/lib/<d> --lib
+_build/host/lib`, dependencies first, cwd `deps/<d>`, `ERL_LIBS` at the build lib, by the image's pinned gleam (both
+Dockerfiles, 1.19.2). The closure is then built again in a second root with another `HOME` and one scheduler, and every
+beam must be the first one's in every chunk but `CInf`, `Dbgi`, `Docs` and `Line`, each `.app` and `include/` file byte
+for byte; else `gleam build differs between build roots: <app>/<path>`. A pass is judged by the rest of the toolchain
+judge as any build, with `manager` `gleam` and the compile input `{"kind": "gleam", "version": "1.19.2"}`; a refusal
+(`Compatibility.Gleam`) is a skip with the closure's lock fields. A failed `gleam compile-package` is the package's
+compile failure. A Mix package on a Gleam dependency stays skipped, the deterministic sibling is not built, and the
+compile fetches nothing: no egress beyond `deps.get`.
+
 A host compile that fails records the first compiler error of its log in `compile_observations.compile_error`
 (`NccWorker.CompileError`: an `error:` diagnostic with its file and line, an Erlang or C compiler's `file:line:`
 error, rebar3's failed file with its message, an exception, then Mix's own account; the project dir cut from its

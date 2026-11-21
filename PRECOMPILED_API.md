@@ -511,7 +511,12 @@ toolchain:
   and on builds of a package that declares no dependencies; a client that
   does not know the field ignores it. Format 1 never carries it.
 - `build.manager` — optional: the manager Mix built the package with
-  (`mix`, `rebar3` or `make`), from the build's compile-time trace. A client
+  (`mix`, `rebar3` or `make`), from the build's compile-time trace, or
+  `gleam` for a gleam build: a Gleam package compiled the way Mix's own
+  `:gleam` manager (Elixir 1.22) compiles a Gleam dependency, one
+  `gleam compile-package` per closure package, with the image's pinned gleam
+  (`NccWorker.GleamBuild`). A gleam build always carries a `gleam` compile
+  input and is listed under `builds_with_inputs` only. A client
   skips, as a miss, a build whose `manager` differs from its own
   `Mix.Dep.manager` for that dependency, and any dependency the project
   gives `:manager`, `:compile` or `:system_env` options. Toolchain builds
@@ -641,6 +646,9 @@ What it lists:
     read the byte order at compile time (`:erlang.system_info(:endian)`, `System.endianness/0`),
     such as nx choosing its float layouts. `value` is the byte order the build's compile ran with.
     Listed once, however many reads there were.
+  - `{"kind": "gleam", "version": "1.19.2"}` (gleam builds only): the gleam release the build
+    was compiled by, as `gleam --version` printed it. A gleam build's beams depend on the exact
+    release and on OTP, and on no Elixir code.
   - `{"kind": "os_type", "family": "unix" | "win32", "name": "linux" | ...}` (judge revision 17
     and later): the closure read the OS type at compile time (`:os.type/0`), such as kino's
     `Kino.JS` hook clearing its asset dir with `File.rm_rf!/1`. `family` and `name` are the
@@ -910,6 +918,14 @@ build fails as the reason it was not used:
       `:os.type/0` and, when the item has `name`, `name` is the second. Else `os_type_differs`,
       with the build's and the client's OS type (`unix:linux`, or the family alone for an item
       without `name`) as its arguments. A client that does not know the kind treats the item as
+      malformed: a miss;
+    - a `gleam` item holds when `gleam --version` on the client's `PATH` (the gleam its Mix
+      runs) prints `gleam <version>`. Else `gleam_version`, with the build's and the client's
+      release as its arguments, or `gleam_missing` without a usable gleam. A client does not
+      apply the Elixir rule to a build with manager `gleam` and such an item, and takes gleam
+      builds only together: when every Gleam dependency of the env takes one and the project
+      has no Gleam code (`gleam_dependent`, `gleam_project` otherwise), since a gleam build
+      ships no `_gleam_artefacts`. A client that does not know the kind treats the item as
       malformed: a miss;
     - a `set_by: "nerves"` `env` item holds when the project's environment sets `name` and its
       value, cut the same way at the project's own `NERVES_TOOLCHAIN` and `NERVES_SYSTEM`, is
