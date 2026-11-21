@@ -81,6 +81,28 @@ RUN set -eux; \
     cd /; \
     rm -rf /tmp/argus_warm /tmp/argus-warm-*
 
+# The pinned gleam compiler for Gleam packages (`NccWorker.GleamBuild`, behind
+# NCC_INPUT.judge.gleam): the release's static musl binary for this image's
+# arch, checked against the sha256 the release publishes, about 27 MB. Its
+# release is every gleam build's compile input, so a client takes a gleam
+# build only with this exact gleam on its PATH; bump it in both Dockerfiles
+# together (NccWorker.DockerfileTest).
+ARG GLEAM_VERSION=1.19.2
+ARG GLEAM_SHA256_AMD64=2ba2afb66ca9f6dcc01a4a6e9169b6942963bad6483bec9571ddc078cfe6f41f
+ARG GLEAM_SHA256_ARM64=d1d1a9d53f6b317c0563a4806873c8ccace54291ead023373728af379402d4f1
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) triple=x86_64-unknown-linux-musl; sum=${GLEAM_SHA256_AMD64};; \
+      arm64) triple=aarch64-unknown-linux-musl; sum=${GLEAM_SHA256_ARM64};; \
+      *) echo "no gleam release for this arch" >&2; exit 1;; \
+    esac && \
+    sudo curl -fsSL -o /tmp/gleam.tar.gz \
+      "https://github.com/gleam-lang/gleam/releases/download/v${GLEAM_VERSION}/gleam-v${GLEAM_VERSION}-${triple}.tar.gz" && \
+    echo "${sum}  /tmp/gleam.tar.gz" | sha256sum -c - && \
+    sudo tar --no-same-owner -xzf /tmp/gleam.tar.gz -C /usr/local/bin gleam && \
+    sudo rm /tmp/gleam.tar.gz && \
+    sudo chmod 755 /usr/local/bin/gleam && \
+    gleam --version
+
 # The host mounts /hex-cache read-only only for an image carrying this label:
 # its worker seeds a per-run HEX_HOME from the mount (NccWorker.HexCache),
 # where an older one writes the mount itself (Compatibility.Builder.Argv).

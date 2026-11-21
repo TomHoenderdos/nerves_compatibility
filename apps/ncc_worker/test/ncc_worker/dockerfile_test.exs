@@ -106,4 +106,29 @@ defmodule NccWorker.DockerfileTest do
     # The three the main image installs itself rather than inherit.
     for package <- ~w(libnl-3-dev libnl-genl-3-dev libsrtp2-dev), do: assert(main =~ package)
   end
+  # Both images that run toolchain builds (this one is the 1.20/29 image)
+  # carry the same gleam (`NccWorker.GleamBuild`): its release is every gleam
+  # build's compile input, so two images with two releases would serve two
+  # user populations from one row identity. The release's own sha256 files
+  # name these sums.
+  test "both images pin the same gleam release and check its sha256 per arch", %{text: main} do
+    pins =
+      for text <- [main, File.read!(@toolchain_dockerfile)] do
+        for arg <- ~w(GLEAM_VERSION GLEAM_SHA256_AMD64 GLEAM_SHA256_ARM64), into: %{} do
+          assert [_, value] = Regex.run(~r/^ARG #{arg}=(\S+)$/m, text), "no ARG #{arg}"
+          {arg, value}
+        end
+      end
+
+    assert [%{"GLEAM_VERSION" => "1.19.2"} = pin, pin] = pins
+    assert pin["GLEAM_SHA256_AMD64"] =~ ~r/\A[0-9a-f]{64}\z/
+    assert pin["GLEAM_SHA256_ARM64"] =~ ~r/\A[0-9a-f]{64}\z/
+
+    for text <- [main, File.read!(@toolchain_dockerfile)] do
+      assert text =~ ~r/sha256sum -c -/
+      assert text =~ ~r/x86_64-unknown-linux-musl/
+      assert text =~ ~r/aarch64-unknown-linux-musl/
+      assert text =~ ~r/gleam --version/
+    end
+  end
 end

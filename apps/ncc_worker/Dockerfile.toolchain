@@ -31,6 +31,28 @@ RUN apt-get update && \
       libnl-3-dev libnl-genl-3-dev libsrtp2-dev && \
     rm -rf /var/lib/apt/lists/*
 
+# The pinned gleam compiler for Gleam packages (`NccWorker.GleamBuild`, behind
+# NCC_INPUT.judge.gleam): the release's static musl binary for this image's
+# arch, checked against the sha256 the release publishes, about 27 MB. Its
+# release is every gleam build's compile input, so a client takes a gleam
+# build only with this exact gleam on its PATH; bump it in both Dockerfiles
+# together (NccWorker.DockerfileTest).
+ARG GLEAM_VERSION=1.19.2
+ARG GLEAM_SHA256_AMD64=2ba2afb66ca9f6dcc01a4a6e9169b6942963bad6483bec9571ddc078cfe6f41f
+ARG GLEAM_SHA256_ARM64=d1d1a9d53f6b317c0563a4806873c8ccace54291ead023373728af379402d4f1
+RUN case "$(dpkg --print-architecture)" in \
+      amd64) triple=x86_64-unknown-linux-musl; sum=${GLEAM_SHA256_AMD64};; \
+      arm64) triple=aarch64-unknown-linux-musl; sum=${GLEAM_SHA256_ARM64};; \
+      *) echo "no gleam release for this arch" >&2; exit 1;; \
+    esac && \
+    curl -fsSL -o /tmp/gleam.tar.gz \
+      "https://github.com/gleam-lang/gleam/releases/download/v${GLEAM_VERSION}/gleam-v${GLEAM_VERSION}-${triple}.tar.gz" && \
+    echo "${sum}  /tmp/gleam.tar.gz" | sha256sum -c - && \
+    tar --no-same-owner -xzf /tmp/gleam.tar.gz -C /usr/local/bin gleam && \
+    rm /tmp/gleam.tar.gz && \
+    chmod 755 /usr/local/bin/gleam && \
+    gleam --version
+
 # No user: Portal.Builder runs the container as an arbitrary `--user uid:gid`
 # with HOME=/home/nerves, so the home has to be usable by any uid.
 RUN mkdir -p /home/nerves/.mix /home/nerves/.hex /home/nerves/.cache /app && \
