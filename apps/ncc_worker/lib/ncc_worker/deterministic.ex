@@ -107,6 +107,12 @@ defmodule NccWorker.Deterministic do
 
   defp option_input?(_input), do: false
 
+  @doc false
+  # A sibling not built for `reason`: a build the request was read for but
+  # that has no Mix compile to repeat (a gleam build, `NccWorker.GleamBuild`).
+  @spec skipped_build(map(), String.t(), keyword()) :: map()
+  def skipped_build(toolchain, reason, opts), do: skipped(toolchain, reason, opts)
+
   defp skipped(toolchain, reason, opts) do
     %{
       status: "skipped",

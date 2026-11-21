@@ -1269,6 +1269,113 @@ defmodule NccWorker.ToolchainModeTest do
                result.toolchain_build
     end
 
+    # `gleam` for `NccWorker.GleamBuild`: `compile-package` writes the beam
+    # and `.app` of the app it builds into `--out`.
+    defp fake_gleam do
+      fn
+        ["--version"], _ ->
+          {"gleam 1.19.2\n", 0}
+
+        ["compile-package" | args], _ ->
+          out = Enum.at(args, Enum.find_index(args, &(&1 == "--out")) + 1)
+          app = Path.basename(out)
+          forms = [{:attribute, 1, :module, String.to_atom(app)}, {:attribute, 1, :export, []}]
+          {:ok, _, beam} = :compile.forms(forms, [:debug_info])
+          File.mkdir_p!(Path.join(out, "ebin"))
+          File.write!(Path.join([out, "ebin", app <> ".beam"]), beam)
+
+          File.write!(
+            Path.join([out, "ebin", app <> ".app"]),
+            ~s({application, #{app}, [{vsn, "1.0.0"}, {modules, [#{app}]}]}.\n)
+          )
+
+          {"", 0}
+      end
+    end
+
+    defp gleam_run(dir) do
+      {proj, input, paths} = toolchain_run(dir)
+      gleam(proj, "sample", "[:gleam]")
+      gleam(proj, "dep", "[]")
+      File.rm_rf!(Path.join(proj, "_build"))
+      {proj, Map.put(input, :judge, %{gleam: true}), paths}
+    end
+
+    defp gleam_opts(extra \\ []) do
+      trees = fn _ -> %{"sample" => {:ok, []}, "dep" => {:ok, []}} end
+      [gleam: fake_gleam(), gleam_trees: trees, host_trace: never_compiled()] ++ extra
+    end
+
+    test "with judge.gleam it is built with gleam and judged as any build", %{tmp_dir: dir} do
+      {proj, input, paths} = gleam_run(dir)
+
+      assert {:ok, result} =
+               Worker.toolchain_project(proj, input, paths, @toolchain, gleam_opts())
+
+      assert %{
+               status: "pass",
+               reason: nil,
+               manager: "gleam",
+               compile_inputs: [%{"kind" => "gleam", "version" => "1.19.2"}],
+               compile_env: [],
+               portability_rule: 2,
+               judge_revision: revision,
+               file_manifest: %{"ebin" => ebin}
+             } = result.toolchain_build
+
+      assert revision == Portability.judge_revision()
+
+      assert Enum.map(ebin, & &1["path"]) |> Enum.sort() == [
+               "ebin/sample.app",
+               "ebin/sample.beam"
+             ]
+
+      assert result.toolchain_build.deps_lock["dep"]["version"] == "1.2.0"
+      assert result.toolchain_build.compile_observations["gleam"]["closure"] == ["dep", "sample"]
+      assert result.deps_lock
+    end
+
+    test "with judge.gleam a refusal is a skip that names the manager", %{tmp_dir: dir} do
+      {proj, input, paths} = gleam_run(dir)
+      File.write!(Path.join([proj, "deps", "dep", "src", "dep_ffi.ex"]), "defmodule D do end\n")
+
+      assert {:ok, result} =
+               Worker.toolchain_project(proj, input, paths, @toolchain, gleam_opts())
+
+      assert %{
+               status: "skipped",
+               reason: "gleam package compiles Elixir: dep",
+               manager: "gleam",
+               file_manifest: nil,
+               judge_revision: revision
+             } = result.toolchain_build
+
+      assert is_integer(revision)
+      assert result.toolchain_build.deps_lock["dep"]
+    end
+
+    test "with judge.gleam a deterministic sibling is not built", %{tmp_dir: dir} do
+      {proj, input, paths} = gleam_run(dir)
+      input = Map.put(input, :deterministic, true)
+
+      assert {:ok, result} =
+               Worker.toolchain_project(proj, input, paths, @toolchain, gleam_opts())
+
+      assert %{status: "skipped", reason: "not a Mix build"} = result.deterministic_build
+    end
+
+    test "with judge.gleam a Mix package on a Gleam dependency stays skipped", %{tmp_dir: dir} do
+      {proj, input, paths} = toolchain_run(dir)
+      gleam(proj, "dep", "[]")
+      input = Map.put(input, :judge, %{gleam: true})
+
+      assert {:ok, result} =
+               Worker.toolchain_project(proj, input, paths, @toolchain, gleam_opts())
+
+      assert %{status: "skipped", reason: "dependency uses gleam build tool: dep"} =
+               result.toolchain_build
+    end
+
     test "one Mix builds with a build tool it has is compiled as any other", %{tmp_dir: dir} do
       parent = self()
 

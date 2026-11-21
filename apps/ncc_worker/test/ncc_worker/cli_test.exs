@@ -112,6 +112,11 @@ defmodule NccWorker.CLITest do
              CLI.parse_input(~s({"mode": "toolchain", "judge": {"makefile_rule2": true}}))
   end
 
+  test "parse_input/1 reads judge.gleam" do
+    assert {:ok, %{judge: %{gleam: true}}} =
+             CLI.parse_input(~s({"run_id":"r","mode":"toolchain","judge":{"gleam":true}}))
+  end
+
   test "parse_input/1 reads judge.foreign_priv" do
     json =
       ~s({"run_id":"r","mode":"toolchain","judge":{"foreign_priv":true,"makefile_rule2":true}})

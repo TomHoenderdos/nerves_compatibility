@@ -2199,14 +2199,10 @@ defmodule NccWorker.Worker do
         foreign_priv: foreign_priv?(input)
       ] ++ opts
 
+    request = not_mix_request(compile_request(input), project_dir, package_name, gleam?(input))
+
     with {:ok, compiled} <-
-           toolchain_compile(
-             project_dir,
-             not_mix_request(compile_request(input), project_dir, package_name),
-             package_name,
-             paths,
-             compile_opts
-           ),
+           toolchain_compile(project_dir, request, package_name, paths, compile_opts),
          build =
            compiled
            |> compiled_build(project_dir, package_name, toolchain, makefile_rule2: rule2)
@@ -2246,6 +2242,12 @@ defmodule NccWorker.Worker do
   # A world build that was not built, or any build that did not pass, gets a
   # skipped one, so the result says the request was read. `nil` otherwise.
   # Tests inject the sibling's trace as `deterministic_trace:`.
+  defp deterministic(input, %{gleam: _}, _build, _project_dir, _paths, toolchain, opts) do
+    if Deterministic.requested?(input),
+      do: {:ok, Deterministic.skipped_build(toolchain, "not a Mix build", opts)},
+      else: {:ok, nil}
+  end
+
   defp deterministic(input, compiled, build, project_dir, paths, toolchain, opts) do
     if Deterministic.requested?(input) do
       Deterministic.build(
@@ -2369,12 +2371,16 @@ defmodule NccWorker.Worker do
   defp compile_request(input), do: input[:optional_deps]
 
   # A closure Mix cannot build (`NccWorker.Gleam`) compiles nothing, whatever
-  # was asked; a pinned set Mix did not reproduce stays that refusal.
-  defp not_mix_request({:pins_refused, _} = request, _project_dir, _package_name), do: request
+  # was asked; a pinned set Mix did not reproduce stays that refusal. With
+  # `judge.gleam` on, a Gleam package itself is built with gleam instead
+  # (`NccWorker.GleamBuild`); a Mix package on a Gleam dependency is not.
+  defp not_mix_request({:pins_refused, _} = request, _project_dir, _package_name, _gleam?),
+    do: request
 
-  defp not_mix_request(request, project_dir, package_name) do
+  defp not_mix_request(request, project_dir, package_name, gleam?) do
     case NccWorker.Gleam.skip_reason(project_dir, package_name) do
       nil -> request
+      "Package uses gleam build tool" when gleam? -> {:gleam, request}
       reason -> {:not_mix, reason}
     end
   end
@@ -2392,6 +2398,25 @@ defmodule NccWorker.Worker do
 
   defp compiled_build(%{not_mix: reason}, _project_dir, _package_name, toolchain, opts),
     do: unbuilt(toolchain, reason, opts)
+
+  # A gleam build that refused (`NccWorker.GleamBuild`): skipped with no
+  # files, but it did resolve a closure, which the lock-derived fields describe.
+  defp compiled_build(
+         %{gleam_skip: reason} = compiled,
+         project_dir,
+         package_name,
+         toolchain,
+         opts
+       ),
+       do: %{
+         unbuilt(toolchain, reason, opts)
+         | deps_lock: DepsLock.read(project_dir, package_name),
+           package_checksum: DepsLock.package_checksum(project_dir, package_name),
+           declared: DepsLock.declared(project_dir, package_name),
+           portability_rule: 2,
+           manager: "gleam",
+           compile_observations: compiled.observations
+       }
 
   defp compiled_build(compiled, project_dir, package_name, toolchain, opts),
     do:
@@ -2451,6 +2476,11 @@ defmodule NccWorker.Worker do
   # the portal sends exactly `true` (`Portal.Builder.judge_input/1`).
   defp foreign_priv?(%{judge: %{foreign_priv: true}}), do: true
   defp foreign_priv?(_input), do: false
+
+  # NCC_INPUT.judge.gleam (`NccWorker.GleamBuild`): off unless the portal
+  # sends exactly `true` (`Portal.Builder.judge_input/1`).
+  defp gleam?(%{judge: %{gleam: true}}), do: true
+  defp gleam?(_input), do: false
 
   @doc false
   # The toolchain run's one compile (`NccWorker.HostTrace`). With "exclude"
@@ -2524,7 +2554,32 @@ defmodule NccWorker.Worker do
     {:ok, %{pins_skip: reason, optional_deps: pinned_info()}}
   end
 
-  # A closure that is not a Mix build (`not_mix_request/3`): nothing is
+  # A Gleam package with `judge.gleam` on (`not_mix_request/4`): its closure
+  # built with gleam, nothing added (Gleam has no optional dependencies),
+  # and its verdict judged as a traced compile's.
+  def toolchain_compile(project_dir, {:gleam, request}, package_name, paths, opts) do
+    log_host(paths, "Gleam package, built with gleam compile-package")
+
+    gleam_opts =
+      [
+        env: host_env(project_dir),
+        deps_get: Keyword.get(opts, :deps_get, &Project.run_deps_get/2)
+      ] ++
+        Keyword.take(opts, [:gleam]) ++
+        Enum.flat_map(Keyword.take(opts, [:gleam_trees]), fn {_, trees} -> [trees: trees] end)
+
+    info =
+      if request == "exclude",
+        do: Map.put(optional_deps_info([], [], "not_requested"), :skipped, []),
+        else: Map.put(optional_deps_info([], [], nil), :skipped, [])
+
+    with {:ok, compiled} <-
+           NccWorker.GleamBuild.compile(project_dir, package_name, paths, gleam_opts) do
+      {:ok, compiled |> Map.put(:gleam, true) |> Map.put(:optional_deps, info)}
+    end
+  end
+
+  # A closure that is not a Mix build (`not_mix_request/4`): nothing is
   # added or compiled, and the build is skipped with `reason`.
   def toolchain_compile(_project_dir, {:not_mix, reason}, _package_name, paths, _opts) do
     log_host(paths, "Not a Mix build, nothing is compiled: " <> reason)
