@@ -6,4 +6,7 @@ unless File.exists?("/proc/self/maps"),
 
 # Tests tagged :integration need Hex.pm (and real package builds); they run
 # only through `make test-integration` or `make test-portability-goldens`.
-ExUnit.start(exclude: [:integration])
+# Tests tagged :gleam run the gleam binary itself, only where one is on PATH
+# (the toolchain image has it).
+gleam = if System.find_executable("gleam"), do: [], else: [:gleam]
+ExUnit.start(exclude: [:integration | gleam])

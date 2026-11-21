@@ -372,14 +372,11 @@ defmodule NccWorker.GleamBuild do
   defp chunks(<<>>, acc), do: {:ok, Enum.reverse(acc)}
 
   defp chunks(<<id::binary-size(4), len::32, rest::binary>>, acc) when byte_size(rest) >= len do
-    <<data::binary-size(len), rest::binary>> = rest
-    pad = rem(4 - rem(len, 4), 4)
-
-    rest =
-      if byte_size(rest) >= pad, do: binary_part(rest, pad, byte_size(rest) - pad), else: <<>>
-
+    data = binary_part(rest, 0, len)
+    # Chunks are padded to four bytes; the last one may end without its pad.
+    next = min(len + rem(4 - rem(len, 4), 4), byte_size(rest))
     acc = if id in @metadata_chunks, do: acc, else: [{id, data} | acc]
-    chunks(rest, acc)
+    chunks(binary_part(rest, next, byte_size(rest) - next), acc)
   end
 
   defp chunks(_rest, _acc), do: :error

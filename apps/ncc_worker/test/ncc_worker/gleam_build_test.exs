@@ -68,7 +68,10 @@ defmodule NccWorker.GleamBuildTest do
         else
           literal = if app in bake, do: out, else: "same"
 
+          # The source file names the root, as an FFI file's does: it reaches
+          # `Dbgi` and `Line` only.
           forms = [
+            {:attribute, 1, :file, {String.to_charlist(Path.join(out, "x.erl")), 1}},
             {:attribute, 1, :module, String.to_atom(app)},
             {:attribute, 1, :export, [f: 0]},
             {:function, 1, :f, 0,
@@ -261,10 +264,13 @@ defmodule NccWorker.GleamBuildTest do
   end
 
   test "metadata chunks and gleam's own caches may differ between the roots", %{tmp_dir: dir} do
-    # The fake's beams carry `debug_info`, whose abstract code holds no root,
-    # but its `.cache` is the out dir itself, as gleam's holds the source path.
+    # The fake's beams name their root in `Dbgi` and `Line`, and its `.cache`
+    # is the out dir itself, as gleam's holds the source path.
     proj = project(dir)
     assert {:ok, %{verdict: %{status: :pass}}} = compile(proj, dir, [])
+
+    beam = File.read!(Path.join([proj, "_build", "host", "lib", "json", "ebin", "json.beam"]))
+    assert beam =~ proj
   end
 
   test "a failed gleam compile is the package's compile failure, named", %{tmp_dir: dir} do
@@ -296,5 +302,53 @@ defmodule NccWorker.GleamBuildTest do
              "--lib",
              "/p/_build/host/lib"
            ]
+  end
+
+  # The real binary, where one is on PATH (the toolchain image has it; CI and
+  # most laptops do not): a Gleam module and an Erlang FFI file build, and
+  # build the same in the second root.
+  @tag :gleam
+  test "the image's gleam builds a package and passes its second build", %{tmp_dir: dir} do
+    lock = """
+    %{
+      "app": {:hex, :app, "1.0.0", "i-app", [:gleam], [], "hexpm", "o-app"},
+    }
+    """
+
+    proj = project(dir, lock: lock, fetched: ["app"])
+    src = Path.join([proj, "deps", "app", "src"])
+
+    File.write!(
+      Path.join([proj, "deps", "app", "gleam.toml"]),
+      ~s(name = "app"\nversion = "1.0.0"\n)
+    )
+
+    File.write!(Path.join(src, "app.gleam"), """
+    @external(erlang, "app_ffi", "id")
+    pub fn id(x: Int) -> Int
+
+    pub fn twice(x: Int) -> Int {
+      let assert True = x >= 0
+      id(x) * 2
+    }
+    """)
+
+    File.write!(
+      Path.join(src, "app_ffi.erl"),
+      "-module(app_ffi).\n-export([id/1]).\nid(X) -> X.\n"
+    )
+
+    trees = fn _ -> %{"app" => {:ok, []}} end
+
+    assert {:ok, %{host: %{status: :pass}, verdict: verdict}} =
+             GleamBuild.compile(proj, "app", paths(dir), trees: trees, env: [])
+
+    assert [%{"kind" => "gleam", "version" => version}] = verdict.compile_inputs
+    assert {:ok, ^version} = Compatibility.Gleam.parse_version("gleam " <> version)
+
+    ebin = Path.join([proj, "_build", "host", "lib", "app", "ebin"])
+    assert File.regular?(Path.join(ebin, "app.beam"))
+    assert File.regular?(Path.join(ebin, "app_ffi.beam"))
+    assert File.read!(Path.join(ebin, "app.app")) =~ ~s({vsn, "1.0.0"})
   end
 end
