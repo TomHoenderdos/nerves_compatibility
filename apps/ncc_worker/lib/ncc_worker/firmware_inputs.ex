@@ -123,7 +123,10 @@ defmodule NccWorker.FirmwareInputs do
       listed in `classes`), whether or not the beams bind: the target's own
       `footprint.file_manifest` is removed, so nothing of it is archived or
       published, as `NccWorker.FirmwareBuildRoot` withholds a baked build
-      path.
+      path. A target that publishes its `.app` alone, from a `mix.exs` that
+      runs no dependency code, takes no `"taint"`
+      (`NccWorker.FirmwareAppOnly`, stream S12: nerves_pack has no `lib/`,
+      and Mix writes its `.app` from its own project).
     * `"unjudged"`: any other refusal, no verdict (the trace did not run or
       finish, the beams do not bind, the run's or the judge's budget is
       spent), or a target built against another closure; the files
@@ -145,7 +148,17 @@ defmodule NccWorker.FirmwareInputs do
   """
 
   alias Compatibility.CompileInputs
-  alias NccWorker.{BeamScan, FirmwareJudge, HexHome, Portability, TargetScan, Tracer}
+
+  alias NccWorker.{
+    BeamScan,
+    FirmwareAppOnly,
+    FirmwareJudge,
+    HexHome,
+    Portability,
+    TargetScan,
+    Tracer
+  }
+
   alias NccWorker.Portability.{ConfigReads, Context}
   alias NccWorker.FirmwareInputs.LayoutNotRestored
 
@@ -222,7 +235,8 @@ defmodule NccWorker.FirmwareInputs do
         judge?: judge?,
         inputs?: inputs?,
         deadline: judge_deadline(ctx),
-        package: ctx.package
+        package: ctx.package,
+        dep_dir: Path.join([ctx.project_dir, "deps", ctx.package])
       }
 
       Enum.reduce(passing, {systems, []}, fn {name, target_env, eligible?}, {acc, lines} ->
@@ -336,8 +350,13 @@ defmodule NccWorker.FirmwareInputs do
   defp put_one(systems, name, {:skip, reason, texts}, how) do
     lines = not_recorded(name, reason, how)
 
+    classes =
+      texts
+      |> FirmwareJudge.classes(how.package)
+      |> without_foreign_taint(systems[name], how)
+
     {systems, judge_lines} =
-      case FirmwareJudge.classes(texts, how.package) do
+      case classes do
         [] -> judged(systems, name, how, {"unjudged", reason, []})
         classes -> judged(systems, name, how, {"skipped", reason, classes})
       end
@@ -353,6 +372,15 @@ defmodule NccWorker.FirmwareInputs do
   defp put_one(systems, name, _other, how) do
     {systems, judge_lines} = judged(systems, name, how, {"unjudged", "no inputs", []})
     {systems, not_recorded(name, "no inputs", how) ++ judge_lines}
+  end
+
+  # Stream S12: a dependency's taint reaches only what the package compiled.
+  # A target whose published files are its `.app` alone, from a mix.exs that
+  # runs no dependency code (`NccWorker.FirmwareAppOnly`), cannot carry it.
+  defp without_foreign_taint(classes, result, how) do
+    if "taint" in classes and FirmwareAppOnly.app_only?(result, how.dep_dir),
+      do: classes -- ["taint"],
+      else: classes
   end
 
   # The published `.app`'s own `compile_env`, then every config read of the

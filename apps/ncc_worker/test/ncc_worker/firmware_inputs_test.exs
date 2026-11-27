@@ -268,6 +268,129 @@ defmodule NccWorker.FirmwareInputsTest do
       end
     end
 
+    # Stream S12 (F442): nerves_pack 0.7.2 has no lib/, so every firmware
+    # build of it publishes its `.app` alone, which Mix writes from its own
+    # mix.exs. A dependency's taint cannot reach that file.
+    @app_only_mix_exs """
+    defmodule Pkg.MixProject do
+      use Mix.Project
+
+      @version "0.7.2"
+
+      def project do
+        [app: :pkg, version: @version, start_permanent: Mix.env() == :prod, deps: deps()]
+      end
+
+      def application, do: []
+
+      defp deps do
+        [{:nerves_motd, "> 0.0.0"}, {:ex_doc, "~> 0.22", only: :docs, runtime: false}]
+      end
+    end
+    """
+    @motd_taint "closure dependency observed the host: nerves_motd (compile-time probe of a " <>
+                  "dependency outside the closure: Elixir.Igniter via Code.ensure_loaded?/1)"
+    @cwd_read "compile-time host read: file:get_cwd/0 (dispatcher stack, first frame Elixir.Enum)"
+
+    defp manifest(paths, priv \\ []) do
+      entry = &%{"path" => &1, "size" => 1, "sha256" => String.duplicate("a", 64), "mode" => 420}
+      ebin = Enum.map(paths, entry)
+      %{"footprint" => %{"file_manifest" => %{"ebin" => ebin, "priv" => Enum.map(priv, entry)}}}
+    end
+
+    # `mix_exs` nil: the package dir has no mix.exs.
+    defp judge_app_only(dir, mix_exs, scan, texts) do
+      pkg = Path.join([dir, "deps", "pkg"])
+      File.mkdir_p!(pkg)
+      if mix_exs, do: File.write!(Path.join(pkg, "mix.exs"), mix_exs)
+      record = recorder(self(), {:skip, hd(texts), texts})
+
+      {systems, _lines} =
+        FirmwareInputs.put(
+          %{"rpi4" => pass(%{beam_scan: scan})},
+          judging(ctx(dir, ["rpi4"])),
+          record: record
+        )
+
+      systems["rpi4"]
+    end
+
+    test "a target that publishes its .app alone takes no dependency's taint",
+         %{tmp_dir: tmp_dir} do
+      texts = [@cwd_read, @motd_taint]
+      result = judge_app_only(tmp_dir, @app_only_mix_exs, manifest(["ebin/pkg.app"]), texts)
+
+      refute withheld?(result)
+      assert result.firmware_judge == %{status: "unjudged", reason: @cwd_read, classes: []}
+    end
+
+    test "the same taint still withholds a target with a beam or a priv file",
+         %{tmp_dir: tmp_dir} do
+      for scan <- [
+            manifest(["ebin/pkg.app", "ebin/Elixir.Pkg.beam"]),
+            manifest(["ebin/pkg.app"], ["priv/x.so"]),
+            manifest([])
+          ] do
+        result = judge_app_only(tmp_dir, @app_only_mix_exs, scan, [@motd_taint])
+        assert withheld?(result)
+        assert result.firmware_judge.classes == ["taint"]
+      end
+    end
+
+    test "an .app-only target keeps its own probe, plugin or hook class", %{tmp_dir: tmp_dir} do
+      for {texts, classes} <- [
+            {["pkg: " <> @probe, @motd_taint], ["probe", "taint"]},
+            {["rebar3 build runs plugins", @motd_taint], ["plugins_hooks", "taint"]}
+          ] do
+        result = judge_app_only(tmp_dir, @app_only_mix_exs, manifest(["ebin/pkg.app"]), texts)
+        assert withheld?(result)
+        assert result.firmware_judge.classes == classes -- ["taint"]
+      end
+    end
+
+    test "an .app-only target keeps the taint when its mix.exs can run a dependency's code",
+         %{tmp_dir: tmp_dir} do
+      application = "def application, do: []"
+
+      for {mix_exs, n} <-
+            Enum.with_index([
+              # application/0 calls into a dependency module, by alias, by
+              # name or as an Erlang module
+              String.replace(
+                @app_only_mix_exs,
+                application,
+                "def application, do: [env: [m: NervesMotd.f()]]"
+              ),
+              String.replace(
+                @app_only_mix_exs,
+                application,
+                ~s|def application, do: [env: [m: apply(String.to_atom("Elixir.X"), :f, [])]]|
+              ),
+              String.replace(
+                @app_only_mix_exs,
+                application,
+                "def application, do: [env: [m: :motd.f()]]"
+              ),
+              String.replace(
+                @app_only_mix_exs,
+                application,
+                "def application, do: [env: Application.get_all_env(:motd)]"
+              ),
+              # a dependency's compiler or a compile alias
+              String.replace(@app_only_mix_exs, "deps: deps()", "deps: deps(), compilers: [:x]"),
+              String.replace(@app_only_mix_exs, "deps: deps()", "deps: deps(), aliases: [x: []]"),
+              # not parseable, or none
+              "defmodule Pkg.MixProject do",
+              nil
+            ]) do
+        dir = Path.join(tmp_dir, Integer.to_string(n))
+        result = judge_app_only(dir, mix_exs, manifest(["ebin/pkg.app"]), [@motd_taint])
+
+        assert withheld?(result), inspect(mix_exs)
+        assert result.firmware_judge.classes == ["taint"]
+      end
+    end
+
     test "any other refusal, or no verdict, leaves the files and records unjudged",
          %{tmp_dir: tmp_dir} do
       proj = project(tmp_dir, @plain)
