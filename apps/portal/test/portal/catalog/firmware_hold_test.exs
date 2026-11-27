@@ -42,7 +42,8 @@ defmodule Portal.Catalog.FirmwareHoldTest do
 
   # A run of jason `version` finished at `at` whose rpi4 target publishes
   # `bytes`. `scope: "targets"` makes it a partial run of `systems:` only;
-  # `rpi4:` merges into the rpi4 target's result.
+  # `rpi4:` merges into the rpi4 target's result; `lock:` is the run's
+  # `deps_lock` (default `%{}`, nil for none on record).
   defp run!(version, at, bytes, opts \\ []) do
     dir = tmp_dir()
     File.write!(Path.join(dir, sha(bytes)), bytes)
@@ -67,7 +68,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       |> Map.merge(%{
         "run_id" => "fw-hold-#{version}-#{System.unique_integer([:positive])}",
         "package" => %{"name" => "jason", "version" => version},
-        "deps_lock" => %{},
+        "deps_lock" => Keyword.get(opts, :lock, %{}),
         "package_checksum" => "outer",
         "finished_at" => at,
         "systems" => systems
@@ -444,6 +445,127 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       assert {:ok, _counts} = Holds.undo(@judge, at)
       assert rpi4_of(later).unpublished_reason == @judge
       refute served_rpi4?("1.4.0")
+    end
+  end
+
+  # Stream S12 (F442): a taint refusal proves only that the tainting
+  # dependency's release compiled into the refusing closure. It withdraws and
+  # holds the builds of its target whose closure holds that release, and no
+  # other; a probe, plugin or hook refusal is the package's own code and
+  # keeps the whole version.
+  describe "a taint refusal's scope" do
+    @motd "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+    @lock18 %{
+      "nerves_motd" => %{"version" => "0.1.18", "checksum" => "m18"},
+      "nerves_runtime" => %{"version" => "0.13.9", "checksum" => "rt"}
+    }
+    @lock17 %{
+      "nerves_motd" => %{"version" => "0.1.17", "checksum" => "m17"},
+      "nerves_runtime" => %{"version" => "0.13.9", "checksum" => "rt"}
+    }
+    @lock_without %{"nerves_runtime" => %{"version" => "0.13.9", "checksum" => "rt"}}
+
+    defp taint(extra \\ %{}),
+      do:
+        Map.merge(
+          verdict("skipped", "closure dependency observed the host: nerves_motd (#{@motd})", [
+            "taint"
+          ]),
+          Map.put(extra, "taints", Map.get(extra, "taints", ["nerves_motd"]))
+        )
+
+    # Three older builds of the version, one closure each: with nerves_motd
+    # 0.1.18, with 0.1.17, without it, and one whose closure is not on record.
+    defp older!(version) do
+      %{
+        m18: run!(version, "2026-11-01T10:00:00Z", "m18-" <> version, lock: @lock18),
+        m17: run!(version, "2026-11-01T11:00:00Z", "m17-" <> version, lock: @lock17),
+        without: run!(version, "2026-11-01T12:00:00Z", "wo-" <> version, lock: @lock_without),
+        unknown: run!(version, "2026-11-01T13:00:00Z", "un-" <> version, lock: nil)
+      }
+    end
+
+    test "withdraws only the older builds whose closure holds the dependency at that release" do
+      old = older!("1.4.0")
+
+      refused =
+        run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+
+      assert rpi4_of(refused).firmware_judge == taint()
+      assert rpi4_of(old.m18).unpublished_reason == @judge
+      assert rpi4_of(old.m18).unpublished_at == rpi4_of(refused).inserted_at
+      assert rpi4_of(old.unknown).unpublished_reason == @judge
+      assert is_nil(rpi4_of(old.m17).unpublished_at)
+      assert is_nil(rpi4_of(old.without).unpublished_at)
+      assert served_rpi4?("1.4.0")
+    end
+
+    test "holds only the later builds whose closure holds the dependency at that release" do
+      _ = run!("1.4.0", "2026-11-01T10:00:00Z", "refused", lock: @lock18, judge: taint())
+
+      m18 = run!("1.4.0", "2026-11-02T10:00:00Z", "m18", lock: @lock18)
+      m17 = run!("1.4.0", "2026-11-02T11:00:00Z", "m17", lock: @lock17)
+      without = run!("1.4.0", "2026-11-02T12:00:00Z", "wo", lock: @lock_without)
+
+      assert rpi4_of(m18).unpublished_reason == @judge
+      assert is_nil(rpi4_of(m17).unpublished_at)
+      assert is_nil(rpi4_of(without).unpublished_at)
+    end
+
+    test "a refusal that names no taint, or whose closure lacks it, keeps the whole target" do
+      for {judge, lock} <- [
+            {Map.delete(taint(), "taints"), @lock18},
+            {taint(), @lock_without},
+            {taint(%{"taints" => ["nerves_motd", "other"]}), @lock18}
+          ] do
+        version = "1.7.#{System.unique_integer([:positive])}"
+        old = older!(version)
+        _ = run!(version, "2026-11-02T10:00:00Z", "refused-" <> version, lock: lock, judge: judge)
+
+        for key <- [:m18, :m17, :without, :unknown] do
+          assert rpi4_of(old[key]).unpublished_reason == @judge, inspect({judge, key})
+        end
+      end
+    end
+
+    test "a probe, plugin or hook refusal keeps the whole version, every closure and system" do
+      for classes <- [["probe", "taint"], ["plugins_hooks", "taint"]] do
+        version = "1.8.#{System.unique_integer([:positive])}"
+        old = older!(version)
+        judge = %{taint() | "classes" => classes}
+
+        _ =
+          run!(version, "2026-11-02T10:00:00Z", "refused-" <> version,
+            lock: @lock18,
+            judge: judge
+          )
+
+        for key <- [:m18, :m17, :without, :unknown] do
+          assert rpi4_of(old[key]).unpublished_reason == @judge, inspect({classes, key})
+        end
+
+        later = run!(version, "2026-11-03T10:00:00Z", "later-" <> version, lock: @lock_without)
+        assert result_of(later, "nerves_system_x86_64").unpublished_reason == @judge
+      end
+    end
+
+    test "an undo that serves a row again does not re-hold it outside the scope" do
+      old = older!("1.4.0")
+      at = revoke!(rpi4_of(old.m17), @probe)
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+
+      assert {:ok, _counts} = Holds.undo(@probe, at)
+      assert is_nil(rpi4_of(old.m17).unpublished_at)
+      assert rpi4_of(old.m18).unpublished_reason == @judge
+    end
+
+    test "a malformed taints list is dropped, and the refusal keeps the whole target" do
+      old = older!("1.4.0")
+      judge = taint(%{"taints" => ["Not An App"]})
+      refused = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: judge)
+
+      assert rpi4_of(refused).firmware_judge == Map.delete(judge, "taints")
+      assert rpi4_of(old.m17).unpublished_reason == @judge
     end
   end
 

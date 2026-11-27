@@ -243,11 +243,13 @@ defmodule NccWorker.FirmwareInputsTest do
          %{tmp_dir: tmp_dir} do
       proj = project(tmp_dir, @module_read)
 
-      for {texts, classes} <- [
-            {["portability could not be judged", "pkg: " <> @probe], ["probe"]},
-            {["rebar3 build runs plugins"], ["plugins_hooks"]},
+      for {texts, classes, taints} <- [
+            {["portability could not be judged", "pkg: " <> @probe], ["probe"], nil},
+            {["rebar3 build runs plugins"], ["plugins_hooks"], nil},
+            # Stream S12: a taint names its dependencies, for the portal's
+            # closure scope.
             {["closure dependency observed the host: crc32cer (rebar3 build runs pre_hooks)"],
-             ["taint"]}
+             ["taint"], ["crc32cer"]}
           ] do
         record = recorder(self(), {:skip, hd(texts), texts})
 
@@ -258,7 +260,9 @@ defmodule NccWorker.FirmwareInputsTest do
         assert result.status == :pass
         assert withheld?(result), inspect(texts)
         refute Map.has_key?(result, :compile_inputs)
-        assert result.firmware_judge == %{status: "skipped", reason: hd(texts), classes: classes}
+        judge = %{status: "skipped", reason: hd(texts), classes: classes}
+        judge = if taints, do: Map.put(judge, :taints, taints), else: judge
+        assert result.firmware_judge == judge
 
         assert lines == [
                  "Compile inputs of rpi4 not recorded: #{hd(texts)}",

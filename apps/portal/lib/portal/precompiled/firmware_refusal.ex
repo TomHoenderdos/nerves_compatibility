@@ -47,7 +47,19 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   of any firmware target (review S10), that was built before it or is no
   judge pass itself (review B1: a later build the judge did not run on, or
   could not judge, does not serve over the refusal; only a judge pass
-  does). Its withdrawals carry `SystemResult.judge_refusal/0` and, as
+  does).
+
+  A refusal for a dependency's taint alone proves only that the tainting
+  dependency's release compiled into its closure (stream S12, F442: one
+  nerves_pack closure's refusal for nerves_motd 0.1.18 withdrew every closure
+  and every system release of rpi4). So when its verdict names the
+  dependencies (`taints`, `NccWorker.FirmwareJudge.taints/2`) and its own
+  closure holds each (its `deps_lock`, a system result's own or else its
+  run's), it takes only the builds of its target whose closure holds one of
+  them at the same release (`version` and outer `checksum`), and those
+  whose closure is not on record. A taint refusal stored before (no
+  `taints`) keeps its whole target. `Portal.Precompiled.Holds` holds new
+  builds by the same scope. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
   timestamp, the refusing build's `inserted_at` (the newest refusal's, when
   several apply), the same hold `Portal.Precompiled.Holds` gives a new
   build of the target at ingest.
@@ -78,6 +90,7 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   """
 
   alias Portal.Catalog.SystemResult
+  alias Portal.Precompiled.RefusalScope
   alias Portal.Repo
 
   require Logger
@@ -134,14 +147,21 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   )
   """
 
+  # A system result's closure: its own `deps_lock` (a target that kept its
+  # optional dependencies), else that of the run that built it.
+  @result_lock "coalesce(o.deps_lock, CASE WHEN o.carried_from_run_id IS NULL " <>
+                 "THEN orun.deps_lock ELSE ob.deps_lock END)"
+
   # The firmware judge's refusals of a package version (`$1`/`$2`, NULL:
   # every one): each refusing build's target, whether it holds every target
-  # (`wide`), when it was built and its hold timestamp (`at`).
+  # (`wide`), when it was built, its hold timestamp (`at`) and, for a taint
+  # alone, the releases it is scoped to (`taint_lock`).
   @refusals_cte """
   refusals AS (
     SELECT r.package_id, r.version_tested AS version, f.system_pkg AS target,
            (f.firmware_judge->'classes' ?| ARRAY['probe', 'plugins_hooks']) AS wide,
-           r.finished_at AS built, f.inserted_at AS at
+           r.finished_at AS built, f.inserted_at AS at,
+           #{RefusalScope.taint_lock("f.firmware_judge", "coalesce(f.deps_lock, r.deps_lock)")} AS taint_lock
     FROM catalog_system_results f JOIN catalog_runs r ON r.id = f.run_id
     WHERE ($1::uuid IS NULL OR r.package_id = $1::uuid)
       AND ($2::text IS NULL OR r.version_tested = $2::text)
@@ -151,7 +171,8 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     UNION ALL
     SELECT f.package_id, f.version, f.target,
            (f.firmware_judge->'classes' ?| ARRAY['probe', 'plugins_hooks']),
-           f.finished_at, f.inserted_at
+           f.finished_at, f.inserted_at,
+           #{RefusalScope.taint_lock("f.firmware_judge", "f.deps_lock")}
     FROM catalog_pinned_builds f
     WHERE ($1::uuid IS NULL OR f.package_id = $1::uuid)
       AND ($2::text IS NULL OR f.version = $2::text)
@@ -169,7 +190,9 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     JOIN catalog_runs orun ON orun.id = o.run_id
     LEFT JOIN catalog_runs ob ON ob.id = o.carried_from_run_id
     JOIN refusals f ON f.package_id = orun.package_id AND f.version = orun.version_tested
-                   AND (f.target = o.system_pkg OR coalesce(f.wide, false))
+                   AND (coalesce(f.wide, false)
+                        OR (f.target = o.system_pkg
+                            AND #{RefusalScope.in_scope("f.taint_lock", @result_lock)}))
     WHERE $WITHDRAWN
       AND o.status = 'pass'
       AND o.system_pkg NOT IN ('host', 'pure_elixir')
@@ -183,7 +206,8 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     SELECT DISTINCT ON (o.id) o.id, f.at, o.unpublished_at, o.unpublished_reason, o.other_holds
     FROM catalog_pinned_builds o
     JOIN refusals f ON f.package_id = o.package_id AND f.version = o.version
-                   AND (f.target = o.target OR coalesce(f.wide, false))
+                   AND (coalesce(f.wide, false)
+                        OR (f.target = o.target AND #{RefusalScope.in_scope("f.taint_lock", "o.deps_lock")}))
     WHERE $WITHDRAWN AND o.revoked_at IS NULL
       AND o.status = 'pass'
       AND o.target LIKE 'nerves\\_system\\_%'

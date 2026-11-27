@@ -255,6 +255,63 @@ defmodule Portal.PinnedFirmwareIngestTest do
       assert old.unpublished_reason == Catalog.SystemResult.judge_refusal()
     end
 
+    # Stream S12 (F442): a pinned refusal for nerves_motd's taint takes the
+    # pinned builds of its target whose closure holds nerves_motd 0.1.18,
+    # older or later, and leaves the ones with 0.1.17 or without it.
+    test "a pinned taint refusal takes only the closures holding the tainting release" do
+      name = unique()
+
+      motd =
+        &%{"name" => "nerves_motd", "hex" => "nerves_motd", "version" => &1, "checksum" => &2}
+
+      decimal = %{"name" => "decimal", "hex" => "decimal", "version" => "2.2.0", "checksum" => @b}
+      m18 = motd.("0.1.18", String.duplicate("e", 64))
+      m17 = motd.("0.1.17", String.duplicate("f", 64))
+
+      older = fn deps ->
+        assert {:ok, row} = ingest_firmware(name, pins(name, deps), beams: ["b-#{inspect(deps)}"])
+
+        Repo.query!("UPDATE catalog_pinned_builds SET finished_at = $2 WHERE id = $1", [
+          Ecto.UUID.dump!(row.id),
+          ~U[2026-11-18 10:00:00.000000Z]
+        ])
+
+        row
+      end
+
+      old18 = older.([m18])
+      old17 = older.([m17])
+      old_without = older.([decimal])
+
+      judge = %{
+        "status" => "skipped",
+        "reason" => "closure dependency observed the host: nerves_motd (compile-time probe ...)",
+        "classes" => ["taint"],
+        "taints" => ["nerves_motd"]
+      }
+
+      assert {:ok, refusal} = ingest_firmware(name, pins(name, [m18, decimal]), judge: judge)
+      assert refusal.firmware_judge == judge
+
+      reload = &Ash.get!(Catalog.PinnedBuild, &1.id, domain: Catalog)
+      assert reload.(old18).unpublished_reason == Catalog.SystemResult.judge_refusal()
+      assert is_nil(reload.(old17).unpublished_at)
+      assert is_nil(reload.(old_without).unpublished_at)
+
+      ring = %{
+        "name" => "ring_logger",
+        "hex" => "ring_logger",
+        "version" => "0.11.7",
+        "checksum" => @b
+      }
+
+      assert {:ok, later18} = ingest_firmware(name, pins(name, [m18, ring]))
+      assert later18.unpublished_reason == Catalog.SystemResult.judge_refusal()
+
+      assert {:ok, later17} = ingest_firmware(name, pins(name, [m17, decimal]))
+      assert is_nil(later17.unpublished_at)
+    end
+
     # Review R1, the reviewer's T4: an older regular firmware build of the
     # target is withdrawn by a pinned refusal's own ingest, not only by the
     # next regular run of the version.

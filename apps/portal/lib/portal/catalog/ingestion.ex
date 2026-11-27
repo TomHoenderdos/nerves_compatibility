@@ -2214,7 +2214,12 @@ defmodule Portal.Catalog.Ingestion do
   # pinned judge refusal withdraws the target's older builds at once.
   defp hold_pinned(%PinnedBuild{target: "nerves_system_" <> _ = target} = row) do
     verdict = row.firmware_judge && row.firmware_judge["status"]
-    held = Holds.for_targets(row.package_id, row.version, %{target => verdict})[target] || []
+
+    held =
+      Holds.for_targets(row.package_id, row.version, %{target => verdict}, %{
+        target => row.deps_lock
+      })[target] || []
+
     own = row_holds(row)
 
     case Holds.newest_first(Enum.uniq(held ++ own)) do
@@ -2653,8 +2658,16 @@ defmodule Portal.Catalog.Ingestion do
           into: %{},
           do: {name, judge_status(sys["firmware_judge"])}
 
+    # Each target's closure, for a taint refusal's scope (stream S12): its
+    # own `deps_lock` (optional dependencies kept), else the run's.
+    locks =
+      for {name, sys} <- systems,
+          name not in ["host", "pure_elixir"],
+          into: %{},
+          do: {name, deps_lock(sys["deps_lock"] || result["deps_lock"])}
+
     package_id
-    |> Holds.for_targets(version, verdicts)
+    |> Holds.for_targets(version, verdicts, locks)
     |> Enum.reject(fn {_target, held} -> held == [] end)
     |> Map.new(fn {target, held} -> {target, Holds.columns(held)} end)
     |> Map.merge(rule2)
@@ -2953,14 +2966,35 @@ defmodule Portal.Catalog.Ingestion do
   @judge_statuses ["pass", "skipped", "unjudged"]
   @judge_classes ["plugins_hooks", "probe", "taint"]
 
-  defp firmware_judge(%{"status" => status, "reason" => reason, "classes" => classes})
+  defp firmware_judge(%{"status" => status, "reason" => reason, "classes" => classes} = judge)
        when status in @judge_statuses and (is_binary(reason) or is_nil(reason)) and
               is_list(classes) do
     if Enum.all?(classes, &(&1 in @judge_classes)),
-      do: %{"status" => status, "reason" => bounded_reason(reason), "classes" => classes}
+      do:
+        put_taints(
+          %{"status" => status, "reason" => bounded_reason(reason), "classes" => classes},
+          judge["taints"]
+        )
   end
 
   defp firmware_judge(_judge), do: nil
+
+  # Stream S12: a taint refusal's tainting dependencies, by app name
+  # (`NccWorker.FirmwareJudge.taints/2`), which scope it to the closures that
+  # hold one of them at the same release (`Portal.Precompiled.FirmwareRefusal`).
+  # Kept only with the `"taint"` class and only whole: any other list drops
+  # the key, and the refusal keeps its whole target.
+  @judge_taint ~r/\A[a-z][a-z0-9_]{0,254}\z/
+  @max_judge_taints 64
+
+  defp put_taints(%{"classes" => classes} = judge, [_ | _] = taints) do
+    if "taint" in classes and length(taints) <= @max_judge_taints and
+         Enum.all?(taints, &(is_binary(&1) and Regex.match?(@judge_taint, &1))),
+       do: Map.put(judge, "taints", taints |> Enum.uniq() |> Enum.sort()),
+       else: judge
+  end
+
+  defp put_taints(judge, _taints), do: judge
 
   # A firmware target's rebar3 plugin record (`NccWorker.FirmwarePlugins`),
   # all or nothing like `deps_lock/1`: the container that wrote it ran the

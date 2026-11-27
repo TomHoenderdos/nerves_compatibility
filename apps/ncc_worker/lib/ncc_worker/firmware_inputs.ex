@@ -361,6 +361,11 @@ defmodule NccWorker.FirmwareInputs do
         classes -> judged(systems, name, how, {"skipped", reason, classes})
       end
 
+    systems =
+      if "taint" in classes,
+        do: put_taints(systems, name, FirmwareJudge.taints(texts, how.package)),
+        else: systems
+
     {systems, lines ++ judge_lines}
   end
 
@@ -372,6 +377,18 @@ defmodule NccWorker.FirmwareInputs do
   defp put_one(systems, name, _other, how) do
     {systems, judge_lines} = judged(systems, name, how, {"unjudged", "no inputs", []})
     {systems, not_recorded(name, "no inputs", how) ++ judge_lines}
+  end
+
+  # Stream S12: the dependencies whose taint refused the target, which the
+  # portal scopes the refusal by (`Portal.Precompiled.FirmwareRefusal`).
+  defp put_taints(systems, name, taints) do
+    case systems[name] do
+      %{firmware_judge: %{} = judge} = result ->
+        Map.put(systems, name, %{result | firmware_judge: Map.put(judge, :taints, taints)})
+
+      _ ->
+        systems
+    end
   end
 
   # Stream S12: a dependency's taint reaches only what the package compiled.

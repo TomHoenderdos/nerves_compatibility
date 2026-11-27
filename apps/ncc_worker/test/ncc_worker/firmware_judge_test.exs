@@ -82,6 +82,33 @@ defmodule NccWorker.FirmwareJudgeTest do
     end
   end
 
+  # Stream S12: a taint refusal is scoped by the portal to the closures that
+  # hold the tainting dependency at the same release, so the record names it.
+  describe "taints/2" do
+    test "the closure dependencies whose taint gives the class, sorted and once each" do
+      probe = "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+
+      assert FirmwareJudge.taints(
+               [
+                 "closure dependency observed the host: nerves_motd (#{probe})",
+                 "nerves_motd: " <> probe,
+                 "crc32cer: rebar3 build runs pre_hooks",
+                 "closure dependency observed the host: muontrap (compile-time host read: x)",
+                 "membrane_core: bakes the build path: X",
+                 "pkg: " <> probe,
+                 "outside: " <> probe,
+                 probe
+               ],
+               "pkg"
+             ) == ["crc32cer", "nerves_motd"]
+    end
+
+    test "no taint gives none" do
+      assert FirmwareJudge.taints(["rebar3 build runs plugins"], "pkg") == []
+      assert FirmwareJudge.taints([], "pkg") == []
+    end
+  end
+
   describe "texts/1" do
     test "the verdict's reason, refusals, problems and taint, each taint as the refusal names it" do
       verdict = %{

@@ -16,9 +16,12 @@ defmodule Portal.Precompiled.Holds do
     * **a withdrawal or revocation with a reason** (`unpublished_reason`, a
       pinned build's `revoked_reason`, or an entry of `other_holds`), but
       not the reasons every new build is judged by again
-      (`SystemResult.rejudged_reasons/0`: the baked build path ones). It
-      holds every new build of the target, whatever its verdict, until the
-      operator undoes it (`undo/2`);
+      (`SystemResult.rejudged_reasons/0`: the baked build path ones), and
+      not the judge refusal's own (`SystemResult.judge_refusal/0`): the
+      refusal below is that hold's source, with its scope (stream S12), and
+      a row it withdrew does not carry it further. It holds every new build
+      of the target, whatever its verdict, until the operator undoes it
+      (`undo/2`);
     * **a firmware judge refusal**: a build whose `firmware_judge` is
       "skipped", in an unrevoked run (a system result) or not revoked (a
       pinned build), not a carried copy. It holds every new build of the
@@ -31,7 +34,11 @@ defmodule Portal.Precompiled.Holds do
   code (review S10): a reason naming a probe, a plugin or a rebar3 rule or
   hook (`SystemResult.version_wide?/1`), or a judge refusal whose classes
   include `"probe"` or `"plugins_hooks"`. Those hold every firmware system
-  of the version, also one built for the first time after it.
+  of the version, also one built for the first time after it. A judge
+  refusal for a dependency's taint alone holds only the builds of its system
+  whose closure holds the tainting dependency at the refusal's release, or
+  has none on record (`Portal.Precompiled.RefusalScope`, stream S12), as its
+  sweep withdraws them.
 
   ## The set
 
@@ -44,7 +51,7 @@ defmodule Portal.Precompiled.Holds do
   """
 
   alias Portal.Catalog.SystemResult
-  alias Portal.Precompiled.FirmwareRefusal
+  alias Portal.Precompiled.{FirmwareRefusal, RefusalScope}
   alias Portal.Repo
 
   require Logger
@@ -53,9 +60,10 @@ defmodule Portal.Precompiled.Holds do
   @type hold :: {NaiveDateTime.t(), String.t()}
 
   # Every source of a package version (`$1`, `$2`), with its target, its
-  # timestamp and reason, whether it holds every system (`wide`) and whether
-  # a judge pass is exempt from it (`judge`). `$3` the rejudged reasons, `$4`
-  # the judge's reason, `$5` the version-wide pattern.
+  # timestamp and reason, whether it holds every system (`wide`), whether a
+  # judge pass is exempt from it (`judge`) and a taint refusal's scope
+  # (`taint_lock`, `Portal.Precompiled.RefusalScope`). `$3` the rejudged
+  # reasons, `$4` the judge's reason, `$5` the version-wide pattern.
   @sources_sql """
   WITH withdrawn AS (
     SELECT s.system_pkg AS target, s.unpublished_at AS at, s.unpublished_reason AS reason
@@ -85,41 +93,50 @@ defmodule Portal.Precompiled.Holds do
     WHERE pb.package_id = $1 AND pb.version = $2 AND pb.target LIKE 'nerves\\_system\\_%'
       AND pb.revoked_at IS NOT NULL AND pb.revoked_reason IS NOT NULL
   ), refused AS (
-    SELECT s.system_pkg AS target, s.inserted_at AS at, s.firmware_judge->'classes' AS classes
+    SELECT s.system_pkg AS target, s.inserted_at AS at, s.firmware_judge->'classes' AS classes,
+           #{RefusalScope.taint_lock("s.firmware_judge", "coalesce(s.deps_lock, r.deps_lock)")} AS taint_lock
     FROM catalog_system_results s JOIN catalog_runs r ON r.id = s.run_id
     WHERE r.package_id = $1 AND r.version_tested = $2
       AND s.system_pkg NOT IN ('host', 'pure_elixir')
       AND s.carried_from_run_id IS NULL AND r.revoked_at IS NULL
       AND jsonb_typeof(s.firmware_judge) = 'object' AND s.firmware_judge->>'status' = 'skipped'
     UNION
-    SELECT pb.target, pb.inserted_at, pb.firmware_judge->'classes'
+    SELECT pb.target, pb.inserted_at, pb.firmware_judge->'classes',
+           #{RefusalScope.taint_lock("pb.firmware_judge", "pb.deps_lock")}
     FROM catalog_pinned_builds pb
     WHERE pb.package_id = $1 AND pb.version = $2 AND pb.target LIKE 'nerves\\_system\\_%'
       AND pb.revoked_at IS NULL
       AND jsonb_typeof(pb.firmware_judge) = 'object' AND pb.firmware_judge->>'status' = 'skipped'
+  ), judged AS (
+    SELECT target, at,
+           jsonb_typeof(classes) = 'array' AND classes ?| ARRAY['probe', 'plugins_hooks'] AS wide,
+           taint_lock
+    FROM refused
   )
-  SELECT target, at, reason, reason ~* $5, reason = $4 FROM withdrawn
-  WHERE NOT (reason = ANY($3::text[]))
+  SELECT target, at, reason, reason ~* $5, false, NULL::jsonb FROM withdrawn
+  WHERE NOT (reason = ANY($3::text[])) AND reason <> $4
   UNION
-  SELECT target, at, $4,
-         jsonb_typeof(classes) = 'array' AND classes ?| ARRAY['probe', 'plugins_hooks'], true
-  FROM refused
+  SELECT target, at, $4, wide, true, CASE WHEN wide THEN NULL ELSE taint_lock END
+  FROM judged
   """
 
   @doc """
   The holds on new builds of `package_id` `version`: for each target of
   `verdicts` (`%{system_pkg => its own firmware_judge status or nil}`), its
-  holds, newest first (`[]` for none). `host` and `pure_elixir` are never
-  held here.
+  holds, newest first (`[]` for none). `locks` is each target's build's
+  closure (`%{system_pkg => deps_lock}`), which a taint refusal's scope
+  reads (`Portal.Precompiled.RefusalScope`, stream S12); a target missing
+  from it has none on record and takes every hold of its target. `host` and
+  `pure_elixir` are never held here.
   """
-  @spec for_targets(Ecto.UUID.t(), String.t(), %{String.t() => String.t() | nil}) ::
+  @spec for_targets(Ecto.UUID.t(), String.t(), %{String.t() => String.t() | nil}, map()) ::
           %{String.t() => [hold()]}
-  def for_targets(package_id, version, verdicts) do
+  def for_targets(package_id, version, verdicts, locks \\ %{}) do
     targets = verdicts |> Map.keys() |> Enum.reject(&(&1 in ["host", "pure_elixir"]))
 
     case targets do
       [] -> %{}
-      _ -> package_id |> sources(version) |> holds_of(Map.take(verdicts, targets))
+      _ -> package_id |> sources(version) |> holds_of(Map.take(verdicts, targets), locks)
     end
   end
 
@@ -133,16 +150,24 @@ defmodule Portal.Precompiled.Holds do
         SystemResult.version_wide_pattern()
       ])
 
-    for [target, at, reason, wide, judge] <- rows,
-        do: %{target: target, at: at, reason: reason, wide: wide == true, judge: judge == true}
+    for [target, at, reason, wide, judge, taint_lock] <- rows,
+        do: %{
+          target: target,
+          at: at,
+          reason: reason,
+          wide: wide == true,
+          judge: judge == true,
+          taint_lock: taint_lock
+        }
   end
 
-  defp holds_of(sources, verdicts) do
+  defp holds_of(sources, verdicts, locks) do
     Map.new(verdicts, fn {target, verdict} ->
       holds =
         for source <- sources,
             source.target == target or source.wide,
             not (source.judge and verdict == "pass"),
+            source.wide or RefusalScope.in_scope?(source.taint_lock, Map.get(locks, target)),
             uniq: true,
             do: {source.at, source.reason}
 
@@ -280,10 +305,16 @@ defmodule Portal.Precompiled.Holds do
     |> served()
     |> Enum.group_by(fn row -> {row.package_id, row.version} end)
     |> Enum.each(fn {{package_id, version}, rows} ->
-      verdicts = Map.new(rows, &{&1.target, &1.verdict})
-      holds = for_targets(Ecto.UUID.load!(package_id), version, verdicts)
+      sources = sources(Ecto.UUID.load!(package_id), version)
 
-      for row <- rows, (held = Map.get(holds, row.target, [])) != [] do
+      # Row by row: two rows of one target may differ in verdict and closure.
+      for row <- rows,
+          held =
+            Map.fetch!(
+              holds_of(sources, %{row.target => row.verdict}, %{row.target => row.lock}),
+              row.target
+            ),
+          held != [] do
         {at, reason, others} = columns(held)
 
         Repo.query!(
@@ -303,8 +334,11 @@ defmodule Portal.Precompiled.Holds do
     %{rows: a} =
       Repo.query!(
         """
-        SELECT s.id, r.package_id, r.version_tested, s.system_pkg, s.firmware_judge->>'status'
+        SELECT s.id, r.package_id, r.version_tested, s.system_pkg, s.firmware_judge->>'status',
+               coalesce(s.deps_lock, CASE WHEN s.carried_from_run_id IS NULL
+                                          THEN r.deps_lock ELSE rb.deps_lock END)
         FROM catalog_system_results s JOIN catalog_runs r ON r.id = s.run_id
+        LEFT JOIN catalog_runs rb ON rb.id = s.carried_from_run_id
         WHERE s.id = ANY($1) AND s.unpublished_at IS NULL
           AND s.system_pkg NOT IN ('host', 'pure_elixir')
         """,
@@ -314,7 +348,8 @@ defmodule Portal.Precompiled.Holds do
     %{rows: b} =
       Repo.query!(
         """
-        SELECT pb.id, pb.package_id, pb.version, pb.target, pb.firmware_judge->>'status'
+        SELECT pb.id, pb.package_id, pb.version, pb.target, pb.firmware_judge->>'status',
+               pb.deps_lock
         FROM catalog_pinned_builds pb
         WHERE pb.id = ANY($1) AND pb.unpublished_at IS NULL
           AND pb.target LIKE 'nerves\\_system\\_%'
@@ -323,14 +358,15 @@ defmodule Portal.Precompiled.Holds do
       )
 
     for {table, rows} <- [{"catalog_system_results", a}, {"catalog_pinned_builds", b}],
-        [id, package_id, version, target, verdict] <- rows,
+        [id, package_id, version, target, verdict, lock] <- rows,
         do: %{
           table: table,
           id: id,
           package_id: package_id,
           version: version,
           target: target,
-          verdict: verdict
+          verdict: verdict,
+          lock: lock
         }
   end
 

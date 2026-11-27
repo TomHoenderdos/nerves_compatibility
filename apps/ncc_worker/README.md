@@ -1374,7 +1374,11 @@ dependency's taint by one (`NccWorker.FirmwareJudge`, the toolchain judge's own 
 `beam_scan.footprint.file_manifest`, so nothing of it is published, its status and firmware image kept. Any other
 refusal, no verdict, beams that do not bind, a spent budget or a target built against another closure (optional deps
 kept, variants) is `unjudged` and publishes here as before; the portal holds it while an earlier judge refusal of the
-target stands (`Portal.Precompiled.Holds`), and withdraws the target's older builds. A `pass` keeps the trace's
+target stands (`Portal.Precompiled.Holds`), and withdraws the target's older builds. A target that publishes its `.app`
+alone, from a `mix.exs` that runs no dependency code (`NccWorker.FirmwareAppOnly`: nerves_pack has no `lib/`), takes no
+`taint` class: Mix writes that file from the package's own project. A `taint` verdict also lists `taints`, the tainting
+dependencies' app names; the portal then withdraws and holds only the builds of the target whose closure holds one of
+them at the same release (stream S12). A `pass` keeps the trace's
 `compile_inputs` and `compile_env` as above for every package, not only an env-reading one (stream S11: an OS type
 read a module attribute bakes, or Logger's purge config, reached the published beams with no client check); the
 portal's `NCC_FIRMWARE_INPUTS=0` keeps them out here too. A target the judge alone traces starts only within its own budget,

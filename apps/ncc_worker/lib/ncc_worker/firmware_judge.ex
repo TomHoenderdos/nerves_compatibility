@@ -56,6 +56,33 @@ defmodule NccWorker.FirmwareJudge do
     end
   end
 
+  @doc """
+  The closure dependencies whose taint gives `texts` the `"taint"` class
+  (`classes/2`), by application name, sorted and unique (stream S12). The
+  portal scopes a taint refusal to the closures that hold one of them at the
+  same release (`Portal.Precompiled.FirmwareRefusal`).
+  """
+  @spec taints([String.t()], String.t() | nil) :: [String.t()]
+  def taints(texts, package \\ nil) do
+    texts
+    |> Enum.flat_map(&tainting(&1, package))
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp tainting(text, package) do
+    case {String.split(text, @taint, parts: 2), owner(text)} do
+      {[_, rest], _owner} ->
+        if taint(rest) == [], do: [], else: [rest |> String.split(" (", parts: 2) |> hd()]
+
+      {[_], {app, rest}} when package != nil and app not in [package, "outside"] ->
+        if dep(rest) == [], do: [], else: [app]
+
+      _ ->
+        []
+    end
+  end
+
   defp taint(rest), do: if(own(inner(rest)) == [], do: [], else: ["taint"])
   defp dep(rest), do: if(own(rest) == [], do: [], else: ["taint"])
 
