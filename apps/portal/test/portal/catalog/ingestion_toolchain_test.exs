@@ -547,20 +547,28 @@ defmodule Portal.Catalog.IngestionToolchainTest do
     assert 1 == ToolchainBuild |> Ash.Query.filter(id == ^first.id) |> Ash.count!(domain: @domain)
   end
 
+  # Its other fields come from the result's package, cast as the resource
+  # casts them: a string is trimmed.
   test "a package seen first through a toolchain build gets a row with no last run" do
     name = unique_name()
     beam = blob("beam-#{name}")
     priv = blob("priv-#{name}")
 
+    result =
+      name
+      |> pass_result(beam, priv)
+      |> put_in(["package", "description"], " JSON\n")
+      |> put_in(["package", "native_components"], %{"c" => ["c_src/x.c"]})
+
     assert {:ok, tb} =
-             Ingestion.ingest_toolchain(
-               pass_result(name, beam, priv),
-               opts(name, files_dir_with([beam, priv]))
-             )
+             Ingestion.ingest_toolchain(result, opts(name, files_dir_with([beam, priv])))
 
     pkg = Ash.get!(Package, tb.package_id, domain: @domain)
     assert pkg.name == name
     assert pkg.last_run_at == nil
+    assert pkg.description == "JSON"
+    assert pkg.latest_version == "1.4.4"
+    assert pkg.native_components == %{"c" => ["c_src/x.c"]}
   end
 
   test "a skipped build stores its reason and no memberships" do

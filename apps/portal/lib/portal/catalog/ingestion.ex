@@ -1695,10 +1695,23 @@ defmodule Portal.Catalog.Ingestion do
     row |> Ash.Changeset.for_update(:retried, %{}) |> Ash.update(domain: @domain)
   end
 
-  # Creates the package when it is new and otherwise leaves every field alone.
-  # The conflict update names only `name`, which is the conflict key and so
-  # unchanged; `:upsert`'s own field list would overwrite `last_run_at` and
-  # `latest_version` with what a toolchain build has no say over.
+  # Creates the package when it is new and otherwise leaves its row alone,
+  # unwritten and unlocked: `:upsert`'s own field list would overwrite
+  # `last_run_at` and `latest_version` with what a toolchain build has no say
+  # over, and any conflict update, even one naming `name` alone, writes the
+  # row again and holds its lock until the transaction ends. Every toolchain
+  # and pinned ingest opens its transaction here, and the backlog brings one
+  # package's versions together, so with an upsert here they waited on one
+  # row in turn, past the repo timeout (production, 2026-11-27).
+  #
+  # So the row is read first, with no lock. Only a package the catalog does
+  # not hold yet is inserted, with `ON CONFLICT (name) DO NOTHING`, and read
+  # again. Two ingests that both find no row stay right: the second one's
+  # insert waits on the first one's, does nothing once that one commits, and
+  # its read sees the committed row; when the first one rolls back, the
+  # second one's insert creates the row. Ash has no create that does nothing
+  # on conflict, so the insert is Ecto's, of the row the `:create` action
+  # casts; the id and timestamps are the table's defaults.
   @doc """
   The id of the package named `name`, its row created with the name alone
   when the catalog has none, as a toolchain or pinned ingest creates one: no
@@ -1711,14 +1724,45 @@ defmodule Portal.Catalog.Ingestion do
   end
 
   defp ensure_package(name, info) do
+    case read_package(name) do
+      {:ok, nil} -> create_package(name, info)
+      found -> found
+    end
+  end
+
+  defp create_package(name, info) do
+    changeset =
+      Ash.Changeset.for_create(
+        Package,
+        :create,
+        %{
+          name: name,
+          description: info["description"],
+          latest_version: info["version"],
+          native_components: info["native_components"]
+        },
+        domain: @domain
+      )
+
+    if changeset.valid? do
+      row =
+        Map.take(changeset.attributes, [:name, :description, :latest_version, :native_components])
+
+      Repo.insert_all("catalog_packages", [row], on_conflict: :nothing, conflict_target: [:name])
+
+      case read_package(row.name) do
+        {:ok, nil} -> {:error, {:package_not_created, name}}
+        found -> found
+      end
+    else
+      {:error, Ash.Error.to_error_class(changeset.errors, changeset: changeset)}
+    end
+  end
+
+  defp read_package(name) do
     Package
-    |> Ash.Changeset.for_create(:upsert, %{
-      name: name,
-      description: info["description"],
-      latest_version: info["version"],
-      native_components: info["native_components"]
-    })
-    |> Ash.create(domain: @domain, upsert_fields: [:name])
+    |> Ash.Query.filter(name == ^name)
+    |> Ash.read_one(domain: @domain)
   end
 
   defp upsert_toolchain_build(result, build, {{status, reason}, attempts}, opts, package_id) do
