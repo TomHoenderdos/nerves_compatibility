@@ -12,6 +12,7 @@ defmodule Portal.Catalog.SystemResult do
   @baked_build_path "baked build path"
   @superseded_by_refusal "newer build path refusal"
   @judge_refusal "firmware judge refusal"
+  @refusal_released "firmware judge refusal released"
 
   @doc """
   The `unpublished_reason` of a `pure_elixir` result
@@ -56,13 +57,25 @@ defmodule Portal.Catalog.SystemResult do
   target's later builds (`Portal.Catalog.Ingestion`): the worker judges
   every new firmware build by the baked build path rule itself
   (`NccWorker.FirmwareBuildRoot`), and a newer refusal withdraws older
-  builds itself (`Portal.Precompiled.FirmwareRefusal`). Every other reason
+  builds itself (`Portal.Precompiled.FirmwareRefusal`), and a released
+  refusal (`refusal_released/0`) holds nothing. Every other reason
   is a judge's revocation that no firmware build runs again, so it holds:
   a compile-time probe, a rebar3 plugin or hook, a closure's toolchain
   refusal. A withdrawal with no reason holds nothing either.
   """
   @spec rejudged_reasons() :: [String.t()]
-  def rejudged_reasons, do: [@baked_build_path, @superseded_by_refusal]
+  def rejudged_reasons, do: [@baked_build_path, @superseded_by_refusal, @refusal_released]
+
+  @doc """
+  The `revoked_reason` of a refusing firmware build whose refusal an
+  operator released, because the judge was wrong for it and a fixed worker
+  judges every new build again (stream S12: nerves_pack's `.app`-only
+  taint, `s12-nerves-pack-release.exs`). A revoked refusal holds nothing,
+  and this reason does not either (`rejudged_reasons/0`): any other
+  revocation reason would hold every new build of the target.
+  """
+  @spec refusal_released() :: String.t()
+  def refusal_released, do: @refusal_released
 
   # A reason naming a probe, a plugin or a rebar3 rule or hook is in the
   # package's own code (or a dependency's), whatever system it was built

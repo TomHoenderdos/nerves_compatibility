@@ -312,6 +312,52 @@ defmodule Portal.PinnedFirmwareIngestTest do
       assert is_nil(later17.unpublished_at)
     end
 
+    # Stream S12, the ops release (s12-nerves-pack-release.exs): a refusal
+    # stored before S12 (no `taints`) holds its whole target. Revoked as
+    # released, it holds nothing, and the undo of its hold serves the rows
+    # it withdrew; a new build of the target is not held either.
+    test "a judge refusal revoked as released holds nothing, and its undo serves the rows" do
+      name = unique()
+      assert {:ok, old} = ingest_firmware(name, pins(name))
+
+      Repo.query!("UPDATE catalog_pinned_builds SET finished_at = $2 WHERE id = $1", [
+        Ecto.UUID.dump!(old.id),
+        ~U[2026-11-18 10:00:00.000000Z]
+      ])
+
+      judge = %{
+        "status" => "skipped",
+        "reason" => "compile-time host read: file:get_cwd/0",
+        "classes" => ["taint"]
+      }
+
+      other = fn version ->
+        pins(name, [
+          %{"name" => "decimal", "hex" => "decimal", "version" => version, "checksum" => @b}
+        ])
+      end
+
+      assert {:ok, refusal} = ingest_firmware(name, other.("2.2.0"), judge: judge)
+      reload = &Ash.get!(Catalog.PinnedBuild, &1.id, domain: Catalog)
+      assert reload.(old).unpublished_reason == Catalog.SystemResult.judge_refusal()
+
+      refusal
+      |> Ash.Changeset.for_update(:revoke, %{
+        revoked_reason: Catalog.SystemResult.refusal_released()
+      })
+      |> Ash.update!(domain: Catalog)
+
+      at = DateTime.to_naive(refusal.inserted_at)
+
+      # The old pass, and the refusal's own row (revoked, no files).
+      assert {:ok, %{released: 2, kept: 0}} =
+               Portal.Precompiled.Holds.undo(Catalog.SystemResult.judge_refusal(), at)
+
+      assert is_nil(reload.(old).unpublished_at)
+      assert {:ok, later} = ingest_firmware(name, other.("2.1.0"))
+      assert is_nil(later.unpublished_at)
+    end
+
     # Review R1, the reviewer's T4: an older regular firmware build of the
     # target is withdrawn by a pinned refusal's own ingest, not only by the
     # next regular run of the version.
