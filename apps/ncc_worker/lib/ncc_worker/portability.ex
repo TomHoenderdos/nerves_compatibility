@@ -1226,7 +1226,7 @@ defmodule NccWorker.Portability do
           config.inputs ++ rebar_inputs,
           endian,
           os_type,
-          Keyword.take(opts, [:roots, :target])
+          Keyword.take(opts, [:roots, :target, :probe_inputs])
         ),
       # S10 fix round 1: the package's in-memory modules (`DefinedModules`).
       defined_modules: DefinedModules.of(ctx, report.ending),
@@ -1238,7 +1238,7 @@ defmodule NccWorker.Portability do
             config.inputs ++ rebar_inputs,
             endian,
             os_type,
-            Keyword.take(opts, [:roots, :target])
+            Keyword.take(opts, [:roots, :target, :probe_inputs])
           ),
       trace_problems:
         trace_problems(report, ctx) ++
@@ -1511,10 +1511,14 @@ defmodule NccWorker.Portability do
   end
 
   # S10: a probe the builder answered "absent" is a compile input only where
-  # a client checks it against the user's project. A firmware target's or a
-  # host-native trace (`target:`) refuses it as before: a device has no
-  # project to check, and a firmware build's published variants carry no
-  # compile inputs.
+  # a client checks it against the user's project. A host-native trace
+  # (`target: "host"`) refuses it as before, and so does a firmware target's
+  # unless its inputs are recorded (`probe_inputs:`, stream S12): `mix
+  # firmware` compiles on the host, where client 0.10 decides the item with
+  # the project's own MIX_ENV and MIX_TARGET; a device misses every one.
+  defp probe_refusal({:observe, "probe_inputs", _item} = decision, %{probe_inputs: true}),
+    do: decision
+
   defp probe_refusal({:observe, "probe_inputs", %{"refusal" => refusal}}, mode)
        when mode != nil and is_binary(refusal),
        do: {:refuse, refusal}
@@ -1748,7 +1752,10 @@ defmodule NccWorker.Portability do
         entries: entries,
         host_tools: host_tools,
         expanded: expanded,
-        host_native: host_native
+        host_native: host_native,
+        # Stream S12: a firmware target whose inputs are recorded keeps the
+        # probes the builder answered "absent" as compile inputs.
+        probe_inputs: Keyword.get(opts, :probe_inputs) == true and not host_native
       }
     end
   end
@@ -3512,7 +3519,8 @@ defmodule NccWorker.Portability do
       compile_env: if(status == :pass, do: facts.config.items),
       compile_inputs: if(status == :pass, do: facts.inputs),
       manager: Context.manager(facts.ctx, facts.ctx.package),
-      refusal_texts: refusal_texts(facts)
+      refusal_texts: refusal_texts(facts),
+      probe_refusals: probe_refusals(facts)
     }
   end
 
@@ -3553,6 +3561,18 @@ defmodule NccWorker.Portability do
     |> Kernel.++(facts.trace_problems ++ problems(facts) ++ decided ++ deps)
     |> Enum.filter(&is_binary/1)
     |> Enum.uniq()
+  end
+
+  # Stream S12: the refusal each probe kept as a compile input replaced, as
+  # its owner's text (`"<app>: <refusal>"`). Observations never publish the
+  # refusal (`public_item/1`), so a firmware target whose pass cannot keep
+  # its inputs (beams that do not bind) refuses with these
+  # (`NccWorker.FirmwareInputs`).
+  defp probe_refusals(facts) do
+    for {owner, {:observe, "probe_inputs", %{"refusal" => refusal}}} <- facts.decided,
+        is_binary(refusal),
+        uniq: true,
+        do: "#{owner_name(owner)}: #{refusal}"
   end
 
   defp any_refusal(decided) do

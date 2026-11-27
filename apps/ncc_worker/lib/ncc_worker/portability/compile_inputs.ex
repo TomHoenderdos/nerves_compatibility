@@ -144,16 +144,31 @@ defmodule NccWorker.Portability.CompileInputs do
           endian_inputs(decided, endian) ++
           os_type_inputs(decided, os_type) ++
           target_inputs(decided, Keyword.get(opts, :target)) ++ config_inputs
-      ) ++ target_probe_inputs(decided, Keyword.get(opts, :target))
+      ) ++
+      target_probe_inputs(
+        decided,
+        Keyword.get(opts, :target),
+        Keyword.get(opts, :probe_inputs) == true
+      )
   end
 
   # S10 review U7: a firmware target's build gets no probe items (a device
   # misses every one); its declared-absent records stay, as before S10. A
-  # host build and a host-native one (`target: "host"`) get them.
-  defp target_probe_inputs(decided, target) when target in [nil, "host"],
+  # host build and a host-native one (`target: "host"`) get them. Stream
+  # S12: a firmware target whose trace records its inputs (`probe_inputs:`)
+  # gets the probes its trace would otherwise refuse, which the host client
+  # decides; its declared-absent records still stay records, so a build
+  # without such a probe serves devices as before.
+  defp target_probe_inputs(decided, target, _probe?) when target in [nil, "host"],
     do: probe_inputs(decided)
 
-  defp target_probe_inputs(_decided, _target), do: []
+  defp target_probe_inputs(decided, _target, true),
+    do:
+      decided
+      |> Enum.filter(&match?({_owner, {:observe, "probe_inputs", _}}, &1))
+      |> probe_inputs()
+
+  defp target_probe_inputs(_decided, _target, _probe?), do: []
 
   # S10: every probe the builder answered "absent" (`probe_inputs`, from
   # `NccWorker.Portability.Probes`), and every declared-absent one, its
@@ -182,8 +197,17 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  defp probe_item("probe_inputs", %{"of" => "module"} = item),
-    do: module_probe(item["name"], List.wrap(item["definers"]))
+  # Stream S12: a module of a package a closure member declares only for
+  # other envs or targets (`Declared`'s `env_gated`) past the review gate
+  # rides as `declared`, as an optional one's does.
+  defp probe_item("probe_inputs", %{"of" => "module"} = item) do
+    probe = module_probe(item["name"], List.wrap(item["definers"]))
+
+    case List.wrap(item["declared_of"]) do
+      [] -> probe
+      packages -> Map.put(probe, "declared", packages)
+    end
+  end
 
   defp probe_item("probe_inputs", item),
     do: %{"kind" => "probe", "of" => item["of"], "name" => item["name"], "answer" => "absent"}

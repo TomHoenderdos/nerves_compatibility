@@ -230,6 +230,10 @@ defmodule NccWorker.FirmwareInputs do
     if passing == [] or not (judge? or reader?) do
       {systems, []}
     else
+      # Stream S12: the trace keeps the probes it would refuse as compile
+      # inputs only when a pass records them (`put_one/4`).
+      ctx = Map.put(ctx, :probe_inputs, inputs?)
+
       how = %{
         reader?: reader?,
         judge?: judge?,
@@ -526,7 +530,7 @@ defmodule NccWorker.FirmwareInputs do
              in_build_layout(layout, dir, kept, fn ->
                trace(target_inputs, {name, target, env}, moved, roots, {ctx, moved_from}, dir)
              end),
-           :ok <- bound(traced, layout.build, ctx.package) do
+           :ok <- bound(traced, layout.build, ctx.package) |> unbound(verdict) do
         {:ok, %{compile_inputs: verdict.compile_inputs, compile_env: verdict.compile_env}}
       end
     rescue
@@ -705,7 +709,8 @@ defmodule NccWorker.FirmwareInputs do
         log_file: Path.join(ctx.log_dir, "#{name}-inputs-trace.log"),
         target: target,
         roots: roots,
-        moved_deps: moved_from
+        moved_deps: moved_from,
+        probe_inputs: Map.get(ctx, :probe_inputs) == true
       )
 
     HexHome.publish(env_value(env, "HEX_HOME"))
@@ -728,13 +733,27 @@ defmodule NccWorker.FirmwareInputs do
     outcome(verdict)
   end
 
-  defp outcome(%{status: :pass, compile_inputs: inputs, compile_env: env}) when is_list(inputs),
-    do: {:ok, %{compile_inputs: inputs, compile_env: env || []}}
+  defp outcome(%{status: :pass, compile_inputs: inputs, compile_env: env} = verdict)
+       when is_list(inputs),
+       do: {:ok, %{compile_inputs: inputs, compile_env: env || [], probes: probe_texts(verdict)}}
 
   defp outcome(%{status: :skip, reason: reason} = verdict),
     do: {:skip, reason || "not judged", FirmwareJudge.texts(verdict)}
 
   defp outcome(%{reason: reason}), do: {:error, reason || "not judged"}
+
+  # Stream S12: the refusal each probe item of a pass replaced, as its
+  # owner's text (`"<app>: <refusal>"`, the verdict's `probe_refusals`,
+  # `NccWorker.Portability`); observations never carry it.
+  defp probe_texts(verdict),
+    do: for(t <- List.wrap(Map.get(verdict, :probe_refusals)), is_binary(t), uniq: true, do: t)
+
+  # A pass whose beams do not bind publishes without its compile inputs, so
+  # one that kept probes as inputs (stream S12) is the refusal they
+  # replaced: the target is withheld, as before the probes were inputs.
+  defp unbound(:ok, _verdict), do: :ok
+  defp unbound({:error, why}, %{probes: [_ | _] = texts}), do: {:skip, why, texts}
+  defp unbound(error, _verdict), do: error
 
   @doc """
   How the worker runs a target's firmware build (`NccWorker.Worker`):
@@ -906,7 +925,7 @@ defmodule NccWorker.FirmwareInputs do
         _ -> nil
       end
 
-    if (published && fingerprints(traced) != %{}) and
+    if published != nil and fingerprints(traced) != %{} and
          fingerprints(traced) == fingerprints(published) and
          app_file(traced, package) == app_file(published, package),
        do: :ok,

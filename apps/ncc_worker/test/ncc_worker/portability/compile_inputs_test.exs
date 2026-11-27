@@ -160,6 +160,54 @@ defmodule NccWorker.Portability.CompileInputsTest do
       assert [_, _] = CompileInputs.build(decided, [])
     end
 
+    # Stream S12: a firmware target whose trace records its inputs keeps the
+    # probes it would refuse as items, which the host client decides (`mix
+    # firmware` compiles on the host) and a device misses. Its declared-
+    # absent records stay records, so a build without such a probe serves
+    # devices as before.
+    test "a firmware target that records its inputs keeps its probe items, not its records" do
+      decided = [
+        declared("Elixir.Jason.Encoder", ["jason"], ["jason"]),
+        probed("app", "phoenix_html")
+      ]
+
+      assert CompileInputs.build(decided, [], nil, nil, target: "rpi4", probe_inputs: true) == [
+               %{"kind" => "probe", "of" => "app", "name" => "phoenix_html", "answer" => "absent"}
+             ]
+
+      assert CompileInputs.build(decided, [], nil, nil, target: "rpi4", probe_inputs: false) == []
+    end
+
+    # Stream S12: a dependency a closure member declares only for other
+    # envs (`only:` without :prod: nerves_motd's igniter), which Hex leaves
+    # out of the release's requirements, decides the probe of its module as
+    # a declared one, past the review gate (`declared_of`).
+    test "a probe of an env-only declared package's module carries it as declared" do
+      {owner, {:observe, kind, item}} = probed("module", "Elixir.Igniter", owner: "nerves_motd")
+
+      item =
+        Map.merge(item, %{"definers" => ["igniter"], "declared_of" => ["igniter"]})
+
+      for target <- [nil, "rpi4"] do
+        assert [
+                 %{
+                   "kind" => "probe",
+                   "of" => "module",
+                   "name" => "Elixir.Igniter",
+                   "answer" => "absent",
+                   "definers" => ["igniter"],
+                   "declared" => ["igniter"]
+                 } = probe
+               ] =
+                 CompileInputs.build([{owner, {:observe, kind, item}}], [], nil, nil,
+                   target: target,
+                   probe_inputs: true
+                 )
+
+        assert Compatibility.CompileInputs.validate([probe]) == {:ok, [probe]}
+      end
+    end
+
     test "a name the shared shape cannot carry, or more than 64, record config_unrecorded" do
       assert CompileInputs.build([probed("module", "Elixir.Bad Name")], []) ==
                [%{"kind" => "config_unrecorded"}]

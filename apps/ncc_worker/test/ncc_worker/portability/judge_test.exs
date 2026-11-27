@@ -971,6 +971,35 @@ defmodule NccWorker.Portability.JudgeTest do
                "compile-time probe of a dependency outside the closure: Elixir.Poison via Code.ensure_loaded?/1"
     end
 
+    # Stream S12: a firmware target whose inputs are recorded keeps it as a
+    # compile input, which the host client decides, and names the refusal it
+    # replaced in `probe_refusals` (observations never carry it).
+    test "is a compile input in a firmware target's trace that records its inputs",
+         %{proj: proj} do
+      r = report(proj, %{events: [poison_probe(15, "lib/dep.ex")]})
+
+      assert %{status: :pass, compile_inputs: inputs, probe_refusals: [text], observations: obs} =
+               judge(proj, r, nif_waiver: true, target: "rpi4", probe_inputs: true)
+
+      assert [%{"kind" => "probe", "of" => "module", "name" => "Elixir.Poison"}] =
+               Enum.filter(inputs, &(&1["kind"] == "probe"))
+
+      assert text ==
+               "dep: compile-time probe of a dependency outside the closure: " <>
+                 "Elixir.Poison via Code.ensure_loaded?/1"
+
+      refute Enum.any?(obs["probe_inputs"], &Map.has_key?(&1, "refusal"))
+
+      # A host-native trace refuses it whatever the option says.
+      assert %{status: :skip} =
+               judge(proj, r,
+                 nif_waiver: true,
+                 target: "rpi4",
+                 probe_inputs: true,
+                 host_native: true
+               )
+    end
+
     test "outside every window it refuses", %{proj: proj} do
       r = report(proj, %{events: [poison_probe(5, "lib/x.ex")]})
 

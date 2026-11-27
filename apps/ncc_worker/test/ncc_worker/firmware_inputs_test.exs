@@ -862,6 +862,54 @@ defmodule NccWorker.FirmwareInputsTest do
       assert which(c.proj, "_build/rpi4") == {:ok, "build"}
     end
 
+    # Stream S12: with `probe_inputs`, the trace keeps the probes it would
+    # refuse as compile inputs. A pass whose beams then do not bind would
+    # publish without them: it comes back as the refusal it replaced, so
+    # the target is withheld as before.
+    test "a trace pass with probe items whose beams do not bind is the probes' refusal", c do
+      toolchain = Path.join([c.tmp_dir, "artifacts", "nerves_toolchain_fx-1.0.0"])
+      File.mkdir_p!(toolchain)
+      nerves_env = fn _proj, _env, _dir -> {:ok, [{"NERVES_TOOLCHAIN", toolchain}]} end
+
+      ctx =
+        Map.put(%{ctx(c.proj, []) | work_dir: c.tmp_dir, log_dir: c.tmp_dir}, :probe_inputs, true)
+
+      refusal = "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+      me = self()
+
+      probed = fn _proj, _package, opts ->
+        send(me, {:probe_inputs, Keyword.get(opts, :probe_inputs)})
+
+        %{
+          status: :pass,
+          compile_inputs: [
+            %{
+              "kind" => "probe",
+              "of" => "module",
+              "name" => "Elixir.Igniter",
+              "answer" => "absent",
+              "definers" => ["igniter"]
+            }
+          ],
+          compile_env: [],
+          # The verdict's own record of what each probe replaced: its
+          # observations never carry the refusal (`public_item/1`).
+          observations: %{"probe_inputs" => [%{"of" => "module", "name" => "Elixir.Igniter"}]},
+          probe_refusals: ["pkg: " <> refusal, "dep: " <> refusal]
+        }
+      end
+
+      assert FirmwareInputs.record("rpi4", {"rpi4", c.env}, ctx, pass(),
+               nerves_env: nerves_env,
+               target_inputs: probed
+             ) ==
+               {:skip, "the traced compile's beams differ from the published ones",
+                ["pkg: " <> refusal, "dep: " <> refusal]}
+
+      assert_received {:probe_inputs, true}
+      assert which(c.proj, "_build/rpi4") == {:ok, "build"}
+    end
+
     # A refusal is evidence whether or not the beams bind: the judge's
     # texts come back for `put/3` to class.
     test "a refused trace returns its reason and texts, the project put back", c do
