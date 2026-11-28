@@ -274,5 +274,44 @@ defmodule Portal.Catalog.IngestionDeclaredAbsentTest do
       assert sr.unpublished_at == nil
       assert sr.compile_inputs == [probe(["ex_money"])]
     end
+
+    # Stream S12: a firmware target's probe items (decided by the host
+    # client) are settled as a pinned or toolchain build's: a `declared`
+    # the release index does not confirm is dropped.
+    test "a firmware system result's probe input is settled" do
+      name = "abs_fw_probe_#{System.unique_integer([:positive])}"
+      declared = Map.put(probe(["ex_money"]), "declared", ["ex_money"])
+
+      result = %{
+        "package" => %{"name" => name, "version" => "1.0.0"},
+        "finished_at" => "2026-11-21T10:00:00Z",
+        "scope" => "full",
+        "deps_lock" => %{},
+        "systems" => %{
+          "nerves_system_rpi4" => %{
+            "status" => "pass",
+            "system_version" => "2.2.4",
+            "compile_env" => [],
+            "compile_inputs" => [declared]
+          }
+        }
+      }
+
+      {:ok, run} =
+        Ingestion.ingest(result, %{
+          package: name,
+          version: "1.0.0",
+          run_id: "r-#{System.unique_integer([:positive])}",
+          image_digest: "sha256:x",
+          files_dir: System.tmp_dir!()
+        })
+
+      [sr] =
+        SystemResult
+        |> Ash.Query.filter(run_id == ^run.id and system_pkg == "nerves_system_rpi4")
+        |> Ash.read!(domain: @domain)
+
+      assert sr.compile_inputs == [probe(["ex_money"])]
+    end
   end
 end

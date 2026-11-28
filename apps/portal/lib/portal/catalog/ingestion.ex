@@ -2852,6 +2852,19 @@ defmodule Portal.Catalog.Ingestion do
 
   defp dump(uuid), do: Ecto.UUID.dump!(uuid)
 
+  # Stream S12: a firmware target's probe items, which the host client
+  # decides, settled as a pinned or toolchain build's are
+  # (`ModuleIndex.settle_inputs/1`: a `declared` the release index does not
+  # confirm is dropped, and each kept module is recorded as probed).
+  # `pure_elixir` is settled with its run's record (`with_pure_elixir_record/2`).
+  defp settled_firmware_inputs(system_pkg, inputs)
+       when system_pkg not in ["host", "pure_elixir"] do
+    {:ok, settled} = ModuleIndex.settle_inputs(inputs)
+    settled
+  end
+
+  defp settled_firmware_inputs(_system_pkg, inputs), do: inputs
+
   # A passing run's `runner.log` is 100 KB of "Generated <app> app" that nothing
   # in this repo reads: `catalog_runs.log` has no reader on any page, API or
   # query, and passing runs are 97% of the bytes stored there (262 MB of 270 MB
@@ -2884,6 +2897,7 @@ defmodule Portal.Catalog.Ingestion do
     status = Compatibility.Types.parse_status(sys["status"])
     {held_at, held_reason, other_holds} = Map.get(hold, system_pkg, {nil, nil, nil})
     {inputs, compiled_env} = inputs_and_env(sys, {package_name, version})
+    inputs = settled_firmware_inputs(system_pkg, inputs)
     {toolchain_pkg, toolchain_version} = system_toolchain(sys["toolchain"])
 
     variants =
