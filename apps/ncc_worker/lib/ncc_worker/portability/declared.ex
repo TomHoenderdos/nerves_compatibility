@@ -54,11 +54,13 @@ defmodule NccWorker.Portability.Declared do
   @no_facts %{modules: [], protocols: [], impls: []}
 
   @type t :: %{
-          modules: %{String.t() => [String.t()]},
-          apps: %{String.t() => [String.t()]},
-          owners: %{String.t() => [String.t()]},
-          packages: %{String.t() => String.t()},
-          gated: %{String.t() => [String.t()]}
+          required(:modules) => %{String.t() => [String.t()]},
+          required(:apps) => %{String.t() => [String.t()]},
+          required(:owners) => %{String.t() => [String.t()]},
+          required(:packages) => %{String.t() => String.t()},
+          required(:gated) => %{String.t() => [String.t()]},
+          optional(:env_gated) => %{String.t() => [String.t()]},
+          optional(:env_declarers) => %{String.t() => [String.t()]}
         }
 
   @doc """
@@ -106,12 +108,16 @@ defmodule NccWorker.Portability.Declared do
            Map.update(own, module, [name], &Enum.uniq([name | &1])), gate}
       end
 
+    {env_gated, env_declarers} = env_index(ctx, present)
+
     %{
       modules: Map.new(modules, fn {m, ms} -> {m, Enum.sort(ms)} end),
       apps: apps,
       owners: Map.new(owners, fn {m, ns} -> {m, Enum.sort(ns)} end),
       packages: packages,
-      gated: Map.new(gated, fn {m, ns} -> {m, Enum.sort(ns)} end)
+      gated: Map.new(gated, fn {m, ns} -> {m, Enum.sort(ns)} end),
+      env_gated: env_gated,
+      env_declarers: env_declarers
     }
   rescue
     _ -> empty()
@@ -121,7 +127,144 @@ defmodule NccWorker.Portability.Declared do
 
   @doc "The index of a build that declares nothing absent."
   @spec empty() :: t()
-  def empty, do: %{modules: %{}, apps: %{}, owners: %{}, packages: %{}, gated: %{}}
+  def empty,
+    do: %{
+      modules: %{},
+      apps: %{},
+      owners: %{},
+      packages: %{},
+      gated: %{},
+      env_gated: %{},
+      env_declarers: %{}
+    }
+
+  # Stream S12: the dependencies the members declare only for other envs
+  # (`env_only/1`) that the build lacks, each with its declarers
+  # (`env_declarers`), and their modules past the review gate (`gate?/3`, D's
+  # own tarballs, the application its name), by package (`env_gated`). Hex
+  # lists no requirement for them, so they are no declared-absent ones: Mix
+  # never makes one a child of its declarer in a prod compile, which is what
+  # the record path needs. They only mark a module probe item `declared`,
+  # which client 0.10 decides by the release index.
+  defp env_index(%Context{deps: deps, hex: {home, _releases}} = ctx, present) do
+    declared =
+      for {member, _dep} <- deps,
+          name <- env_only(Context.tarball(ctx, member)),
+          not MapSet.member?(present, name),
+          do: {name, member}
+
+    declarers =
+      declared
+      |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+      |> Map.new(fn {name, members} -> {name, members |> Enum.uniq() |> Enum.sort()} end)
+
+    gated =
+      for {name, _members} <- declarers,
+          facts = facts_of(home, name),
+          module <- facts.modules,
+          gate?(module, facts, name),
+          reduce: %{} do
+        acc -> Map.update(acc, module, [name], &Enum.uniq([name | &1]))
+      end
+
+    {Map.new(gated, fn {m, ns} -> {m, Enum.sort(ns)} end), declarers}
+  end
+
+  @doc """
+  The dependencies a Hex tarball's `mix.exs` (parsed, never evaluated)
+  declares only for envs without `:prod` (stream S12): a literal
+  `{:name, requirement, opts}` or `{:name, opts}` whose literal `only:` is an
+  atom or a list of atoms without `:prod`, and with no `hex:`, `path:`,
+  `git:` or `github:` option (its package is then its name). A name also
+  declared without such an `only:` is left out. Hex lists none of them in the
+  release's `requirements`, and Mix loads none as a child of the package in
+  a prod compile.
+  """
+  @spec env_only(binary() | nil) :: [String.t()]
+  def env_only(bytes) when is_binary(bytes) do
+    with {:ok, source} <- mix_exs(bytes),
+         {:ok, ast} <- Code.string_to_quoted(source, emit_warnings: false) do
+      {_, found} = Macro.prewalk(ast, [], &dep_decl/2)
+
+      {env, other} = Enum.split_with(found, &match?({_name, :env_only}, &1))
+      other = MapSet.new(other, &elem(&1, 0))
+
+      env
+      |> Enum.map(&elem(&1, 0))
+      |> Enum.reject(&MapSet.member?(other, &1))
+      |> Enum.uniq()
+      |> Enum.sort()
+    else
+      _ -> []
+    end
+  rescue
+    _ -> []
+  end
+
+  def env_only(_bytes), do: []
+
+  @source_opts [:hex, :path, :git, :github]
+
+  defp dep_decl({:{}, _, [name, _req, opts]} = node, acc) when is_atom(name) and is_list(opts),
+    do: {node, [decl(name, opts) | acc]}
+
+  defp dep_decl({name, opts} = node, acc) when is_atom(name) and is_list(opts),
+    do: {node, if(Keyword.keyword?(opts), do: [decl(name, opts) | acc], else: acc)}
+
+  defp dep_decl({name, req} = node, acc) when is_atom(name) and is_binary(req),
+    do: {node, [{Atom.to_string(name), :plain} | acc]}
+
+  defp dep_decl(node, acc), do: {node, acc}
+
+  defp decl(name, opts) do
+    name = Atom.to_string(name)
+
+    cond do
+      not Regex.match?(@name, name) -> {name, :other}
+      not Keyword.keyword?(opts) -> {name, :other}
+      Enum.any?(@source_opts, &Keyword.has_key?(opts, &1)) -> {name, :other}
+      env_only_opt?(Keyword.fetch(opts, :only)) -> {name, :env_only}
+      true -> {name, :plain}
+    end
+  end
+
+  defp env_only_opt?({:ok, env}) when is_atom(env) and env not in [nil, true, false],
+    do: env != :prod
+
+  defp env_only_opt?({:ok, envs}) when is_list(envs) and envs != [],
+    do: Enum.all?(envs, &is_atom/1) and :prod not in envs
+
+  defp env_only_opt?(_only), do: false
+
+  defp mix_exs(bytes) do
+    with {:ok, files} <- :erl_tar.extract({:binary, bytes}, [:memory]),
+         {_, gz} <- List.keyfind(files, ~c"contents.tar.gz", 0),
+         {:ok, tar} <- Compatibility.StaticPriv.inflate(gz, 64 * 1024 * 1024),
+         {:ok, contents} <- :erl_tar.extract({:binary, tar}, [:memory, {:files, [~c"mix.exs"]}]),
+         [{_, source}] <- contents do
+      {:ok, source}
+    else
+      _ -> :error
+    end
+  end
+
+  @doc """
+  The env-only declarations (`env_only/1`) of the locked `releases`' verified
+  tarballs in `home` that `releases` does not hold: what `fetch/4` also
+  downloads, so their modules can be read.
+  """
+  @spec env_only_names(String.t() | nil, map()) :: [String.t()]
+  def env_only_names(home, releases) when is_binary(home) and is_map(releases) do
+    locked = MapSet.new(Map.keys(releases))
+
+    for {app, _release} <- releases,
+        name <- env_only(Context.release_tarball(home, releases, app)),
+        not MapSet.member?(locked, name),
+        uniq: true,
+        do: name
+  end
+
+  def env_only_names(_home, _releases), do: []
 
   @doc """
   The review gate of the declared-optional-dependency rule (S10 round 3):
@@ -202,10 +345,10 @@ defmodule NccWorker.Portability.Declared do
             not cached?(home, req.name),
             uniq: true,
             do: req.name
-          ),
+          ) ++ Enum.reject(env_only_names(home, releases), &cached?(home, &1)),
         else: []
 
-    case names |> Enum.sort() |> Enum.take(@max_fetch) do
+    case names |> Enum.uniq() |> Enum.sort() |> Enum.take(@max_fetch) do
       [] ->
         {:ok, %{fetched: [], failed: []}}
 

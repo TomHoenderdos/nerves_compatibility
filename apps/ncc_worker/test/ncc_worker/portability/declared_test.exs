@@ -91,6 +91,69 @@ defmodule NccWorker.Portability.DeclaredTest do
            }
   end
 
+  # Stream S12: Hex leaves a dependency declared `only:` without :prod out
+  # of a release's requirements (nerves_motd's igniter, `only: [:dev,
+  # :test]`), so it is no declared-absent one. Mix never makes it a child of
+  # its declarer in a prod compile, for builder and user alike. The member's
+  # own mix.exs (parsed, never evaluated) names it; its modules past the
+  # review gate are `env_gated`, by the declarers.
+  test "a dependency a member declares only for other envs, from its mix.exs", %{tmp_dir: dir} do
+    home = Path.join(dir, "hex")
+
+    mix_exs = """
+    defmodule Pkg.MixProject do
+      use Mix.Project
+      def project, do: [app: :pkg, version: "0.1.0", deps: deps()]
+
+      defp deps do
+        [
+          {:fx_dep, "~> 0.1"},
+          {:fx_dev, "~> 0.5", only: [:dev, :test], optional: true, runtime: false},
+          {:fx_docs, "~> 0.1", only: :docs},
+          {:fx_prod, "~> 0.1", only: [:prod, :dev]},
+          {:fx_odd, "~> 0.1", only: some_envs()}
+        ]
+      end
+    end
+    """
+
+    {_, pkg} =
+      TracerFixtures.hex_release(home, "pkg", ["lib", "mix.exs"], %{"mix.exs" => mix_exs}, [
+        {"requirements", [req("fx_dep", false)]}
+      ])
+
+    {_, dep} = TracerFixtures.hex_release(home, "fx_dep", ["lib"])
+
+    for name <- ~w(fx_dev fx_docs fx_prod fx_odd) do
+      mod = Macro.camelize(name)
+      file = %{"lib/#{name}.ex" => "defmodule #{mod} do\n  defmodule Sub do\n  end\nend\n"}
+      TracerFixtures.hex_release(home, name, ["lib"], file)
+    end
+
+    deps =
+      Map.new(["pkg", "fx_dep"], fn app ->
+        {app,
+         %{build: nil, dest: nil, manager: "mix", children: [], native?: false, hex_files: nil}}
+      end)
+
+    ctx = %Context{package: "pkg", deps: deps, hex: {home, %{"pkg" => pkg, "fx_dep" => dep}}}
+    index = Declared.index(ctx)
+
+    assert index.env_gated == %{
+             "Elixir.FxDev" => ["fx_dev"],
+             "Elixir.FxDev.Sub" => ["fx_dev"],
+             "Elixir.FxDocs" => ["fx_docs"],
+             "Elixir.FxDocs.Sub" => ["fx_docs"]
+           }
+
+    assert index.env_declarers == %{"fx_dev" => ["pkg"], "fx_docs" => ["pkg"]}
+    # Not declared-absent: the declared-absent record path needs Mix's
+    # optional-child rule, which an env-only dependency does not give.
+    assert index.modules == %{}
+    assert index.gated == %{}
+    assert "fx_dev" in Declared.env_only_names(home, %{"pkg" => pkg, "fx_dep" => dep})
+  end
+
   test "gate?/3: own tarball, own namespace, no implementation" do
     facts = %{
       modules: ~w(Elixir.Jason Elixir.Jason.Encoder Elixir.Jason.Encoder.Decimal jason_nif),
