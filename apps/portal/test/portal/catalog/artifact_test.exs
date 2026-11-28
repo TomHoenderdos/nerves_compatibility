@@ -92,16 +92,14 @@ defmodule Portal.Catalog.ArtifactTest do
       assert_raise Ash.Error.Invalid, fn -> create_membership(rpi4.id, sha) end
     end
 
-    test "upsert makes a re-ingest of the same run a no-op" do
+    test "insert_new makes a re-ingest of the same run a no-op" do
       [rpi4] = system_results(["nerves_system_rpi4"])
       sha = "upsert0000000000000000000000000000000000000000000000000000000001"
 
       create_artifact(sha)
 
       Enum.each(1..2, fn _ ->
-        ArtifactMembership
-        |> Ash.Changeset.for_create(:upsert, %{sha256: sha, system_result_id: rpi4.id})
-        |> Ash.create!(domain: Portal.Catalog)
+        :ok = ArtifactMembership.insert_new(:system_result_id, rpi4.id, [sha])
       end)
 
       assert length(Ash.read!(ArtifactMembership, domain: Portal.Catalog)) == 1
