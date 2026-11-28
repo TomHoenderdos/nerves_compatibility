@@ -729,7 +729,8 @@ What it lists:
   - `{"kind": "probe", "of": "otp_app", "name", "answer": "absent"}`: the same for an installed OTP
     application that no closure application lists, by module or as an application (vega_lite's
     `Code.ensure_loaded?(:wx)`): the builder's pruned code path never held it. Listed once per
-    question, at most 64 probe items, else `config_unrecorded`. A firmware build never carries one.
+    question, at most 64 probe items, else `config_unrecorded`. A firmware build carries them only when its
+    trace recorded its inputs (stream S12); the host client decides them with the project's own env and target.
 
   A firmware build (`target` a Nerves system) carries `compile_inputs` only when the worker's
   traced compile of the package's closure for the target recorded every input

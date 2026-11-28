@@ -660,8 +660,14 @@ probe of an installed OTP application no closure application lists (`otp_app`). 
 the dependent's build carries it. What stays refused: a module or application another build application provides
 outside the prober's closure (Mix's compile order decides whether the prober finds it), an OTP application another
 closure application lists (an earlier compile may have loaded it), an Elixir application (`eex`, installed wherever
-Elixir is), a loaded-now probe of a module on the prober's path, and any probe from a `mix.exs`. A firmware target's
-trace and a host-native build refuse every recorded probe as before (`observations.probe_inputs` lists them). A
+Elixir is), a loaded-now probe of a module on the prober's path, and any probe from a `mix.exs`. A host-native build
+refuses every recorded probe as before (`observations.probe_inputs` lists them), and so does a firmware target's
+trace unless its inputs are recorded (stream S12: `mix firmware` compiles on the host, where client 0.10 decides the
+item with the project's own `MIX_ENV` and `MIX_TARGET`; a device misses every one). Then the probes are the target's
+`probe` items, its declared-absent records stay records, and a pass whose beams do not bind refuses with the texts
+the items replaced (`probe_refusals`). A module whose package a closure member's `mix.exs` declares only for other
+envs (nerves_motd's `{:igniter, ..., only: [:dev, :test]}`, which Hex leaves out of the requirements) and which
+passes the review gate gets that package as a definer and as `declared` (`Declared`'s `env_gated`). A
 recorded probe at a reviewed guarded-module site in a dependency's window (below) is first offered to that waiver: a
 waived one is no input, and the proof build decides it; a proof that refuses while the first build is back untouched
 passes the build with the input instead (`trace_stats.guarded_proof.result` `"input"`).
