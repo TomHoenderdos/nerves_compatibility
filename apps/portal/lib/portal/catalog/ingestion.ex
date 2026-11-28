@@ -1995,9 +1995,7 @@ defmodule Portal.Catalog.Ingestion do
       [dump(toolchain_build_id), Enum.uniq(shas ++ kept)]
     )
 
-    shas
-    |> Enum.map(&%{sha256: &1, toolchain_build_id: toolchain_build_id})
-    |> insert_memberships(:upsert_toolchain, :unique_toolchain_build_sha256)
+    ArtifactMembership.insert_new(:toolchain_build_id, toolchain_build_id, shas)
   end
 
   @doc """
@@ -2276,9 +2274,7 @@ defmodule Portal.Catalog.Ingestion do
       [dump(pinned_build_id), shas]
     )
 
-    shas
-    |> Enum.map(&%{sha256: &1, pinned_build_id: pinned_build_id})
-    |> insert_memberships(:upsert_pinned, :unique_pinned_build_sha256)
+    ArtifactMembership.insert_new(:pinned_build_id, pinned_build_id, shas)
   end
 
   # The job's package, which `check_identity/3` has already held the result
@@ -3344,8 +3340,8 @@ defmodule Portal.Catalog.Ingestion do
   # The precompiled API builds from `beam_scan`, which is exactly this set.
   #
   # Intersected with what was actually staged, so a membership can never point
-  # at a blob the store does not hold, and de-duplicated because a single
-  # INSERT cannot touch the same conflict target twice.
+  # at a blob the store does not hold. `ArtifactMembership.insert_new/3`
+  # inserts only the ones the row does not hold yet.
   #
   # A published variant's files (`published_variants/3`) are the row's too:
   # one set of memberships per target, the union of its builds, so the blob
@@ -3354,37 +3350,13 @@ defmodule Portal.Catalog.Ingestion do
   defp upsert_memberships(system_result_id, sys, variants, staged) do
     stored = MapSet.new(staged, & &1.sha256)
 
-    sys["beam_scan"]
-    |> shas_from_scan()
-    |> Kernel.++(Enum.flat_map(variants || [], &shas_from_manifest(&1["file_manifest"])))
-    |> Enum.uniq()
-    |> Enum.filter(&MapSet.member?(stored, &1))
-    |> Enum.sort()
-    |> Enum.map(&%{sha256: &1, system_result_id: system_result_id})
-    |> insert_memberships(:upsert, :unique_system_result_sha256)
-  end
+    shas =
+      sys["beam_scan"]
+      |> shas_from_scan()
+      |> Kernel.++(Enum.flat_map(variants || [], &shas_from_manifest(&1["file_manifest"])))
+      |> Enum.filter(&MapSet.member?(stored, &1))
 
-  defp insert_memberships([], _action, _identity), do: :ok
-
-  defp insert_memberships(entries, action, identity) do
-    entries
-    |> Ash.bulk_create(ArtifactMembership, action,
-      domain: @domain,
-      upsert?: true,
-      upsert_identity: identity,
-      upsert_fields: [:sha256],
-      return_errors?: true,
-      stop_on_error?: false,
-      transaction: false
-    )
-    |> case do
-      %Ash.BulkResult{status: :success} ->
-        :ok
-
-      %Ash.BulkResult{errors: errors} ->
-        Logger.warning("Artifact membership insert failed: #{inspect(errors)}")
-        :ok
-    end
+    ArtifactMembership.insert_new(:system_result_id, system_result_id, shas)
   end
 
   defp upsert_artifacts([]), do: :ok

@@ -214,25 +214,6 @@ defmodule Portal.Deterministic do
     end
   end
 
-  defp memberships(_row, []), do: :ok
-
-  defp memberships(row, shas) do
-    shas
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.map(&%{sha256: &1, deterministic_build_id: row.id})
-    |> Ash.bulk_create(ArtifactMembership, :upsert_deterministic,
-      domain: Portal.Catalog,
-      upsert?: true,
-      upsert_identity: :unique_deterministic_build_sha256,
-      upsert_fields: [:sha256],
-      return_errors?: true,
-      stop_on_error?: true,
-      transaction: false
-    )
-    |> case do
-      %Ash.BulkResult{status: :success} -> :ok
-      %Ash.BulkResult{errors: errors} -> {:error, {:deterministic_memberships, errors}}
-    end
-  end
+  defp memberships(row, shas),
+    do: ArtifactMembership.insert_new(:deterministic_build_id, row.id, shas)
 end

@@ -98,42 +98,8 @@ defmodule Portal.Catalog.ArtifactMembership do
       accept([:sha256, :system_result_id])
     end
 
-    create :upsert do
-      accept([:sha256, :system_result_id])
-      upsert?(true)
-      upsert_identity(:unique_system_result_sha256)
-      # Nothing to update on conflict: the pair *is* the whole row. Re-ingesting
-      # a run must be a no-op here rather than an error.
-      upsert_fields([:sha256])
-    end
-
-    create :upsert_toolchain do
-      accept([:sha256, :toolchain_build_id])
-      upsert?(true)
-      upsert_identity(:unique_toolchain_build_sha256)
-      upsert_fields([:sha256])
-    end
-
-    create :upsert_host_native do
-      accept([:sha256, :host_native_build_id])
-      upsert?(true)
-      upsert_identity(:unique_host_native_build_sha256)
-      upsert_fields([:sha256])
-    end
-
-    create :upsert_deterministic do
-      accept([:sha256, :deterministic_build_id])
-      upsert?(true)
-      upsert_identity(:unique_deterministic_build_sha256)
-      upsert_fields([:sha256])
-    end
-
-    create :upsert_pinned do
-      accept([:sha256, :pinned_build_id])
-      upsert?(true)
-      upsert_identity(:unique_pinned_build_sha256)
-      upsert_fields([:sha256])
-    end
+    # No upsert: a membership is inserted by `insert_new/3`, which leaves one
+    # the table holds already alone.
   end
 
   identities do
@@ -191,5 +157,52 @@ defmodule Portal.Catalog.ArtifactMembership do
       allow_nil?(true)
       public?(true)
     end
+  end
+
+  @owners [
+    :system_result_id,
+    :toolchain_build_id,
+    :host_native_build_id,
+    :deterministic_build_id,
+    :pinned_build_id
+  ]
+
+  # Two columns a row: far under Postgres's 65,535 bind parameters.
+  @insert_chunk 5_000
+
+  @doc """
+  Inserts the memberships of `shas` that the build `owner_id`, in the owner
+  column `owner`, does not hold yet, and returns `:ok`.
+
+  A membership is the whole row, so one the table holds already is left as
+  it is: the insert is `ON CONFLICT (<owner>, sha256) DO NOTHING`, which
+  neither writes that row again nor locks it. An upsert here (`DO UPDATE SET
+  sha256 = EXCLUDED.sha256`, the conflict key named alone) wrote every such
+  row again and held its lock until the ingest transaction ended. A
+  membership another transaction is inserting at the same time is waited on,
+  as any insert of the same key is: when that one commits, this one does
+  nothing; when it rolls back, this one inserts the row.
+
+  Ash has no create that does nothing on conflict, so the insert is Ecto's;
+  the id and `inserted_at` are the table's defaults. The shas are inserted
+  once each, in order. A failed insert raises, as the ingest's other
+  statements do.
+  """
+  @spec insert_new(atom(), Ecto.UUID.t(), [String.t()]) :: :ok
+  def insert_new(owner, owner_id, shas) when owner in @owners do
+    id = Ecto.UUID.dump!(owner_id)
+
+    shas
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.chunk_every(@insert_chunk)
+    |> Enum.each(fn chunk ->
+      Portal.Repo.insert_all(
+        "catalog_artifact_memberships",
+        Enum.map(chunk, &%{:sha256 => &1, owner => id}),
+        on_conflict: :nothing,
+        conflict_target: [owner, :sha256]
+      )
+    end)
   end
 end

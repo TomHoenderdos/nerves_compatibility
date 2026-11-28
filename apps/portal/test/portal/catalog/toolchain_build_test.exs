@@ -47,20 +47,11 @@ defmodule Portal.Catalog.ToolchainBuildTest do
       })
       |> Ash.create(domain: Portal.Catalog)
 
-    row = %{sha256: String.duplicate("a", 64), toolchain_build_id: tb.id}
+    sha = String.duplicate("a", 64)
 
-    # Ingesting the same build twice. Each call is its own statement: Postgres
-    # refuses one `ON CONFLICT DO UPDATE` that hits the same row twice, which is
-    # why ingestion dedups its entries before the bulk create.
+    # Ingesting the same build twice, and a sha twice in one call.
     for _ <- 1..2 do
-      assert %Ash.BulkResult{status: :success} =
-               Ash.bulk_create([row], ArtifactMembership, :upsert_toolchain,
-                 domain: Portal.Catalog,
-                 upsert?: true,
-                 upsert_identity: :unique_toolchain_build_sha256,
-                 upsert_fields: [:sha256],
-                 return_errors?: true
-               )
+      assert :ok = ArtifactMembership.insert_new(:toolchain_build_id, tb.id, [sha, sha])
     end
 
     assert 1 ==

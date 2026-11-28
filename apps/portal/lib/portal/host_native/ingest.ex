@@ -523,17 +523,6 @@ defmodule Portal.HostNative.Ingest do
       [Ecto.UUID.dump!(row_id), shas]
     )
 
-    Enum.reduce_while(shas, :ok, fn sha, :ok ->
-      ArtifactMembership
-      |> Ash.Changeset.for_create(:upsert_host_native, %{
-        sha256: sha,
-        host_native_build_id: row_id
-      })
-      |> Ash.create(domain: Portal.Catalog)
-      |> case do
-        {:ok, _membership} -> {:cont, :ok}
-        {:error, reason} -> {:halt, {:error, reason}}
-      end
-    end)
+    ArtifactMembership.insert_new(:host_native_build_id, row_id, shas)
   end
 end
