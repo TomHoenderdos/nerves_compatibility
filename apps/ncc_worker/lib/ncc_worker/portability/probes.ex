@@ -559,7 +559,7 @@ defmodule NccWorker.Portability.Probes do
       # S10: nothing in the build defines it, so the builder's answer is
       # "absent"; client 0.10 checks the user's project can supply it nowhere.
       Context.dep?(ctx, owner) ->
-        {:observe, "probe_inputs", module_input(module, ctx, event)}
+        {:observe, "probe_inputs", module_input(module, ctx, event, owner)}
 
       true ->
         {:refuse, dependency(module, event)}
@@ -632,17 +632,35 @@ defmodule NccWorker.Portability.Probes do
   # The definers the worker knows: every declared package that defines the
   # module, optional or not, and its application (R2-3's target-only one
   # included); the portal adds the module index's at ingest.
-  defp module_input(module, ctx, event) do
+  defp module_input(module, ctx, event, owner) do
     declared = Map.get(ctx.declared.owners, module, [])
     apps = Enum.map(declared, &Map.get(Map.get(ctx.declared, :packages, %{}), &1, &1))
+    env_only = env_declared(module, ctx, owner)
 
-    %{
+    item = %{
       "of" => "module",
       "name" => module,
-      "definers" => (declared ++ apps) |> Enum.uniq() |> Enum.sort(),
+      "definers" => (declared ++ apps ++ env_only) |> Enum.uniq() |> Enum.sort(),
       "via" => via(event),
       "refusal" => dependency(module, event)
     }
+
+    if env_only == [], do: item, else: Map.put(item, "declared_of", env_only)
+  end
+
+  # Stream S12: the packages a member of the owner's closure declares only
+  # for other envs (`Declared`'s `env_gated`, past the review gate) that
+  # define the module: nerves_motd's igniter. Each is a definer, and the
+  # item is decided by its declared rule (`CompileInputs`), which client
+  # 0.10 checks against every dependency of the user's project at its
+  # locked release.
+  defp env_declared(module, ctx, owner) do
+    declarers = Map.get(ctx.declared, :env_declarers, %{})
+    closure = Context.closure_of(ctx, owner)
+
+    for package <- ctx.declared |> Map.get(:env_gated, %{}) |> Map.get(module, []),
+        Enum.any?(Map.get(declarers, package, []), &(&1 in closure)),
+        do: package
   end
 
   defp app_input(app, arg, event, refusal) do

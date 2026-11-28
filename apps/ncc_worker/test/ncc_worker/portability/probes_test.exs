@@ -1078,6 +1078,39 @@ defmodule NccWorker.Portability.ProbesTest do
       assert Probes.decide(at(exported, "<0.10.0>", 200), c, "pkg") == :ignore
     end
 
+    # Stream S12: nerves_motd's `Code.ensure_loaded?(Igniter)`, igniter
+    # declared `only: [:dev, :test]` in its own mix.exs. The item names it
+    # as `declared_of` when a declarer is in the owner's closure, so client
+    # 0.10 decides it by the release index rather than by module lists.
+    test "of an env-only declared dependency's module names it as declared_of",
+         %{tmp_dir: dir} do
+      c =
+        dir
+        |> ctx(%{"pkg" => ["kernel"], "child" => ["kernel"], "other" => ["kernel"]})
+        |> Map.put(:declared, %{
+          modules: %{},
+          apps: %{},
+          owners: %{},
+          packages: %{},
+          gated: %{},
+          env_gated: %{"Elixir.Igniter" => ["igniter"]},
+          env_declarers: %{"igniter" => ["pkg"]}
+        })
+
+      assert {:observe, "probe_inputs", %{"name" => "Elixir.Igniter"} = item} =
+               Probes.decide(hex("Elixir.Igniter"), c, "pkg")
+
+      assert item["declared_of"] == ["igniter"]
+      assert item["definers"] == ["igniter"]
+
+      # A declarer outside the owner's closure names nothing.
+      other = put_in(c.declared.env_declarers, %{"igniter" => ["other"]})
+
+      assert {:observe, "probe_inputs", item} = Probes.decide(hex("Elixir.Igniter"), other, "pkg")
+      refute Map.has_key?(item, "declared_of")
+      assert item["definers"] == []
+    end
+
     # Round-2 ruling 1: a module of a dependency a closure member declares
     # and the build lacks (an optional dependency left out). The client
     # serves a build only to a project whose package closure is the build's,
