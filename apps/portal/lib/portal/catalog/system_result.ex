@@ -73,6 +73,12 @@ defmodule Portal.Catalog.SystemResult do
   taint, `s12-nerves-pack-release.exs`). A revoked refusal holds nothing,
   and this reason does not either (`rejudged_reasons/0`): any other
   revocation reason would hold every new build of the target.
+
+  Nothing checks its use, so it is only for a refusal whose classes are
+  `["taint"]` alone and that `NccWorker.FirmwareAppOnly` now exempts (the
+  target publishes its `.app` alone). Never for a `"probe"` or
+  `"plugins_hooks"` refusal, or any other: once revoked with it, nothing
+  holds that refusal's target any more.
   """
   @spec refusal_released() :: String.t()
   def refusal_released, do: @refusal_released
