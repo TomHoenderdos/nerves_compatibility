@@ -14,12 +14,23 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
   manifest at the next batch with its files, and a toolchain or pinned
   build takes its sibling with it (`Portal.Deterministic`). `undo/1` puts
   back exactly one act's rows. Nothing runs it on its own.
+
+  A toolchain build revoked with `ToolchainBuild.probe_revocation/0` at or
+  before its cutover is one a passing rebuild that records probe inputs
+  un-revokes (`Portal.Catalog.Ingestion`), which proves the probe cause
+  gone, not this one. So an act also takes such a toolchain build when it
+  matches and restamps it: its reason becomes `reason/0` and its
+  `revoked_at` stays the probe revocation's, so `undo/1`, which matches the
+  act's own timestamp, never serves a build that revocation took. Listed
+  rows carry `restamp: true` for these, so a dry run counts them apart, and
+  `undo/1` never puts a restamp back.
   """
 
   import Ecto.Query
 
   require Logger
 
+  alias Portal.Catalog.ToolchainBuild
   alias Portal.Repo
 
   @reason "foreign priv revoked"
@@ -32,7 +43,8 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
           package: String.t(),
           version: String.t(),
           rule: String.t() | nil,
-          config_variant: String.t() | nil
+          config_variant: String.t() | nil,
+          restamp: boolean()
         }
 
   @doc "The `revoked_reason` this lever writes."
@@ -70,7 +82,8 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
           {count, _} =
             from(t in table,
               where:
-                t.revoked_at == type(^at, :utc_datetime_usec) and t.revoked_reason == ^@reason,
+                t.revoked_at == type(^at, :utc_datetime_usec) and t.revoked_reason == ^@reason and
+                  t.revoked_at != type(^cutover(), :utc_datetime_usec),
               update: [
                 set: [
                   revoked_at: nil,
@@ -98,13 +111,18 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     Repo.transaction(fn ->
       rows = rows(opts)
 
-      rows
+      {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
+
+      fresh
       |> Enum.group_by(& &1.table, & &1.id)
       |> Enum.each(fn {table, ids} -> stamp(table, ids, at) end)
 
+      restamp(Enum.map(restamps, & &1.id), at)
+
       for row <- rows do
         Logger.warning(
-          "foreign priv revoked: #{row.package} #{row.version} #{row.table} #{row.id} " <>
+          "foreign priv #{if row.restamp, do: "restamped", else: "revoked"}: " <>
+            "#{row.package} #{row.version} #{row.table} #{row.id} " <>
             "(#{row.rule}) at #{DateTime.to_iso8601(at)}"
         )
       end
@@ -128,6 +146,30 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     |> Repo.update_all([])
   end
 
+  # A toolchain build the probe revocation took keeps its `revoked_at`
+  # (moduledoc).
+  defp restamp([], _at), do: :ok
+
+  defp restamp(ids, at) do
+    from(t in "catalog_toolchain_builds",
+      where: t.id in type(^ids, {:array, :binary_id}),
+      update: [set: [revoked_reason: ^@reason, updated_at: type(^at, :utc_datetime_usec)]]
+    )
+    |> probe_revoked()
+    |> Repo.update_all([])
+  end
+
+  defp probe_revoked(query),
+    do:
+      where(
+        query,
+        [t],
+        t.revoked_reason == ^ToolchainBuild.probe_revocation() and
+          t.revoked_at <= type(^cutover(), :utc_datetime_usec)
+      )
+
+  defp cutover, do: ToolchainBuild.probe_revocation_cutover()
+
   defp rows(opts) do
     rules = rule_ids(opts)
     Enum.flat_map(@tables, &(&1 |> candidates(opts, rules) |> Repo.all()))
@@ -139,7 +181,7 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
       join: p in "catalog_packages",
       as: :package,
       on: p.id == t.package_id,
-      where: is_nil(t.revoked_at) and t.foreign_priv_run_id == t.run_id,
+      where: t.foreign_priv_run_id == t.run_id,
       where: fragment("coalesce(array_length(?, 1), 0) > 0", t.foreign_priv),
       order_by: [p.name, t.version, t.id],
       select: %{
@@ -147,14 +189,31 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
         id: type(t.id, Ecto.UUID),
         package: p.name,
         version: t.version,
-        rule: t.foreign_priv_rule
+        rule: t.foreign_priv_rule,
+        restamp: fragment("? IS NOT NULL", t.revoked_at)
       }
     )
+    |> where_takeable(table)
     |> select_config_variant(table)
     |> where_package(opts[:package])
     |> where_version(opts[:version])
     |> where_rules(rules)
   end
+
+  # An unrevoked build, or a toolchain build the probe revocation took
+  # (moduledoc).
+  defp where_takeable(query, "catalog_toolchain_builds") do
+    probe = ToolchainBuild.probe_revocation()
+
+    where(
+      query,
+      [build: t],
+      is_nil(t.revoked_at) or
+        (t.revoked_reason == ^probe and t.revoked_at <= type(^cutover(), :utc_datetime_usec))
+    )
+  end
+
+  defp where_takeable(query, _table), do: where(query, [build: t], is_nil(t.revoked_at))
 
   # Every config variant (`config_variant`) of a foreign build is revoked
   # alike: each is its own build with its own archives. The listing names it

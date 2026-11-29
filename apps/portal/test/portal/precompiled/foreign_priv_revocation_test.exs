@@ -71,4 +71,59 @@ defmodule Portal.Precompiled.ForeignPrivRevocationTest do
 
     assert {:dry_run, [%{table: "catalog_deterministic_builds"}]} = R.revoke(everything: true)
   end
+
+  # S18 re-review N1: a row the probe revocation took first, which a
+  # recorded rebuild un-revokes, carries this lever's reason once the lever
+  # matches it, so the rebuild leaves it revoked.
+  test "a row the probe revocation took is restamped and stays revoked after a recorded rebuild",
+       %{writer: writer, sha: sha} do
+    cutover = Portal.Catalog.ToolchainBuild.probe_revocation_cutover()
+    Portal.PrecompiledFixtures.probe_revoke!(writer.id)
+    writer_id = writer.id
+
+    assert {:dry_run, [%{id: ^writer_id, restamp: true, table: "catalog_toolchain_builds"}]} =
+             R.revoke(rule: "kino_js_v1")
+
+    assert {:revoked, 1, [%{id: ^writer_id, restamp: true}], at} =
+             R.revoke(rule: "kino_js_v1", dry_run: false)
+
+    assert stamp(writer_id) == {cutover, R.reason()}
+    assert {:dry_run, []} = R.revoke(rule: "kino_js_v1")
+
+    # An undo never puts a restamp back.
+    assert R.undo(at) == 0
+    assert R.undo(cutover) == 0
+    assert stamp(writer_id) == {cutover, R.reason()}
+
+    assert {:ok, _} = F.ingest!(%{"compile_observations" => %{"probe_inputs" => []}})
+    assert stamp(writer_id) == {cutover, R.reason()}
+    refute Catalog.published_sha256?(sha)
+  end
+
+  test "a fresh revocation and a restamp in one act are listed apart", %{writer: writer} do
+    {:ok, pinned} = F.ingest_pinned!()
+    Portal.PrecompiledFixtures.probe_revoke!(writer.id)
+
+    assert {:dry_run, rows} = R.revoke(package: "kino_vega_lite")
+
+    assert rows |> Enum.map(&{&1.table, &1.restamp}) |> Enum.sort() ==
+             [{"catalog_pinned_builds", false}, {"catalog_toolchain_builds", true}]
+
+    assert {:revoked, 2, _rows, at} = R.revoke(package: "kino_vega_lite", dry_run: false)
+    assert R.undo(at) == 1
+    assert Ash.get!(Portal.Catalog.PinnedBuild, pinned.id, domain: Catalog).revoked_at == nil
+
+    assert stamp(writer.id) ==
+             {Portal.Catalog.ToolchainBuild.probe_revocation_cutover(), R.reason()}
+  end
+
+  defp stamp(id) do
+    %{rows: [[at, reason]]} =
+      Portal.Repo.query!(
+        "SELECT revoked_at, revoked_reason FROM catalog_toolchain_builds WHERE id = $1",
+        [Ecto.UUID.dump!(id)]
+      )
+
+    {at && DateTime.from_naive!(at, "Etc/UTC"), reason}
+  end
 end
