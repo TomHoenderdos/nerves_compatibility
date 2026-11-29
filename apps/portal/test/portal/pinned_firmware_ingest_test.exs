@@ -426,6 +426,24 @@ defmodule Portal.PinnedFirmwareIngestTest do
       assert shas(row) == []
     end
 
+    # S12 fix round 3, K5: a malformed closure is stored as none, and a pass
+    # of a set with no deps may have none either. Neither is a closure, so
+    # the pass does not release the refusal.
+    test "a same-key judge pass with no closure keeps a refusal stored with a malformed one" do
+      name = unique()
+      no_deps = pins(name, [])
+
+      assert {:ok, refusal} =
+               ingest_firmware(name, no_deps, judge: taint_judge(), lock: %{"decimal" => "x"})
+
+      assert refusal.status == :skipped and is_nil(refusal.deps_lock)
+
+      pass = %{"status" => "pass", "reason" => nil, "classes" => []}
+      assert {:ok, row} = ingest_firmware(name, no_deps, judge: pass, lock: nil)
+      assert row.id == refusal.id and row.status == :skipped
+      assert row.firmware_judge == taint_judge()
+    end
+
     # Stream S12, the ops release (s12-nerves-pack-release.exs): a refusal
     # stored before S12 (no `taints`) holds its whole target. Revoked as
     # released, it holds nothing, and the undo of its hold serves the rows

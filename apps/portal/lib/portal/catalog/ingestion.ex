@@ -2081,13 +2081,15 @@ defmodule Portal.Catalog.Ingestion do
   defp over_refusal(build, _verdict, _package_id, _opts), do: {:write, build}
 
   # A judge pass releases only a refusal of its own closure (S12 fix round
-  # 2, F3): a pass is gated to its set's closure, a refusal is not.
+  # 2, F3): a pass is gated to its set's closure, a refusal is not. A
+  # refusal stored with no closure, or a malformed one, is in none (S12 fix
+  # round 3, K5).
   defp refusal_rebuilt(
          %PinnedBuild{deps_lock: old_lock} = refusal,
          %{"firmware_judge" => %{"status" => "pass"}} = build,
          {:pass, _}
        ) do
-    if old_lock == deps_lock(build["deps_lock"]),
+    if is_map(old_lock) and old_lock == deps_lock(build["deps_lock"]),
       do: {:write, build},
       else: {:keep, refusal}
   end
