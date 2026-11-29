@@ -228,6 +228,42 @@ defmodule NccWorker.FirmwareAppOnlyTest do
     end
   end
 
+  # S12 fix round 2, review G3: the compiler calls the modules some reserved
+  # attributes name while it compiles mix.exs. That no dependency is on the
+  # code path then is Mix's load order, not this check.
+  test "a reserved module attribute but @moduledoc and @doc may run a module" do
+    for extra <- ["@moduledoc false", "@moduledoc \"x\"", "@doc false\n  defp d, do: 1"] do
+      assert FirmwareAppOnly.runs_no_dependency_code?(with_entry(extra, "x: 1")), extra
+    end
+
+    for extra <- [
+          "@before_compile :\"Elixir.NervesMotd\"",
+          "@after_compile :\"Elixir.NervesMotd\"",
+          "@after_verify :\"Elixir.NervesMotd\"",
+          "@on_definition :\"Elixir.NervesMotd\"",
+          "@on_load :f",
+          "@compile {:parse_transform, :nerves_motd_pt}",
+          "@behaviour :\"Elixir.NervesMotd\"",
+          "@derive [:\"Elixir.NervesMotd\"]",
+          "@external_resource \"x\"",
+          "@dialyzer :no_return",
+          "@impl true",
+          "@vsn \"1\"",
+          "@file \"x\"",
+          "@enforce_keys [:a]",
+          "@deprecated \"x\"",
+          "@typedoc \"x\"",
+          "@fallback_to_any true",
+          "@optional_callbacks []",
+          "@nifs []"
+        ] do
+      changed = with_entry(extra, "x: 1")
+      assert changed =~ extra
+      assert {:ok, _} = Code.string_to_quoted(changed), extra
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), extra
+    end
+  end
+
   test "attributes, interpolation of literals and attributes, Mix.env/0 and data are clean" do
     changed =
       String.replace(

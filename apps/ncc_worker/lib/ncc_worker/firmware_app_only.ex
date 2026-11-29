@@ -42,10 +42,12 @@ defmodule NccWorker.FirmwareAppOnly do
   protocol, `apply/3`, `Enum.sort/2` with a module). `runs_no_dependency_code?/1`
   checks the source, parsed and never evaluated, against what nerves_pack's
   file needs and nothing more (review W2): one top-level module whose body
-  is `use Mix.Project`, module attributes and zero-arity `def`/`defp`
-  functions, and whose values are data literals (atoms, numbers, strings,
-  lists, keyword lists, tuples, maps with no `__struct__` key), attribute
-  reads, `Mix.env()`, the comparison and boolean operators, calls to its own
+  is `use Mix.Project`, module attributes (no reserved one but `@moduledoc`
+  and `@doc`, review G3: the compiler calls the module `@before_compile`,
+  `@on_definition` or `@compile {:parse_transform, m}` names) and zero-arity
+  `def`/`defp` functions, and whose values are data literals (atoms,
+  numbers, strings, lists, keyword lists, tuples, maps with no `__struct__`
+  key), attribute reads, `Mix.env()`, the comparison and boolean operators, calls to its own
   zero-arity functions, and string interpolation of a literal atom, number
   or string, or of an attribute every definition of which is one. No other
   call, `alias`, `import`, `require`, `use`, nested module, sigil or atom
@@ -125,6 +127,43 @@ defmodule NccWorker.FirmwareAppOnly do
     :version,
     :vsn
   ]
+  # Elixir's reserved module attributes (Elixir 1.20.5's, and those of the
+  # Elixir that compiles this check), but the two that only document: the
+  # compiler calls the modules some of them name while it compiles the file
+  # (`@before_compile`, `@on_definition`, `@compile {:parse_transform, m}`,
+  # ...). Review G3.
+  @attributes_reserved Enum.uniq(
+                         [
+                           :after_compile,
+                           :after_verify,
+                           :before_compile,
+                           :behaviour,
+                           :callback,
+                           :compile,
+                           :deprecated,
+                           :derive,
+                           :dialyzer,
+                           :enforce_keys,
+                           :external_resource,
+                           :fallback_to_any,
+                           :file,
+                           :for,
+                           :impl,
+                           :macrocallback,
+                           :nifs,
+                           :on_definition,
+                           :on_load,
+                           :opaque,
+                           :optional_callbacks,
+                           :protocol,
+                           :spec,
+                           :type,
+                           :typedoc,
+                           :typep,
+                           :undefined_impl_description,
+                           :vsn
+                         ] ++ Map.keys(Module.reserved_attributes())
+                       ) -- [:moduledoc, :doc]
   @sources ["lib", "src"]
   @binary_operators [:==, :!=, :===, :!==, :<, :>, :<=, :>=, :and, :or, :&&, :||]
   @unary_operators [:not, :!]
@@ -209,6 +248,9 @@ defmodule NccWorker.FirmwareAppOnly do
   end
 
   defp statement?({:use, _, [{:__aliases__, _, [:Mix, :Project]}]}, _scope), do: true
+
+  defp statement?({:@, _, [{name, _, [_value]}]}, _scope) when name in @attributes_reserved,
+    do: false
 
   defp statement?({:@, _, [{name, _, [value]}]}, scope) when is_atom(name),
     do: value?(value, scope)
