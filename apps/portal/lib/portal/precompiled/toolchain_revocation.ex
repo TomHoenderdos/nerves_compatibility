@@ -40,6 +40,20 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   its earlier builds matches, and revoking it hides them all. The row's
   listed `rule1_reason` is then the first matching one, its own first.
 
+  ## A row the probe revocation took
+
+  A toolchain build has one `revoked_reason`. A row revoked with
+  `Portal.Catalog.ToolchainBuild.probe_revocation/0` at or before its
+  cutover is one a passing rebuild that records probe inputs un-revokes
+  (`Portal.Catalog.Ingestion`); that proves the probe cause gone, not this
+  lever's. So a call also takes such a row when it matches, and restamps it:
+  its reason becomes `"rule 2 revoked"` and its `revoked_at` stays the probe
+  revocation's (an undo of this call, which matches the call's own
+  timestamp, then never serves a build that revocation took). The rows a
+  call lists carry `restamp: true` for these, so a dry run counts them apart
+  from fresh revocations. `undo/1` never puts a restamp back: the row stays
+  revoked with this reason.
+
   ## Pinned builds
 
   A pinned build (`Portal.Catalog.PinnedBuild`) is a toolchain build of one
@@ -126,6 +140,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
 
   require Logger
 
+  alias Portal.Catalog.ToolchainBuild
   alias Portal.Repo
 
   @reason "rule 2 revoked"
@@ -144,20 +159,24 @@ defmodule Portal.Precompiled.ToolchainRevocation do
           variant: String.t() | nil,
           config_variant: String.t() | nil,
           rule1_reason: String.t() | nil,
-          id: Ecto.UUID.t()
+          id: Ecto.UUID.t(),
+          restamp: boolean()
         }
 
   # $1 builder_version, $2 package (null: any), $3 version (null: any),
   # $4 rule1_reason prefix (null: any), $5 limit (null: none), $6 the full
   # run's toolchain, $7 everything (true: no rule-1 verdict needed), $8 the
   # lowest judge revision (null: any; given, no rule-1 verdict is needed and
-  # system results are left alone: they record no revision). `<lock>` is
+  # system results are left alone: they record no revision), $9 the probe
+  # revocation's reason and $10 its cutover (a toolchain row revoked with it
+  # is restamped, moduledoc). `<lock>` is
   # `FOR UPDATE OF t` / `OF s` when acting, empty for a dry run. Each kind
   # takes its first $5 rows, so the union's first $5 are the first $5 overall.
   @candidates """
   WITH tc AS (
     SELECT 'toolchain_build'::text AS kind, t.id, p.name, t.version, t.toolchain,
-           t.variant::text AS variant, t.config_variant, v.rule1_reason
+           t.variant::text AS variant, t.config_variant, v.rule1_reason,
+           t.revoked_at IS NOT NULL AS restamp
     FROM catalog_toolchain_builds t
     JOIN catalog_packages p ON p.id = t.package_id
     CROSS JOIN LATERAL (
@@ -182,7 +201,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
       LIMIT 1
     ) v
     WHERE t.builder_version = $1
-      AND t.revoked_at IS NULL
+      AND (t.revoked_at IS NULL
+           OR (t.revoked_reason = $9::text AND t.revoked_at <= $10::timestamp))
       AND t.status = 'pass'
       AND ($2::text IS NULL OR p.name = $2)
       AND ($3::text IS NULL OR t.version = $3)
@@ -192,7 +212,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   ), sr AS (
     SELECT 'system_result'::text AS kind, s.id, p.name, r.version_tested AS version,
            NULL::text AS toolchain, NULL::text AS variant, NULL::text AS config_variant,
-           e.rule1_reason
+           e.rule1_reason, false AS restamp
     FROM catalog_system_results s
     JOIN catalog_runs r ON r.id = s.run_id
     JOIN catalog_packages p ON p.id = r.package_id
@@ -223,7 +243,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
     <lock_s>
   ), pb AS (
     SELECT 'pinned_build'::text AS kind, b.id, p.name, b.version, b.toolchain,
-           'pinned'::text AS variant, b.config_variant, b.rule1_reason
+           'pinned'::text AS variant, b.config_variant, b.rule1_reason, false AS restamp
     FROM catalog_pinned_builds b
     JOIN catalog_packages p ON p.id = b.package_id
     WHERE b.builder_version = $1
@@ -245,7 +265,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   )
   """
 
-  @columns "c.kind, c.name, c.version, c.toolchain, c.variant, c.config_variant, c.rule1_reason, c.id"
+  @columns "c.kind, c.name, c.version, c.toolchain, c.variant, c.config_variant, c.rule1_reason, c.id, c.restamp"
   @order "ORDER BY c.name, c.version, c.kind, c.toolchain, c.variant, c.config_variant, c.id"
 
   @dry_run_sql (@candidates
@@ -254,8 +274,9 @@ defmodule Portal.Precompiled.ToolchainRevocation do
                 |> String.replace("<lock_p>", "")) <>
                  "SELECT #{@columns} FROM cand c #{@order}"
 
-  # $9 the timestamp every row of the call carries. The updates re-check the
-  # row is still unrevoked, so a row another writer revoked in between is
+  # $11 the timestamp every row of the call carries. The updates re-check the
+  # row is still unrevoked (or still the probe revocation's, which keeps its
+  # `revoked_at`: moduledoc), so a row another writer revoked in between is
   # neither changed nor listed.
   @revoke_sql (@candidates
                |> String.replace("<lock_t>", "FOR UPDATE OF t")
@@ -264,20 +285,22 @@ defmodule Portal.Precompiled.ToolchainRevocation do
                 """
                 , tb_done AS (
                   UPDATE catalog_toolchain_builds
-                  SET revoked_at = $9, revoked_reason = '#{@reason}', updated_at = $9
+                  SET revoked_at = coalesce(revoked_at, $11), revoked_reason = '#{@reason}',
+                      updated_at = $11
                   WHERE id IN (SELECT id FROM cand WHERE kind = 'toolchain_build')
-                    AND revoked_at IS NULL
+                    AND (revoked_at IS NULL
+                         OR (revoked_reason = $9::text AND revoked_at <= $10::timestamp))
                   RETURNING id
                 ), sr_done AS (
                   UPDATE catalog_system_results
-                  SET unpublished_at = $9, unpublished_reason = '#{@result_reason}',
-                      updated_at = $9
+                  SET unpublished_at = $11, unpublished_reason = '#{@result_reason}',
+                      updated_at = $11
                   WHERE id IN (SELECT id FROM cand WHERE kind = 'system_result')
                     AND unpublished_at IS NULL
                   RETURNING id
                 ), pb_done AS (
                   UPDATE catalog_pinned_builds
-                  SET revoked_at = $9, revoked_reason = '#{@reason}', updated_at = $9
+                  SET revoked_at = $11, revoked_reason = '#{@reason}', updated_at = $11
                   WHERE id IN (SELECT id FROM cand WHERE kind = 'pinned_build')
                     AND revoked_at IS NULL
                   RETURNING id
@@ -309,11 +332,13 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   ORDER BY at
   """
 
+  # $4 the probe revocation's cutover: a restamp keeps that `revoked_at`
+  # (moduledoc), so an undo at it puts back no toolchain build.
   @undo_sql """
   WITH tb AS (
     UPDATE catalog_toolchain_builds
     SET revoked_at = NULL, revoked_reason = NULL, updated_at = now() AT TIME ZONE 'utc'
-    WHERE revoked_reason = $1 AND revoked_at = $2
+    WHERE revoked_reason = $1 AND revoked_at = $2 AND revoked_at <> $4
     RETURNING 1
   ), sr AS (
     UPDATE catalog_system_results
@@ -382,7 +407,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   """
   @spec undo(DateTime.t()) :: {:ok, non_neg_integer()}
   def undo(%DateTime{} = at) do
-    %{rows: [[n]]} = Repo.query!(@undo_sql, [@reason, naive_utc(at), @result_reason])
+    %{rows: [[n]]} = Repo.query!(@undo_sql, [@reason, naive_utc(at), @result_reason, cutover()])
     Logger.warning("restored #{n} rule-2 publications revoked at #{DateTime.to_iso8601(at)}")
     {:ok, n}
   end
@@ -394,7 +419,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
 
     for row <- rows do
       Logger.warning(
-        "revoked #{row.kind} #{row.package} #{row.version} at #{DateTime.to_iso8601(at)}: " <>
+        "#{if row.restamp, do: "restamped", else: "revoked"} #{row.kind} #{row.package} " <>
+          "#{row.version} at #{DateTime.to_iso8601(at)}: " <>
           (row.rule1_reason || "no rule 1 verdict recorded")
       )
     end
@@ -403,7 +429,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   end
 
   defp rows(%{rows: rows}) do
-    for [kind, name, version, toolchain, variant, config_variant, reason, id] <- rows do
+    for [kind, name, version, toolchain, variant, config_variant, reason, id, restamp] <- rows do
       %{
         kind: kind(kind),
         package: name,
@@ -412,7 +438,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
         variant: variant,
         config_variant: config_variant,
         rule1_reason: reason,
-        id: Ecto.UUID.load!(id)
+        id: Ecto.UUID.load!(id),
+        restamp: restamp
       }
     end
   end
@@ -447,9 +474,13 @@ defmodule Portal.Precompiled.ToolchainRevocation do
       limit,
       @full_run_toolchain,
       everything?,
-      revision
+      revision,
+      ToolchainBuild.probe_revocation(),
+      cutover()
     ]
   end
+
+  defp cutover, do: DateTime.to_naive(ToolchainBuild.probe_revocation_cutover())
 
   defp filtered?(opts),
     do:

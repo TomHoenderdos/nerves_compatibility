@@ -560,4 +560,50 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       assert_raise ArgumentError, fn -> ToolchainRevocation.revoke(judge_revision: "1") end
     end
   end
+
+  # S18 re-review N1: a toolchain row has one reason. A row the probe
+  # revocation took first, which a recorded rebuild un-revokes, carries this
+  # lever's reason instead once the lever matches it, so the rebuild leaves
+  # it revoked.
+  describe "a row the probe revocation took" do
+    test "is restamped, counted apart, kept at its time, and stays revoked after a recorded rebuild" do
+      cutover = ToolchainBuild.probe_revocation_cutover()
+      masked = ingest_toolchain_build("masked", "1.0.0", portability_rule: 2, rule1_reason: @cmd)
+      unmatched = ingest_toolchain_build("unmatched", "1.0.0", portability_rule: 2)
+      fresh = ingest_toolchain_build("fresh", "1.0.0", portability_rule: 2, rule1_reason: @cmd)
+      probe_revoke!(masked.id)
+      probe_revoke!(unmatched.id)
+
+      assert {:dry_run, rows} = ToolchainRevocation.revoke(all: true)
+
+      assert rows |> Enum.map(&{&1.package, &1.restamp}) |> Enum.sort() ==
+               [{"fresh", false}, {"masked", true}]
+
+      assert reload(masked).revoked_reason == ToolchainBuild.probe_revocation()
+
+      assert {:revoked, 2, acted, at} = ToolchainRevocation.revoke(all: true, dry_run: false)
+      assert Enum.count(acted, & &1.restamp) == 1
+
+      assert {reload(masked).revoked_at, reload(masked).revoked_reason} ==
+               {cutover, "rule 2 revoked"}
+
+      assert {reload(fresh).revoked_at, reload(fresh).revoked_reason} == {at, "rule 2 revoked"}
+      assert reload(unmatched).revoked_reason == ToolchainBuild.probe_revocation()
+      assert {:dry_run, []} = ToolchainRevocation.revoke(all: true)
+
+      probe_inputs_rebuild!("masked", "1.0.0", portability_rule: 2, rule1_reason: @cmd)
+      assert %DateTime{} = reload(masked).revoked_at
+      assert reload(masked).revoked_reason == "rule 2 revoked"
+
+      # The same rebuild of an F330 row the lever does not match serves it.
+      probe_inputs_rebuild!("unmatched", "1.0.0", portability_rule: 2)
+      assert reload(unmatched).revoked_at == nil
+
+      # An undo puts back the act's fresh revocation and never a restamp.
+      assert {:ok, 1} = ToolchainRevocation.undo(at)
+      assert reload(fresh).revoked_at == nil
+      assert {:ok, 0} = ToolchainRevocation.undo(cutover)
+      assert reload(masked).revoked_reason == "rule 2 revoked"
+    end
+  end
 end

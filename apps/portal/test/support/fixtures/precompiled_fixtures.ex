@@ -236,6 +236,37 @@ defmodule Portal.PrecompiledFixtures do
   end
 
   @doc """
+  Revokes the toolchain build `id` as the 2026-11-21 probe revocation left
+  its rows: `ToolchainBuild.probe_revocation/0` at
+  `ToolchainBuild.probe_revocation_cutover/0`.
+  """
+  def probe_revoke!(id) do
+    Portal.Repo.query!(
+      "UPDATE catalog_toolchain_builds SET revoked_at = $2, revoked_reason = $3 WHERE id = $1",
+      [
+        Ecto.UUID.dump!(id),
+        DateTime.to_naive(Portal.Catalog.ToolchainBuild.probe_revocation_cutover()),
+        Portal.Catalog.ToolchainBuild.probe_revocation()
+      ]
+    )
+
+    :ok
+  end
+
+  @doc """
+  `ingest_toolchain_build/3` as a passing rebuild by a worker that records
+  probe inputs (the `probe_inputs` observations key), which un-revokes a
+  probe-revoked row (`Portal.Catalog.Ingestion`).
+  """
+  def probe_inputs_rebuild!(name, version, opts \\ []),
+    do:
+      ingest_toolchain_build(
+        name,
+        version,
+        Keyword.put_new(opts, :compile_observations, %{"probe_inputs" => []})
+      )
+
+  @doc """
   The job opts `ingest_toolchain_build/3` ingests with: `:toolchain`,
   `:builder_version` and `:config_variant` as there, and `:files_dir` (a new
   empty directory when absent).
