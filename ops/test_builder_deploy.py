@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -1012,45 +1013,80 @@ class BuilderPruneOldImagesTest(unittest.TestCase):
 set -euo pipefail
 source "$HELPER"
 builder_toolchain_tags() { echo ncc-worker:rpi4; }
-docker() {
-  echo "docker $*" >> "$EVENTS"
-  case "$1" in
-    image)
-      case "$2" in
-        inspect)
-          case "$5" in
-            ncc-worker:local) [ -n "${WORKER_LOCAL_ID:-}" ] || return 1
-              printf '%s\n' "$WORKER_LOCAL_ID" ;;
-            ncc-worker:previous) [ -n "${WORKER_PREVIOUS_ID:-}" ] || return 1
-              printf '%s\n' "$WORKER_PREVIOUS_ID" ;;
-            ncc-worker:rpi4) [ -n "${TOOLCHAIN_LIVE_ID:-}" ] || return 1
-              printf '%s\n' "$TOOLCHAIN_LIVE_ID" ;;
-            ncc-worker:rpi4-previous) [ -n "${TOOLCHAIN_PREVIOUS_ID:-}" ] || return 1
-              printf '%s\n' "$TOOLCHAIN_PREVIOUS_ID" ;;
-            *) return 1 ;;
-          esac
-          ;;
-        prune) return "${PRUNE_STATUS:-0}" ;;
-      esac
-      ;;
-    images)
-      case "$3" in
-        "$WORKER_REPO") printf '%s' "${WORKER_LISTING:-}" ;;
-        "$TOOLCHAIN_REPO") printf '%s' "${TOOLCHAIN_LISTING:-}" ;;
-      esac
-      ;;
-    rmi) return "${RMI_STATUS:-0}" ;;
-  esac
-}
 builder_prune_old_images
 echo after >> "$EVENTS"
+'''
+
+    # An executable, not a shell function: the prune runs docker under
+    # timeout. HANG names a call that never returns.
+    DOCKER = r'''#!/usr/bin/env bash
+echo "docker $*" >> "$EVENTS"
+hang() { if [ "${HANG:-}" = "$1" ]; then exec sleep 30; fi; }
+case "$1" in
+  image)
+    case "$2" in
+      inspect)
+        hang inspect
+        case "$5" in
+          ncc-worker:local) [ -n "${WORKER_LOCAL_ID:-}" ] || exit 1
+            printf '%s\n' "$WORKER_LOCAL_ID" ;;
+          ncc-worker:previous) [ -n "${WORKER_PREVIOUS_ID:-}" ] || exit 1
+            printf '%s\n' "$WORKER_PREVIOUS_ID" ;;
+          ncc-worker:rpi4) [ -n "${TOOLCHAIN_LIVE_ID:-}" ] || exit 1
+            printf '%s\n' "$TOOLCHAIN_LIVE_ID" ;;
+          ncc-worker:rpi4-previous) [ -n "${TOOLCHAIN_PREVIOUS_ID:-}" ] || exit 1
+            printf '%s\n' "$TOOLCHAIN_PREVIOUS_ID" ;;
+          *) exit 1 ;;
+        esac
+        ;;
+      prune) exit "${PRUNE_STATUS:-0}" ;;
+    esac
+    ;;
+  images)
+    hang images
+    case "$3" in
+      "$WORKER_REPO") printf '%s' "${WORKER_LISTING:-}" ;;
+      "$TOOLCHAIN_REPO") printf '%s' "${TOOLCHAIN_LISTING:-}" ;;
+    esac
+    ;;
+  rmi)
+    hang rmi
+    exit "${RMI_STATUS:-0}" ;;
+esac
+'''
+
+    # GNU timeout where there is none (stock macOS).
+    TIMEOUT = r'''#!/usr/bin/env python3
+import subprocess, sys
+args = sys.argv[1:]
+grace = 1.0
+if args[0] == "-k":
+    grace, args = float(args[1]), args[2:]
+child = subprocess.Popen(args[1:])
+try:
+    sys.exit(child.wait(timeout=float(args[0])))
+except subprocess.TimeoutExpired:
+    child.terminate()
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        child.kill()
+    sys.exit(124)
 '''
 
     def run_prune(self, worker_listing="", toolchain_listing="", **overrides):
         with tempfile.TemporaryDirectory() as directory:
             events = Path(directory) / "events"
+            fakes = Path(directory) / "bin"
+            fakes.mkdir()
+            (fakes / "docker").write_text(self.DOCKER)
+            (fakes / "docker").chmod(0o755)
+            if shutil.which("timeout") is None:
+                (fakes / "timeout").write_text(self.TIMEOUT)
+                (fakes / "timeout").chmod(0o755)
             env = {
                 **BASE_ENV,
+                "PATH": f"{fakes}{os.pathsep}{BASE_ENV['PATH']}",
                 "HELPER": str(HELPER),
                 "EVENTS": str(events),
                 "WORKER_REPO": self.WORKER_REPO,
@@ -1060,7 +1096,7 @@ echo after >> "$EVENTS"
                 **overrides,
             }
             result = subprocess.run(
-                ["bash", "-c", self.SCRIPT], env=env, capture_output=True, text=True, timeout=5
+                ["bash", "-c", self.SCRIPT], env=env, capture_output=True, text=True, timeout=10
             )
             lines = events.read_text().splitlines() if events.exists() else []
             return result, lines
@@ -1175,15 +1211,64 @@ echo after >> "$EVENTS"
         self.assertIn("warning: docker image prune failed", result.stderr)
         self.assertIn("after", lines)
 
-    # Placed right after activation in deploy.sh; set -e there means a
-    # failed activation never reaches it.
-    def test_deploy_prunes_right_after_activating(self):
+    # On 2026-11-29 a `docker rmi` never returned and held a drained builder
+    # for 2 h 16 min. Every call is bounded now; the one that times out gets
+    # the usual warning, and nothing after it waits on the daemon again.
+    def test_a_removal_that_never_returns_is_cut_short_and_warned(self):
+        worker_listing = (
+            f"{self.WORKER_REPO}:oldsha {self.OLD_ID}\n"
+            f"{self.WORKER_REPO}:oldersha {self.OLD_ID}\n"
+        )
+        result, lines = self.run_prune(
+            worker_listing=worker_listing,
+            WORKER_LOCAL_ID=self.LOCAL_ID,
+            WORKER_PREVIOUS_ID=self.PREVIOUS_ID,
+            HANG="rmi",
+            NCC_DEPLOY_PRUNE_SECONDS="1",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("warning: docker rmi gave no answer within 1s", result.stderr)
+        for tag in ("oldsha", "oldersha"):
+            self.assertIn(f"warning: could not prune old registry image {self.WORKER_REPO}:{tag}",
+                          result.stderr)
+        self.assertIn("warning: docker image prune failed", result.stderr)
+        self.assertEqual([line for line in lines if line.startswith("docker rmi")],
+                         [f"docker rmi {self.WORKER_REPO}:oldsha"])
+        self.assertNotIn("docker image prune -f", lines)
+        self.assertIn("after", lines)
+
+    # A listing or an inspect that never returns is bounded the same way, and
+    # with the kept images unknown, nothing is removed.
+    def test_a_listing_that_never_returns_removes_nothing(self):
+        for hang in ("inspect", "images"):
+            with self.subTest(hang=hang):
+                result, lines = self.run_prune(
+                    worker_listing=f"{self.WORKER_REPO}:oldsha {self.OLD_ID}\n",
+                    WORKER_LOCAL_ID=self.LOCAL_ID,
+                    WORKER_PREVIOUS_ID=self.PREVIOUS_ID,
+                    HANG=hang,
+                    NCC_DEPLOY_PRUNE_SECONDS="1",
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("gave no answer within 1s", result.stderr)
+                self.assertFalse([line for line in lines if line.startswith("docker rmi")], lines)
+                self.assertEqual(len([line for line in lines if line.startswith(f"docker {hang}")
+                                      or line.startswith(f"docker image {hang}")]), 1)
+                self.assertIn("after", lines)
+
+    # In deploy.sh only once the new release serves and the deploy is marked
+    # complete: a slow prune then costs disk, never drained time, and set -e
+    # means a failed activation never reaches it.
+    def test_deploy_prunes_after_the_restart(self):
         deploy = (Path(__file__).with_name("deploy.sh")).read_text()
-        activate = deploy.index("builder_activate_image")
+        activate = deploy.index("  builder_activate_image\n")
+        restart = deploy.index("\nsystemctl restart ncc-portal\n")
+        complete = deploy.index('  rm -f "$deploy_incomplete"\n')
         prune = deploy.index("builder_prune_old_images")
-        self.assertLess(activate, prune)
-        self.assertIn(
-            "builder_activate_image\n  builder_prune_old_images\n", deploy)
+        self.assertLess(activate, restart)
+        self.assertLess(restart, complete)
+        self.assertLess(complete, prune)
+        self.assertEqual(deploy.count("builder_prune_old_images"), 1)
 
 
 class BuilderEgressCheckTest(unittest.TestCase):

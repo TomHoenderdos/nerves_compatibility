@@ -312,7 +312,6 @@ sudo -u ncc bash -c 'cd "$1" && set -a && . "$2" && set +a && "$3" eval "$4"' --
 
 if [[ $mode == builder ]]; then
   builder_activate_image
-  builder_prune_old_images
 fi
 
 systemctl restart ncc-portal
@@ -334,6 +333,10 @@ if [[ $mode == builder ]]; then
   builder_check_running_egress
   # Every step passed: the next preflight may skip this host again.
   rm -f "$deploy_incomplete"
+  # Only now, with the new release up and building: an old image the prune
+  # cannot remove costs only disk, never drained time, and the prune never
+  # fails the deploy.
+  builder_prune_old_images
 else
   # Remote builders read the registry digest for this commit from images.json;
   # the images workflow publishes it minutes after this deploy, so a miss here

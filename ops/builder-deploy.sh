@@ -10,6 +10,9 @@ builder_activating=false
 # activating (builder_own_pause): the same reason holds until this run
 # activates, so its cleanup must not resume either.
 builder_keep_paused=false
+# Set once a docker call of the image prune timed out (builder_prune_docker).
+builder_prune_stuck=false
+builder_prune_out=
 
 # The host layout (where the checkout, the release and the config files live)
 # comes from the operator's deploy env file, never from this repository: see
@@ -633,40 +636,41 @@ builder_activate_image() {
 # Both registries get a fresh tag on every deploy that pulls an image, and
 # nothing removed the old ones: a builder left with ten `ghcr.io/.../ncc-
 # worker:<sha>` tags filled its disk, and its builds then deferred for "not
-# enough disk" for a day. Called once activation has succeeded (deploy.sh,
-# right after builder_activate_image; set -e there means a failed activation
-# never reaches this), it drops every registry-named tag of both repos
-# except the one now live and the one kept for rollback, compared by image
-# ID so a tag that still points to a kept image survives even under its
-# registry name. It only ever lists and removes tags of
-# $builder_registry_image and $builder_toolchain_registry: a local
-# `ncc-worker:*` tag (live, candidate or previous) is a different repository
-# locally and is never touched, and no other repository is either. Never
-# fails the deploy: a removal error, or docker refusing a listing, is logged
-# and ignored.
+# enough disk" for a day. Called once the new release serves (deploy.sh,
+# after the restart; set -e there means a failed activation never reaches
+# this), it drops every registry-named tag of both repos except the one now
+# live and the one kept for rollback, compared by image ID so a tag that
+# still points to a kept image survives even under its registry name. It
+# only ever lists and removes tags of $builder_registry_image and
+# $builder_toolchain_registry: a local `ncc-worker:*` tag (live, candidate
+# or previous) is a different repository locally and is never touched, and
+# no other repository is either. Never fails the deploy: a removal error, a
+# call that timed out, or docker refusing a listing, is logged and ignored.
 builder_prune_old_images() {
-  local keep=' ' tag live id repo entries image_id
+  local keep=' ' tag live repo entries image_id
+  builder_prune_stuck=false
 
   for live in ncc-worker:local ncc-worker:previous; do
-    id=$(builder_docker image inspect --format '{{.Id}}' "$live" 2>/dev/null) || continue
-    keep+="$id "
+    builder_prune_docker image inspect --format '{{.Id}}' "$live" || continue
+    keep+="$builder_prune_out "
   done
   for tag in $(builder_toolchain_tags); do
     for live in "$tag" "$tag-previous"; do
-      id=$(builder_docker image inspect --format '{{.Id}}' "$live" 2>/dev/null) || continue
-      keep+="$id "
+      builder_prune_docker image inspect --format '{{.Id}}' "$live" || continue
+      keep+="$builder_prune_out "
     done
   done
 
   for repo in "$builder_registry_image" "$builder_toolchain_registry"; do
-    entries=$(builder_docker images --no-trunc "$repo" \
-      --format '{{.Repository}}:{{.Tag}} {{.ID}}' 2>/dev/null) || continue
+    builder_prune_docker images --no-trunc "$repo" \
+      --format '{{.Repository}}:{{.Tag}} {{.ID}}' || continue
+    entries=$builder_prune_out
     while read -r tag image_id; do
       [[ -n $tag ]] || continue
       case $keep in
         *" $image_id "*) continue ;;
       esac
-      if builder_docker rmi "$tag" >/dev/null 2>&1; then
+      if builder_prune_docker rmi "$tag"; then
         echo "pruned old registry image: $tag"
       else
         echo "warning: could not prune old registry image $tag" >&2
@@ -674,7 +678,25 @@ builder_prune_old_images() {
     done <<<"$entries"
   done
 
-  builder_docker image prune -f >/dev/null 2>&1 ||
+  builder_prune_docker image prune -f ||
     echo 'warning: docker image prune failed' >&2
   return 0
+}
+
+# One docker call of the prune, its output in builder_prune_out. Bounded: on
+# 2026-11-29 a `docker rmi` of an old tag never returned, and the deploy sat
+# in it for 2 h 16 min. A call that times out (124; 137 once -k kills it)
+# fails like any other, and every later call of the prune then fails at
+# once: a daemon that stopped answering one call is no quicker with the
+# next. NCC_DEPLOY_PRUNE_SECONDS is for the tests.
+builder_prune_docker() {
+  local status=0
+  builder_prune_out=
+  [[ $builder_prune_stuck == false ]] || return 124
+  builder_prune_out=$(timeout -k 10 "${NCC_DEPLOY_PRUNE_SECONDS:-120}" docker "$@" 2>/dev/null) || status=$?
+  if ((status == 124 || status == 137)); then
+    builder_prune_stuck=true
+    echo "warning: docker $1 gave no answer within ${NCC_DEPLOY_PRUNE_SECONDS:-120}s; the rest of the prune is skipped" >&2
+  fi
+  return "$status"
 }
