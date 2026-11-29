@@ -39,9 +39,10 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   ## The firmware judge (stream S8)
 
   A refusal is a system result or pinned firmware build whose
-  `firmware_judge` is "skipped": a system result in an unrevoked run, not a
-  carried copy; a pinned build not revoked, revoked with its builder, or
-  built again after its revocation
+  `firmware_judge` is "skipped": a system result in a run not revoked or
+  revoked with its builder (`Portal.Precompiled.RefusalScope.run_standing/1`),
+  not a carried copy; a pinned build not revoked, revoked with its builder,
+  or built again after its revocation
   (`Portal.Precompiled.RefusalScope.pinned_standing/1`). It withdraws every passing
   build of the same package version that has files and is not withdrawn
   yet, a system result or a pinned build, of the same target or, when its
@@ -170,7 +171,7 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     WHERE ($1::uuid IS NULL OR r.package_id = $1::uuid)
       AND ($2::text IS NULL OR r.version_tested = $2::text)
       AND f.system_pkg NOT IN ('host', 'pure_elixir')
-      AND f.carried_from_run_id IS NULL AND r.revoked_at IS NULL
+      AND f.carried_from_run_id IS NULL AND #{RefusalScope.run_standing("r")}
       AND jsonb_typeof(f.firmware_judge) = 'object' AND f.firmware_judge->>'status' = 'skipped'
     UNION ALL
     SELECT f.package_id, f.version, f.target,

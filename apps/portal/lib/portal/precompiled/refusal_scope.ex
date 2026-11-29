@@ -19,7 +19,9 @@ defmodule Portal.Precompiled.RefusalScope do
 
   A pinned build is a refusal only while it stands (`pinned_standing/1`):
   not revoked, revoked with the builder that made it, or built again after
-  its revocation (S12 fix round 2, F1).
+  its revocation (S12 fix round 2, F1). A system result is one only while
+  its run stands (`run_standing/1`): not revoked, or revoked with the
+  builder that made it (S12 fix round 4).
   """
 
   @builder_revoked "builder revoked"
@@ -91,6 +93,25 @@ defmodule Portal.Precompiled.RefusalScope do
     do:
       "(#{alias}.revoked_at IS NULL OR #{alias}.revoked_reason = '#{@builder_revoked}' " <>
         "OR #{alias}.finished_at IS NULL OR #{alias}.finished_at > #{alias}.revoked_at)"
+
+  @doc """
+  Whether a system result refusal in the run `alias` (SQL, a `catalog_runs`
+  row) stands by that run's revocation: the run is not revoked, or the
+  builder that made it (`builder_id`) is revoked too. A run's revocation
+  records no reason, so the builder's own `revoked_at` tells a builder's
+  revocation (`Portal.Builders.revoke/1`) from the operator's release
+  (`Portal.Catalog.revoke_run/1`). A builder's revocation releases no
+  refusal it made (S12 fix round 4): the rows such a refusal withdrew carry
+  no hold of their own, so without it the catalog would hold less. A run
+  with no builder, or whose builder is not revoked, holds nothing once
+  revoked.
+  """
+  @spec run_standing(String.t()) :: String.t()
+  def run_standing(alias),
+    do:
+      "(#{alias}.revoked_at IS NULL OR EXISTS (SELECT 1 FROM builders revoked_builder " <>
+        "WHERE revoked_builder.id = #{alias}.builder_id " <>
+        "AND revoked_builder.revoked_at IS NOT NULL))"
 
   @doc "`pinned_standing/1` on a pinned build row."
   @spec pinned_standing?(%{

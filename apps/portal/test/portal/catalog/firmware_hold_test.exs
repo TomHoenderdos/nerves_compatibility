@@ -45,7 +45,8 @@ defmodule Portal.Catalog.FirmwareHoldTest do
   # `rpi4:` merges into the rpi4 target's result; `lock:` is the run's
   # `deps_lock` (default `%{}`, nil for none on record). `variants:` are the
   # rpi4 target's published variants, `{name, bytes, deps_lock}` each, from
-  # a run whose job asked for the nerves firmware world.
+  # a run whose job asked for the nerves firmware world. `builder:` is the
+  # remote builder that made it.
   defp run!(version, at, bytes, opts \\ []) do
     dir = tmp_dir()
     variants = Keyword.get(opts, :variants, [])
@@ -99,6 +100,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
     }
 
     job = if variants == [], do: job, else: Map.put(job, :firmware_world, "nerves")
+    job = if b = opts[:builder], do: Map.put(job, :builder_id, b.id), else: job
     {:ok, run} = Ingestion.ingest(result, job)
     run
   end
@@ -714,6 +716,84 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       assert is_nil(rpi4_of(own17).unpublished_at)
       assert rpi4_of(own18).unpublished_reason == @judge
       assert rpi4_of(carrier).unpublished_reason == @judge
+    end
+  end
+
+  # S12 fix round 4: a builder's revocation never makes the catalog hold
+  # less. A run's revocation records no reason, so a refusal in a revoked
+  # run stands while that run's builder is revoked too; the operator's
+  # `Catalog.revoke_run/1` of a run whose builder stands releases it.
+  describe "a revoked run's refusal" do
+    defp builder! do
+      Portal.Builders.Builder
+      |> Ash.Changeset.for_create(:enrol, %{
+        name: "box-#{System.unique_integer([:positive])}",
+        fingerprint: "fp-#{System.unique_integer([:positive])}",
+        cert_pem: "p",
+        cert_expires_at: DateTime.utc_now(),
+        enrolled_at: DateTime.utc_now()
+      })
+      |> Ash.create!(domain: Portal.Builders)
+    end
+
+    defp refusals!(builder) do
+      %{
+        wide:
+          run!("1.4.0", "2026-11-01T10:00:00Z", "wide",
+            builder: builder,
+            judge: verdict("skipped", "x", ["probe"])
+          ),
+        taint:
+          run!("1.5.0", "2026-11-01T10:00:00Z", "taint",
+            builder: builder,
+            lock: @lock18,
+            judge: taint()
+          )
+      }
+    end
+
+    test "stands when its builder is revoked: a wide one every target, a taint one its scope" do
+      builder = builder!()
+      refused = refusals!(builder)
+
+      assert {:ok, %{runs_revoked: 2}} = Portal.Builders.revoke(builder)
+
+      for {_, run} <- refused,
+          do: assert(%{revoked_at: %DateTime{}} = Ash.get!(Catalog.Run, run.id, domain: Catalog))
+
+      at = rpi4_of(refused.wide).inserted_at
+      later = run!("1.4.0", "2026-11-02T10:00:00Z", "later")
+      assert result_of(later, "nerves_system_x86_64").unpublished_reason == @judge
+      assert result_of(later, "nerves_system_x86_64").unpublished_at == at
+      assert rpi4_of(later).unpublished_reason == @judge
+
+      # A judge pass built before the refusal is withdrawn by its sweep.
+      late = run!("1.4.0", "2026-10-31T10:00:00Z", "late", judge: verdict("pass"))
+      assert rpi4_of(late).unpublished_reason == @judge
+      refute served_rpi4?("1.4.0")
+
+      m18 = run!("1.5.0", "2026-11-02T10:00:00Z", "m18", lock: @lock18)
+      m17 = run!("1.5.0", "2026-11-02T11:00:00Z", "m17", lock: @lock17)
+      assert rpi4_of(m18).unpublished_reason == @judge
+      assert rpi4_of(m18).unpublished_at == rpi4_of(refused.taint).inserted_at
+      assert is_nil(rpi4_of(m17).unpublished_at)
+    end
+
+    test "is released by the operator's revoke_run/1 while its builder stands" do
+      builder = builder!()
+      refused = refusals!(builder)
+
+      for {_, run} <- refused, do: assert({:ok, _} = Catalog.revoke_run(run.run_id))
+
+      later = run!("1.4.0", "2026-11-02T10:00:00Z", "later")
+      assert is_nil(result_of(later, "nerves_system_x86_64").unpublished_at)
+      assert is_nil(rpi4_of(later).unpublished_at)
+
+      late = run!("1.4.0", "2026-10-31T10:00:00Z", "late", judge: verdict("pass"))
+      assert is_nil(rpi4_of(late).unpublished_at)
+
+      m18 = run!("1.5.0", "2026-11-02T10:00:00Z", "m18", lock: @lock18)
+      assert is_nil(rpi4_of(m18).unpublished_at)
     end
   end
 

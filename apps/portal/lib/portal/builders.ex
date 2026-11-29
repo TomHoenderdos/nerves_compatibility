@@ -425,6 +425,8 @@ defmodule Portal.Builders do
     )
   end
 
+  # A firmware judge refusal in a revoked run still stands while its builder
+  # is revoked (`Portal.Precompiled.RefusalScope.run_standing/1`).
   defp revoke_run!(run) do
     case run |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update(domain: Portal.Catalog) do
       {:ok, _} -> :ok

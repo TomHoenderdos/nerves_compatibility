@@ -23,9 +23,11 @@ defmodule Portal.Precompiled.Holds do
       of the target, whatever its verdict, until the operator undoes it
       (`undo/2`);
     * **a firmware judge refusal**: a build whose `firmware_judge` is
-      "skipped", in an unrevoked run (a system result) or not revoked,
+      "skipped", in a run not revoked or revoked with its builder (a
+      system result, `RefusalScope.run_standing/1`), or not revoked,
       revoked with its builder, or built again after its revocation (a
-      pinned build, `RefusalScope.pinned_standing/1`), not a carried copy. It holds every
+      pinned build, `RefusalScope.pinned_standing/1`), not a carried copy.
+      A builder's revocation releases no refusal it made. It holds every
       new build of the target that is not itself a judge pass ("pass"): one
       the judge did not run on, could not judge, or refused. Its reason is
       `SystemResult.judge_refusal/0` and its timestamp the refusing build's
@@ -102,7 +104,7 @@ defmodule Portal.Precompiled.Holds do
     FROM catalog_system_results s JOIN catalog_runs r ON r.id = s.run_id
     WHERE r.package_id = $1 AND r.version_tested = $2
       AND s.system_pkg NOT IN ('host', 'pure_elixir')
-      AND s.carried_from_run_id IS NULL AND r.revoked_at IS NULL
+      AND s.carried_from_run_id IS NULL AND #{RefusalScope.run_standing("r")}
       AND jsonb_typeof(s.firmware_judge) = 'object' AND s.firmware_judge->>'status' = 'skipped'
     UNION
     SELECT pb.target, pb.inserted_at, pb.firmware_judge->'classes',
@@ -260,7 +262,8 @@ defmodule Portal.Precompiled.Holds do
   version (`Portal.Precompiled.FirmwareRefusal.withdraw_superseded/0`), so a
   released row a newer refusal covers stays out. A judge refusal's holds
   come back that way too: only a later judge pass, or revoking the refusing
-  run, releases it.
+  run (`Portal.Catalog.revoke_run/1`) while its builder is not revoked,
+  releases it.
 
   Returns `{:ok, %{released: rows served again, kept: rows that lost this
   hold and stay withdrawn}}`.
