@@ -346,6 +346,10 @@ config :portal, Portal.Builder,
 # `PortalWeb.IssueLinkTest` fails if a template hardcodes a repo URL again.
 config :portal, :issues_url, "https://github.com/TomHoenderdos/nerves_compatibility/issues/new"
 
+# The `precompiled` client's source, linked from `/precompiled`. In config for
+# the same reason as the tracker above.
+config :portal, :precompiled_client_url, "https://github.com/TomHoenderdos/elixir_precompiled"
+
 # Content-addressed artifact blob store (firmware, precompiled BEAM, etc).
 # The Build worker moves the worker's files_dir outputs here.
 config :portal, :artifact_store, path: Path.expand("~/.ncc-artifacts")

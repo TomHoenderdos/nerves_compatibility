@@ -11,7 +11,7 @@ defmodule PortalWeb.PrecompiledHomeHTML do
   @doc "Where the `precompiled` docs, source and community live."
   def external(:docs), do: "https://hexdocs.pm/precompiled"
   def external(:setup), do: "https://hexdocs.pm/precompiled/setup.html"
-  def external(:github), do: "https://github.com/TomHoenderdos/elixir_precompiled"
+  def external(:github), do: Application.fetch_env!(:portal, :precompiled_client_url)
   def external(:discord), do: "https://discord.gg/TRGeamPf6"
 
   def external(:discord_channel),

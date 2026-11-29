@@ -17,6 +17,7 @@ defmodule PortalWeb.PrecompiledHomeController do
 
   use PortalWeb, :controller
 
+  alias Portal.Catalog.Cache
   alias Portal.Precompiled.Batches
   alias PortalWeb.PrecompiledHTTP
 
@@ -43,11 +44,13 @@ defmodule PortalWeb.PrecompiledHomeController do
   @race_ms 4000
 
   def index(conn, _params) do
+    %{packages: packages, systems: systems} = Cache.fetch({__MODULE__, :live}, &live/0)
+
     conn
     |> put_resp_header("cache-control", "public, max-age=300")
     |> render(:index,
-      packages: package_count(Batches.latest()),
-      systems: systems(),
+      packages: packages,
+      systems: systems,
       toolchains: toolchains(),
       hit_rates: Enum.map(@hit_rates, &put_percent/1),
       hit_total: hit_total(),
@@ -74,6 +77,10 @@ defmodule PortalWeb.PrecompiledHomeController do
   defp browser?(conn) do
     conn |> get_req_header("accept") |> Enum.any?(&String.contains?(&1, "text/html"))
   end
+
+  # The values read from the database, shared by every view for a minute: the
+  # newest batch's payload is over a megabyte of JSON to decode.
+  defp live, do: %{packages: package_count(Batches.latest()), systems: systems()}
 
   @doc "Packages with format-2 builds in `batch`, or nil before the first batch."
   @spec package_count(Portal.Precompiled.Batch.t() | nil) :: non_neg_integer() | nil
