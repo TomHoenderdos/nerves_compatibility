@@ -36,39 +36,33 @@ defmodule NccWorker.FirmwareAppOnly do
 
   *No dependency code.* Only its `mix.exs` could run some: by calling a
   dependency's module from `project/0` or `application/0` (the deps are on
-  the code path when `compile.app` runs), or through `compilers:` (a
+  the code path when `compile.app` runs), through `compilers:` (a
   dependency's Mix compiler) or `aliases:` (a dependency's task in place of
-  `compile`). `runs_no_dependency_code?/1` checks the `mix.exs` source,
-  parsed and never evaluated: no `compilers:`, `aliases:`, `elixirc_paths:`
-  or `erlc_paths:` key, and no
-  module named but the file's own and `@modules`, Elixir modules that read
-  no other application's code or config and cannot reach a module by name
-  (`String` without its atom functions); no Erlang module; no local
-  `apply`, `spawn` or `send`. Anything else, or a file that does not parse,
-  keeps the class.
+  `compile`), or through any call that takes a term as a module (a struct, a
+  protocol, `apply/3`, `Enum.sort/2` with a module). `runs_no_dependency_code?/1`
+  checks the source, parsed and never evaluated, against what nerves_pack's
+  file needs and nothing more (review W2): one top-level module whose body
+  is `use Mix.Project`, module attributes and zero-arity `def`/`defp`
+  functions, and whose values are data literals (atoms, numbers, strings,
+  lists, keyword lists, tuples, maps with no `__struct__` key), attribute
+  reads, `Mix.env()`, the comparison and boolean operators, calls to its own
+  zero-arity functions, and string interpolation of a literal atom, number
+  or string, or of an attribute every definition of which is one. No other
+  call, `alias`, `import`, `require`, `use`, nested module, sigil or atom
+  construction may appear. So no call that could reach another module runs:
+  an atom names nothing that is called. The keys `compilers:`, `aliases:`,
+  `elixirc_paths:` and `erlc_paths:` are refused anywhere. Anything else, or
+  a file that does not parse, keeps the class.
 
   This does not reopen ruling D2 (a dependency's taint is not scoped by
   reachability): a package that compiles no module and runs no dependency
   code reaches nothing.
   """
 
-  @modules [
-    [:Mix],
-    [:Mix, :Project],
-    [:Keyword],
-    [:Map],
-    [:List],
-    [:Enum],
-    [:String],
-    [:Path],
-    [:System],
-    [:Version],
-    [:Regex]
-  ]
-  @atom_functions [:to_atom, :to_existing_atom]
-  @local_denied [:apply, :spawn, :spawn_link, :spawn_monitor, :send]
   @keys_denied [:compilers, :aliases, :elixirc_paths, :erlc_paths]
   @sources ["lib", "src"]
+  @binary_operators [:==, :!=, :===, :!==, :<, :>, :<=, :>=, :and, :or, :&&, :||]
+  @unary_operators [:not, :!]
 
   @doc """
   Whether `result`'s published files (`beam_scan.footprint.file_manifest`)
@@ -108,46 +102,90 @@ defmodule NccWorker.FirmwareAppOnly do
   @spec runs_no_dependency_code?(String.t()) :: boolean()
   def runs_no_dependency_code?(source) when is_binary(source) do
     case Code.string_to_quoted(source, emit_warnings: false) do
-      {:ok, ast} -> clean?(ast, own_modules(ast))
-      {:error, _} -> false
+      {:ok, {:defmodule, _, [{:__aliases__, _, _}, [do: body]]}} -> clean_body?(statements(body))
+      _ -> false
     end
   end
 
-  # The modules the file defines, `defmodule Pkg.MixProject`.
-  defp own_modules(ast) do
-    {_, own} =
-      Macro.prewalk(ast, [], fn
-        {:defmodule, _, [{:__aliases__, _, parts} | _]} = node, acc -> {node, [parts | acc]}
-        node, acc -> {node, acc}
-      end)
+  defp statements({:__block__, _, list}), do: list
+  defp statements(statement), do: [statement]
 
-    own
+  defp clean_body?(statements) do
+    scope = %{own: own_functions(statements), scalars: scalar_attributes(statements)}
+    Enum.all?(statements, &statement?(&1, scope))
   end
 
-  defp clean?(ast, own) do
-    {_, ok?} =
-      Macro.prewalk(ast, true, fn
-        _node, false -> {nil, false}
-        node, true -> {node, clean_node?(node, own)}
-      end)
-
-    ok?
+  # The module's zero-arity functions, which its values may call.
+  defp own_functions(statements) do
+    for {kind, _, [{name, _, args}, _]} <- statements,
+        kind in [:def, :defp] and is_atom(name) and args in [nil, []],
+        do: name
   end
 
-  defp clean_node?({:__aliases__, _, parts}, own), do: parts in own or parts in @modules
+  # The attributes every definition of which is a literal atom, number or
+  # string: only those are interpolated, as `String.Chars` dispatches on any
+  # other term to an implementation any dependency may define.
+  defp scalar_attributes(statements) do
+    statements
+    |> Enum.flat_map(fn
+      {:@, _, [{name, _, [value]}]} when is_atom(name) -> [{name, scalar?(value)}]
+      _ -> []
+    end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.filter(fn {_name, scalar} -> Enum.all?(scalar) end)
+    |> Enum.map(&elem(&1, 0))
+  end
 
-  defp clean_node?({{:., _, [{:__aliases__, _, [:String]}, fun]}, _, _}, _own),
-    do: fun not in @atom_functions
+  defp statement?({:use, _, [{:__aliases__, _, [:Mix, :Project]}]}, _scope), do: true
 
-  # String interpolation (`"v#{@version}"`) expands to `Kernel.to_string/1`.
-  defp clean_node?({{:., _, [Kernel, :to_string]}, _, _}, _own), do: true
+  defp statement?({:@, _, [{name, _, [value]}]}, scope) when is_atom(name),
+    do: value?(value, scope)
 
-  # An Erlang module (`:motd.f()`), or a call on any other term
-  # (`mod.f()`, a variable): only an alias names a module here.
-  defp clean_node?({{:., _, [target, _fun]}, _, _}, _own),
-    do: match?({:__aliases__, _, _}, target) or match?({:__MODULE__, _, _}, target)
+  defp statement?({kind, _, [{name, _, args}, [do: body]]}, scope)
+       when kind in [:def, :defp] and is_atom(name) and args in [nil, []],
+       do: value?(body, scope)
 
-  defp clean_node?({name, _, args}, _own) when name in @local_denied and is_list(args), do: false
-  defp clean_node?({key, _value}, _own) when key in @keys_denied, do: false
-  defp clean_node?(_node, _own), do: true
+  defp statement?(_statement, _scope), do: false
+
+  defp value?(value, _scope) when is_atom(value) or is_number(value) or is_binary(value),
+    do: true
+
+  defp value?(list, scope) when is_list(list), do: Enum.all?(list, &value?(&1, scope))
+  defp value?({key, _value}, _scope) when key in [:__struct__ | @keys_denied], do: false
+  defp value?({a, b}, scope), do: value?(a, scope) and value?(b, scope)
+  defp value?({:{}, _, elements}, scope) when is_list(elements), do: value?(elements, scope)
+  defp value?({:%{}, _, pairs}, scope) when is_list(pairs), do: value?(pairs, scope)
+
+  defp value?({:@, _, [{name, _, context}]}, _scope) when is_atom(name) and is_atom(context),
+    do: true
+
+  defp value?({{:., _, [{:__aliases__, _, [:Mix]}, :env]}, _, []}, _scope), do: true
+
+  defp value?({op, _, [a, b]}, scope) when op in @binary_operators,
+    do: value?(a, scope) and value?(b, scope)
+
+  defp value?({op, _, [a]}, scope) when op in @unary_operators, do: value?(a, scope)
+
+  defp value?({:<<>>, _, parts}, scope) when is_list(parts),
+    do: Enum.all?(parts, &part?(&1, scope))
+
+  defp value?({name, _, []}, scope) when is_atom(name), do: name in scope.own
+  defp value?(_value, _scope), do: false
+
+  # A piece of a string: text, or `#{literal}` / `#{@scalar}`.
+  defp part?(text, _scope) when is_binary(text), do: true
+
+  defp part?({:"::", _, [{{:., _, [Kernel, :to_string]}, _, [value]}, {:binary, _, ctx}]}, scope)
+       when is_atom(ctx),
+       do: scalar?(value) or scalar_attribute?(value, scope)
+
+  defp part?(_part, _scope), do: false
+
+  defp scalar?(value), do: is_atom(value) or is_number(value) or is_binary(value)
+
+  defp scalar_attribute?({:@, _, [{name, _, context}]}, scope)
+       when is_atom(name) and is_atom(context),
+       do: name in scope.scalars
+
+  defp scalar_attribute?(_value, _scope), do: false
 end
