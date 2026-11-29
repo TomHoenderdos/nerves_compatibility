@@ -234,8 +234,10 @@ defmodule NccWorker.Portability.ConfigReads do
   # its output.
   @diagnostic_drops [@type_checker_ansi]
 
-  # The nested-compile marks (`Context.nested`) that keep a diagnostic drop
-  # (judge revision 31). `Module.create/3` is `defmodule` as a function:
+  # The nested-compile marks (`Context.nested`) that keep a diagnostic drop,
+  # per drop (judge revision 31): the type checker's only, as the argument
+  # below is about where its warnings go. A diagnostic drop added later has
+  # none until it is reviewed. `Module.create/3` is `defmodule` as a function:
   # both run `:elixir_module.compile`, which returns `{:module, module,
   # binary, result}` and hands the new module to the checker the calling
   # process names. Inside a compile that is the enclosing
@@ -250,7 +252,7 @@ defmodule NccWorker.Portability.ConfigReads do
   # `Code.with_diagnostics/1,2`, `Kernel.ParallelCompiler`, a Mix compile
   # task, `Mix.ProjectStack.prepend_after_compiler/2`,
   # `Module.ParallelChecker` and `:elixir_compiler`.
-  @silent_marks ["Module.create/3"]
+  @silent_marks %{@type_checker_ansi => ["Module.create/3"]}
 
   # OTP's own reads on the way to the host, each in one function of its
   # module (pinned per toolchain by ConfigReadsTest), and each beside the
@@ -450,26 +452,30 @@ defmodule NccWorker.Portability.ConfigReads do
     app_items ++ Enum.reject(items, &MapSet.member?(taken, {&1.app, &1.path}))
   end
 
-  # A diagnostic drop in a window with a nested compile: the warning text
-  # can reach the package there, unless every mark of the window is one
-  # that hands its caller no diagnostics (`@silent_marks`). The reason
-  # names the first mark that holds the read back.
-  defp nested_drop({:drop, entry}, owner, nested) when entry in @diagnostic_drops do
-    case Enum.reject(Map.get(nested, owner, []), &(&1 in @silent_marks)) do
-      [mfa | _] ->
-        {_first, app, key} = entry
+  defp nested_drop({:drop, entry}, owner, nested) when entry in @diagnostic_drops,
+    do: window_drop(entry, Map.get(nested, owner, []))
 
+  defp nested_drop({:drop, _entry}, _owner, _nested), do: :drop
+  defp nested_drop(decision, _owner, _nested), do: decision
+
+  @doc false
+  # A diagnostic drop in a window with these nested-compile marks: the
+  # warning text can reach the package there, unless every mark is one that
+  # drop's review found hands its caller no diagnostics (`@silent_marks`).
+  # The reason names the first mark that holds the read back.
+  @spec window_drop({String.t(), String.t(), String.t()}, [String.t()]) ::
+          :drop | {:unjudged, String.t()}
+  def window_drop({first, app, key} = entry, marks) do
+    case Enum.reject(marks, &(&1 in Map.get(@silent_marks, entry, []))) do
+      [mfa | _] ->
         {:unjudged,
          "toolchain config read in a window with a nested compile (#{mfa}): " <>
-           "#{app} #{key} from #{elem(entry, 0)}"}
+           "#{app} #{key} from #{first}"}
 
       [] ->
         :drop
     end
   end
-
-  defp nested_drop({:drop, _entry}, _owner, _nested), do: :drop
-  defp nested_drop(decision, _owner, _nested), do: decision
 
   defp add(acc, owner, item, {:record, key}) do
     capture = {owner, item["returned"]}

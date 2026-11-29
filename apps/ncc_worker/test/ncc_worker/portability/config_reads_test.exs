@@ -497,6 +497,26 @@ defmodule NccWorker.Portability.ConfigReadsTest do
       end
     end
 
+    # The allowance is the type checker's own: it formats its warnings in
+    # the checker process, which reports to the compile around the caller.
+    # Another diagnostic drop (text formatted in the caller's process, as
+    # the Erlang compiler's inline warnings are) has no silent mark.
+    test "only the type checker's drop keeps its allowance in a Module.create/3 window" do
+      types = {"Elixir.Module.Types.Apply", "elixir", "ansi_enabled"}
+      other = {"elixir_errors", "elixir", "ansi_enabled"}
+
+      assert ConfigReads.window_drop(types, ["Module.create/3"]) == :drop
+      assert ConfigReads.window_drop(other, []) == :drop
+
+      assert ConfigReads.window_drop(other, ["Module.create/3"]) ==
+               {:unjudged,
+                "toolchain config read in a window with a nested compile (Module.create/3): " <>
+                  "elixir ansi_enabled from elixir_errors"}
+
+      assert {:unjudged, _} =
+               ConfigReads.window_drop(types, ["Module.create/3", "Code.eval_string/3"])
+    end
+
     test "a Module.create/3 mark in another window changes nothing here" do
       nested = %{"other" => ["Module.create/3"], "pkg" => ["Code.eval_string/3"]}
 
