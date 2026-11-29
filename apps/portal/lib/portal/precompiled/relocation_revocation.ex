@@ -22,7 +22,9 @@ defmodule Portal.Precompiled.RelocationRevocation do
   revocation's, so `undo/1`, which matches the act's own timestamp, never
   serves a build that revocation took. Listed rows carry `restamp: true`
   for these, so a dry run counts them apart, and `undo/1` never puts a
-  restamp back.
+  restamp back. An act lists exactly the rows it wrote: one a recorded
+  rebuild un-revoked after the act read it is revoked at the act's
+  timestamp, and one another writer revoked meanwhile is left out.
   """
 
   import Ecto.Query
@@ -99,22 +101,7 @@ defmodule Portal.Precompiled.RelocationRevocation do
     at = DateTime.utc_now()
 
     Repo.transaction(fn ->
-      rows = rows(opts)
-      {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
-      ids = Enum.map(fresh, & &1.id)
-      restamp(Enum.map(restamps, & &1.id), at)
-
-      from(t in @table,
-        where: t.id in type(^ids, {:array, :binary_id}) and is_nil(t.revoked_at),
-        update: [
-          set: [
-            revoked_at: type(^at, :utc_datetime_usec),
-            revoked_reason: ^@reason,
-            updated_at: type(^at, :utc_datetime_usec)
-          ]
-        ]
-      )
-      |> Repo.update_all([])
+      rows = opts |> rows() |> take(at)
 
       for row <- rows do
         Logger.warning(
@@ -128,19 +115,59 @@ defmodule Portal.Precompiled.RelocationRevocation do
     |> elem(1)
   end
 
+  @doc false
+  # Writes a listing's rows at `at` and returns those it changed, so an act
+  # lists exactly what it wrote. The rows are read before they are written
+  # (`rows/1` takes no lock), so each UPDATE checks its row again: a fresh
+  # row another writer revoked meanwhile is left alone, and a restamp also
+  # takes a row a recorded rebuild's ingest un-revoked meanwhile (S18), which
+  # it revokes at `at` (S18 re-review 2, S1).
+  def take(rows, at) do
+    {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
+    ids = Enum.map(fresh, & &1.id)
+
+    {_n, stamped} =
+      from(t in @table,
+        where: t.id in type(^ids, {:array, :binary_id}) and is_nil(t.revoked_at),
+        update: [
+          set: [
+            revoked_at: type(^at, :utc_datetime_usec),
+            revoked_reason: ^@reason,
+            updated_at: type(^at, :utc_datetime_usec)
+          ]
+        ],
+        select: type(t.id, Ecto.UUID)
+      )
+      |> Repo.update_all([])
+
+    written = MapSet.new(stamped ++ restamp(Enum.map(restamps, & &1.id), at))
+    Enum.filter(rows, &MapSet.member?(written, &1.id))
+  end
+
   defp verb(%{restamp: true}), do: "restamped"
   defp verb(_row), do: "revoked"
 
-  # A row the probe revocation took keeps its `revoked_at` (moduledoc).
-  defp restamp([], _at), do: :ok
+  # A row the probe revocation took keeps its `revoked_at` (moduledoc); one
+  # a recorded rebuild un-revoked since the read is revoked at `at`.
+  defp restamp([], _at), do: []
 
   defp restamp(ids, at) do
-    from(t in @table,
-      where: t.id in type(^ids, {:array, :binary_id}),
-      update: [set: [revoked_reason: ^@reason, updated_at: type(^at, :utc_datetime_usec)]]
-    )
-    |> where(^probe_revoked())
-    |> Repo.update_all([])
+    {_n, written} =
+      from(t in @table,
+        where: t.id in type(^ids, {:array, :binary_id}),
+        update: [
+          set: [
+            revoked_at: fragment("coalesce(?, ?)", t.revoked_at, type(^at, :utc_datetime_usec)),
+            revoked_reason: ^@reason,
+            updated_at: type(^at, :utc_datetime_usec)
+          ]
+        ],
+        select: type(t.id, Ecto.UUID)
+      )
+      |> where(^takeable())
+      |> Repo.update_all([])
+
+    written
   end
 
   # An unrevoked row, or one the probe revocation took (moduledoc).

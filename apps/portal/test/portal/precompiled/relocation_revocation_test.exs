@@ -107,6 +107,34 @@ defmodule Portal.Precompiled.RelocationRevocationTest do
     refute listed?(a)
   end
 
+  # S18 re-review 2, S1: the act reads its rows, then writes them. A row an
+  # S18 ingest un-revokes in between (a recorded rebuild) is revoked all the
+  # same, and a row another writer revoked in between is neither changed nor
+  # listed: the act lists exactly what it wrote.
+  test "a row un-revoked between the read and the write is revoked, and the act lists what it wrote",
+       %{a: a, b: b, ra: ra, rb: rb} do
+    Portal.PrecompiledFixtures.probe_revoke!(ra.id)
+    assert {:dry_run, rows} = RelocationRevocation.revoke(everything: true)
+    rows = Enum.filter(rows, &(&1.package in [a, b]))
+    assert length(rows) == 2
+
+    Portal.Repo.query!(
+      "UPDATE catalog_toolchain_builds SET revoked_at = NULL, revoked_reason = NULL WHERE id = $1",
+      [Ecto.UUID.dump!(ra.id)]
+    )
+
+    Portal.Repo.query!(
+      "UPDATE catalog_toolchain_builds SET revoked_at = now(), revoked_reason = 'leaked secret' WHERE id = $1",
+      [Ecto.UUID.dump!(rb.id)]
+    )
+
+    at = DateTime.utc_now()
+    assert [%{package: ^a}] = RelocationRevocation.take(rows, at)
+    assert stamp(ra) == {at, RelocationRevocation.reason()}
+    assert elem(stamp(rb), 1) == "leaked secret"
+    assert RelocationRevocation.take(rows, DateTime.utc_now()) == []
+  end
+
   defp stamp(row) do
     row = Ash.get!(Portal.Catalog.ToolchainBuild, row.id, domain: Portal.Catalog)
     {row.revoked_at, row.revoked_reason}
