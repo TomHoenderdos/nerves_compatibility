@@ -276,6 +276,49 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
         def messages, do: @messages
       end
       """),
+    # postgrex 0.14-0.15's shape: top-level code in one file
+    # (`lib/postgrex/default_types.ex`) calls a function of another
+    # (`Postgrex.Types.define/3`) that defines a module with
+    # `Module.create/3`, and the type checker warns about the new module.
+    "fx_tc_create" => %{
+      files: %{
+        "lib/fx_tc_create/type_module.ex" => """
+        defmodule FxTcCreate.TypeModule do
+          def define(module) do
+            Module.create(
+              module,
+              quote do
+                def f, do: Integer.to_string(:not_an_integer)
+              end,
+              Macro.Env.location(__ENV__)
+            )
+          end
+        end
+        """,
+        "lib/fx_tc_create/default_types.ex" => """
+        FxTcCreate.TypeModule.define(FxTcCreate.DefaultTypes)
+        """
+      }
+    },
+    # The same, its diagnostics captured and kept.
+    "fx_tc_create_kept" =>
+      lib("fx_tc_create_kept", """
+      defmodule FxTcCreateKept do
+        {_result, diagnostics} =
+          Code.with_diagnostics(fn ->
+            Module.create(
+              FxTcCreateKept.DefaultTypes,
+              quote do
+                def f, do: Integer.to_string(:not_an_integer)
+              end,
+              Macro.Env.location(__ENV__)
+            )
+          end)
+
+        @messages Enum.map(diagnostics, & &1.message)
+        def messages, do: @messages
+      end
+      """),
     # Mix's compile run from package code, its diagnostics kept: a Mix
     # compiler a dependency ships, running `compile.elixir` itself through
     # `Mix.Task.rerun/2` for the package that names it.
@@ -579,13 +622,20 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
     # A path dependency has no Hex tarball, and without a verified file list
     # no source file of a dependency is readable. The diagnostics printer
     # reads the warned-about source line, so fx_tc_checker, fx_tc_types,
-    # fx_mix_after and fx_mix_rerun get the release a Hex dependency would
-    # have.
+    # fx_tc_create, fx_tc_create_kept, fx_mix_after and fx_mix_rerun get
+    # the release a Hex dependency would have.
     hex_home = Path.join(root, "hex")
 
     releases =
       Map.new(
-        ["fx_tc_checker", "fx_tc_types", "fx_mix_after", "fx_mix_rerun"],
+        [
+          "fx_tc_checker",
+          "fx_tc_types",
+          "fx_tc_create",
+          "fx_tc_create_kept",
+          "fx_mix_after",
+          "fx_mix_rerun"
+        ],
         &TracerFixtures.hex_release(hex_home, &1, ["lib", "mix.exs"])
       )
 
@@ -907,6 +957,53 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
                  &1 =~ "elixir ansi_enabled from Elixir.Module.Types.Apply")
            ),
            inspect(obs["problems"])
+  end
+
+  # postgrex 0.14-0.15's shape (judge revision 31): the window's only mark
+  # is Module.create/3, whose checker warning goes to Mix's compile, so the
+  # type checker's read is dropped and the build publishes.
+  test "a type-checker warning on a module Module.create/3 defines publishes", ctx do
+    v = passes(ctx, "fx_tc_create")
+    assert v.compile_env == []
+    assert v.observations["config_unreviewed"] == []
+    assert v.observations["problems"] == []
+    refute item(v, "elixir", "ansi_enabled")
+    assert window_marks(ctx, "fx_tc_create") == ["Module.create/3"]
+
+    reads = v.observations["config_reads"]
+    assert Enum.any?(reads, &(&1["first"] == "Elixir.Module.Types.Apply")), inspect(reads)
+
+    for r <- reads do
+      assert r["arg"]["key_name"] == "ansi_enabled"
+      assert r["first"] in ["Elixir.Module.Types.Apply", "elixir_errors"], inspect(r)
+      assert r["first_kind"] == "toolchain"
+    end
+  end
+
+  # The same module defined inside a capture of diagnostics: the window has
+  # another mark, so the read cannot be judged.
+  test "a type-checker warning on a Module.create/3 module the package captures cannot be judged",
+       ctx do
+    assert %{status: :skip, reason: @cnj, observations: obs} =
+             verdict(ctx, "fx_tc_create_kept")
+
+    marks = window_marks(ctx, "fx_tc_create_kept")
+    assert "Module.create/3" in marks, inspect(marks)
+    assert Enum.any?(marks, &String.starts_with?(&1, "Code.with_diagnostics/")), inspect(marks)
+
+    assert Enum.any?(
+             obs["problems"],
+             &(&1 =~ "in a window with a nested compile (Code.with_diagnostics/" and
+                 &1 =~ "elixir ansi_enabled from Elixir.Module.Types.Apply")
+           ),
+           inspect(obs["problems"])
+  end
+
+  # Every nested-compile mark of `app`'s own window, as the judge sees them.
+  defp window_marks(ctx, app) do
+    run = run_of(ctx, app)
+    c = NccWorker.Portability.Context.build(run.proj, app, run.traced.report, [], releases: %{})
+    Map.get(c.nested, app, [])
   end
 
   defp nested_mfas(ctx, app) do
