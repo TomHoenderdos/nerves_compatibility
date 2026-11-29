@@ -12,8 +12,9 @@ defmodule NccWorker.Systems do
   halves in one module is what prevents that drift.
 
   This is also why `mix nerves.new` is called with explicit targets rather than
-  bare. Bare, it emits nerves_bootstrap's `@default_targets`, which is eleven
-  systems we mostly do not build — and which notably excludes `trellis`.
+  bare. Bare, it emits nerves_bootstrap's `@default_targets`, which follows
+  that archive's own choices: older releases left out `trellis`, and 1.17.4's
+  twelve leave out `rpi3a`.
 
   ## Image coupling
 
@@ -37,8 +38,12 @@ defmodule NccWorker.Systems do
     %{name: "nerves_system_grisp2", target: "grisp2"},
     %{name: "nerves_system_mangopi_mq_pro", target: "mangopi_mq_pro"},
     %{name: "nerves_system_qemu_aarch64", target: "qemu_aarch64"},
+    %{name: "nerves_system_rpi", target: "rpi"},
     %{name: "nerves_system_rpi0", target: "rpi0"},
     %{name: "nerves_system_rpi0_2", target: "rpi0_2"},
+    %{name: "nerves_system_rpi2", target: "rpi2"},
+    %{name: "nerves_system_rpi3", target: "rpi3"},
+    %{name: "nerves_system_rpi3a", target: "rpi3a"},
     %{name: "nerves_system_rpi4", target: "rpi4"},
     %{name: "nerves_system_rpi5", target: "rpi5"},
     %{name: "nerves_system_trellis", target: "trellis"},
@@ -66,12 +71,23 @@ defmodule NccWorker.Systems do
   # rpi0_2 is the Zero 2 W: aarch64 like rpi4, added 2026-10-25 because Zero 2
   # W users had no target in the matrix to hit, so the portal never built for
   # them and they got no precompiled results at all.
+  #
+  # rpi, rpi2, rpi3 and rpi3a were added 2026-11-29 for the same reason: people
+  # deploy them, and with no build for them the portal served them nothing (a
+  # Raspberry Pi 3 got no precompiled circuits_gpio). rpi is the original Pi and
+  # the Zero's sibling, armv6 like rpi0; rpi2, rpi3 and rpi3a are 32-bit ARM
+  # (armv7, the official systems run the Pi 3 in 32-bit mode). None brings a new
+  # ABI or toolchain: rpi0 already pulls the armv6 one, bbb and trellis the armv7.
   @default [
     "nerves_system_bbb",
     "nerves_system_mangopi_mq_pro",
     "nerves_system_qemu_aarch64",
+    "nerves_system_rpi",
     "nerves_system_rpi0",
     "nerves_system_rpi0_2",
+    "nerves_system_rpi2",
+    "nerves_system_rpi3",
+    "nerves_system_rpi3a",
     "nerves_system_rpi4",
     "nerves_system_rpi5",
     "nerves_system_trellis",

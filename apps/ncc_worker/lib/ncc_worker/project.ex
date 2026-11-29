@@ -777,8 +777,8 @@ defmodule NccWorker.Project do
     File.mkdir_p!(project_dir)
 
     # Targets are named explicitly. Called bare, `mix nerves.new` falls back to
-    # nerves_bootstrap's own `@default_targets` -- eleven systems, only three of
-    # which we build, and which omits trellis entirely. A system missing from
+    # nerves_bootstrap's own `@default_targets`, which is not our list: older
+    # releases omit trellis, and 1.17.4 omits rpi3a. A system missing from
     # mix.exs does not fail visibly; it fails that target on every package with
     # an unresolvable dependency, which reads like the package being broken.
     # Create the test project

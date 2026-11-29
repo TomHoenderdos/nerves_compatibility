@@ -17,6 +17,18 @@ defmodule Portal.Catalog.RollupTest do
     assert Architecture.label(nil) == ""
   end
 
+  test "every system a full build builds has an architecture label" do
+    # A target missing from the map falls back to its stripped name, which
+    # puts it in an architecture of its own on the stats page.
+    for system <- Portal.BulkRebuild.targets() do
+      assert Architecture.label(system) in ~w(arm32 arm64 riscv64 x86_64), system
+    end
+
+    for system <- ~w(nerves_system_rpi2 nerves_system_rpi3 nerves_system_rpi3a) do
+      assert Architecture.label(system) == "arm32"
+    end
+  end
+
   test "overall_status rolls per-system statuses to a package bucket" do
     assert Rollup.overall_status(["pass", "pass"]) == :pass
     assert Rollup.overall_status(["pass", "fail"]) == :fail

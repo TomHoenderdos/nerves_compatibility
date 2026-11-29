@@ -12,8 +12,12 @@ defmodule NccWorker.SystemsTest do
       "nerves_system_bbb" => "arm32",
       "nerves_system_mangopi_mq_pro" => "riscv64",
       "nerves_system_qemu_aarch64" => "arm64",
+      "nerves_system_rpi" => "arm32",
       "nerves_system_rpi0" => "arm32",
       "nerves_system_rpi0_2" => "arm64",
+      "nerves_system_rpi2" => "arm32",
+      "nerves_system_rpi3" => "arm32",
+      "nerves_system_rpi3a" => "arm32",
       "nerves_system_rpi4" => "arm64",
       "nerves_system_rpi5" => "arm64",
       "nerves_system_trellis" => "arm32",
@@ -28,9 +32,18 @@ defmodule NccWorker.SystemsTest do
       assert Enum.sort(Enum.uniq(arches)) == ["arm32", "arm64", "riscv64", "x86_64"]
     end
 
-    test "includes rpi0, the only armv6 system" do
+    test "includes rpi0 and rpi, the armv6 systems" do
       names = Enum.map(Systems.default(), & &1.name)
       assert "nerves_system_rpi0" in names
+      assert "nerves_system_rpi" in names
+    end
+
+    test "includes rpi2, rpi3 and rpi3a, so older Raspberry Pi users get a hit" do
+      names = Enum.map(Systems.default(), & &1.name)
+
+      for name <- ~w(nerves_system_rpi2 nerves_system_rpi3 nerves_system_rpi3a) do
+        assert name in names
+      end
     end
 
     test "includes rpi0_2, aarch64 like rpi4, so Zero 2 W users get a hit" do
@@ -53,6 +66,17 @@ defmodule NccWorker.SystemsTest do
 
     test "every default is a member of all/0" do
       assert Enum.all?(Systems.default(), &(&1 in Systems.all()))
+    end
+
+    test "every system but grisp2 is a default" do
+      assert Enum.map(Systems.all() -- Systems.default(), & &1.name) == ["nerves_system_grisp2"]
+    end
+  end
+
+  describe "all/0" do
+    test "is in alphabetical order, the order results come back in" do
+      names = Enum.map(Systems.all(), & &1.name)
+      assert names == Enum.sort(names)
     end
   end
 

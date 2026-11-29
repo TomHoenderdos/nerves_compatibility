@@ -359,8 +359,8 @@ defmodule Portal.PinsTest do
     test "a system the worker does not build, several systems, and the system: option" do
       abi!("nerves_system_rpi4", "2.1.2", "29.0.6")
 
-      assert {:ok, report} = run(lock: with_system(system("nerves_system_rpi3", "2.1.2")))
-      assert reasons(report)["nif"] == "unsupported_system: nerves_system_rpi3"
+      assert {:ok, report} = run(lock: with_system(system("nerves_system_osd32mp1", "0.22.0")))
+      assert reasons(report)["nif"] == "unsupported_system: nerves_system_osd32mp1"
 
       both =
         with_system(
