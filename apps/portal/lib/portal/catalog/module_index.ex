@@ -1165,6 +1165,11 @@ defmodule Portal.Catalog.ModuleIndex do
   defp probe_cutover, do: DateTime.to_naive(ToolchainBuild.probe_revocation_cutover())
 
   # The row keeps its `revoked_at` (`recheck/1`), so no undo matches it.
+  # Unlike the foreign priv and relocation levers, it does not take a row a
+  # recorded rebuild un-revoked since the read: the collision is a verdict on
+  # the old build's own records, and the rebuild's records were judged
+  # against the index at its ingest (`Portal.Catalog.Ingestion`), so that row
+  # is a new build the recheck has not read (S18 re-review 2, S1).
   defp restamp([], _generation), do: :ok
 
   defp restamp(ids, generation) do
