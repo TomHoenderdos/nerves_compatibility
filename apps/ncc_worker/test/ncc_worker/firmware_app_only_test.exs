@@ -20,7 +20,9 @@ defmodule NccWorker.FirmwareAppOnlyTest do
           {"def application do\n    []",
            "def application do\n    [env: [m: Code.eval_string(\"1\")]]"},
           {"deps: deps(),", "deps: deps(),\n      compilers: [:x] ++ Mix.compilers(),"},
-          {"deps: deps(),", "deps: deps(),\n      aliases: [compile: [\"x\"]],"}
+          {"deps: deps(),", "deps: deps(),\n      aliases: [compile: [\"x\"]],"},
+          {"deps: deps(),", "deps: deps(),\n      elixirc_paths: [\"other\"],"},
+          {"deps: deps(),", "deps: deps(),\n      erlc_paths: [\"other\"],"}
         ] do
       changed = String.replace(@nerves_pack, from, to)
       assert changed != @nerves_pack, to
@@ -64,6 +66,20 @@ defmodule NccWorker.FirmwareAppOnlyTest do
                scan.(["ebin/nerves_pack.app"], []),
                Path.join(dir, "none")
              )
+
+      # Review W1: a package with source to compile is not proven to compile
+      # no module; the builder's compile only gave none.
+      for source <- ["lib", "src"] do
+        File.mkdir_p!(Path.join(dir, source))
+        File.write!(Path.join([dir, source, "x.ex"]), "")
+        refute FirmwareAppOnly.app_only?(scan.(["ebin/nerves_pack.app"], []), dir), source
+        File.rm_rf!(Path.join(dir, source))
+      end
+
+      File.write!(Path.join(dir, "lib"), "")
+      refute FirmwareAppOnly.app_only?(scan.(["ebin/nerves_pack.app"], []), dir)
+      File.rm!(Path.join(dir, "lib"))
+      assert FirmwareAppOnly.app_only?(scan.(["ebin/nerves_pack.app"], []), dir)
     after
       File.rm_rf!(dir)
     end

@@ -25,13 +25,22 @@ defmodule NccWorker.FirmwareAppOnly do
       none, as it compiles no module;
     * `registered: []`.
 
-  So the `.app` the user's Mix writes is this one whenever the package's own
-  compile runs no dependency code. Only its `mix.exs` could: by calling a
+  So the `.app` the user's Mix writes is this one whenever the package
+  compiles no module and its own compile runs no dependency code.
+
+  *No module.* The package has no source to compile: no `lib/` and no `src/`
+  in its directory, and no `elixirc_paths:` or `erlc_paths:` in its
+  `mix.exs` (S12 fix round 1, review W1). A builder compile that gave no
+  module proves nothing about the user's: a dependency's compile-time probe
+  can turn one of the package's modules on.
+
+  *No dependency code.* Only its `mix.exs` could run some: by calling a
   dependency's module from `project/0` or `application/0` (the deps are on
   the code path when `compile.app` runs), or through `compilers:` (a
   dependency's Mix compiler) or `aliases:` (a dependency's task in place of
   `compile`). `runs_no_dependency_code?/1` checks the `mix.exs` source,
-  parsed and never evaluated: no `compilers:` or `aliases:` key, and no
+  parsed and never evaluated: no `compilers:`, `aliases:`, `elixirc_paths:`
+  or `erlc_paths:` key, and no
   module named but the file's own and `@modules`, Elixir modules that read
   no other application's code or config and cannot reach a module by name
   (`String` without its atom functions); no Erlang module; no local
@@ -58,19 +67,21 @@ defmodule NccWorker.FirmwareAppOnly do
   ]
   @atom_functions [:to_atom, :to_existing_atom]
   @local_denied [:apply, :spawn, :spawn_link, :spawn_monitor, :send]
-  @keys_denied [:compilers, :aliases]
+  @keys_denied [:compilers, :aliases, :elixirc_paths, :erlc_paths]
+  @sources ["lib", "src"]
 
   @doc """
   Whether `result`'s published files (`beam_scan.footprint.file_manifest`)
-  are exactly one `ebin/<app>.app` and nothing in `priv`, and the package's
-  `mix.exs` in `dep_dir` runs no dependency code
-  (`runs_no_dependency_code?/1`).
+  are exactly one `ebin/<app>.app` and nothing in `priv`, the package in
+  `dep_dir` has no `lib/` or `src/`, and its `mix.exs` runs no dependency
+  code (`runs_no_dependency_code?/1`).
   """
   @spec app_only?(map() | nil, String.t()) :: boolean()
   # The run's own deps dir.
   # sobelow_skip ["Traversal.FileModule"]
   def app_only?(result, dep_dir) do
     app_file_only?(result) and
+      not Enum.any?(@sources, &File.exists?(Path.join(dep_dir, &1))) and
       case File.read(Path.join(dep_dir, "mix.exs")) do
         {:ok, source} -> runs_no_dependency_code?(source)
         {:error, _} -> false
