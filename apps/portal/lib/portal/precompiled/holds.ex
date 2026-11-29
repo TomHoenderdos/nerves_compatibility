@@ -44,7 +44,12 @@ defmodule Portal.Precompiled.Holds do
   with a closure (its own build's or a published variant's) that holds the
   tainting dependency at the refusal's release, or is not on record
   (`Portal.Precompiled.RefusalScope`, stream S12), as its sweep withdraws
-  them.
+  them. A judge refusal that names its cause releases (`causes`, a
+  dependency's source tree alone, stream S17) holds here as any wide one:
+  every new build of the version that is no judge pass, on every firmware
+  target. Its cause scope reads only judge passes, which no judge refusal
+  holds at ingest; the sweep (`Portal.Precompiled.FirmwareRefusal`) decides
+  an older judge pass by it.
 
   ## The set
 

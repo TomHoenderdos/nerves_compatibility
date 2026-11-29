@@ -396,6 +396,114 @@ defmodule Portal.PinnedFirmwareIngestTest do
       refute Map.has_key?(same.firmware_judge, "taints")
     end
 
+    # Stream S17 (nerves_motd 0.1.18): a refusal by nerves_time_zones'
+    # source tree alone names the release. It keeps an older pinned judge
+    # pass of its own image whose closure holds no cause release, on any
+    # target, and takes every other build of the version, on every target.
+    @ntz %{
+      "name" => "nerves_time_zones",
+      "hex" => "nerves_time_zones",
+      "version" => "0.3.11",
+      "checksum" => String.duplicate("c", 64)
+    }
+    @cause_judge %{
+      "status" => "skipped",
+      "reason" =>
+        "natively built dependency's source tree is not its verified tarball's: nerves_time_zones",
+      "classes" => ["probe"],
+      "causes" => [%{"app" => "nerves_time_zones", "version" => "0.3.11"}]
+    }
+
+    test "a pinned cause refusal keeps only the older judge passes of its image outside it" do
+      name = unique()
+      pass = %{"status" => "pass", "reason" => nil, "classes" => []}
+      decimal = %{"name" => "decimal", "hex" => "decimal", "version" => "2.2.0", "checksum" => @b}
+
+      ring = %{
+        "name" => "ring_logger",
+        "hex" => "ring_logger",
+        "version" => "0.11.7",
+        "checksum" => @b
+      }
+
+      rpi5 = fn job ->
+        [target: "nerves_system_rpi5", job: [target: "nerves_system_rpi5"] ++ job]
+      end
+
+      older = fn deps, opts ->
+        beams = ["b-#{System.unique_integer([:positive])}"]
+        opts = [beams: beams, finished_at: "2026-11-18T10:00:00Z"] ++ opts
+        assert {:ok, row} = ingest_firmware(name, pins(name, deps), opts)
+        assert is_nil(row.unpublished_at)
+        row
+      end
+
+      kept5 = older.([decimal], [judge: pass] ++ rpi5.([]))
+      kept4 = older.([decimal], judge: pass)
+      ntz5 = older.([@ntz], [judge: pass] ++ rpi5.([]))
+      image5 = older.([ring], [judge: pass] ++ rpi5.(image_digest: "sha256:other"))
+      unjudged5 = older.([decimal, ring], rpi5.([]))
+
+      assert {:ok, refusal} =
+               ingest_firmware(name, pins(name, [@ntz, decimal]), judge: @cause_judge)
+
+      assert refusal.firmware_judge == @cause_judge
+
+      reload = &Ash.get!(Catalog.PinnedBuild, &1.id, domain: Catalog)
+      assert is_nil(reload.(kept5).unpublished_at)
+      assert is_nil(reload.(kept4).unpublished_at)
+
+      for row <- [ntz5, image5, unjudged5] do
+        assert reload.(row).unpublished_reason == Catalog.SystemResult.judge_refusal()
+        assert reload.(row).unpublished_at == refusal.inserted_at
+      end
+
+      # A later build of another target that is no judge pass is held.
+      assert {:ok, later} = ingest_firmware(name, pins(name, [ring]), rpi5.([]))
+      assert later.unpublished_reason == Catalog.SystemResult.judge_refusal()
+    end
+
+    # Its causes stand only while both refusals name the same ones in the
+    # same closure (`refused_again/3`), as a taint refusal's taints do.
+    test "a same-key rebuild refused again keeps the causes only when both name the same" do
+      name = unique()
+      refused_pins = pins(name, [@ntz])
+      assert {:ok, refusal} = ingest_firmware(name, refused_pins, judge: @cause_judge)
+      assert {:ok, again} = ingest_firmware(name, refused_pins, judge: @cause_judge)
+      assert again.id == refusal.id and again.firmware_judge == @cause_judge
+
+      wide = %{"status" => "skipped", "reason" => "compile-time probe", "classes" => ["probe"]}
+      zone = put_in(@cause_judge["causes"], [%{"app" => "zoneinfo", "version" => "0.1.8"}])
+
+      for judge <- [wide, zone] do
+        other = unique()
+        other_pins = pins(other, [@ntz])
+        assert {:ok, _} = ingest_firmware(other, other_pins, judge: @cause_judge)
+        assert {:ok, again} = ingest_firmware(other, other_pins, judge: judge)
+        refute Map.has_key?(again.firmware_judge, "causes"), inspect(judge)
+        assert again.firmware_judge["classes"] == ["probe"]
+
+        # Also the other way round: a refusal stored without causes keeps none.
+        assert {:ok, back} = ingest_firmware(other, other_pins, judge: @cause_judge)
+        refute Map.has_key?(back.firmware_judge, "causes"), inspect(judge)
+      end
+
+      lock = Compatibility.Pins.to_lock(pins(name, [@ntz, ring_logger()])["deps"])
+      moved = unique()
+      moved_pins = pins(moved, [@ntz])
+      assert {:ok, _} = ingest_firmware(moved, moved_pins, judge: @cause_judge)
+      assert {:ok, again} = ingest_firmware(moved, moved_pins, judge: @cause_judge, lock: lock)
+      refute Map.has_key?(again.firmware_judge, "causes")
+    end
+
+    defp ring_logger,
+      do: %{
+        "name" => "ring_logger",
+        "hex" => "ring_logger",
+        "version" => "0.11.7",
+        "checksum" => @b
+      }
+
     test "a same-key rebuild that is a judge pass replaces the pinned refusal" do
       name = unique()
       refused_pins = pins(name, [motd("0.1.18", String.duplicate("e", 64))])

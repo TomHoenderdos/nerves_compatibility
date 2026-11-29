@@ -46,7 +46,9 @@ defmodule Portal.Catalog.FirmwareHoldTest do
   # `deps_lock` (default `%{}`, nil for none on record). `variants:` are the
   # rpi4 target's published variants, `{name, bytes, deps_lock}` each, from
   # a run whose job asked for the nerves firmware world. `builder:` is the
-  # remote builder that made it.
+  # remote builder that made it. `image:` is its worker image (default
+  # `sha256:precompiled`). `x86:` makes the x86_64 target a pass publishing
+  # `bytes` too, its firmware judge verdict `x86[:judge]`.
   defp run!(version, at, bytes, opts \\ []) do
     dir = tmp_dir()
     variants = Keyword.get(opts, :variants, [])
@@ -69,6 +71,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
     systems =
       fixture["systems"]
       |> Map.put("nerves_system_rpi4", rpi4)
+      |> put_x86(opts[:x86], bytes)
       |> Map.take(Keyword.get(opts, :systems, Map.keys(fixture["systems"])))
 
     result =
@@ -93,7 +96,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       package: "jason",
       version: version,
       run_id: result["run_id"],
-      image_digest: "sha256:precompiled",
+      image_digest: Keyword.get(opts, :image, "sha256:precompiled"),
       files_dir: dir,
       scan_request_id: nil,
       log: "log"
@@ -103,6 +106,22 @@ defmodule Portal.Catalog.FirmwareHoldTest do
     job = if b = opts[:builder], do: Map.put(job, :builder_id, b.id), else: job
     {:ok, run} = Ingestion.ingest(result, job)
     run
+  end
+
+  defp put_x86(systems, nil, _bytes), do: systems
+
+  defp put_x86(systems, x86, bytes) do
+    pass =
+      systems["nerves_system_x86_64"]
+      |> Map.merge(%{
+        "status" => "pass",
+        "compile_env" => [],
+        "beam_scan" => %{"footprint" => %{"file_manifest" => manifest(bytes)}},
+        "build_root" => %{"status" => "pass", "reason" => nil, "observations" => []}
+      })
+      |> put_judge(x86[:judge])
+
+    Map.put(systems, "nerves_system_x86_64", pass)
   end
 
   defp put_variants(rpi4, []), do: rpi4
@@ -716,6 +735,170 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       assert is_nil(rpi4_of(own17).unpublished_at)
       assert rpi4_of(own18).unpublished_reason == @judge
       assert rpi4_of(carrier).unpublished_reason == @judge
+    end
+  end
+
+  # Stream S17 (nerves_motd 0.1.18): nerves_time_zones' make writes into its
+  # own source dir, so the worker's native output check refuses every closure
+  # that holds it, and the class "probe" comes only from the Igniter probe the
+  # trace kept for a compile input, which the same judge records as an item on
+  # a pass. The refusal names the release (`causes`): it still takes every
+  # build that is no judge pass, on every target, but an older judge pass of
+  # its own image only when one of that pass's closures holds the release.
+  describe "a cause refusal's scope" do
+    @ntz_lock %{
+      "nerves_runtime" => %{"version" => "0.13.9", "checksum" => "rt"},
+      "nerves_time_zones" => %{"version" => "0.3.11", "checksum" => "ntz"}
+    }
+    @ntz_other %{
+      "nerves_runtime" => %{"version" => "0.13.9", "checksum" => "rt"},
+      "nerves_time_zones" => %{"version" => "0.3.10", "checksum" => "ntz10"}
+    }
+    @no_ntz %{"nerves_runtime" => %{"version" => "0.13.9", "checksum" => "rt"}}
+    @tree "natively built dependency's source tree is not its verified tarball's: " <>
+            "nerves_time_zones"
+
+    defp cause(extra \\ %{}),
+      do:
+        "skipped"
+        |> verdict(@tree, ["probe"])
+        |> Map.put("causes", [%{"app" => "nerves_time_zones", "version" => "0.3.11"}])
+        |> Map.merge(extra)
+
+    defp judge_pass!(version, at, bytes, opts),
+      do: run!(version, at, bytes, Keyword.put(opts, :judge, verdict("pass")))
+
+    test "keeps an older judge pass of its image whose closure holds no cause release" do
+      kept = judge_pass!("1.4.0", "2026-11-01T10:00:00Z", "kept", lock: @no_ntz)
+      other10 = judge_pass!("1.4.0", "2026-11-01T10:30:00Z", "ntz10", lock: @ntz_other)
+      with_ntz = judge_pass!("1.4.0", "2026-11-01T11:00:00Z", "ntz", lock: @ntz_lock)
+      unknown = judge_pass!("1.4.0", "2026-11-01T12:00:00Z", "unknown", lock: nil)
+
+      other_image =
+        judge_pass!("1.4.0", "2026-11-01T13:00:00Z", "image",
+          lock: @no_ntz,
+          image: "sha256:other"
+        )
+
+      unjudged = run!("1.4.0", "2026-11-01T14:00:00Z", "unjudged", lock: @no_ntz)
+
+      refused = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @ntz_lock, judge: cause())
+      assert rpi4_of(refused).firmware_judge == cause()
+
+      assert is_nil(rpi4_of(kept).unpublished_at)
+      assert is_nil(rpi4_of(other10).unpublished_at)
+      assert served_rpi4?("1.4.0")
+
+      for run <- [with_ntz, unknown, other_image, unjudged] do
+        assert rpi4_of(run).unpublished_reason == @judge
+        assert rpi4_of(run).unpublished_at == rpi4_of(refused).inserted_at
+      end
+    end
+
+    test "keeps such a pass on another target, and still takes every other build there" do
+      kept =
+        run!("1.4.0", "2026-11-01T10:00:00Z", "kept",
+          lock: @no_ntz,
+          x86: [judge: verdict("pass")]
+        )
+
+      with_ntz =
+        run!("1.4.0", "2026-11-01T11:00:00Z", "ntz",
+          lock: @ntz_lock,
+          x86: [judge: verdict("pass")]
+        )
+
+      unjudged = run!("1.4.0", "2026-11-01T12:00:00Z", "unjudged", lock: @no_ntz, x86: [])
+
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @ntz_lock, judge: cause())
+
+      x86 = &result_of(&1, "nerves_system_x86_64")
+      assert is_nil(x86.(kept).unpublished_at)
+      assert x86.(with_ntz).unpublished_reason == @judge
+      assert x86.(unjudged).unpublished_reason == @judge
+
+      # A later build that is no judge pass is held on every target.
+      later = run!("1.4.0", "2026-11-03T10:00:00Z", "later", lock: @no_ntz, x86: [])
+      assert x86.(later).unpublished_reason == @judge
+      assert rpi4_of(later).unpublished_reason == @judge
+
+      # A later judge pass is held by nothing, as before.
+      pass =
+        run!("1.4.0", "2026-11-03T11:00:00Z", "pass",
+          lock: @no_ntz,
+          x86: [judge: verdict("pass")]
+        )
+
+      assert is_nil(x86.(pass).unpublished_at)
+    end
+
+    test "takes an older pass whose published variant holds a cause release" do
+      old =
+        judge_pass!("1.4.0", "2026-11-01T10:00:00Z", "old",
+          lock: @no_ntz,
+          variants: [{"world_nerves", "w-old", @ntz_lock}]
+        )
+
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @ntz_lock, judge: cause())
+      assert rpi4_of(old).unpublished_reason == @judge
+    end
+
+    test "a refusal without causes, or whose causes are not its closure's, keeps the whole scope" do
+      for {judge, lock} <- [
+            {Map.delete(cause(), "causes"), @ntz_lock},
+            {cause(), @no_ntz},
+            {cause(), @ntz_other},
+            {cause(%{"classes" => ["probe", "taint"], "taints" => ["nerves_runtime"]}), @ntz_lock}
+          ] do
+        version = "1.9.#{System.unique_integer([:positive])}"
+        kept = judge_pass!(version, "2026-11-01T10:00:00Z", "kept-" <> version, lock: @no_ntz)
+        _ = run!(version, "2026-11-02T10:00:00Z", "refused-" <> version, lock: lock, judge: judge)
+        assert rpi4_of(kept).unpublished_reason == @judge, inspect({judge, lock})
+      end
+    end
+
+    test "ingest keeps causes only whole and only on a refusal whose class is probe alone" do
+      ok = [%{"app" => "nerves_time_zones", "version" => "0.3.11", "extra" => 1}]
+      stored = &rpi4_of(run!("1.4.0", "2026-11-02T10:00:00Z", &2, lock: @ntz_lock, judge: &1))
+
+      assert stored.(cause(%{"causes" => ok}), "a").firmware_judge == cause()
+
+      for {judge, name} <- [
+            {cause(%{"classes" => ["probe", "taint"]}), "b"},
+            {cause(%{"classes" => ["plugins_hooks", "probe"]}), "c"},
+            {cause(%{"causes" => [%{"app" => "Not An App", "version" => "1"}]}), "d"},
+            {cause(%{"causes" => [%{"app" => "ntz"}]}), "e"},
+            {cause(%{"causes" => ["nerves_time_zones"]}), "f"},
+            {cause(%{"causes" => List.duplicate(hd(ok), 65)}), "g"},
+            {cause(%{"causes" => [%{"app" => "ntz", "version" => "0.1"} | ["x"]]}), "h"}
+          ] do
+        refute Map.has_key?(stored.(judge, name).firmware_judge, "causes"), inspect(judge)
+      end
+
+      pass =
+        run!("1.4.0", "2026-11-03T10:00:00Z", "p", judge: Map.put(verdict("pass"), "causes", ok))
+
+      refute Map.has_key?(rpi4_of(pass).firmware_judge, "causes")
+    end
+
+    # The undo of a stale judge hold on such a pass serves it, and the sweep
+    # after the undo puts back only what the refusal's scope takes.
+    test "an undo of a pass's stale judge hold serves it outside the cause scope" do
+      kept = judge_pass!("1.4.0", "2026-11-01T10:00:00Z", "kept", lock: @no_ntz)
+      with_ntz = judge_pass!("1.4.0", "2026-11-01T11:00:00Z", "ntz", lock: @ntz_lock)
+      at = revoke!(rpi4_of(kept), @judge)
+
+      Repo.query!(
+        "UPDATE catalog_system_results SET unpublished_at = $1, unpublished_reason = $2 " <>
+          "WHERE id = $3",
+        [at, @judge, Ecto.UUID.dump!(rpi4_of(with_ntz).id)]
+      )
+
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @ntz_lock, judge: cause())
+
+      assert {:ok, %{released: 1, kept: 1}} = Holds.undo(@judge, at)
+      assert is_nil(rpi4_of(kept).unpublished_at)
+      assert rpi4_of(with_ntz).unpublished_reason == @judge
     end
   end
 

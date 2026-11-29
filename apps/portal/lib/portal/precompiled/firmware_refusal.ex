@@ -63,7 +63,23 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   on record: a row's own build's, or one of its `published_variants`'
   (review P2). A taint refusal stored before (no
   `taints`) keeps its whole target. `Portal.Precompiled.Holds` holds new
-  builds by the same scope. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
+  builds by the same scope.
+
+  A refusal by a natively built dependency's source tree alone (stream S17,
+  nerves_motd 0.1.18: nerves_time_zones' make writes into its own source
+  dir) is wide only by the probes its trace kept for compile inputs, which
+  the same judge records as items on a pass. Its verdict names the cause
+  releases (`causes`, `NccWorker.FirmwareJudge.causes/2`), and with its
+  classes exactly `["probe"]` and each cause in its own closure at that
+  version, it is scoped by them (`RefusalScope.cause_exempt/4`): it still
+  takes every build of the version that is no judge pass, on every firmware
+  target, but a judge pass built before it only when that pass comes from
+  another worker image, or one of the closures it serves holds a cause
+  release (version and outer `checksum`) or is not on record. A judge pass
+  of the refusal's own image whose closures hold none is no older build of
+  the refused code: its own trace judged its own closure, and the refusal
+  says nothing the judge did not record on it. A refusal with no `causes`
+  keeps the whole scope, every one stored before S17 included. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
   timestamp, the refusing build's `inserted_at` (the newest refusal's, when
   several apply), the same hold `Portal.Precompiled.Holds` gives a new
   build of the target at ingest.
@@ -157,16 +173,23 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   @result_lock "coalesce(o.deps_lock, CASE WHEN o.carried_from_run_id IS NULL " <>
                  "THEN orun.deps_lock ELSE ob.deps_lock END)"
 
+  # The worker image that built a system result: its building run's.
+  @result_image "CASE WHEN o.carried_from_run_id IS NULL " <>
+                  "THEN orun.image_digest ELSE ob.image_digest END"
+
   # The firmware judge's refusals of a package version (`$1`/`$2`, NULL:
   # every one): each refusing build's target, whether it holds every target
-  # (`wide`), when it was built, its hold timestamp (`at`) and, for a taint
-  # alone, the releases it is scoped to (`taint_lock`).
+  # (`wide`), when it was built, its hold timestamp (`at`), for a taint
+  # alone the releases it is scoped to (`taint_lock`) and, for a source tree
+  # alone, its cause releases (`cause_lock`) and worker image (`image`).
   @refusals_cte """
   refusals AS (
     SELECT r.package_id, r.version_tested AS version, f.system_pkg AS target,
            (f.firmware_judge->'classes' ?| ARRAY['probe', 'plugins_hooks']) AS wide,
            r.finished_at AS built, f.inserted_at AS at,
-           #{RefusalScope.taint_lock("f.firmware_judge", "coalesce(f.deps_lock, r.deps_lock)")} AS taint_lock
+           #{RefusalScope.taint_lock("f.firmware_judge", "coalesce(f.deps_lock, r.deps_lock)")} AS taint_lock,
+           #{RefusalScope.cause_lock("f.firmware_judge", "coalesce(f.deps_lock, r.deps_lock)")} AS cause_lock,
+           r.image_digest AS image
     FROM catalog_system_results f JOIN catalog_runs r ON r.id = f.run_id
     WHERE ($1::uuid IS NULL OR r.package_id = $1::uuid)
       AND ($2::text IS NULL OR r.version_tested = $2::text)
@@ -177,7 +200,9 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     SELECT f.package_id, f.version, f.target,
            (f.firmware_judge->'classes' ?| ARRAY['probe', 'plugins_hooks']),
            f.finished_at, f.inserted_at,
-           #{RefusalScope.taint_lock("f.firmware_judge", "f.deps_lock")}
+           #{RefusalScope.taint_lock("f.firmware_judge", "f.deps_lock")},
+           #{RefusalScope.cause_lock("f.firmware_judge", "f.deps_lock")},
+           f.image_digest
     FROM catalog_pinned_builds f
     WHERE ($1::uuid IS NULL OR f.package_id = $1::uuid)
       AND ($2::text IS NULL OR f.version = $2::text)
@@ -203,7 +228,8 @@ defmodule Portal.Precompiled.FirmwareRefusal do
       AND o.system_pkg NOT IN ('host', 'pure_elixir')
       AND EXISTS (SELECT 1 FROM catalog_artifact_memberships m WHERE m.system_result_id = o.id)
       AND (coalesce(o.firmware_judge->>'status', '') <> 'pass'
-           OR coalesce(ob.finished_at, orun.finished_at) < f.built)
+           OR (coalesce(ob.finished_at, orun.finished_at) < f.built
+               AND NOT #{RefusalScope.cause_exempt("f", @result_image, @result_lock, "o.published_variants")}))
     ORDER BY o.id, f.at DESC
   """
 
@@ -216,7 +242,9 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     WHERE $WITHDRAWN AND o.revoked_at IS NULL
       AND o.status = 'pass'
       AND o.target LIKE 'nerves\\_system\\_%'
-      AND (coalesce(o.firmware_judge->>'status', '') <> 'pass' OR o.finished_at < f.built)
+      AND (coalesce(o.firmware_judge->>'status', '') <> 'pass'
+           OR (o.finished_at < f.built
+               AND NOT #{RefusalScope.cause_exempt("f", "o.image_digest", "o.deps_lock")}))
     ORDER BY o.id, f.at DESC
   """
 

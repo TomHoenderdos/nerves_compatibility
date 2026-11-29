@@ -17,6 +17,21 @@ defmodule Portal.Precompiled.RefusalScope do
   hook class is the package's own code and is wide, whatever its
   `taint_lock`.
 
+  A refusal by a natively built dependency's source tree alone (stream
+  S17) names those releases (`firmware_judge.causes`,
+  `NccWorker.FirmwareJudge.causes/2`, `[%{"app", "version"}]`): its wide
+  class `"probe"` comes only from the probes its trace kept for compile
+  inputs, which the same judge records as items on a pass. With its
+  classes exactly `["probe"]` and each cause in its own closure at the
+  named version, its `cause_lock` is those entries. It still holds every
+  build of the version that is no judge pass, on every firmware target.
+  A judge pass built before it is outside its scope (`cause_exempt/4`)
+  only when it comes from the refusal's own worker image and none of the
+  closures it serves holds a cause release, and every one of them is on
+  record. A refusal with no `cause_lock` (no `causes`, a cause its closure
+  does not hold at that version, other classes, or stored before S17)
+  keeps its whole scope.
+
   A pinned build is a refusal only while it stands (`pinned_standing/1`):
   not revoked, revoked with the builder that made it, or built again after
   its revocation (S12 fix round 2, F1). A system result is one only while
@@ -34,6 +49,22 @@ defmodule Portal.Precompiled.RefusalScope do
                             WHERE coalesce(jsonb_typeof($LOCK->t), '') <> 'object')
        THEN (SELECT jsonb_object_agg(t, $LOCK->t)
              FROM jsonb_array_elements_text($JUDGE->'taints') t)
+  END
+  """
+
+  @cause_lock """
+  CASE WHEN jsonb_typeof($JUDGE->'causes') = 'array'
+            AND jsonb_array_length($JUDGE->'causes') > 0
+            AND $JUDGE->'classes' = '["probe"]'::jsonb
+            AND jsonb_typeof($LOCK) = 'object'
+            AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements($JUDGE->'causes') c
+                            WHERE jsonb_typeof(c) <> 'object'
+                               OR coalesce(jsonb_typeof(c->'app'), '') <> 'string'
+                               OR coalesce(jsonb_typeof(c->'version'), '') <> 'string'
+                               OR coalesce(jsonb_typeof($LOCK->(c->>'app')), '') <> 'object'
+                               OR ($LOCK->(c->>'app'))->>'version' IS DISTINCT FROM c->>'version')
+       THEN (SELECT jsonb_object_agg(c->>'app', $LOCK->(c->>'app'))
+             FROM jsonb_array_elements($JUDGE->'causes') c)
   END
   """
 
@@ -67,6 +98,29 @@ defmodule Portal.Precompiled.RefusalScope do
       |> String.replace("$TL", taint_lock)
       |> String.replace("$LOCK", lock)
       |> String.replace("$VARIANTS", variants)
+
+  @doc """
+  The `cause_lock` of a refusal whose verdict is the SQL expression `judge`
+  and whose closure is `lock`: a `jsonb` object of the cause releases'
+  entries, or NULL (stream S17).
+  """
+  @spec cause_lock(String.t(), String.t()) :: String.t()
+  def cause_lock(judge, lock),
+    do: @cause_lock |> String.replace("$JUDGE", judge) |> String.replace("$LOCK", lock)
+
+  @doc """
+  Whether a judge pass built before the refusal `refusal` (an alias with
+  `cause_lock` and `image`) is outside that refusal's scope (stream S17):
+  the refusal has a `cause_lock`, the build's worker image (the SQL
+  expression `image`) is the refusal's, and none of the closures it serves
+  (`lock`, `variants` as for `in_scope/3`) holds a cause release or is not
+  on record. Never NULL: a NULL image is no match.
+  """
+  @spec cause_exempt(String.t(), String.t(), String.t(), String.t()) :: String.t()
+  def cause_exempt(refusal, image, lock, variants \\ "NULL::jsonb[]"),
+    do:
+      "(#{refusal}.cause_lock IS NOT NULL AND coalesce(#{image} = #{refusal}.image, false) " <>
+        "AND NOT #{in_scope("#{refusal}.cause_lock", lock, variants)})"
 
   @doc """
   The `revoked_reason` of a pinned build whose builder was revoked

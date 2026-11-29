@@ -2105,14 +2105,22 @@ defmodule Portal.Catalog.Ingestion do
 
   # Every class of either refusal, so a wide one never narrows, and the
   # tainting dependencies only when both name the same ones in the same
-  # closure; else none, and the refusal holds its whole target.
+  # closure; else none, and the refusal holds its whole target. The cause
+  # releases (stream S17) likewise: only when both name the same ones in the
+  # same closure, else none, and the refusal keeps its whole scope.
   defp refused_again(%PinnedBuild{firmware_judge: old, deps_lock: old_lock}, judge, build) do
     classes = (List.wrap(old["classes"]) ++ judge["classes"]) |> Enum.uniq() |> Enum.sort()
     judge = %{judge | "classes" => classes}
+    same_lock? = old_lock == deps_lock(build["deps_lock"])
 
-    if old_lock == deps_lock(build["deps_lock"]) and old["taints"] == judge["taints"],
+    judge =
+      if same_lock? and old["taints"] == judge["taints"],
+        do: judge,
+        else: Map.delete(judge, "taints")
+
+    if same_lock? and old["causes"] == judge["causes"] and classes == ["probe"],
       do: judge,
-      else: Map.delete(judge, "taints")
+      else: Map.delete(judge, "causes")
   end
 
   # A sibling backfill's rebuild replaces the key's row only with a pass
@@ -3058,10 +3066,9 @@ defmodule Portal.Catalog.Ingestion do
               is_list(classes) do
     if Enum.all?(classes, &(&1 in @judge_classes)),
       do:
-        put_taints(
-          %{"status" => status, "reason" => bounded_reason(reason), "classes" => classes},
-          judge["taints"]
-        )
+        %{"status" => status, "reason" => bounded_reason(reason), "classes" => classes}
+        |> put_taints(judge["taints"])
+        |> put_causes(judge["causes"])
   end
 
   defp firmware_judge(_judge), do: nil
@@ -3082,6 +3089,30 @@ defmodule Portal.Catalog.Ingestion do
   end
 
   defp put_taints(judge, _taints), do: judge
+
+  # Stream S17: the releases whose source trees alone refused the target
+  # (`NccWorker.FirmwareJudge.causes/2`), `%{"app", "version"}` each, which
+  # scope the refusal's judge passes (`Portal.Precompiled.FirmwareRefusal`).
+  # Kept only on a refusal whose classes are exactly `["probe"]`, and only
+  # whole: any other list drops the key, and the refusal keeps its whole
+  # scope. Extra keys inside an entry are stripped.
+  @judge_cause_version ~r/\A[0-9][0-9A-Za-z.+-]{0,254}\z/
+
+  defp put_causes(%{"status" => "skipped", "classes" => ["probe"]} = judge, [_ | _] = causes)
+       when length(causes) <= @max_judge_taints do
+    kept =
+      for %{"app" => app, "version" => version} <- causes,
+          is_binary(app) and Regex.match?(@judge_taint, app),
+          is_binary(version) and Regex.match?(@judge_cause_version, version),
+          do: %{"app" => app, "version" => version}
+
+    if length(kept) == length(causes),
+      do:
+        Map.put(judge, "causes", kept |> Enum.uniq() |> Enum.sort_by(&{&1["app"], &1["version"]})),
+      else: judge
+  end
+
+  defp put_causes(judge, _causes), do: judge
 
   # A firmware target's rebar3 plugin record (`NccWorker.FirmwarePlugins`),
   # all or nothing like `deps_lock/1`: the container that wrote it ran the
