@@ -133,7 +133,7 @@ start="mkdir -p $log_dir && { find $log_dir -name '*.log' -mtime +30 -delete || 
 start+=" && setsid -f nohup bash -c 'exec 8>$lock && flock -n 8 || { echo \"another deployment is running (it holds $lock)\"; echo DEPLOY_EXIT=1; exit 1; }; $*; echo DEPLOY_EXIT=\$?' >>$log 2>&1 </dev/null"
 remote "$start" || {
   status=$?
-  echo "could not start the deploy on the $role host (ssh exited $status)" >&2
+  echo "could not start the deploy on the $role host (ssh exited $status); if it started anyway, its log there is $log" >&2
   exit "$status"
 }
 echo "deploy of ${GITHUB_SHA:0:12} started detached on the $role host; its log there is $log"
