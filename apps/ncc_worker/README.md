@@ -669,7 +669,11 @@ the items replaced (`probe_refusals`). So does a trace the judge refuses for any
 own (could not be judged, a host read): it keeps no item, so each probe is a refusal text again and a dependency's is
 its taint. A module whose package a closure member's `mix.exs` declares only for other
 envs (nerves_motd's `{:igniter, ..., only: [:dev, :test]}`, which Hex leaves out of the requirements) and which
-passes the review gate gets that package as a definer and as `declared` (`Declared`'s `env_gated`). A
+passes the review gate gets that package as a definer and as `declared` (`Declared`'s `env_gated`). So does a
+module of a package that a declared-absent dependency requires and the build lacks too, when a member of the prober's
+closure declares that dependency (stream S15: websock_adapter declares plug_cowboy, which requires cowboy, whose
+`cowboy_websocket` it probes; `Declared`'s `required_gated`, its application a definer too); the pre-judge fetch gets
+those packages in a second round. A
 recorded probe at a reviewed guarded-module site in a dependency's window (below) is first offered to that waiver: a
 waived one is no input, and the proof build decides it; a proof that refuses while the first build is back untouched
 passes the build with the input instead (`trace_stats.guarded_proof.result` `"input"`).

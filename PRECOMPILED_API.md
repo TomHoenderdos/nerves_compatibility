@@ -715,7 +715,9 @@ What it lists:
     declared packages the judge found and their applications. Optional `"declared": [package]` (S10
     round 3, 1 to 8 names, sorted, each a definer): the declared-optional-dependency rule. The
     module lies in the namespace of a package that a closure member declares as an optional
-    dependency: that package's own tarball defines it, it defines the module's first segment (an
+    dependency (or only for other envs, stream S12, or that such an absent optional dependency
+    requires and the build lacks too, stream S15: websock_adapter's `cowboy_websocket`, cowboy
+    required by plug_cowboy): that package's own tarball defines it, it defines the module's first segment (an
     Erlang module is its application or starts with it and `_`), and the module is no protocol
     implementation (the worker's review gate, `NccWorker.Portability.Declared.gate?/3`; at ingest
     the portal drops the key unless the release index shows a read release of each package
