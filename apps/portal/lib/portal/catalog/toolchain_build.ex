@@ -207,6 +207,14 @@ defmodule Portal.Catalog.ToolchainBuild do
   lever's reason, the same `revoked_at`. The row then no longer carries this
   text, so no rebuild un-revokes it. `:mark_withheld_revoked` never takes
   such a row: its rebuild un-revokes by recorded config reads alone.
+
+  The rule holds for every revocation act, a code lever or an ops snippet:
+  one that selects only unrevoked rows (`revoked_at IS NULL`) skips a row
+  with this text, and a report-driven rebuild
+  (`Portal.Reports.Requeue`) that passes then un-revokes it, against the
+  act. So an act also takes the rows revoked with this text at or before
+  the cutover that it matches, and gives them its own reason with
+  `revoked_at` kept.
   """
   @spec probe_revocation() :: String.t()
   def probe_revocation, do: @probe_revocation
