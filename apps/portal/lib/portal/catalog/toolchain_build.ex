@@ -108,6 +108,10 @@ defmodule Portal.Catalog.ToolchainBuild do
 
   @transient_cap 5
   @withheld_revocation "withheld closure"
+  @probe_revocation "compile-time probe revoked (own)"
+  # The reasons a passing rebuild that proves the cause gone un-revokes
+  # (`:unrevoke_rebuilt`, `Portal.Catalog.Ingestion`).
+  @rebuilt_revocations [@withheld_revocation, @probe_revocation]
   @optional_deps_variants [:with, :without]
   @world_variants Compatibility.Worlds.variants()
   @variants @optional_deps_variants ++ @world_variants
@@ -173,6 +177,16 @@ defmodule Portal.Catalog.ToolchainBuild do
   """
   @spec withheld_revocation() :: String.t()
   def withheld_revocation, do: @withheld_revocation
+
+  @doc """
+  The `revoked_reason` of a pass revoked because its own compile made a
+  compile-time probe that a worker before probe inputs judged without
+  recording it (2026-11-21, F330). A rebuild by a worker that records probe
+  inputs (`probe_inputs` in its observations) judges each such probe afresh:
+  a compile input the client checks, or a refusal.
+  """
+  @spec probe_revocation() :: String.t()
+  def probe_revocation, do: @probe_revocation
 
   postgres do
     table("catalog_toolchain_builds")
@@ -280,10 +294,12 @@ defmodule Portal.Catalog.ToolchainBuild do
     end
 
     # The rebuild of a row revoked for its withheld closure recorded its
-    # config reads, so the withheld list no longer applies to it. A row
-    # revoked for any other reason stays revoked.
+    # config reads, so the withheld list no longer applies to it; that of a
+    # row revoked for its own compile-time probe recorded its probe inputs,
+    # so the probe is judged afresh. A row revoked for any other reason
+    # stays revoked.
     update :unrevoke_rebuilt do
-      change(filter(expr(revoked_reason == ^@withheld_revocation)))
+      change(filter(expr(revoked_reason in ^@rebuilt_revocations)))
       change(set_attribute(:revoked_at, nil))
       change(set_attribute(:revoked_reason, nil))
     end
@@ -520,8 +536,8 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # Why the row was revoked, when the backlog acts on it:
-    # `withheld_revocation/0`.
+    # Why the row was revoked, when the backlog or a rebuild acts on it:
+    # `withheld_revocation/0`, `probe_revocation/0`.
     attribute :revoked_reason, :string do
       public?(true)
     end

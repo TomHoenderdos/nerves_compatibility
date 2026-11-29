@@ -1552,17 +1552,38 @@ defmodule Portal.Catalog.Ingestion do
   # whose rebuild records its compile-time config reads
   # (`Withheld.records_config_reads?/1`: rule 1 next to a kept `compile_env`,
   # written by this run) and passed is no longer withheld, so the rebuild
-  # un-revokes it, in the transaction that wrote the row. A rebuild without
-  # them (an older worker image), a failed or skipped rebuild, or a row
-  # revoked for any other reason stays revoked and keeps its mark.
-  defp maybe_unrevoke(%ToolchainBuild{status: :pass} = tb) do
-    if tb.revoked_at != nil and tb.revoked_reason == ToolchainBuild.withheld_revocation() and
-         Withheld.records_config_reads?(tb),
-       do: unrevoke(tb),
-       else: {:ok, tb}
+  # un-revokes it, in the transaction that wrote the row. So is a row revoked
+  # for its own compile-time probe (`ToolchainBuild.probe_revocation/0`)
+  # whose passing rebuild was judged by a worker that records probe inputs
+  # (`records_probe_inputs?/1`): each probe is a compile input the client
+  # checks, or the build would not pass. A rebuild without that proof (an
+  # older worker image), a failed, skipped or kept rebuild, or a row revoked
+  # for any other reason stays revoked and keeps its mark. The un-revoke
+  # serves the rebuild alone: the earlier builds the revocation hid stay
+  # dropped (`EarlierBuilds.push/3`).
+  defp maybe_unrevoke(%ToolchainBuild{status: :pass, revoked_at: %DateTime{}} = tb) do
+    if cause_gone?(tb), do: unrevoke(tb), else: {:ok, tb}
   end
 
   defp maybe_unrevoke(tb), do: {:ok, tb}
+
+  defp cause_gone?(%ToolchainBuild{revoked_reason: reason} = tb) do
+    cond do
+      reason == ToolchainBuild.withheld_revocation() -> Withheld.records_config_reads?(tb)
+      reason == ToolchainBuild.probe_revocation() -> records_probe_inputs?(tb)
+      true -> false
+    end
+  end
+
+  # The worker that records probe inputs writes the `probe_inputs` list into
+  # every trace's observations, empty when the build made no such probe; a
+  # worker before it writes no such key. The row's observations are this
+  # rebuild's (`:upsert` writes them), and a truncated account has no key.
+  defp records_probe_inputs?(%ToolchainBuild{compile_observations: %{"probe_inputs" => items}})
+       when is_list(items),
+       do: true
+
+  defp records_probe_inputs?(_tb), do: false
 
   # The action's own filter re-checks the reason; a row that no longer
   # matches it (a stale record) keeps its revocation rather than failing the
