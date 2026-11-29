@@ -224,7 +224,11 @@ defmodule NccWorker.Portability.Probes do
   module (the call loads Task.Supervised too), another owner's compile, a
   dependency with no Erlang source, one from a `mix.exs`. The client takes
   a build only where Mix would compile the dependency fresh (README,
-  "Revision 33").
+  "Revision 33"). A residual: a user on a newer Elixir patch than the
+  builder's, whose Mix no one read (the client serves an x.y.N build to
+  x.y.M for M >= N). Release watch: diff Mix's `compilers/erlang.ex` on
+  every Elixir patch release, and when `compile_entries/6`'s use of
+  `Task.async_stream/3` changes, bump the judge revision or refuse.
 
   **Recorded, not refused (S10).** Three of the refusals above are probes
   the builder answered "absent", which client 0.10 can check against the

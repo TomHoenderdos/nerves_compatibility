@@ -797,8 +797,11 @@ and for both Mix's `deps.compile` removes the dependency's build dir before it c
 the compile a build stands in for is a fresh one, every source stale. The incremental flow needs a build dir Mix counts
 compiled and current (`{:ok, _}`), which is no candidate; and a later recompile Mix makes over an installed build is
 Mix's own compile, the same over its own fresh build. A future Mix whose Erlang compiler stops calling Task breaks the
-witness: the fixture pins it on the toolchain CI runs, and each toolchain image's Mix must be read again before it
-is added.
+witness, and so does a user on a newer Elixir patch than the builder's: the client serves a build made on x.y.N to
+x.y.M for M >= N, and no toolchain image is added for that patch, so no one reads its Mix (the same class as
+`priv/mix_base`). The fixture pins the witness on the toolchain CI runs, and each toolchain image's Mix must be read
+again before it is added. Release watch: diff Mix's `lib/mix/compilers/erlang.ex` on every Elixir patch release, and
+when `compile_entries/6`'s use of `Task.async_stream/3` changes, bump the judge revision or refuse.
 
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
