@@ -48,6 +48,11 @@ if command.startswith("tail "):
     if failed < int(os.environ["SSH_FAIL_POLLS"]):
         failures.write_text(str(failed + 1))
         sys.exit(255)
+    hangs = Path(os.environ["SSH_TEST_FAILURES"] + ".hangs")
+    hung = int(hangs.read_text()) if hangs.exists() else 0
+    if hung < int(os.environ["SSH_HANG_POLLS"]):
+        hangs.write_text(str(hung + 1))
+        os.execvp("sleep", ["sleep", "30"])
     Path(os.environ["SSH_TEST_GO"]).touch()
 # sshd hands the command a pipe; -n closes its other end at once.
 channel, other_end = os.pipe()
@@ -84,7 +89,7 @@ if os.environ.get("FAKE_DEPLOY_HANG"):
 sys.exit(int(os.environ.get("FAKE_DEPLOY_STATUS", "0")))
 """
 
-# Linux has both; macOS has neither.
+# Linux has all three; stock macOS has none.
 FAKE_SETSID = r"""#!/usr/bin/env python3
 import os, sys
 args = sys.argv[1:]
@@ -107,6 +112,23 @@ except BlockingIOError:
     sys.exit(1)
 """
 
+FAKE_TIMEOUT = r"""#!/usr/bin/env python3
+import subprocess, sys
+args, grace = sys.argv[1:], 1.0
+if args[0] == "-k":
+    grace, args = float(args[1]), args[2:]
+child = subprocess.Popen(args[1:])
+try:
+    sys.exit(child.wait(timeout=float(args[0])))
+except subprocess.TimeoutExpired:
+    child.terminate()
+    try:
+        child.wait(timeout=grace)
+    except subprocess.TimeoutExpired:
+        child.kill()
+    sys.exit(124)
+"""
+
 
 def executable(path, text):
     path.write_text(text)
@@ -124,7 +146,8 @@ class SshDeploymentTest(unittest.TestCase):
             fakes = root / "bin"
             fakes.mkdir()
             executable(fakes / "ssh", FAKE_SSH)
-            for name, text in (("setsid", FAKE_SETSID), ("flock", FAKE_FLOCK)):
+            for name, text in (("setsid", FAKE_SETSID), ("flock", FAKE_FLOCK),
+                               ("timeout", FAKE_TIMEOUT)):
                 if shutil.which(name) is None:
                     executable(fakes / name, text)
             executable(root / "deploy.sh", FAKE_DEPLOY)
@@ -134,6 +157,7 @@ class SshDeploymentTest(unittest.TestCase):
                 "PATH": f"{fakes}{os.pathsep}{os.environ['PATH']}",
                 "SSH_TEST_CALLS": str(calls), "SSH_TEST_FAILURES": str(root / "failures"),
                 "SSH_TEST_GO": str(root / "go"), "SSH_STATUS": "0", "SSH_FAIL_POLLS": "0",
+                "SSH_HANG_POLLS": "0",
                 "RUNNER_TEMP": str(runner), "GITHUB_SHA": SHA,
                 "DEPLOY_HOST": "portal.example.test", "BUILDER_HOST": "builder.example.test",
                 "DEPLOY_SSH_KEY": "synthetic-portal-key",
@@ -266,6 +290,24 @@ class SshDeploymentTest(unittest.TestCase):
         self.assertGreaterEqual(len(self.polls(run)), 2)
         self.assertEqual(len(self.starts(run)), 1)
         self.assertIn("deploy: activated\n", run.result.stdout)
+
+    # A live connection whose `tail` never returns: keepalives do not end
+    # it, the call's own bound does, and it counts as a failed poll.
+    def test_a_poll_that_hangs_is_cut_off_and_retried(self):
+        started = time.monotonic()
+        run = self.run_ssh("portal", SSH_HANG_POLLS="1", NCC_DEPLOY_SSH_SECONDS="1")
+        self.assertEqual(run.result.returncode, 0, run.result.stderr)
+        self.assertIn("failed (1 of 5); retrying", run.result.stderr)
+        self.assertIn("deploy: activated\n", run.result.stdout)
+        self.assertLess(time.monotonic() - started, 15)
+
+    # However long a call may take, a hung poll ends by the deadline.
+    def test_hung_polls_never_outlive_the_deadline(self):
+        started = time.monotonic()
+        run = self.run_ssh("portal", SSH_HANG_POLLS="99", NCC_DEPLOY_WAIT_SECONDS="2")
+        self.assertEqual(run.result.returncode, 124, run.result.stderr)
+        self.assertIn("no DEPLOY_EXIT from the portal host within 2s", run.result.stderr)
+        self.assertLess(time.monotonic() - started, 10)
 
     def test_polls_that_keep_failing_give_up_and_leave_the_deploy_running(self):
         run = self.run_ssh("portal", SSH_FAIL_POLLS="99")

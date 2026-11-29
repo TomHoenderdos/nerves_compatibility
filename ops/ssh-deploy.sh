@@ -55,7 +55,14 @@ if [[ "$role" == builder ]]; then
 else
   wait_seconds=${NCC_DEPLOY_WAIT_SECONDS:-3600}
 fi
-[[ $poll_seconds =~ ^[0-9]+$ && $wait_seconds =~ ^[0-9]+$ ]] || { echo 'invalid poll or wait seconds' >&2; exit 1; }
+# Every ssh call is bounded here as well: keepalives end a dead connection,
+# not a live one whose command hangs (a `tail` on a wedged disk). A call
+# that runs out fails like any other; a poll never runs past the deadline.
+ssh_seconds=${NCC_DEPLOY_SSH_SECONDS:-90}
+[[ $poll_seconds =~ ^[0-9]+$ && $wait_seconds =~ ^[0-9]+$ && $ssh_seconds =~ ^[1-9][0-9]*$ ]] || {
+  echo 'invalid poll, wait or ssh seconds' >&2
+  exit 1
+}
 : "${DEPLOY_SSH_KEY:?}"
 : "${DEPLOY_KNOWN_HOSTS:?}"
 : "${RUNNER_TEMP:?}"
@@ -92,6 +99,13 @@ Host portal
   ConnectTimeout 15
 EOF
 
+# One ssh call, cut off after $1 seconds.
+call() {
+  local limit=$1
+  shift
+  timeout -k 5 "$limit" ssh -n -F "$ssh_dir/config" "$@"
+}
+
 set -- "$NCC_REMOTE_DEPLOY" "$GITHUB_SHA"
 if [[ "$role" == builder ]]; then
   [[ ${BUILDER_HOST:-} =~ ^[a-zA-Z0-9.-]+$ ]] || { echo 'invalid builder host' >&2; exit 1; }
@@ -115,7 +129,7 @@ EOF
   # Probe with a few attempts first; the deploy itself still starts exactly
   # once, so a retry can never start a second deploy.
   attempt=1
-  until ssh -n -F "$ssh_dir/config" builder true; do
+  until call "$ssh_seconds" builder true; do
     if (( attempt >= 4 )); then
       echo "builder unreachable after $attempt attempts" >&2
       exit 255
@@ -129,7 +143,7 @@ fi
 # Every command string is built here from validated values only: the commit,
 # the role, NCC_REMOTE_DEPLOY and the two host paths above.
 # shellcheck disable=SC2029
-remote() { ssh -n -F "$ssh_dir/config" "$role" "$1"; }
+remote() { call "$1" "$role" "$2"; }
 
 # One log per deploy, named after the commit; noclobber refuses a name
 # already taken. This script's own logs older than 30 days go, and nothing
@@ -137,7 +151,7 @@ remote() { ssh -n -F "$ssh_dir/config" "$role" "$1"; }
 log=$log_dir/$role-$GITHUB_SHA-$(date -u +%Y%m%dT%H%M%SZ).log
 start="mkdir -p $log_dir && { find $log_dir -maxdepth 1 -type f \\( -name 'portal-*.log' -o -name 'builder-*.log' \\) -mtime +30 -delete || true; } && set -C && : >$log"
 start+=" && setsid -f nohup bash -c 'echo DEPLOY_PID=\$\$; trap : TERM; if ! exec 8>$lock; then echo \"cannot open the deploy lock $lock\"; echo DEPLOY_EXIT=1; exit 1; fi; flock -n 8 || { echo \"another deployment is running (it holds $lock)\"; echo DEPLOY_EXIT=1; exit 1; }; $*; printf \"\nDEPLOY_EXIT=%s\n\" \$?' >>$log 2>&1 </dev/null"
-remote "$start" || {
+remote "$ssh_seconds" "$start" || {
   status=$?
   echo "could not start the deploy on the $role host (ssh exited $status); if it started anyway, its log there is $log" >&2
   exit "$status"
@@ -151,8 +165,10 @@ seen=0
 code=
 exit_line='^DEPLOY_EXIT=([0-9]+)$'
 poll() {
-  local line
-  remote "tail -n +$((seen + 1)) $log" >"$ssh_dir/chunk" || return 1
+  local line limit=$((deadline - SECONDS))
+  ((limit <= ssh_seconds)) || limit=$ssh_seconds
+  ((limit >= 1)) || limit=1
+  remote "$limit" "tail -n +$((seen + 1)) $log" >"$ssh_dir/chunk" || return 1
   while IFS= read -r line; do
     seen=$((seen + 1))
     if [[ $line =~ $exit_line ]]; then
