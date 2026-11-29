@@ -17,8 +17,13 @@
 # until the first build): 0 scopes, exit 0. Each run ends with one summary
 # line. A scope
 # is killed once it has been active for longer than NCC_REAPER_MAX_AGE_SECONDS
-# (default 9000, 2 h 30 min). No build runs that long: Portal.Builder's wall
-# clock is 2 h, and its own stop of a timed-out container takes minutes.
+# (default 7500, 2 h 5 min). No build runs that long: Portal.Builder's wall
+# clock is 2 h, and its own stop of a timed-out container gives up within
+# about two minutes (Portal.Builder.Stop's docker deadlines), so only a
+# container that no job waits for and that docker could not kill is past it.
+# With the timer below such a container is dead about six minutes after its
+# job gave up on it, before Portal.Workers.Sweep reports it as overdue
+# (Portal.Builder.Stop.overdue_limit_ms/0, 2 h 15 min).
 # Docker is not asked anything: a wedged container can block it too.
 #
 # Run by the builder host's configuration, as root, for example:
@@ -31,7 +36,7 @@
 #   ncc-build-reaper.timer:
 #     [Timer]
 #     OnBootSec=5min
-#     OnUnitActiveSec=5min
+#     OnUnitActiveSec=1min
 #     [Install]
 #     WantedBy=timers.target
 #
@@ -72,7 +77,7 @@ reaper_kill_scope() {
 }
 
 reaper_main() {
-  local max_age=${NCC_REAPER_MAX_AGE_SECONDS:-9000}
+  local max_age=${NCC_REAPER_MAX_AGE_SECONDS:-7500}
   if [[ ! $max_age =~ ^[0-9]+$ ]] || (( max_age < 3600 )); then
     echo "refusing: NCC_REAPER_MAX_AGE_SECONDS must be a whole number of seconds, at least 3600" >&2
     return 2

@@ -1,6 +1,7 @@
 """Check the root build reaper against a fake cgroup tree and systemd."""
 
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import unittest
@@ -9,6 +10,8 @@ import unittest
 HELPER = Path(__file__).with_name("build-reaper.sh")
 SRC = Path(__file__).resolve().parent.parent
 OLD, YOUNG, OTHER = "a" * 64, "b" * 64, "c" * 64
+# Either side of the default limit: 2 h 6 min and 2 h 4 min.
+PAST, WITHIN = "d" * 64, "e" * 64
 NOW = 1_800_000_000
 # systemctl stands in for systemd: unix stamps, as `--timestamp=unix`
 # prints them. reaper_now is the real `date +%s` unless NOW_OVERRIDE.
@@ -26,6 +29,8 @@ systemctl() {
     *"docker-$OLD.scope") echo "@$(( NOW - 3 * 3600 ))" ;;
     *"docker-$YOUNG.scope") echo "@$(( NOW - 3600 ))" ;;
     *"docker-$OTHER.scope") echo "" ;;
+    *"docker-$PAST.scope") echo "@$(( NOW - 7560 ))" ;;
+    *"docker-$WITHIN.scope") echo "@$(( NOW - 7440 ))" ;;
   esac
 }
 date() { echo "$NOW"; }
@@ -45,7 +50,7 @@ class BuildReaperTest(unittest.TestCase):
                 ["bash", "-c", HARNESS],
                 env={"PATH": "/usr/bin:/bin", "HELPER": str(HELPER), "ROOT": str(root),
                      "EVENTS": str(events), "OLD": OLD, "YOUNG": YOUNG, "OTHER": OTHER,
-                     "NOW": str(NOW), **env},
+                     "PAST": PAST, "WITHIN": WITHIN, "NOW": str(NOW), **env},
                 capture_output=True, text=True, timeout=10,
             )
             self.killed = sorted(
@@ -143,17 +148,39 @@ class BuildReaperTest(unittest.TestCase):
             self.assertEqual((root / scopes[0] / "cgroup.kill").read_text(), "")
         self.assertIn("skipping", result.stderr)
 
-    # The default leaves Portal.Builder's two-hour wall clock plus the
-    # 15-minute grace Portal.Builder.Stop.overdue_limit_ms/0 allows.
-    def test_the_default_limit_clears_the_build_ceiling_and_grace(self):
+    # A wedged container dies a few minutes after its job gave up on it,
+    # not half an hour later.
+    def test_by_default_a_scope_dies_five_minutes_past_the_wall_clock(self):
+        scopes = [f"ncc.slice/ncc-builds.slice/docker-{PAST}.scope",
+                  f"ncc.slice/ncc-builds.slice/docker-{WITHIN}.scope"]
+        result = self.reap(scopes)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.killed, [scopes[0]])
+
+    # The default is past Portal.Builder's wall clock plus the longest
+    # Portal.Builder.Stop takes to give up on a container (its docker
+    # deadlines), so the reaper only ends a container that no job waits for
+    # and that docker could not kill. One timer interval later the container
+    # is dead: a few minutes after its job, and before
+    # Portal.Builder.Stop.overdue_limit_ms/0 reports it as one the reaper missed.
+    def test_the_default_limit_sits_between_the_portals_stop_and_its_overdue_report(self):
         text = HELPER.read_text()
         default = int(text.split("NCC_REAPER_MAX_AGE_SECONDS:-", 1)[1].split("}", 1)[0])
+        interval = int(text.split("OnUnitActiveSec=", 1)[1].split("min", 1)[0]) * 60
         builder = (SRC / "apps/portal/lib/portal/builder.ex").read_text()
-        hours = int(builder.split("@total_timeout_ms :timer.hours(", 1)[1].split(")", 1)[0])
+        wall = int(builder.split("@total_timeout_ms :timer.hours(", 1)[1].split(")", 1)[0]) * 3600
         stop = (SRC / "apps/portal/lib/portal/builder/stop.ex").read_text()
-        grace = int(stop.split("@overdue_grace_ms :timer.minutes(", 1)[1].split(")", 1)[0])
-        self.assertGreaterEqual(default, hours * 3600 + grace * 60)
 
+        def stop_ms(key):
+            return int(re.search(rf"\b{key}: ([0-9_]+)", stop).group(1).replace("_", ""))
+
+        # ps, kill, the wait, and the wait's last ps and poll.
+        give_up = (2 * stop_ms("cmd_timeout_ms") + stop_ms("kill_timeout_ms")
+                   + stop_ms("wait_ms") + stop_ms("poll_ms")) // 1000
+        grace = int(stop.split("@overdue_grace_ms :timer.minutes(", 1)[1].split(")", 1)[0]) * 60
+        self.assertGreater(default, wall + give_up)
+        self.assertLessEqual(default + interval - wall, 10 * 60)
+        self.assertLess(default + interval, wall + grace)
 
 if __name__ == "__main__":
     unittest.main()
