@@ -50,16 +50,43 @@ defmodule NccWorker.FirmwareAppOnly do
   or string, or of an attribute every definition of which is one. No other
   call, `alias`, `import`, `require`, `use`, nested module, sigil or atom
   construction may appear. So no call that could reach another module runs:
-  an atom names nothing that is called. The keys `compilers:`, `aliases:`,
-  `elixirc_paths:` and `erlc_paths:` are refused anywhere. Anything else, or
-  a file that does not parse, keeps the class.
+  an atom names nothing that is called. A keyword key, a tuple's first
+  element and a map key are a literal atom, string or number, never an
+  attribute, a call or an expression, and no atom Mix reads as a compiler,
+  a task, a source path or a module to call (`compilers`, `aliases`,
+  `elixirc_paths`, `erlc_paths`, ...) or `__struct__` appears anywhere as a
+  literal (S12 fix round 2, review G1): as no atom is constructed, no key
+  can evaluate to one. Anything else, or a file that does not parse, keeps
+  the class.
 
   This does not reopen ruling D2 (a dependency's taint is not scoped by
   reachability): a package that compiles no module and runs no dependency
   code reaches nothing.
   """
 
-  @keys_denied [:compilers, :aliases, :elixirc_paths, :erlc_paths]
+  # Mix 1.20.5 reads these by key when it compiles the package or its
+  # dependencies: a Mix compiler or task to run (`compilers`, `aliases`),
+  # directories to compile (`*_paths`; `apps_path` and `apps` an umbrella's
+  # children), modules to call (`listeners`; `tracers` and
+  # `parse_transform` in the compiler options) or a command or build tool to
+  # run for a dependency (`compile`, `manager`). `__struct__` makes a map a
+  # struct, which a protocol dispatches on. None may appear as a literal
+  # atom anywhere: no atom is constructed, so no key can evaluate to one.
+  @atoms_denied [
+    :__struct__,
+    :aliases,
+    :apps,
+    :apps_path,
+    :compile,
+    :compilers,
+    :elixirc_options,
+    :elixirc_paths,
+    :erlc_options,
+    :erlc_paths,
+    :listeners,
+    :manager,
+    :test_paths
+  ]
   @sources ["lib", "src"]
   @binary_operators [:==, :!=, :===, :!==, :<, :>, :<=, :>=, :and, :or, :&&, :||]
   @unary_operators [:not, :!]
@@ -147,13 +174,18 @@ defmodule NccWorker.FirmwareAppOnly do
 
   defp statement?(_statement, _scope), do: false
 
+  defp value?(atom, _scope) when atom in @atoms_denied, do: false
+
   defp value?(value, _scope) when is_atom(value) or is_number(value) or is_binary(value),
     do: true
 
   defp value?(list, scope) when is_list(list), do: Enum.all?(list, &value?(&1, scope))
-  defp value?({key, _value}, _scope) when key in [:__struct__ | @keys_denied], do: false
-  defp value?({a, b}, scope), do: value?(a, scope) and value?(b, scope)
-  defp value?({:{}, _, elements}, scope) when is_list(elements), do: value?(elements, scope)
+  defp value?({key, value}, scope), do: key?(key) and value?(value, scope)
+  defp value?({:{}, _, []}, _scope), do: true
+
+  defp value?({:{}, _, [head | _] = elements}, scope),
+    do: key?(head) and value?(elements, scope)
+
   defp value?({:%{}, _, pairs}, scope) when is_list(pairs), do: value?(pairs, scope)
 
   defp value?({:@, _, [{name, _, context}]}, _scope) when is_atom(name) and is_atom(context),
@@ -171,6 +203,12 @@ defmodule NccWorker.FirmwareAppOnly do
 
   defp value?({name, _, []}, scope) when is_atom(name), do: name in scope.own
   defp value?(_value, _scope), do: false
+
+  # A keyword key, a tuple's first element or a map key: a literal atom,
+  # string or number, never an attribute, a call or an expression (review
+  # G1), as Mix finds a key by its atom.
+  defp key?(key) when is_atom(key), do: key not in @atoms_denied
+  defp key?(key), do: is_binary(key) or is_number(key)
 
   # A piece of a string: text, or `#{literal}` / `#{@scalar}`.
   defp part?(text, _scope) when is_binary(text), do: true

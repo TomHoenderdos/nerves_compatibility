@@ -96,6 +96,53 @@ defmodule NccWorker.FirmwareAppOnlyTest do
     end
   end
 
+  # S12 fix round 2, review G1: Mix reads a project key by its atom, so a
+  # key or tuple head that evaluates to a denied one (`compilers:` runs a
+  # dependency's Mix compiler, `elixirc_paths:` compiles another directory)
+  # must not get past a check of literal keys only.
+  @project "    [\n      app: :nerves_pack,"
+  @deps "  defp deps do"
+
+  defp with_entry(extra, entry) do
+    @nerves_pack
+    |> String.replace(@project, "    [\n      " <> entry <> ",\n      app: :nerves_pack,")
+    |> String.replace(@deps, "  " <> extra <> "\n\n" <> @deps)
+  end
+
+  test "a key or tuple head that is no literal, or a denied atom anywhere, may reach Mix" do
+    assert FirmwareAppOnly.runs_no_dependency_code?(with_entry("defp j, do: :x", "{:k, j()}"))
+
+    for {extra, entry} <- [
+          {"@c :compilers", "{@c, [:elixir_make, :app]}"},
+          {"", "{true && :compilers, [:elixir_make, :app]}"},
+          {"defp k, do: :aliases", "{k(), [compile: [\"x\"]]}"},
+          {"@p :elixirc_paths", "{@p, [\"lib2\"]}"},
+          {"@k :other", "{@k, 1}"},
+          {"defp j, do: :x", "{j(), 1}"},
+          {"", "{Mix.env(), 1}"},
+          {"", "{@version <> \"\", 1, 2}"},
+          {"@k :other", "{@k, 1, 2}"},
+          {"@k :other", "x: %{@k => 1}"},
+          {"defp j, do: :x", "x: %{j() => 1}"},
+          {"", "x: [y: :compilers]"},
+          {"", "x: %{\"a\" => :aliases}"},
+          {"", "x: {:erlc_paths}"},
+          {"", "x: [:apps_path, :listeners, :elixirc_options, :erlc_options]"},
+          {"", "x: :test_paths"},
+          {"", "x: [{:nerves_motd, \"> 0.0.0\", manager: :make}]"}
+        ] do
+      changed = with_entry(extra, entry)
+      assert changed != @nerves_pack, entry
+      assert {:ok, _} = Code.string_to_quoted(changed), entry
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), entry
+    end
+
+    for name <- [:apps_path, :apps, :listeners, :elixirc_options, :erlc_options, :compile] do
+      changed = String.replace(@nerves_pack, "deps: deps(),", "deps: deps(),\n      #{name}: 1,")
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), "#{name}"
+    end
+  end
+
   test "attributes, interpolation of literals and attributes, Mix.env/0 and data are clean" do
     changed =
       String.replace(
