@@ -440,4 +440,48 @@ defmodule Portal.Catalog.ModuleIndexRecheckTest do
     assert revoked(colliding) == {false, nil}
     assert %{skipped: :not_complete} = ModuleIndex.recheck(dry_run: true)
   end
+
+  # S18 re-review N1: a row the probe revocation took first, which a
+  # recorded rebuild un-revokes, carries the recheck's reason once it
+  # collides, so the rebuild leaves it revoked.
+  test "a row the probe revocation took that now collides is restamped, not withheld again",
+       %{opts: opts} do
+    alias Portal.Catalog.ToolchainBuild
+
+    assert %{complete: true, withheld: 0} = ModuleIndex.refresh(opts)
+    colliding = served!("probe_masked", %{"declared_absent" => [@money]})
+    untouched = served!("probe_plain", %{})
+    Portal.PrecompiledFixtures.probe_revoke!(Ecto.UUID.load!(colliding))
+    Portal.PrecompiledFixtures.probe_revoke!(Ecto.UUID.load!(untouched))
+    cutover = ToolchainBuild.probe_revocation_cutover()
+
+    assert %{withheld: 0, restamped: 1} = ModuleIndex.recheck(dry_run: true)
+    assert revoked(colliding) == {true, ToolchainBuild.probe_revocation()}
+
+    generation = 77
+    assert %{withheld: 0, restamped: 1} = ModuleIndex.recheck(generation: generation)
+    assert revoked(colliding) == {true, ModuleIndex.withheld_reason(generation)}
+    assert stamped_at(colliding) == cutover
+    assert revoked(untouched) == {true, ToolchainBuild.probe_revocation()}
+    assert %{restamped: 0} = ModuleIndex.recheck(dry_run: true)
+
+    # The undo never puts a restamp back.
+    assert ModuleIndex.undo_recheck(generation)["toolchain_build"] == 0
+    assert revoked(colliding) == {true, ModuleIndex.withheld_reason(generation)}
+
+    Portal.PrecompiledFixtures.probe_inputs_rebuild!("probe_masked", "1.0.0",
+      toolchain: "1.20/29",
+      elixir: "1.20.3",
+      otp: "29"
+    )
+
+    assert revoked(colliding) == {true, ModuleIndex.withheld_reason(generation)}
+  end
+
+  defp stamped_at(id) do
+    %{rows: [[at]]} =
+      Repo.query!("SELECT revoked_at FROM catalog_toolchain_builds WHERE id = $1", [id])
+
+    DateTime.from_naive!(at, "Etc/UTC")
+  end
 end

@@ -71,6 +71,7 @@ defmodule Portal.Catalog.ModuleIndex do
   so it is incomplete only until those are read.
   """
 
+  alias Portal.Catalog.ToolchainBuild
   alias Portal.Repo
 
   require Logger
@@ -1066,6 +1067,18 @@ defmodule Portal.Catalog.ModuleIndex do
      "unpublished_reason"}
   ]
 
+  # S18 re-review N1: the toolchain builds the probe revocation took
+  # (`ToolchainBuild.probe_revocation/0`, at or before its cutover) that
+  # recorded declared-absent probes. $1 the reason, $2 the cutover.
+  @probe_revoked_with_records "SELECT t.id, t.compile_observations->'declared_absent', t.deps_lock, t.compile_inputs " <>
+                                "FROM catalog_toolchain_builds t " <>
+                                "WHERE t.revoked_reason = $1 AND t.revoked_at <= $2 AND t.status = 'pass' AND (" <>
+                                String.replace(
+                                  @record_where,
+                                  "RECORDS",
+                                  "t.compile_observations->'declared_absent'"
+                                ) <> ")"
+
   @doc """
   Re-checks every served toolchain, pinned and host-native build, and
   every served `pure_elixir` result, whose judge recorded declared-absent
@@ -1074,7 +1087,15 @@ defmodule Portal.Catalog.ModuleIndex do
   generation (`withheld_reason/1`) and listed in
   `catalog_module_index_withheld` for `undo_recheck/1`. Only on a complete
   index. `dry_run: true` counts without writing. Returns `%{withheld,
-  checked, by_kind}`.
+  restamped, checked, by_kind}`.
+
+  A toolchain build revoked with `ToolchainBuild.probe_revocation/0` at or
+  before its cutover is one a passing rebuild that records probe inputs
+  un-revokes (`Portal.Catalog.Ingestion`), which proves the probe cause
+  gone, not a collision. So such a build that now collides is restamped:
+  its reason becomes the generation's and its `revoked_at` stays the probe
+  revocation's. It is counted under `restamped`, apart from `withheld`, and
+  not listed for `undo_recheck/1`, which never puts a restamp back.
   """
   @spec recheck(keyword()) :: %{atom() => term()}
   def recheck(opts \\ []) do
@@ -1089,11 +1110,17 @@ defmodule Portal.Catalog.ModuleIndex do
             refusal != nil,
             do: {kind, Ecto.UUID.load!(id), refusal}
 
+      restamps =
+        for [id, items, lock, inputs] <- probe_revoked_with_records(),
+            refusal(items, lock_keys(lock), inputs) != nil,
+            do: id
+
       checked = count_with_records()
 
       # A dry run writes nothing, not even the run's count (round 6, R5-7).
       unless dry_run do
         withhold(found, generation)
+        restamp(restamps, generation)
 
         Repo.query!("UPDATE catalog_module_index_runs SET withheld = $2 WHERE generation = $1", [
           generation,
@@ -1103,11 +1130,12 @@ defmodule Portal.Catalog.ModuleIndex do
 
       %{
         withheld: length(found),
+        restamped: length(restamps),
         checked: checked,
         by_kind: Enum.frequencies_by(found, &elem(&1, 0))
       }
     else
-      %{withheld: 0, checked: 0, by_kind: %{}, skipped: :not_complete}
+      %{withheld: 0, restamped: 0, checked: 0, by_kind: %{}, skipped: :not_complete}
     end
   end
 
@@ -1121,6 +1149,38 @@ defmodule Portal.Catalog.ModuleIndex do
   defp served_with_records(select) do
     %{rows: rows} = Repo.query!(select, [], timeout: 600_000)
     rows
+  end
+
+  defp probe_revoked_with_records do
+    %{rows: rows} =
+      Repo.query!(
+        @probe_revoked_with_records,
+        [ToolchainBuild.probe_revocation(), probe_cutover()],
+        timeout: 600_000
+      )
+
+    rows
+  end
+
+  defp probe_cutover, do: DateTime.to_naive(ToolchainBuild.probe_revocation_cutover())
+
+  # The row keeps its `revoked_at` (`recheck/1`), so no undo matches it.
+  defp restamp([], _generation), do: :ok
+
+  defp restamp(ids, generation) do
+    %{num_rows: n} =
+      Repo.query!(
+        """
+        UPDATE catalog_toolchain_builds
+        SET revoked_reason = $2, updated_at = now() AT TIME ZONE 'utc'
+        WHERE id = ANY($1) AND revoked_reason = $3 AND revoked_at <= $4
+        """,
+        [ids, withheld_reason(generation), ToolchainBuild.probe_revocation(), probe_cutover()]
+      )
+
+    Logger.warning(
+      "module index: recheck of generation #{generation} restamped #{n} probe-revoked rows"
+    )
   end
 
   defp count_with_records do
