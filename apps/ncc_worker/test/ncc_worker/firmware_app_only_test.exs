@@ -228,6 +228,42 @@ defmodule NccWorker.FirmwareAppOnlyTest do
     end
   end
 
+  # S12 fix round 3, review N1: Hex calls `to_string/1` on these options of
+  # every dependency spec when Mix converges, and `String.Chars` on a tuple
+  # or a map dispatches to an implementation any closure dependency may
+  # define.
+  test "a dependency's hex, repo and organization options are a literal atom or string" do
+    motd = ~s|{:nerves_motd, "> 0.0.0"}|
+    with_opts = &String.replace(@nerves_pack, motd, ~s|{:nerves_motd, "> 0.0.0", #{&1}}|)
+
+    for opts <- [
+          "hex: :nerves_motd",
+          ~s|hex: "nerves_motd"|,
+          "repo: :hexpm",
+          ~s|repo: "hexpm"|,
+          ~s|organization: "acme"|
+        ] do
+      changed = with_opts.(opts)
+      assert changed =~ opts
+      assert FirmwareAppOnly.runs_no_dependency_code?(changed), opts
+    end
+
+    for opts <- [
+          ~s|hex: {"nerves_motd", "x"}|,
+          "hex: %{}",
+          ~s|repo: {"hexpm"}|,
+          ~s|repo: ["hexpm"]|,
+          "organization: %{a: 1}",
+          "organization: 1",
+          "hex: @version"
+        ] do
+      changed = with_opts.(opts)
+      assert changed =~ opts
+      assert {:ok, _} = Code.string_to_quoted(changed), opts
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), opts
+    end
+  end
+
   # S12 fix round 2, review G3: the compiler calls the modules some reserved
   # attributes name while it compiles mix.exs. That no dependency is on the
   # code path then is Mix's load order, not this check.

@@ -63,8 +63,11 @@ defmodule NccWorker.FirmwareAppOnly do
   keys, ...) is a literal string, atom or integer, a list of those, or an
   attribute every definition of which is one (review G2): Mix writes
   `to_charlist(description)`, and `List.Chars` on a tuple or a map
-  dispatches to an implementation any closure dependency may define.
-  Anything else, or a file that does not parse, keeps the class.
+  dispatches to an implementation any closure dependency may define. A
+  dependency spec's `hex:`, `repo:` and `organization:`, which Hex
+  stringifies when Mix converges, are a literal atom or string (S12 fix
+  round 3, review N1). Anything else, or a file that does not parse, keeps
+  the class.
 
   This does not reopen ruling D2 (a dependency's taint is not scoped by
   reachability): a package that compiles no module and runs no dependency
@@ -127,6 +130,10 @@ defmodule NccWorker.FirmwareAppOnly do
     :version,
     :vsn
   ]
+  # The options of a dependency spec Hex stringifies for every child when
+  # Mix converges (`Hex.SCM.accepts_options/2`, Hex 2.7.0): a literal atom
+  # or string, no tuple, map or attribute. Review N1.
+  @name_keys [:hex, :organization, :repo]
   # Elixir's reserved module attributes (Elixir 1.20.5's, and those of the
   # Elixir that compiles this check), but the two that only document: the
   # compiler calls the modules some of them name while it compiles the file
@@ -269,8 +276,7 @@ defmodule NccWorker.FirmwareAppOnly do
   defp value?(list, scope) when is_list(list), do: Enum.all?(list, &value?(&1, scope))
 
   defp value?({key, value}, scope),
-    do:
-      key?(key) and value?(value, scope) and (key not in @literal_keys or literal?(value, scope))
+    do: key?(key) and value?(value, scope) and entry_value?(key, value, scope)
 
   defp value?({:{}, _, []}, _scope), do: true
 
@@ -294,6 +300,12 @@ defmodule NccWorker.FirmwareAppOnly do
 
   defp value?({name, _, []}, scope) when is_atom(name), do: name in scope.own
   defp value?(_value, _scope), do: false
+
+  defp entry_value?(key, value, _scope) when key in @name_keys,
+    do: is_atom(value) or is_binary(value)
+
+  defp entry_value?(key, value, scope) when key in @literal_keys, do: literal?(value, scope)
+  defp entry_value?(_key, _value, _scope), do: true
 
   # A keyword key, a tuple's first element or a map key: a literal atom,
   # string or number, never an attribute, a call or an expression (review
