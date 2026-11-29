@@ -115,7 +115,8 @@ defmodule NccWorker.FirmwareInputs do
   traced, whatever its package reads, and its verdict is kept as the
   target's `firmware_judge`: `%{status, reason, classes}`. The classes come
   from every refusal text of the verdict, not only its first reason
-  (`NccWorker.FirmwareJudge.texts/1`).
+  (`NccWorker.FirmwareJudge.texts/1`), and from every probe its trace kept
+  for a compile input (`probe_refusals`): a refused verdict keeps no item.
 
     * `"pass"`: the trace passed and its beams bind; the files publish.
     * `"skipped"`: the verdict refused for a probe, a rebar3 plugin or hook,
@@ -123,10 +124,10 @@ defmodule NccWorker.FirmwareInputs do
       listed in `classes`), whether or not the beams bind: the target's own
       `footprint.file_manifest` is removed, so nothing of it is archived or
       published, as `NccWorker.FirmwareBuildRoot` withholds a baked build
-      path. A target that publishes its `.app` alone, from a `mix.exs` that
-      runs no dependency code, takes no `"taint"`
-      (`NccWorker.FirmwareAppOnly`, stream S12: nerves_pack has no `lib/`,
-      and Mix writes its `.app` from its own project).
+      path. A target that publishes its `.app` alone, of a package with no
+      source to compile and a `mix.exs` that runs no dependency code, takes
+      no `"taint"` (`NccWorker.FirmwareAppOnly`, stream S12: nerves_pack
+      has no `lib/`, and Mix writes its `.app` from its own project).
     * `"unjudged"`: any other refusal, no verdict (the trace did not run or
       finish, the beams do not bind, the run's or the judge's budget is
       spent), or a target built against another closure; the files
