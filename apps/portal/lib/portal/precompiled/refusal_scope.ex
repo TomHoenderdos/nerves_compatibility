@@ -112,14 +112,19 @@ defmodule Portal.Precompiled.RefusalScope do
   Whether a judge pass built before the refusal `refusal` (an alias with
   `cause_lock` and `image`) is outside that refusal's scope (stream S17):
   the refusal has a `cause_lock`, the build's worker image (the SQL
-  expression `image`) is the refusal's, and none of the closures it serves
-  (`lock`, `variants` as for `in_scope/3`) holds a cause release or is not
-  on record. Never NULL: a NULL image is no match.
+  expression `image`) is the refusal's, that image is a digest
+  (`sha256:<64 hex>`) and not `Portal.Builder.zero_digest/0`, which a failed
+  `docker inspect` gives any image (review T1), and none of the closures it
+  serves (`lock`, `variants` as for `in_scope/3`) holds a cause release or
+  is not on record. Never NULL: a NULL image is no match.
   """
   @spec cause_exempt(String.t(), String.t(), String.t(), String.t()) :: String.t()
   def cause_exempt(refusal, image, lock, variants \\ "NULL::jsonb[]"),
     do:
-      "(#{refusal}.cause_lock IS NOT NULL AND coalesce(#{image} = #{refusal}.image, false) " <>
+      "(#{refusal}.cause_lock IS NOT NULL " <>
+        "AND coalesce(#{image} = #{refusal}.image " <>
+        "AND #{refusal}.image ~ '^sha256:[0-9a-f]{64}$' " <>
+        "AND #{refusal}.image <> '#{Portal.Builder.zero_digest()}', false) " <>
         "AND NOT #{in_scope("#{refusal}.cause_lock", lock, variants)})"
 
   @doc """

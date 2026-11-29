@@ -426,8 +426,15 @@ defmodule Portal.PinnedFirmwareIngestTest do
         "checksum" => @b
       }
 
+      # Review T1: a worker image the exemption reads is a digest.
+      image = "sha256:" <> String.duplicate("1", 64)
+      at = &[job: [image_digest: image] ++ &1]
+
       rpi5 = fn job ->
-        [target: "nerves_system_rpi5", job: [target: "nerves_system_rpi5"] ++ job]
+        [
+          target: "nerves_system_rpi5",
+          job: [target: "nerves_system_rpi5", image_digest: image] ++ job
+        ]
       end
 
       older = fn deps, opts ->
@@ -439,13 +446,23 @@ defmodule Portal.PinnedFirmwareIngestTest do
       end
 
       kept5 = older.([decimal], [judge: pass] ++ rpi5.([]))
-      kept4 = older.([decimal], judge: pass)
+      kept4 = older.([decimal], [judge: pass] ++ at.([]))
       ntz5 = older.([@ntz], [judge: pass] ++ rpi5.([]))
-      image5 = older.([ring], [judge: pass] ++ rpi5.(image_digest: "sha256:other"))
+
+      image5 =
+        older.(
+          [ring],
+          [judge: pass] ++ rpi5.(image_digest: "sha256:" <> String.duplicate("2", 64))
+        )
+
       unjudged5 = older.([decimal, ring], rpi5.([]))
 
       assert {:ok, refusal} =
-               ingest_firmware(name, pins(name, [@ntz, decimal]), judge: @cause_judge)
+               ingest_firmware(
+                 name,
+                 pins(name, [@ntz, decimal]),
+                 [judge: @cause_judge] ++ at.([])
+               )
 
       assert refusal.firmware_judge == @cause_judge
 

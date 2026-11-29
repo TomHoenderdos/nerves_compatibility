@@ -16,6 +16,9 @@ defmodule Portal.Catalog.FirmwareHoldTest do
   # A reason whose class is per system: a closure's taint.
   @taint "firmware withheld: closure toolchain refusal (S8 1b: taint)"
   @judge "firmware judge refusal"
+  # A worker image's digest, as `Portal.Builder.image_digest/1` reads one.
+  @image "sha256:" <> String.duplicate("1", 64)
+  @other_image "sha256:" <> String.duplicate("2", 64)
 
   defp sha(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
@@ -47,7 +50,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
   # rpi4 target's published variants, `{name, bytes, deps_lock}` each, from
   # a run whose job asked for the nerves firmware world. `builder:` is the
   # remote builder that made it. `image:` is its worker image (default
-  # `sha256:precompiled`). `x86:` makes the x86_64 target a pass publishing
+  # `@image`). `x86:` makes the x86_64 target a pass publishing
   # `bytes` too, its firmware judge verdict `x86[:judge]`.
   defp run!(version, at, bytes, opts \\ []) do
     dir = tmp_dir()
@@ -96,7 +99,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       package: "jason",
       version: version,
       run_id: result["run_id"],
-      image_digest: Keyword.get(opts, :image, "sha256:precompiled"),
+      image_digest: Keyword.get(opts, :image, @image),
       files_dir: dir,
       scan_request_id: nil,
       log: "log"
@@ -777,7 +780,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       other_image =
         judge_pass!("1.4.0", "2026-11-01T13:00:00Z", "image",
           lock: @no_ntz,
-          image: "sha256:other"
+          image: @other_image
         )
 
       unjudged = run!("1.4.0", "2026-11-01T14:00:00Z", "unjudged", lock: @no_ntz)
@@ -841,6 +844,35 @@ defmodule Portal.Catalog.FirmwareHoldTest do
 
       _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @ntz_lock, judge: cause())
       assert rpi4_of(old).unpublished_reason == @judge
+    end
+
+    # Review T1: `Portal.Builder.image_digest/1` returns the zero digest when
+    # `docker inspect` fails, for any image. A digest that is no image's names
+    # no judge, so it exempts nothing, also when both builds carry it.
+    test "a zero or malformed worker image exempts no pass" do
+      for image <- [
+            Portal.Builder.zero_digest(),
+            "sha256:precompiled",
+            "sha256:" <> String.duplicate("A", 64),
+            String.duplicate("1", 64)
+          ] do
+        version = "1.10.#{System.unique_integer([:positive])}"
+
+        old =
+          judge_pass!(version, "2026-11-01T10:00:00Z", "o-" <> version,
+            lock: @no_ntz,
+            image: image
+          )
+
+        _ =
+          run!(version, "2026-11-02T10:00:00Z", "r-" <> version,
+            lock: @ntz_lock,
+            judge: cause(),
+            image: image
+          )
+
+        assert rpi4_of(old).unpublished_reason == @judge, image
+      end
     end
 
     test "a refusal without causes, or whose causes are not its closure's, keeps the whole scope" do

@@ -703,6 +703,13 @@ defmodule Portal.Builder do
   def read_resources(run_id), do: run_id |> output_dir() |> read_resources_json()
 
   @doc """
+  The digest `image_digest/1` returns when it cannot read one: no image, and
+  never any image's.
+  """
+  @spec zero_digest() :: String.t()
+  def zero_digest, do: @zero_digest
+
+  @doc """
   Resolve the digest for a (usually local) image via `docker inspect`.
 
   Local images have no RepoDigest, so we fall back to the image Id. Returns a
