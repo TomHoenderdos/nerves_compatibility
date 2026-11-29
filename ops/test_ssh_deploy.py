@@ -248,6 +248,15 @@ class SshDeploymentTest(unittest.TestCase):
         self.assertIn("another deployment is running", run.result.stdout)
         self.assertIsNone(run.deploy)
 
+    # A lock that cannot even be opened (a read-only /run) is not another
+    # deployment, and the log says which it was.
+    def test_a_lock_that_cannot_be_opened_says_so(self):
+        run = self.run_ssh("builder", NCC_DEPLOY_LOCK="/nonexistent-ncc-test/deploy.lock")
+        self.assertEqual(run.result.returncode, 1)
+        self.assertIn("cannot open the deploy lock /nonexistent-ncc-test/deploy.lock", run.result.stdout)
+        self.assertNotIn("another deployment is running", run.result.stdout)
+        self.assertIsNone(run.deploy)
+
     # No path in the repository to fall back to: without the secret, nothing runs.
     def test_a_missing_or_odd_remote_script_never_reaches_ssh(self):
         for value in ("", "deploy.sh", "/srv/../etc/deploy.sh", "/srv/x;reboot"):
