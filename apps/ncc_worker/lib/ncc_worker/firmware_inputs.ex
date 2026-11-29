@@ -352,6 +352,11 @@ defmodule NccWorker.FirmwareInputs do
     {systems, inputs_lines ++ judge_lines}
   end
 
+  defp put_one(systems, name, {:skip, reason, texts, causes}, how) do
+    {systems, lines} = put_one(systems, name, {:skip, reason, texts}, how)
+    {put_causes(systems, name, causes), lines}
+  end
+
   defp put_one(systems, name, {:skip, reason, texts}, how) do
     lines = not_recorded(name, reason, how)
 
@@ -390,6 +395,20 @@ defmodule NccWorker.FirmwareInputs do
     case systems[name] do
       %{firmware_judge: %{} = judge} = result ->
         Map.put(systems, name, %{result | firmware_judge: Map.put(judge, :taints, taints)})
+
+      _ ->
+        systems
+    end
+  end
+
+  # Stream S17: the releases whose source trees alone refused the target
+  # (`NccWorker.FirmwareJudge.causes/2`), which the portal scopes the
+  # refusal's judge passes by (`Portal.Precompiled.FirmwareRefusal`). Only on
+  # a refusal whose classes are exactly `["probe"]`, as the judge wrote it.
+  defp put_causes(systems, name, causes) do
+    case systems[name] do
+      %{firmware_judge: %{status: "skipped", classes: ["probe"]} = judge} = result ->
+        Map.put(systems, name, %{result | firmware_judge: Map.put(judge, :causes, causes)})
 
       _ ->
         systems
@@ -495,8 +514,10 @@ defmodule NccWorker.FirmwareInputs do
   @doc """
   Records one target's inputs: `{:ok, %{compile_inputs, compile_env}}`,
   `{:skip, reason, texts}` when the trace's verdict refused (its texts,
-  `NccWorker.FirmwareJudge.texts/1`, whether or not the beams bind), or
-  `{:error, why}` when any other step does not hold. `result` is the target's
+  `NccWorker.FirmwareJudge.texts/1`, whether or not the beams bind),
+  `{:skip, reason, texts, causes}` when the source trees of the releases
+  `causes` alone refused it (`NccWorker.FirmwareJudge.causes/2`, stream
+  S17), or `{:error, why}` when any other step does not hold. `result` is the target's
   system result. Raises only `LayoutNotRestored` (`in_build_layout/4`, or a
   trace that left processes running), which `put/3` returns as the run's
   error. `nerves_env:` and `target_inputs:` (tests) replace step 1 and
@@ -505,6 +526,7 @@ defmodule NccWorker.FirmwareInputs do
   @spec record(String.t(), {String.t(), list()}, ctx(), map(), keyword()) ::
           {:ok, %{compile_inputs: [map()], compile_env: [map()]}}
           | {:skip, String.t(), [String.t()]}
+          | {:skip, String.t(), [String.t()], [FirmwareJudge.cause()]}
           | {:error, String.t()}
   def record(name, target_env, ctx, result, opts \\ [])
 
@@ -731,17 +753,25 @@ defmodule NccWorker.FirmwareInputs do
         :ok
     end
 
-    outcome(verdict)
+    outcome(verdict, ctx.package)
   end
 
-  defp outcome(%{status: :pass, compile_inputs: inputs, compile_env: env} = verdict)
+  defp outcome(%{status: :pass, compile_inputs: inputs, compile_env: env} = verdict, _package)
        when is_list(inputs),
        do: {:ok, %{compile_inputs: inputs, compile_env: env || [], probes: probe_texts(verdict)}}
 
-  defp outcome(%{status: :skip, reason: reason} = verdict),
-    do: {:skip, reason || "not judged", FirmwareJudge.texts(verdict)}
+  # Stream S17: a refusal by a dependency's source tree alone also names
+  # the releases (`NccWorker.FirmwareJudge.causes/2`).
+  defp outcome(%{status: :skip, reason: reason} = verdict, package) do
+    texts = FirmwareJudge.texts(verdict)
 
-  defp outcome(%{reason: reason}), do: {:error, reason || "not judged"}
+    case FirmwareJudge.causes(verdict, package) do
+      [_ | _] = causes -> {:skip, reason || "not judged", texts, causes}
+      nil -> {:skip, reason || "not judged", texts}
+    end
+  end
+
+  defp outcome(%{reason: reason}, _package), do: {:error, reason || "not judged"}
 
   # Stream S12: the refusal each probe item of a pass replaced, as its
   # owner's text (`"<app>: <refusal>"`, the verdict's `probe_refusals`,

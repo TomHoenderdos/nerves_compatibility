@@ -292,6 +292,40 @@ defmodule NccWorker.FirmwareInputsTest do
       end
     end
 
+    # Stream S17: causes go only on the refusal the judge writes with the
+    # class "probe" alone, and never without the judge.
+    test "a recorded refusal's causes are kept only on a probe refusal of the judge",
+         %{tmp_dir: tmp_dir} do
+      proj = project(tmp_dir, @module_read)
+      tree = "natively built dependency's source tree is not its verified tarball's: ntz"
+      causes = [%{app: "ntz", version: "0.3.11"}]
+
+      for {texts, judge} <- [
+            {[tree, "pkg: " <> @probe], %{classes: ["probe"], causes: causes}},
+            {[tree, "rebar3 build runs plugins"], %{classes: ["plugins_hooks"]}},
+            {[tree], nil}
+          ] do
+        record = recorder(self(), {:skip, tree, texts, causes})
+
+        {systems, _lines} =
+          FirmwareInputs.put(%{"rpi4" => pass()}, judging(ctx(proj, ["rpi4"])), record: record)
+
+        expected =
+          if judge,
+            do: Map.merge(%{status: "skipped", reason: tree}, judge),
+            else: %{status: "unjudged", reason: tree, classes: []}
+
+        assert systems["rpi4"].firmware_judge == expected
+      end
+
+      record = recorder(self(), {:skip, tree, [tree, "pkg: " <> @probe], causes})
+
+      {systems, _lines} =
+        FirmwareInputs.put(%{"rpi4" => pass()}, ctx(proj, ["rpi4"]), record: record)
+
+      refute Map.has_key?(systems["rpi4"], :firmware_judge)
+    end
+
     # Stream S12 (F442): nerves_pack 0.7.2 has no lib/, so every firmware
     # build of it publishes its `.app` alone, which Mix writes from its own
     # mix.exs. A dependency's taint cannot reach that file.
@@ -970,6 +1004,68 @@ defmodule NccWorker.FirmwareInputsTest do
         judge = %{status: "skipped", reason: cnj, classes: classes}
         judge = if taints, do: Map.put(judge, :taints, taints), else: judge
         assert result.firmware_judge == judge
+      end
+    end
+
+    # Stream S17 (nerves_motd 0.1.18): nerves_time_zones' make writes into
+    # its own source dir, so the native output check refuses. The class
+    # "probe" comes only from the package's Igniter probe, kept for a compile
+    # input (W3): the refusal names the release, its classes and withholding
+    # unchanged.
+    test "a tree refusal whose class comes only from its kept probes names the releases", c do
+      toolchain = Path.join([c.tmp_dir, "artifacts", "nerves_toolchain_fx-1.0.0"])
+      File.mkdir_p!(toolchain)
+      nerves_env = fn _proj, _env, _dir -> {:ok, [{"NERVES_TOOLCHAIN", toolchain}]} end
+      probe = "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+      tree = "natively built dependency's source tree is not its verified tarball's: ntz"
+      ntz = %{app: "ntz", version: "0.3.11"}
+
+      for {probes, texts, judge} <- [
+            {["pkg: " <> probe], [], %{classes: ["probe"], causes: [ntz]}},
+            # A probe refused on its merits, a rebar3 rule, a dependency's
+            # kept probe (its taint): no causes.
+            {["pkg: " <> probe], ["pkg: compile-time probe of whether a module is loaded: J"],
+             %{classes: ["probe"]}},
+            {["pkg: " <> probe], ["rebar3 build runs plugins"],
+             %{classes: ["plugins_hooks", "probe"]}},
+            {["dep: " <> probe], [], %{classes: ["taint"], taints: ["dep"]}},
+            {["pkg: " <> probe, "dep: " <> probe], [],
+             %{classes: ["probe", "taint"], taints: ["dep"]}}
+          ] do
+        refused = fn _proj, _package, _opts ->
+          %{
+            status: :skip,
+            reason: tree,
+            observations: %{},
+            refusal_texts: [tree | texts],
+            probe_refusals: probes,
+            native_causes: [ntz]
+          }
+        end
+
+        record = fn name, _target_env, ctx, result ->
+          FirmwareInputs.record(name, {"rpi4", c.env}, ctx, result,
+            nerves_env: nerves_env,
+            target_inputs: refused
+          )
+        end
+
+        ctx =
+          %{ctx(c.proj, ["rpi4"]) | work_dir: c.tmp_dir, log_dir: c.tmp_dir}
+          |> Map.put(:probe_inputs, true)
+          |> judging()
+
+        {systems, lines} = FirmwareInputs.put(%{"rpi4" => pass()}, ctx, record: record)
+
+        result = systems["rpi4"]
+        assert result.status == :pass
+        assert withheld?(result), inspect(probes)
+        assert result.firmware_judge == Map.merge(%{status: "skipped", reason: tree}, judge)
+
+        assert lines == [
+                 "Files of rpi4 not published: firmware judge " <>
+                   "(#{Enum.join(judge.classes, ", ")}): #{tree}"
+               ]
       end
     end
 

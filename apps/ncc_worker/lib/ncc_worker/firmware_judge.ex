@@ -20,7 +20,16 @@ defmodule NccWorker.FirmwareJudge do
   Any other refusal (a host read, native code, a baked build path) is no
   class: on the target such a read may be the target's own, and it is not a
   decided firmware channel.
+
+  A refusal whose wide class (`"probe"`) comes only from the probes its
+  trace kept for compile inputs, and whose reason is a natively built
+  dependency's source tree, names those releases (`causes/2`, stream S17).
   """
+
+  alias NccWorker.Portability
+
+  @typedoc "A release of the closure, by its app name in the lock."
+  @type cause :: %{app: String.t(), version: String.t()}
 
   @taint "closure dependency observed the host: "
   @probe [
@@ -82,6 +91,50 @@ defmodule NccWorker.FirmwareJudge do
         []
     end
   end
+
+  @doc """
+  The releases whose source trees alone refused a firmware target's
+  `verdict` (stream S17), `[%{app, version}]` sorted by app, or nil. Only
+  when all of these hold:
+
+    * its reason is the native output check's for a natively built
+      dependency's source tree (`NccWorker.Portability`, whose
+      `native_causes` names each such release only when every check before
+      it passed, each is a locked Hex release and no beam of the package's
+      ebin is foreign), the first release's;
+    * its classes (`classes/2` of `texts/1`, `package`'s) are exactly
+      `["probe"]`;
+    * without its `probe_refusals` its texts hit no class: the class comes
+      only from the probes its trace kept for compile inputs (S12 fix round
+      1, review W3), which the same judge records as items on a pass, and
+      no probe refused on its merits.
+
+  Such a refusal is wide, as every `"probe"` one is, and the portal holds
+  every build of the version that is no judge pass on every target. A
+  judge pass of the same worker image whose closures hold none of these
+  releases it leaves served (`Portal.Precompiled.FirmwareRefusal`). Any
+  other verdict, a pass included, names none.
+  """
+  @spec causes(map(), String.t()) :: [cause()] | nil
+  def causes(verdict, package) when is_map(verdict) and is_binary(package) do
+    with :skip <- Map.get(verdict, :status),
+         [%{app: app} | _] = causes <- Map.get(verdict, :native_causes),
+         true <- Enum.all?(causes, &cause?/1),
+         true <- Map.get(verdict, :reason) == Portability.native_tree_reason(app),
+         ["probe"] <- classes(texts(verdict), package),
+         [] <- classes(texts(Map.put(verdict, :probe_refusals, [])), package) do
+      causes |> Enum.uniq() |> Enum.sort_by(& &1.app)
+    else
+      _ -> nil
+    end
+  end
+
+  def causes(_verdict, _package), do: nil
+
+  defp cause?(%{app: app, version: version}) when is_binary(app) and is_binary(version),
+    do: Regex.match?(~r/\A[a-z][a-z0-9_]*\z/, app) and version != ""
+
+  defp cause?(_cause), do: false
 
   defp taint(rest), do: if(own(inner(rest)) == [], do: [], else: ["taint"])
   defp dep(rest), do: if(own(rest) == [], do: [], else: ["taint"])

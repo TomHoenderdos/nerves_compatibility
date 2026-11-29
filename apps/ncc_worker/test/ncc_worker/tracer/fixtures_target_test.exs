@@ -138,6 +138,12 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
   printf '%s' "$FX_GEN_MODE" > "$COMPILE_PATH/mode.txt"
   """
 
+  # nerves_time_zones' shape (stream S17): its make writes into its own
+  # source dir, a file nothing of the package's compile reads.
+  @gen_tree """
+  printf '%s' "$FX_GEN_MODE" > generated.txt
+  """
+
   defp deps do
     %{
       "elixir_make" => @tool,
@@ -169,6 +175,12 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
         )
         |> Map.update!(:mix_exs, &add_dep(&1, "fx_dep_data"))
         |> Map.update!(:deps, &["fx_dep_data" | &1]),
+      # A natively built dependency whose native build writes into its own
+      # source dir, and a package that depends on it: alone, and with a
+      # module its own native build puts in its ebin.
+      "fx_dep_tree" => gen_board("fx_dep_tree", @gen_tree),
+      "fx_board_dep_tree" => dep_tree_board(board("fx_board_dep_tree")),
+      "fx_board_beam_dep_tree" => dep_tree_board(gen_board("fx_board_beam_dep_tree", @gen_beam)),
       # The package's compile reading a file the native build put in its ebin.
       "fx_board_data" =>
         gen_board(
@@ -216,6 +228,12 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
         "deps: [{:elixir_make, path: \"../elixir_make\"}, {:#{dep}, path: \"../#{dep}\"}]"
       )
 
+  defp dep_tree_board(board) do
+    board
+    |> Map.update!(:mix_exs, &add_dep(&1, "fx_dep_tree"))
+    |> Map.update!(:deps, &["fx_dep_tree" | &1])
+  end
+
   # A package whose native build runs `gen.sh`, a file of its own tarball.
   defp gen_board(app, script, lib_extra \\ "") do
     %{files: files, mix_exs: mix_exs} = board(app, lib_extra)
@@ -228,7 +246,7 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
 
   @apps ~w(elixir_make fx_board fx_board_os fx_board_sneaky fx_board_tool_lib fx_board_tool_alias
            fx_board_make_env fx_board_gen fx_board_beam fx_board_data fx_dep_data
-           fx_board_dep_data)
+           fx_board_dep_data fx_dep_tree fx_board_dep_tree fx_board_beam_dep_tree)
 
   setup_all do
     root =
@@ -424,6 +442,33 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
              v = target_verdict(ctx, "fx_board", releases: %{})
 
     assert v.reason =~ "source tree is not its verified tarball's"
+    # Stream S17: no locked release to name.
+    assert v.native_causes == nil
+  end
+
+  # Stream S17: a refusal by a dependency's source tree alone names the
+  # release, from the run's lock.
+  test "a dependency whose native build wrote into its source tree is the refusal's cause",
+       ctx do
+    assert %{status: :skip, compile_inputs: nil} = v = target_verdict(ctx, "fx_board_dep_tree")
+
+    assert v.reason ==
+             "natively built dependency's source tree is not its verified tarball's: fx_dep_tree"
+
+    assert v.native_causes == [%{app: "fx_dep_tree", version: "0.1.0"}]
+  end
+
+  test "a tree refusal with a foreign beam in the package's ebin, or another refusal, names none",
+       ctx do
+    assert %{status: :skip} = v = target_verdict(ctx, "fx_board_beam_dep_tree")
+    assert v.reason =~ "source tree is not its verified tarball's: fx_dep_tree"
+    assert v.native_causes == nil
+
+    for app <- ["fx_board_os", "fx_board_dep_data"] do
+      assert %{status: :skip, native_causes: nil} = target_verdict(ctx, app)
+    end
+
+    assert %{status: :pass, native_causes: nil} = target_verdict(ctx, "fx_board")
   end
 
   test "without the Nerves roots the toolchain path is the builder's own", ctx do

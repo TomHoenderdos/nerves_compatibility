@@ -173,4 +173,79 @@ defmodule NccWorker.FirmwareJudgeTest do
       assert FirmwareJudge.texts(%{reason: nil, observations: nil}) == []
     end
   end
+
+  # Stream S17 (nerves_motd 0.1.18): nerves_time_zones' make writes into its
+  # own source dir, so the native output check refuses every closure that
+  # holds it. Its class "probe" comes only from the Igniter probe the trace
+  # kept for a compile input (W3), which a pass records as an item.
+  describe "causes/2" do
+    @tree "natively built dependency's source tree is not its verified tarball's: "
+    @igniter "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+    @ntz %{app: "nerves_time_zones", version: "0.3.11"}
+
+    defp tree_refusal(extra \\ %{}) do
+      Map.merge(
+        %{
+          status: :skip,
+          reason: @tree <> "nerves_time_zones",
+          observations: %{},
+          refusal_texts: [@tree <> "nerves_time_zones"],
+          probe_refusals: ["pkg: " <> @igniter],
+          native_causes: [@ntz]
+        },
+        extra
+      )
+    end
+
+    test "a tree refusal whose class comes only from the kept probes names its releases" do
+      assert FirmwareJudge.causes(tree_refusal(), "pkg") == [@ntz]
+
+      zoneinfo = %{app: "zoneinfo", version: "0.1.8"}
+
+      assert FirmwareJudge.causes(tree_refusal(%{native_causes: [@ntz, zoneinfo]}), "pkg") ==
+               [@ntz, zoneinfo]
+
+      # The reason names the first release.
+      assert FirmwareJudge.causes(tree_refusal(%{native_causes: [zoneinfo, @ntz]}), "pkg") == nil
+    end
+
+    test "a probe refused on its merits, a rebar3 rule or a taint names none" do
+      for texts <- [
+            ["pkg: compile-time probe of whether a module is loaded: Jason"],
+            ["rebar3 build runs plugins"],
+            ["closure dependency observed the host: crc32cer (rebar3 build runs pre_hooks)"]
+          ] do
+        verdict = tree_refusal(%{refusal_texts: [@tree <> "nerves_time_zones" | texts]})
+        assert FirmwareJudge.causes(verdict, "pkg") == nil, inspect(texts)
+      end
+
+      problems = %{"problems" => ["pkg: compile-time list of the loaded modules"]}
+      assert FirmwareJudge.causes(tree_refusal(%{observations: problems}), "pkg") == nil
+    end
+
+    test "a dependency's kept probe is its taint and names none" do
+      verdict = tree_refusal(%{probe_refusals: ["dep: " <> @igniter]})
+      assert FirmwareJudge.classes(FirmwareJudge.texts(verdict), "pkg") == ["taint"]
+      assert FirmwareJudge.causes(verdict, "pkg") == nil
+
+      both = tree_refusal(%{probe_refusals: ["pkg: " <> @igniter, "dep: " <> @igniter]})
+      assert FirmwareJudge.causes(both, "pkg") == nil
+    end
+
+    test "no kept probe, another reason, a pass or no package names none" do
+      assert FirmwareJudge.causes(tree_refusal(%{probe_refusals: []}), "pkg") == nil
+
+      for reason <- ["portability could not be judged", @tree <> "zoneinfo", nil] do
+        assert FirmwareJudge.causes(tree_refusal(%{reason: reason}), "pkg") == nil
+      end
+
+      for causes <- [nil, [], [%{app: "Bad", version: "1"}], [%{app: "ntz"}], ["ntz"]] do
+        assert FirmwareJudge.causes(tree_refusal(%{native_causes: causes}), "pkg") == nil
+      end
+
+      pass = %{status: :pass, reason: nil, probe_refusals: ["pkg: " <> @igniter]}
+      assert FirmwareJudge.causes(pass, "pkg") == nil
+      assert FirmwareJudge.causes(tree_refusal(), nil) == nil
+    end
+  end
 end

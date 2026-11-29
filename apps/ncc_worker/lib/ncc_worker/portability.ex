@@ -192,7 +192,8 @@ defmodule NccWorker.Portability do
           optional(:compile_inputs) => [map()] | nil,
           optional(:manager) => String.t() | nil,
           optional(:foreign_priv) => [map()] | nil,
-          optional(:foreign_priv_rule) => String.t() | nil
+          optional(:foreign_priv_rule) => String.t() | nil,
+          optional(:native_causes) => [%{app: String.t(), version: String.t()}] | nil
         }
 
   @default_timeout_ms 30 * 60 * 1000
@@ -1218,6 +1219,9 @@ defmodule NccWorker.Portability do
     endian = endian_of(report)
     os_type = os_type_of(report)
 
+    {native_output, native_causes} =
+      if target(opts), do: native_output(ctx, scope), else: {nil, nil}
+
     %{
       ctx: ctx,
       scope: scope,
@@ -1261,7 +1265,8 @@ defmodule NccWorker.Portability do
       deps: deps,
       manager_mismatch: manager_mismatch(ctx, scope, Keyword.get(opts, :declassified, %{})),
       tree_refusal: tree_refusal(ctx, scope),
-      native_output: if(target(opts), do: native_output(ctx, scope)),
+      native_output: native_output,
+      native_causes: native_causes,
       host_native: host_native,
       relocate: Relocate.enabled(opts),
       slots: Relocate.slots(ctx, opts),
@@ -1287,15 +1292,44 @@ defmodule NccWorker.Portability do
   # read or compile, which the trees checked before it never covered), and
   # every beam in the package's ebin compiled from a file in its source
   # dir (`compiled_in?/2`: no module the native build put there).
+  #
+  # Stream S17: with the refusal, the dependencies whose trees are not
+  # their tarballs' (`native_causes/2`), every one of them and not only
+  # the first the text names.
   defp native_output(ctx, scope) do
     native =
       scope |> Enum.filter(&(Context.dep?(ctx, &1) and ctx.deps[&1].native?)) |> Enum.sort()
 
-    Enum.find_value(native, fn app ->
-      unless tree_clean?(ctx, app),
-        do: "natively built dependency's source tree is not its verified tarball's: #{app}"
-    end) || foreign_beam(ctx)
+    case Enum.reject(native, &tree_clean?(ctx, &1)) do
+      [] -> {foreign_beam(ctx), nil}
+      [app | _] = dirty -> {native_tree_reason(app), native_causes(ctx, dirty)}
+    end
   end
+
+  @doc false
+  # The refusal `native_output/2` writes for `app`'s source tree, which
+  # `NccWorker.FirmwareJudge.causes/2` checks a verdict's reason against.
+  @spec native_tree_reason(String.t()) :: String.t()
+  def native_tree_reason(app),
+    do: "natively built dependency's source tree is not its verified tarball's: #{app}"
+
+  # Stream S17: the releases whose trees refused (`native_output/2`), as
+  # `%{app, version}` from the run's lock, when every one is a locked Hex
+  # release and no beam of the package's ebin is a foreign one: then the
+  # trees alone refused. Anything else is nil.
+  defp native_causes(%Context{hex: {_home, releases}} = ctx, dirty) when is_map(releases) do
+    causes =
+      for app <- dirty do
+        case Map.get(releases, app) do
+          %{version: version} when is_binary(version) -> %{app: app, version: version}
+          _ -> nil
+        end
+      end
+
+    if Enum.all?(causes, &is_map/1) and foreign_beam(ctx) == nil, do: causes
+  end
+
+  defp native_causes(_ctx, _dirty), do: nil
 
   defp foreign_beam(ctx) do
     with ebin when is_binary(ebin) <- Context.ebin(ctx, ctx.package),
@@ -3495,6 +3529,10 @@ defmodule NccWorker.Portability do
   # build's own (`NccWorker.FirmwareBuildRoot`), on the files it publishes;
   # a host-native build (`host_native: true`) has no such pass, so R2 on the
   # package's ebin is part of its verdict, as on the toolchain judge.
+  #
+  # Stream S17: a verdict that only the native output check refuses, every
+  # check before it passed, names that check's causes (`native_causes`);
+  # every other verdict names none.
   defp target_verdict_of(facts) do
     reason =
       Enum.find_value(
@@ -3506,11 +3544,15 @@ defmodule NccWorker.Portability do
           fn -> if facts.package_window, do: Reasons.could_not_judge() end,
           fn -> if facts.host_native, do: package_r2(facts.package_r2) end,
           fn -> package_rebar(facts.package_rebar) end,
-          fn -> closure(facts.deps) end,
-          fn -> facts.native_output end
+          fn -> closure(facts.deps) end
         ],
         & &1.()
       )
+
+    {reason, native_causes} =
+      if reason,
+        do: {reason, nil},
+        else: {facts.native_output, if(facts.native_output, do: facts.native_causes)}
 
     status = if reason, do: :skip, else: :pass
     facts = if status == :skip, do: probe_taints(facts), else: facts
@@ -3524,7 +3566,8 @@ defmodule NccWorker.Portability do
       compile_inputs: if(status == :pass, do: facts.inputs),
       manager: Context.manager(facts.ctx, facts.ctx.package),
       refusal_texts: refusal_texts(facts),
-      probe_refusals: probe_refusals(facts)
+      probe_refusals: probe_refusals(facts),
+      native_causes: native_causes
     }
   end
 
