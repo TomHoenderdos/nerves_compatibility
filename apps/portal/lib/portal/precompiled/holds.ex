@@ -38,9 +38,10 @@ defmodule Portal.Precompiled.Holds do
   include `"probe"` or `"plugins_hooks"`. Those hold every firmware system
   of the version, also one built for the first time after it. A judge
   refusal for a dependency's taint alone holds only the builds of its system
-  whose closure holds the tainting dependency at the refusal's release, or
-  has none on record (`Portal.Precompiled.RefusalScope`, stream S12), as its
-  sweep withdraws them.
+  with a closure (its own build's or a published variant's) that holds the
+  tainting dependency at the refusal's release, or is not on record
+  (`Portal.Precompiled.RefusalScope`, stream S12), as its sweep withdraws
+  them.
 
   ## The set
 
@@ -125,11 +126,13 @@ defmodule Portal.Precompiled.Holds do
   @doc """
   The holds on new builds of `package_id` `version`: for each target of
   `verdicts` (`%{system_pkg => its own firmware_judge status or nil}`), its
-  holds, newest first (`[]` for none). `locks` is each target's build's
-  closure (`%{system_pkg => deps_lock}`), which a taint refusal's scope
-  reads (`Portal.Precompiled.RefusalScope`, stream S12); a target missing
-  from it has none on record and takes every hold of its target. `host` and
-  `pure_elixir` are never held here.
+  holds, newest first (`[]` for none). `locks` is each target's closures
+  (`%{system_pkg => [deps_lock]}`): its own build's, then each published
+  variant's, nil for one not on record. A taint refusal's
+  scope reads them (`Portal.Precompiled.RefusalScope`, stream S12): it takes
+  the target when any of them holds a tainting release or is not on record.
+  A target missing from `locks` has none on record and takes every hold of
+  its target. `host` and `pure_elixir` are never held here.
   """
   @spec for_targets(Ecto.UUID.t(), String.t(), %{String.t() => String.t() | nil}, map()) ::
           %{String.t() => [hold()]}
@@ -313,7 +316,7 @@ defmodule Portal.Precompiled.Holds do
       for row <- rows,
           held =
             Map.fetch!(
-              holds_of(sources, %{row.target => row.verdict}, %{row.target => row.lock}),
+              holds_of(sources, %{row.target => row.verdict}, %{row.target => row.closures}),
               row.target
             ),
           held != [] do
@@ -338,7 +341,8 @@ defmodule Portal.Precompiled.Holds do
         """
         SELECT s.id, r.package_id, r.version_tested, s.system_pkg, s.firmware_judge->>'status',
                coalesce(s.deps_lock, CASE WHEN s.carried_from_run_id IS NULL
-                                          THEN r.deps_lock ELSE rb.deps_lock END)
+                                          THEN r.deps_lock ELSE rb.deps_lock END),
+               s.published_variants
         FROM catalog_system_results s JOIN catalog_runs r ON r.id = s.run_id
         LEFT JOIN catalog_runs rb ON rb.id = s.carried_from_run_id
         WHERE s.id = ANY($1) AND s.unpublished_at IS NULL
@@ -351,7 +355,7 @@ defmodule Portal.Precompiled.Holds do
       Repo.query!(
         """
         SELECT pb.id, pb.package_id, pb.version, pb.target, pb.firmware_judge->>'status',
-               pb.deps_lock
+               pb.deps_lock, NULL::jsonb[]
         FROM catalog_pinned_builds pb
         WHERE pb.id = ANY($1) AND pb.unpublished_at IS NULL
           AND pb.target LIKE 'nerves\\_system\\_%'
@@ -360,7 +364,7 @@ defmodule Portal.Precompiled.Holds do
       )
 
     for {table, rows} <- [{"catalog_system_results", a}, {"catalog_pinned_builds", b}],
-        [id, package_id, version, target, verdict, lock] <- rows,
+        [id, package_id, version, target, verdict, lock, variants] <- rows,
         do: %{
           table: table,
           id: id,
@@ -368,9 +372,17 @@ defmodule Portal.Precompiled.Holds do
           version: version,
           target: target,
           verdict: verdict,
-          lock: lock
+          closures: [lock | variant_locks(variants)]
         }
   end
+
+  # The closures of a row's published variants, in order: each one's
+  # `deps_lock`, nil for one not on record (review P2).
+  defp variant_locks(variants) when is_list(variants), do: Enum.map(variants, &variant_lock/1)
+  defp variant_locks(_variants), do: []
+
+  defp variant_lock(%{"deps_lock" => %{} = lock}), do: lock
+  defp variant_lock(_variant), do: nil
 
   # The table names are the two literals below.
   # sobelow_skip ["SQL.Query"]

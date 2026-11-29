@@ -2268,7 +2268,7 @@ defmodule Portal.Catalog.Ingestion do
 
     held =
       Holds.for_targets(row.package_id, row.version, %{target => verdict}, %{
-        target => row.deps_lock
+        target => [row.deps_lock]
       })[target] || []
 
     own = row_holds(row)
@@ -2709,13 +2709,20 @@ defmodule Portal.Catalog.Ingestion do
           into: %{},
           do: {name, judge_status(sys["firmware_judge"])}
 
-    # Each target's closure, for a taint refusal's scope (stream S12): its
-    # own `deps_lock` (optional dependencies kept), else the run's.
+    # Each target's closures, for a taint refusal's scope (stream S12): its
+    # own build's, its own `deps_lock` (optional dependencies kept) else the
+    # run's, and each published variant's as the worker wrote them (review
+    # P2): one ingest drops is one more closure, which only holds more.
     locks =
       for {name, sys} <- systems,
           name not in ["host", "pure_elixir"],
           into: %{},
-          do: {name, deps_lock(sys["deps_lock"] || result["deps_lock"])}
+          do:
+            {name,
+             [
+               deps_lock(sys["deps_lock"] || result["deps_lock"])
+               | sys |> raw_variants() |> Enum.map(&deps_lock(is_map(&1) && &1["deps_lock"]))
+             ]}
 
     package_id
     |> Holds.for_targets(version, verdicts, locks)
@@ -2723,6 +2730,9 @@ defmodule Portal.Catalog.Ingestion do
     |> Map.new(fn {target, held} -> {target, Holds.columns(held)} end)
     |> Map.merge(rule2)
   end
+
+  defp raw_variants(%{"published_variants" => list}) when is_list(list), do: list
+  defp raw_variants(_sys), do: []
 
   defp judge_status(judge) do
     case firmware_judge(judge) do

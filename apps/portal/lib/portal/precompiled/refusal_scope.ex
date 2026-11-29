@@ -9,10 +9,13 @@ defmodule Portal.Precompiled.RefusalScope do
   (`firmware_judge.taints`, `NccWorker.FirmwareJudge.taints/2`); with each of
   them in its own closure (`deps_lock`), its `taint_lock` is those entries,
   `%{app => %{"version", "checksum"}}`. A build of the refusal's target is in
-  its scope when its closure holds one of those entries, or is not on record.
-  A refusal with no `taint_lock` (no `taints`, a closure without one of them,
-  or stored before S12) keeps its whole target. A probe, plugin or hook class
-  is the package's own code and is wide, whatever its `taint_lock`.
+  its scope when one of the closures it serves holds one of those entries,
+  or is not on record. A firmware row serves its own build and each of its
+  `published_variants` (S12 fix round 1, review P2), each under its own
+  closure. A refusal with no `taint_lock` (no `taints`, a closure without one
+  of them, or stored before S12) keeps its whole target. A probe, plugin or
+  hook class is the package's own code and is wide, whatever its
+  `taint_lock`.
   """
 
   @taint_lock """
@@ -28,7 +31,11 @@ defmodule Portal.Precompiled.RefusalScope do
 
   @in_scope """
   ($TL IS NULL OR coalesce(jsonb_typeof($LOCK), '') <> 'object'
-   OR EXISTS (SELECT 1 FROM jsonb_each($TL) t WHERE $LOCK->t.key = t.value))
+   OR EXISTS (SELECT 1 FROM jsonb_each($TL) t WHERE $LOCK->t.key = t.value)
+   OR EXISTS (SELECT 1 FROM unnest(coalesce($VARIANTS, '{}'::jsonb[])) v
+              WHERE coalesce(jsonb_typeof(v->'deps_lock'), '') <> 'object'
+                 OR EXISTS (SELECT 1 FROM jsonb_each($TL) t
+                            WHERE v->'deps_lock'->t.key = t.value)))
   """
 
   @doc """
@@ -40,22 +47,34 @@ defmodule Portal.Precompiled.RefusalScope do
     do: @taint_lock |> String.replace("$JUDGE", judge) |> String.replace("$LOCK", lock)
 
   @doc """
-  Whether a build whose closure is the SQL expression `lock` is in the scope
-  of a refusal of its target whose `taint_lock` is `taint_lock`.
+  Whether a build whose own closure is the SQL expression `lock` and whose
+  published variants are the `jsonb[]` expression `variants` (each with its
+  `deps_lock`; NULL for none) is in the scope of a refusal of its target
+  whose `taint_lock` is `taint_lock`.
   """
-  @spec in_scope(String.t(), String.t()) :: String.t()
-  def in_scope(taint_lock, lock),
-    do: @in_scope |> String.replace("$TL", taint_lock) |> String.replace("$LOCK", lock)
+  @spec in_scope(String.t(), String.t(), String.t()) :: String.t()
+  def in_scope(taint_lock, lock, variants \\ "NULL::jsonb[]"),
+    do:
+      @in_scope
+      |> String.replace("$TL", taint_lock)
+      |> String.replace("$LOCK", lock)
+      |> String.replace("$VARIANTS", variants)
 
   @doc """
-  `in_scope/2` on a decoded `taint_lock` (nil for none) and a build's closure
-  (a `deps_lock` map, anything else for none on record).
+  `in_scope/3` on a decoded `taint_lock` (nil for none) and the closures a
+  build serves: its own build's and each published variant's (`deps_lock`
+  maps; anything else is one not on record). No list, or an empty one, is
+  none on record.
   """
   @spec in_scope?(map() | nil, term()) :: boolean()
-  def in_scope?(nil, _lock), do: true
+  def in_scope?(taint_lock, [_ | _] = closures)
+      when is_map(taint_lock) and map_size(taint_lock) > 0,
+      do: Enum.any?(closures, &holds_one?(taint_lock, &1))
 
-  def in_scope?(taint_lock, lock) when is_map(taint_lock) and is_map(lock),
+  def in_scope?(_taint_lock, _closures), do: true
+
+  defp holds_one?(taint_lock, lock) when is_map(lock),
     do: Enum.any?(taint_lock, fn {app, entry} -> Map.get(lock, app) == entry end)
 
-  def in_scope?(_taint_lock, _lock), do: true
+  defp holds_one?(_taint_lock, _lock), do: true
 end

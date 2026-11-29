@@ -43,10 +43,16 @@ defmodule Portal.Catalog.FirmwareHoldTest do
   # A run of jason `version` finished at `at` whose rpi4 target publishes
   # `bytes`. `scope: "targets"` makes it a partial run of `systems:` only;
   # `rpi4:` merges into the rpi4 target's result; `lock:` is the run's
-  # `deps_lock` (default `%{}`, nil for none on record).
+  # `deps_lock` (default `%{}`, nil for none on record). `variants:` are the
+  # rpi4 target's published variants, `{name, bytes, deps_lock}` each, from
+  # a run whose job asked for the nerves firmware world.
   defp run!(version, at, bytes, opts \\ []) do
     dir = tmp_dir()
-    File.write!(Path.join(dir, sha(bytes)), bytes)
+    variants = Keyword.get(opts, :variants, [])
+
+    for b <- [bytes | Enum.map(variants, &elem(&1, 1))],
+        do: File.write!(Path.join(dir, sha(b)), b)
+
     fixture = @fixture |> File.read!() |> Jason.decode!()
 
     rpi4 =
@@ -55,6 +61,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       |> Map.put("compile_env", [])
       |> Map.put("beam_scan", %{"footprint" => %{"file_manifest" => manifest(bytes)}})
       |> Map.put("build_root", %{"status" => "pass", "reason" => nil, "observations" => []})
+      |> put_variants(variants)
       |> Map.merge(Keyword.get(opts, :rpi4, %{}))
       |> put_judge(Keyword.get(opts, :judge))
 
@@ -79,19 +86,38 @@ defmodule Portal.Catalog.FirmwareHoldTest do
           scope -> Map.put(r, "scope", scope)
         end
       end)
+      |> then(&if variants == [], do: &1, else: Map.put(&1, "firmware_world", "world:nerves"))
 
-    {:ok, run} =
-      Ingestion.ingest(result, %{
-        package: "jason",
-        version: version,
-        run_id: result["run_id"],
-        image_digest: "sha256:precompiled",
-        files_dir: dir,
-        scan_request_id: nil,
-        log: "log"
-      })
+    job = %{
+      package: "jason",
+      version: version,
+      run_id: result["run_id"],
+      image_digest: "sha256:precompiled",
+      files_dir: dir,
+      scan_request_id: nil,
+      log: "log"
+    }
 
+    job = if variants == [], do: job, else: Map.put(job, :firmware_world, "nerves")
+    {:ok, run} = Ingestion.ingest(result, job)
     run
+  end
+
+  defp put_variants(rpi4, []), do: rpi4
+
+  defp put_variants(rpi4, variants) do
+    Map.put(
+      rpi4,
+      "published_variants",
+      for {name, bytes, lock} <- variants do
+        %{
+          "variant" => name,
+          "beam_scan" => %{"footprint" => %{"file_manifest" => manifest(bytes)}},
+          "compile_env" => [],
+          "deps_lock" => lock
+        }
+      end
+    )
   end
 
   # The worker's verdict: a "skipped" one has withheld the target's files.
@@ -566,6 +592,89 @@ defmodule Portal.Catalog.FirmwareHoldTest do
 
       assert rpi4_of(refused).firmware_judge == Map.delete(judge, "taints")
       assert rpi4_of(old.m17).unpublished_reason == @judge
+    end
+
+    # S12 fix round 1, P2: a firmware row also serves its published variants,
+    # each under its own closure. Its main closure lacks nerves_motd here;
+    # its world build holds 0.1.18.
+    test "a row whose world variant holds the tainting release is withdrawn and held" do
+      world = fn at, bytes ->
+        run!("1.4.0", at, bytes,
+          lock: @lock_without,
+          variants: [{"world_nerves", "w-" <> bytes, @lock18}]
+        )
+      end
+
+      old = world.("2026-11-01T10:00:00Z", "old")
+      assert [%{"variant" => "world_nerves"}] = rpi4_of(old).published_variants
+      assert is_nil(rpi4_of(old).unpublished_at)
+
+      refused = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+      assert rpi4_of(old).unpublished_reason == @judge
+      assert rpi4_of(old).unpublished_at == rpi4_of(refused).inserted_at
+
+      later = world.("2026-11-03T10:00:00Z", "later")
+      assert rpi4_of(later).unpublished_reason == @judge
+    end
+
+    test "a row with a published variant whose closure is not on record is withdrawn" do
+      old = run!("1.4.0", "2026-11-01T10:00:00Z", "old", lock: @lock_without)
+
+      Repo.query!(
+        "UPDATE catalog_system_results SET published_variants = $2 WHERE id = $1",
+        [Ecto.UUID.dump!(rpi4_of(old).id), [%{"variant" => "without", "file_manifest" => %{}}]]
+      )
+
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+      assert rpi4_of(old).unpublished_reason == @judge
+    end
+
+    # The ingest hold's own scope (`Holds.for_targets/4`), which the sweep
+    # after it would otherwise hide: a target's closures are its own build's
+    # and each published variant's.
+    test "the ingest hold reads every closure a target publishes" do
+      run = run!("1.4.0", "2026-11-01T10:00:00Z", "refused", lock: @lock18, judge: taint())
+      rpi4 = "nerves_system_rpi4"
+      hold = &Holds.for_targets(run.package_id, "1.4.0", %{rpi4 => nil}, %{rpi4 => &1})[rpi4]
+
+      assert hold.([@lock_without]) == []
+      assert hold.([@lock17, @lock_without]) == []
+      assert [{_, @judge}] = hold.([@lock_without, @lock18])
+      assert [{_, @judge}] = hold.([@lock_without, nil])
+      assert [{_, @judge}] = hold.([])
+    end
+
+    # Review P6: a result's own `deps_lock` is its closure before the run's,
+    # and a carried copy's is that of the run that built it.
+    test "a result's own closure comes before its run's, a carried copy's from its building run" do
+      own17 =
+        run!("1.4.0", "2026-11-01T10:00:00Z", "o17",
+          lock: @lock18,
+          rpi4: %{"deps_lock" => @lock17}
+        )
+
+      own18 =
+        run!("1.4.0", "2026-11-01T11:00:00Z", "o18",
+          lock: @lock17,
+          rpi4: %{"deps_lock" => @lock18}
+        )
+
+      built18 = run!("1.4.0", "2026-11-01T12:00:00Z", "b18", lock: @lock18)
+
+      carrier =
+        run!("1.4.0", "2026-11-01T13:00:00Z", "carrier",
+          lock: @lock17,
+          scope: "targets",
+          systems: ["nerves_system_x86_64"]
+        )
+
+      assert rpi4_of(carrier).carried_from_run_id == built18.id
+
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+
+      assert is_nil(rpi4_of(own17).unpublished_at)
+      assert rpi4_of(own18).unpublished_reason == @judge
+      assert rpi4_of(carrier).unpublished_reason == @judge
     end
   end
 

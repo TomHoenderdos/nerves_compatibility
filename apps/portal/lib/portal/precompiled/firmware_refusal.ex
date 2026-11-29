@@ -55,9 +55,10 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   and every system release of rpi4). So when its verdict names the
   dependencies (`taints`, `NccWorker.FirmwareJudge.taints/2`) and its own
   closure holds each (its `deps_lock`, a system result's own or else its
-  run's), it takes only the builds of its target whose closure holds one of
-  them at the same release (`version` and outer `checksum`), and those
-  whose closure is not on record. A taint refusal stored before (no
+  run's), it takes only the builds of its target with a closure that holds
+  one of them at the same release (`version` and outer `checksum`) or is not
+  on record: a row's own build's, or one of its `published_variants`'
+  (review P2). A taint refusal stored before (no
   `taints`) keeps its whole target. `Portal.Precompiled.Holds` holds new
   builds by the same scope. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
   timestamp, the refusing build's `inserted_at` (the newest refusal's, when
@@ -148,7 +149,8 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   """
 
   # A system result's closure: its own `deps_lock` (a target that kept its
-  # optional dependencies), else that of the run that built it.
+  # optional dependencies), else that of the run that built it. Each of its
+  # `published_variants` is served under its own (review P2).
   @result_lock "coalesce(o.deps_lock, CASE WHEN o.carried_from_run_id IS NULL " <>
                  "THEN orun.deps_lock ELSE ob.deps_lock END)"
 
@@ -192,7 +194,7 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     JOIN refusals f ON f.package_id = orun.package_id AND f.version = orun.version_tested
                    AND (coalesce(f.wide, false)
                         OR (f.target = o.system_pkg
-                            AND #{RefusalScope.in_scope("f.taint_lock", @result_lock)}))
+                            AND #{RefusalScope.in_scope("f.taint_lock", @result_lock, "o.published_variants")}))
     WHERE $WITHDRAWN
       AND o.status = 'pass'
       AND o.system_pkg NOT IN ('host', 'pure_elixir')
