@@ -73,6 +73,17 @@ defmodule NccWorker.FirmwareAppOnly do
   This does not reopen ruling D2 (a dependency's taint is not scoped by
   reachability): a package that compiles no module and runs no dependency
   code reaches nothing.
+
+  The exemption assumes that the closure's dependencies are not malicious
+  (review O1). Mix compiles them in the VM that then compiles the package,
+  so a malicious one can change the `.app` the user's Mix writes, for
+  example by redefining a core protocol implementation
+  (`List.Chars.BitString`) behind a branch the builder does not take. That
+  is out of model: such a dependency is tainted itself, so the user compiles
+  it from source, and its compile-time code then runs on the user's machine
+  and can rewrite any file under `_build`, an installed precompiled `.app`
+  too. Precompiled files add no surface. The zero-false-hit limit is about
+  honest packages whose builds differ.
   """
 
   # Mix 1.20.5 reads these by key when it compiles the package or its
