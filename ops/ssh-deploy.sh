@@ -142,7 +142,6 @@ fi
 
 # Every command string is built here from validated values only: the commit,
 # the role, NCC_REMOTE_DEPLOY and the two host paths above.
-# shellcheck disable=SC2029
 remote() { call "$1" "$role" "$2"; }
 
 # One log per deploy, named after the commit; noclobber refuses a name
