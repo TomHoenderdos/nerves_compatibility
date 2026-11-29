@@ -406,6 +406,26 @@ defmodule Portal.PinnedFirmwareIngestTest do
       assert row.id == refusal.id and row.status == :pass and row.firmware_judge == pass
     end
 
+    # S12 fix round 2, F3: a pass is gated to its set's closure, a refusal is
+    # not. A pass of the key releases only a refusal of the same closure, as
+    # a re-refusal keeps the taints only in it (`refused_again/3`).
+    test "a same-key judge pass in another closure keeps the pinned refusal" do
+      name = unique()
+      refused_pins = pins(name, [motd("0.1.18", String.duplicate("e", 64))])
+      other_lock = Compatibility.Pins.to_lock(pins(name, [motd("0.1.17", @b)])["deps"])
+
+      assert {:ok, refusal} =
+               ingest_firmware(name, refused_pins, judge: taint_judge(), lock: other_lock)
+
+      assert refusal.deps_lock == other_lock
+
+      pass = %{"status" => "pass", "reason" => nil, "classes" => []}
+      assert {:ok, row} = ingest_firmware(name, refused_pins, judge: pass)
+      assert row.id == refusal.id and row.status == :skipped
+      assert row.firmware_judge == taint_judge() and row.deps_lock == other_lock
+      assert shas(row) == []
+    end
+
     # Stream S12, the ops release (s12-nerves-pack-release.exs): a refusal
     # stored before S12 (no `taints`) holds its whole target. Revoked as
     # released, it holds nothing, and the undo of its hold serves the rows

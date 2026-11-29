@@ -2058,9 +2058,10 @@ defmodule Portal.Catalog.Ingestion do
   # S12 fix round 1 (P1): a firmware judge refusal's own row is its hold's
   # source (`Portal.Precompiled.Holds`), and the rows it withdrew carry it no
   # further. So the refusal of a key stands until a rebuild of that key is a
-  # judge pass. A rebuild the judge did not pass (unjudged, judge off, a
-  # failed or skipped build) keeps the row as it is, its verdict and closure;
-  # one the judge refused again is stored with both refusals' scope
+  # judge pass in the refusal's closure. A rebuild the judge did not pass
+  # (unjudged, judge off, a failed or skipped build, a pass in another
+  # closure) keeps the row as it is, its verdict and closure; one the judge
+  # refused again is stored with both refusals' scope
   # (`refused_again/3`). A revoked refusal holds nothing and is rebuilt as
   # any row is, until a rebuild after its revocation refuses it again
   # (`RefusalScope.pinned_standing?/1`, S12 fix round 2, F1).
@@ -2078,12 +2079,17 @@ defmodule Portal.Catalog.Ingestion do
 
   defp over_refusal(build, _verdict, _package_id, _opts), do: {:write, build}
 
+  # A judge pass releases only a refusal of its own closure (S12 fix round
+  # 2, F3): a pass is gated to its set's closure, a refusal is not.
   defp refusal_rebuilt(
-         _refusal,
+         %PinnedBuild{deps_lock: old_lock} = refusal,
          %{"firmware_judge" => %{"status" => "pass"}} = build,
          {:pass, _}
-       ),
-       do: {:write, build}
+       ) do
+    if old_lock == deps_lock(build["deps_lock"]),
+      do: {:write, build},
+      else: {:keep, refusal}
+  end
 
   defp refusal_rebuilt(
          refusal,
