@@ -548,11 +548,14 @@ defmodule NccWorker.Portability.ConfigReadsTest do
     # checker's warning on the new module goes to the
     # `Kernel.ParallelCompiler` around it (the checker the calling process
     # names is the compiler's own process, here the test's), which returns
-    # it to its caller, Mix in a real build, with the compile's warnings;
-    # the caller's mailbox stays empty and nothing is collected for a
-    # `Code.with_diagnostics/2` around it. An Elixir that changes any of
-    # these fails here. It runs on the Elixir the suite runs on: CI runs
-    # 1.20 only, so 1.19 is pinned by a run on 1.19.
+    # it to its caller, Mix in a real build, with the compile's warnings.
+    # When `Module.create/3` returns, the caller's mailbox is empty and
+    # nothing is collected for a `Code.with_diagnostics/2` around it; the
+    # checker reports only at the end of the compile, after the calling
+    # process is gone, so the real pins are the checker owner and
+    # `runtime_warnings`. An Elixir that changes the return value, the
+    # owner or where the warning goes fails here. It runs on the Elixir the
+    # suite runs on: CI runs 1.20 only, so 1.19 is pinned by a run on 1.19.
     @tag :tmp_dir
     @tag skip: is_nil(ConfigReads.reviewed(System.version())) && "no reviewed toolchain reads"
     test "Module.create/3 in a compile hands its checker warning to the compiler, not its caller",

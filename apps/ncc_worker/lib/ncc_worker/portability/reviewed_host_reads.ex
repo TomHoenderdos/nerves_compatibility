@@ -37,7 +37,13 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   # (2.17.0 on), and a failure raises, which fails the compile; it then
   # becomes the struct's `node` field. `struct!/2` takes no key the struct
   # lacks, so `Map.keys/1` gives the `defstruct` field names whatever the
-  # host, its name, its environment or its node. No other code of the
+  # host, its name, its environment or its node. A host whose value fails
+  # that check (an empty `DYNO`, or from 2.17.0 a hostname or `DYNO` with
+  # whitespace) cannot compile oban itself, and it gets the published
+  # build: no different artifact, accepted. The branch `node_name/1` takes
+  # also decides which modules it loads (`inet_udp` when no node is alive
+  # and `DYNO` is unset); that difference is not recorded, as with any
+  # untraced `Node.alive?` branch. No other code of the
   # tarball calls `Config.new/1`, `validate/1` or `node_name/1` at compile
   # time: `Oban.start_link/1`, `Oban.Testing.perform_job/3` and
   # `extract_conf/1` run at runtime, and the other modules name

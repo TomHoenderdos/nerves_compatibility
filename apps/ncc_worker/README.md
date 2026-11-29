@@ -1284,8 +1284,9 @@ checker's probes and its code-path listing in a marked window are judged as befo
 One reviewed release rule lets host reads through (judge revision 31, `NccWorker.Portability.ReviewedHostReads`): oban
 2.15.4 and 2.16.1–2.22.1 evaluate `@conf_keys [] |> Config.new() |> Map.from_struct() |> Map.keys()` in
 `Oban.Testing`'s body, and `Config.new/1` fills the `:node` option from `Oban.Config.node_name/1`: a live node's name,
-the `DYNO` variable, or `:inet.gethostname/0`. The value only becomes the struct's `node` field (a blank one raises and
-fails the compile), so the keys are the `defstruct` field names on every host. In oban's own window, for a release whose
+the `DYNO` variable, or `:inet.gethostname/0`. The value only becomes the struct's `node` field (a blank one, or from
+2.17.0 one with whitespace, raises and fails the compile: such a host gets the published build its own compile cannot
+make), so the keys are the `defstruct` field names on every host. In oban's own window, for a release whose
 outer checksum is one of the 34 reviewed ones and whose tree matched its verified tarball before the compile, exactly
 four reads are dropped: `inet:gethostname/0` from `node_name/1`, the `udp_inet` port `prim_inet:open/6` opens for it,
 `inet:udp_options/2`'s read of `{kernel, inet_default_udp_options}`, and the `os:env/0` read of `node_name/0`'s default
