@@ -721,6 +721,10 @@ defmodule NccWorker.Portability do
           :moved_deps,
           :target,
           :roots,
+          # Stream S12: a firmware target's trace that records its inputs
+          # (`NccWorker.FirmwareInputs`) keeps the probes the builder
+          # answered "absent" as compile inputs.
+          :probe_inputs,
           :host_native,
           :foreign_priv,
           :native_side,
