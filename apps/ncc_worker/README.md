@@ -1248,7 +1248,7 @@ config gives in a Mix VM before any dependency loads (`:error` when unset), the 
 build has `"compile_env_rule": 1`, every other build `null`. The items never enter the published `.app`. Reads the
 toolchain's own code makes are recorded only when they are reviewed as changing generated code (Logger's compile-time
 keys), dropped when reviewed as not changing it, and refused when reviewed as reaching the host (OTP's CA store, TLS
-version and socket option reads: `compile-time config read: ...`); a toolchain read not yet reviewed makes the build "portability
+version, connection and UDP socket option reads: `compile-time host read: ...`); a toolchain read not yet reviewed makes the build "portability
 could not be judged" and is listed in `compile_observations.config_unreviewed`. A read of Hex's config (`:hex`, any key:
 the builder's API and mirror URLs, repos, proxies and keys) is never recorded and makes the build "portability could not
 be judged" too. `get_all_env/1` from package code of the reader's own application, one in its dependency tree or one
@@ -1277,6 +1277,20 @@ keeps the drop. `Module.create/3` is `defmodule` as a function: both run `:elixi
 (`Postgrex.Types.define/3` in `lib/postgrex/default_types.ex`), and so do postgrex_tc, agex and pg_secret. A window
 with any other mark as well, in either order, keeps the refusal, and the reason names the first such mark. The
 checker's probes and its code-path listing in a marked window are judged as before, whatever the marks.
+
+One reviewed release rule lets host reads through (judge revision 31, `NccWorker.Portability.ReviewedHostReads`): oban
+2.15.4 and 2.16.1–2.22.1 evaluate `@conf_keys [] |> Config.new() |> Map.from_struct() |> Map.keys()` in
+`Oban.Testing`'s body, and `Config.new/1` fills the `:node` option from `Oban.Config.node_name/1`: a live node's name,
+the `DYNO` variable, or `:inet.gethostname/0`. The value only becomes the struct's `node` field (a blank one raises and
+fails the compile), so the keys are the `defstruct` field names on every host. In oban's own window, for a release whose
+outer checksum is one of the 34 reviewed ones and whose tree matched its verified tarball before the compile, exactly
+four reads are dropped: `inet:gethostname/0` from `node_name/1`, the `udp_inet` port `prim_inet:open/6` opens for it,
+`inet:udp_options/2`'s read of `{kernel, inet_default_udp_options}`, and the `os:env/0` read of `node_name/0`'s default
+argument `System.get_env()`, so no `env_all` input is recorded. Each must match the reviewed channel, function,
+argument, first frame and caller, with the first user frame at the release's own line of `lib/oban/config.ex`. Any
+other read of the window, the same reads in another window, 2.16.0 (whose `@conf_keys` is a literal list), any release
+not listed and a tree that differs keep their refusal. Anywhere else the `inet_default_udp_options` read refuses as a
+host read, beside the `inet:gethostname/0` refusal itself.
 
 `compile_inputs` (on `pass`, `null` otherwise; also on a published `pure_elixir` system result) lists the compile-time
 environment reads of the package's closure, which no longer refuse a build (`NccWorker.Portability.CompileInputs`):

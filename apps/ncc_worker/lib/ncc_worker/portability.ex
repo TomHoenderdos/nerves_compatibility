@@ -340,8 +340,16 @@ defmodule NccWorker.Portability do
   # with none (`ConfigReads`, `@silent_marks`): postgrex 0.14 and 0.15's
   # top-level `Postgrex.Types.define/3`, and postgrex_tc, agex and
   # pg_secret; any other mark in the window keeps the read unjudged, and
-  # `Context.nested` keeps every mark of a window for it (bumped by two
-  # while `makefile_rule2` exists).
+  # `Context.nested` keeps every mark of a window for it. Also 31: oban
+  # 2.15.4 and 2.16.1 to 2.22.1's compile-time `Config.new([])` (the
+  # `@conf_keys` of `Oban.Testing`) is let through: in oban's own window,
+  # for a reviewed release by its outer checksum whose tree is its verified
+  # tarball's, `Oban.Config.node_name/1`'s `:inet.gethostname/0`, that
+  # call's `udp_inet` port and `{kernel, inet_default_udp_options}` read,
+  # and `node_name/0`'s `os:env/0` read are dropped (`ReviewedHostReads`),
+  # so no `env_all` input is recorded; the `inet_default_udp_options` read
+  # anywhere else refuses as a host read (`ConfigReads`, `@host_reads`)
+  # (bumped by two while `makefile_rule2` exists).
   @judge_revision 31
 
   @doc "The judge revision a toolchain build made with `opts` records."
