@@ -264,6 +264,26 @@ defmodule NccWorker.FirmwareAppOnlyTest do
     end
   end
 
+  # S12 fix round 3, review N3: Nerves reads `nerves_package:` from every
+  # dependency and calls the modules it names. A package that declares it
+  # is a Nerves system or toolchain, never an .app-only library.
+  test "a nerves_package key is Nerves tooling" do
+    assert FirmwareAppOnly.runs_no_dependency_code?(@nerves_pack)
+    assert FirmwareAppOnly.runs_no_dependency_code?(@nerves_pack_071)
+
+    for entry <- [
+          "nerves_package: [type: :system]",
+          "nerves_package: [type: :system, platform: :\"Elixir.NervesMotd\"]",
+          "nerves_package: []",
+          "x: [{:nerves_package, []}]"
+        ] do
+      changed = with_entry("", entry)
+      assert changed =~ entry
+      assert {:ok, _} = Code.string_to_quoted(changed), entry
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), entry
+    end
+  end
+
   # S12 fix round 2, review G3: the compiler calls the modules some reserved
   # attributes name while it compiles mix.exs. That no dependency is on the
   # code path then is Mix's load order, not this check.

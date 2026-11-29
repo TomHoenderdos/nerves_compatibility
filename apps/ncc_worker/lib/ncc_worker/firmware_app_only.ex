@@ -56,9 +56,10 @@ defmodule NccWorker.FirmwareAppOnly do
   element and a map key are a literal atom, string or number, never an
   attribute, a call or an expression, and no atom Mix reads as a compiler,
   a task, a source path or a module to call (`compilers`, `aliases`,
-  `elixirc_paths`, `erlc_paths`, ...) or `__struct__` appears anywhere as a
-  literal (S12 fix round 2, review G1): as no atom is constructed, no key
-  can evaluate to one. A value Mix stringifies into the `.app` or takes as
+  `elixirc_paths`, `erlc_paths`, ...), `nerves_package` (a Nerves system
+  or toolchain, S12 fix round 3, review N3) or `__struct__` appears
+  anywhere as a literal (S12 fix round 2, review G1): as no atom is
+  constructed, no key can evaluate to one. A value Mix stringifies into the `.app` or takes as
   a path (`description:`, `version:`, `app:`, `env:`, `mod:`, the `*_path`
   keys, ...) is a literal string, atom or integer, a list of those, or an
   attribute every definition of which is one (review G2): Mix writes
@@ -80,8 +81,11 @@ defmodule NccWorker.FirmwareAppOnly do
   # children), modules to call (`listeners`; `tracers` and
   # `parse_transform` in the compiler options) or a command or build tool to
   # run for a dependency (`compile`, `manager`). `__struct__` makes a map a
-  # struct, which a protocol dispatches on. None may appear as a literal
-  # atom anywhere: no atom is constructed, so no key can evaluate to one.
+  # struct, which a protocol dispatches on. Nerves reads `nerves_package`
+  # from every dependency and calls the modules it names: a package that
+  # declares it is a Nerves system or toolchain, never an .app-only library
+  # (review N3). None may appear as a literal atom anywhere: no atom is
+  # constructed, so no key can evaluate to one.
   @atoms_denied [
     :__struct__,
     :aliases,
@@ -95,6 +99,7 @@ defmodule NccWorker.FirmwareAppOnly do
     :erlc_paths,
     :listeners,
     :manager,
+    :nerves_package,
     :test_paths
   ]
   # The project keys (Mix 1.20.5's `compile.app`, `Mix.Project`, the Erlang
