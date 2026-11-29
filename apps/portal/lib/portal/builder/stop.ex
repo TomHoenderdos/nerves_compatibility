@@ -18,8 +18,9 @@ defmodule Portal.Builder.Stop do
   The portal cannot signal root's runsc processes. A container that is
   still running after that is logged as an error and left to the builder
   host's build reaper (`ops/build-reaper.sh`, a root timer), which kills
-  the scope cgroup of any build container active past the ceiling plus a
-  grace; `Portal.Workers.Sweep` reports any such container meanwhile
+  the scope cgroup of any build container active for five minutes past the
+  ceiling; `ops/builder-deploy.sh` refuses a builder without it.
+  `Portal.Workers.Sweep` reports a container the reaper missed
   (`overdue/2`).
 
   Every outcome is logged and emitted as `[:portal, :builder,
@@ -189,7 +190,9 @@ defmodule Portal.Builder.Stop do
     end
   end
 
-  # Past the ceiling a build's own stop takes a few minutes at most.
+  # Past the ceiling a build's own stop gives up within about two minutes,
+  # and the host's build reaper kills what docker could not within about
+  # ten (ops/build-reaper.sh, whose test holds it inside this grace).
   @overdue_grace_ms :timer.minutes(15)
 
   @doc "How long an `ncc-*` container may run before `overdue/2` names it."
@@ -206,8 +209,9 @@ defmodule Portal.Builder.Stop do
     for {name, age_ms} <- containers do
       Logger.error(
         "Build container #{name} has run for #{div(age_ms, 60_000)} minutes, past the " <>
-          "#{div(Portal.Builder.total_timeout_ms(), 60_000)}-minute build ceiling: its stop " <>
-          "failed or its builder died; it needs the operator (see Portal.Builder.Stop)"
+          "#{div(Portal.Builder.total_timeout_ms(), 60_000)}-minute build ceiling, and the " <>
+          "host's build reaper has not killed it: check ncc-build-reaper.timer on this " <>
+          "host (ops/build-reaper.sh); it needs the operator (see Portal.Builder.Stop)"
       )
 
       :telemetry.execute(

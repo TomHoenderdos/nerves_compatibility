@@ -167,4 +167,21 @@ defmodule Portal.Builder.StopTest do
              ) == :error
     end
   end
+
+  describe "Stop.report_overdue/1" do
+    # By the overdue limit the host's build reaper has had its turn, so a
+    # container still running is one it missed: a host without the reaper
+    # once kept two for six hours while this report blamed the stop.
+    test "points at the host's build reaper" do
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert Stop.report_overdue({:ok, [{"ncc-hung-1", :timer.minutes(327)}]}) ==
+                   ["ncc-hung-1"]
+        end)
+
+      assert log =~ "ncc-hung-1"
+      assert log =~ "327 minutes"
+      assert log =~ "ncc-build-reaper.timer"
+    end
+  end
 end
