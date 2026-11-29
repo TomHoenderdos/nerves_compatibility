@@ -846,6 +846,43 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       assert rpi4_of(old).unpublished_reason == @judge
     end
 
+    # Review T4: a carried copy is decided by the run that built it: its
+    # image, its closure and its build time, not the carrying run's.
+    test "a carried copy takes its building run's image and closure" do
+      carry = fn version, at, image, lock ->
+        run!(version, at, "carrier-" <> version,
+          lock: lock,
+          image: image,
+          scope: "targets",
+          systems: ["nerves_system_x86_64"]
+        )
+      end
+
+      # Built by another image, carried by the refusal's: withdrawn.
+      other =
+        judge_pass!("1.4.0", "2026-11-01T10:00:00Z", "other", lock: @no_ntz, image: @other_image)
+
+      withdrawn = carry.("1.4.0", "2026-11-01T11:00:00Z", @image, @no_ntz)
+      assert rpi4_of(withdrawn).carried_from_run_id == other.id
+
+      # Built by the refusal's image without the cause, carried by another
+      # image whose own closure holds it: kept.
+      same = judge_pass!("1.5.0", "2026-11-01T10:00:00Z", "same", lock: @no_ntz)
+      kept = carry.("1.5.0", "2026-11-01T11:00:00Z", @other_image, @ntz_lock)
+      assert rpi4_of(kept).carried_from_run_id == same.id
+
+      for version <- ["1.4.0", "1.5.0"],
+          do:
+            run!(version, "2026-11-02T10:00:00Z", "r-" <> version,
+              lock: @ntz_lock,
+              judge: cause()
+            )
+
+      assert rpi4_of(withdrawn).unpublished_reason == @judge
+      assert is_nil(rpi4_of(kept).unpublished_at)
+      assert is_nil(rpi4_of(same).unpublished_at)
+    end
+
     # Review T1: `Portal.Builder.image_digest/1` returns the zero digest when
     # `docker inspect` fails, for any image. A digest that is no image's names
     # no judge, so it exempts nothing, also when both builds carry it.
