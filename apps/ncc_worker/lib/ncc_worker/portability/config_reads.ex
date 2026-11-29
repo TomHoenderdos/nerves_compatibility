@@ -43,7 +43,9 @@ defmodule NccWorker.Portability.ConfigReads do
       (`Context.nested`): there the coloured warning goes to Mix alone.
       In a window where it did, the warning can come back to the package
       (`Code.with_diagnostics/2`, `Kernel.ParallelCompiler`'s results), so
-      the read cannot be judged;
+      the read cannot be judged. A window whose every mark is
+      `Module.create/3` keeps the drop: like `defmodule`, it hands the new
+      module's warnings to the compile around it, not to its caller;
     * `application:get_all_env/1` from package code is recorded as one
       `config_all` input of the whole application (below) when the reader
       reads its own application, one in its dependency tree or one Mix
@@ -213,7 +215,8 @@ defmodule NccWorker.Portability.ConfigReads do
   # key only colours compiler output. The tracer keeps the frame first only
   # on that path; text formatted for anyone else is the asker's read. A
   # compile the package starts itself returns the warnings to the package,
-  # so the drop holds only in a window without one (`@diagnostic_drops`).
+  # so the drop holds only in a window without one (`@diagnostic_drops`),
+  # or whose only marks are `Module.create/3` (`@silent_marks`).
   @type_checker_ansi {"Elixir.Module.Types.Apply", "elixir", "ansi_enabled"}
 
   # rebar3 (Mix's own escript under `MIX_HOME`, so toolchain code in the
@@ -230,6 +233,21 @@ defmodule NccWorker.Portability.ConfigReads do
   # Drops whose text reaches the diagnostics a compile returns, not only
   # its output.
   @diagnostic_drops [@type_checker_ansi]
+
+  # The nested-compile marks (`Context.nested`) that keep a diagnostic drop
+  # (judge revision 31). `Module.create/3` is `defmodule` as a function:
+  # both run `:elixir_module.compile`, which returns `{:module, module,
+  # binary, result}` and hands the new module to the checker the calling
+  # process names. Inside a compile that is the enclosing
+  # `Kernel.ParallelCompiler`'s, which returns the warnings to Mix (its
+  # `runtime_warnings`) and never to the caller; outside one, nothing checks
+  # the module. Pinned per toolchain by ConfigReadsTest. postgrex 0.14 and
+  # 0.15 call it from top-level code (`Postgrex.Types.define/3`). Every
+  # other mark keeps the refusal: `Code`'s compile, eval, require and load
+  # functions, `Code.with_diagnostics/1,2`, `Kernel.ParallelCompiler`, a
+  # Mix compile task, `Mix.ProjectStack.prepend_after_compiler/2`,
+  # `Module.ParallelChecker` and `:elixir_compiler`.
+  @silent_marks ["Module.create/3"]
 
   # OTP's own reads on the way to the host, each in one function of its
   # module (pinned per toolchain by ConfigReadsTest), and each beside the
@@ -423,17 +441,19 @@ defmodule NccWorker.Portability.ConfigReads do
   end
 
   # A diagnostic drop in a window with a nested compile: the warning text
-  # can reach the package there.
+  # can reach the package there, unless every mark of the window is one
+  # that hands its caller no diagnostics (`@silent_marks`). The reason
+  # names the first mark that holds the read back.
   defp nested_drop({:drop, entry}, owner, nested) when entry in @diagnostic_drops do
-    case Map.fetch(nested, owner) do
-      {:ok, [mfa | _]} ->
+    case Enum.reject(Map.get(nested, owner, []), &(&1 in @silent_marks)) do
+      [mfa | _] ->
         {_first, app, key} = entry
 
         {:unjudged,
          "toolchain config read in a window with a nested compile (#{mfa}): " <>
            "#{app} #{key} from #{elem(entry, 0)}"}
 
-      :error ->
+      [] ->
         :drop
     end
   end

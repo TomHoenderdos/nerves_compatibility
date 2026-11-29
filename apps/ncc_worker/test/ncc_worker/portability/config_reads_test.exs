@@ -449,6 +449,61 @@ defmodule NccWorker.Portability.ConfigReadsTest do
                  " elixir ansi_enabled from Elixir.Module.Types.Apply"
     end
 
+    # postgrex 0.14-0.15's top-level `Postgrex.Types.define/3` (judge
+    # revision 31): `Module.create/3` is `defmodule` as a function, and its
+    # checker reports to the compile around it, not to its caller.
+    test "is dropped in a window whose every mark is Module.create/3" do
+      for owner <- ["pkg", :outside] do
+        nested = %{owner => ["Module.create/3"]}
+
+        assert %{items: [], problems: [], unreviewed: [], refusals: [], dropped: 1} =
+                 ConfigReads.judge([types_obs(owner)], "1.20.4", snap(%{}), @trees, nested)
+
+        assert %{problems: [], dropped: 1} =
+                 ConfigReads.judge([types_obs(owner)], "1.19.5", snap(%{}), @trees, nested)
+      end
+    end
+
+    # Any other mark can hand the warning back: the read cannot be judged,
+    # whichever mark comes first, and the reason names the one that holds it.
+    test "cannot be judged when Module.create/3 shares its window with any other mark" do
+      others = [
+        "Code.with_diagnostics/2",
+        "Code.with_diagnostics/1",
+        "Code.eval_string/3",
+        "Code.eval_quoted/3",
+        "Code.compile_string/2",
+        "Code.require_file/2",
+        "Code.load_file/2",
+        "Kernel.ParallelCompiler.compile/2",
+        "Mix.Task.run/2",
+        "Mix.Task.rerun/2",
+        "Mix.ProjectStack.prepend_after_compiler/2",
+        "Module.ParallelChecker.verify/1",
+        "elixir_compiler:string/3"
+      ]
+
+      for other <- others,
+          marks <- [[other], ["Module.create/3", other], [other, "Module.create/3"]] do
+        nested = %{"pkg" => marks}
+
+        assert %{items: [], dropped: 0, unreviewed: [], problems: [problem]} =
+                 ConfigReads.judge([types_obs("pkg")], "1.20.4", snap(%{}), @trees, nested)
+
+        assert problem ==
+                 "toolchain config read in a window with a nested compile (#{other}):" <>
+                   " elixir ansi_enabled from Elixir.Module.Types.Apply",
+               inspect(marks)
+      end
+    end
+
+    test "a Module.create/3 mark in another window changes nothing here" do
+      nested = %{"other" => ["Module.create/3"], "pkg" => ["Code.eval_string/3"]}
+
+      assert %{dropped: 0, problems: [_]} =
+               ConfigReads.judge([types_obs("pkg")], "1.20.4", snap(%{}), @trees, nested)
+    end
+
     test "a mark outside every window counts for reads outside every window" do
       nested = %{outside: ["Kernel.ParallelCompiler.compile/2"]}
 
@@ -465,6 +520,58 @@ defmodule NccWorker.Portability.ConfigReadsTest do
 
       assert %{problems: [], dropped: 3} =
                ConfigReads.judge(decided, "1.20.4", snap(%{}), @trees, nested)
+    end
+
+    # Why a `Module.create/3` mark keeps the drop, on the Elixir running the
+    # tests wherever the drop is reviewed: inside a compile it returns the
+    # new module and its body's result, no diagnostics, and the type
+    # checker's warning on the new module goes to the
+    # `Kernel.ParallelCompiler` around it (the checker the calling process
+    # names is the compiler's own process, here the test's), which returns
+    # it to its caller, Mix in a real build, with the compile's warnings. An
+    # Elixir that changes either fails here.
+    @tag :tmp_dir
+    @tag skip: is_nil(ConfigReads.reviewed(System.version())) && "no reviewed toolchain reads"
+    test "Module.create/3 in a compile hands its checker warning to the compiler, not its caller",
+         %{tmp_dir: dir} do
+      module = NccWorker.Portability.ConfigReadsTest.Created
+      file = Path.join(dir, "created.ex")
+
+      File.write!(file, """
+      created =
+        Module.create(
+          #{inspect(module)},
+          quote do
+            def f, do: Integer.to_string(:not_an_integer)
+          end,
+          Macro.Env.location(__ENV__)
+        )
+
+      {checker_owner, _cache} = Process.get(:elixir_checker_info)
+      send(:erlang.list_to_pid(#{inspect(:erlang.pid_to_list(self()))}), {:created, created, self(), checker_owner})
+      """)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      {result, stderr} =
+        ExUnit.CaptureIO.with_io(:stderr, fn ->
+          Kernel.ParallelCompiler.compile([file], return_diagnostics: true)
+        end)
+
+      assert {:ok, [^module], %{runtime_warnings: runtime}} = result
+      assert_received {:created, created, caller, checker_owner}
+      assert {:module, ^module, binary, {:f, 0}} = created
+      assert is_binary(binary)
+      assert checker_owner == self()
+      refute caller == self()
+
+      assert [warning] = for(w <- runtime, w.message =~ "Integer.to_string", do: w)
+      assert warning.file == file
+      assert warning.severity == :warning
+      assert stderr =~ "Integer.to_string"
     end
   end
 
