@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -56,12 +57,16 @@ os.execvp("bash", ["bash", "-c", command])
 """
 
 FAKE_DEPLOY = r"""#!/usr/bin/env python3
-import json, os, stat, sys, time
+import json, os, signal, stat, sys, time
 from pathlib import Path
+def stopped(*_):
+    print("deploy: stopped", flush=True)
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stopped)
 root = Path(__file__).parent
 null, stdin = os.stat(os.devnull), os.fstat(0)
 (root / "deploy.json").write_text(json.dumps({
-    "args": sys.argv[1:], "sid": os.getsid(0),
+    "args": sys.argv[1:], "sid": os.getsid(0), "pgid": os.getpgid(0),
     "stdin_is_null": stat.S_ISCHR(stdin.st_mode) and stdin.st_rdev == null.st_rdev,
 }))
 print("deploy: draining", flush=True)
@@ -109,7 +114,7 @@ def executable(path, text):
 
 
 class SshDeploymentTest(unittest.TestCase):
-    def run_ssh(self, role, hold_lock=False, **overrides):
+    def run_ssh(self, role, hold_lock=False, during=None, **overrides):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             runner = root / "runner"
@@ -140,9 +145,17 @@ class SshDeploymentTest(unittest.TestCase):
             with open(root / "deploy.lock", "w") as lock:
                 if hold_lock:
                     fcntl.flock(lock, fcntl.LOCK_EX)
-                result = subprocess.run(
-                    ["bash", str(SCRIPT), role], env=env, capture_output=True, text=True, timeout=30
-                )
+                script = subprocess.Popen(["bash", str(SCRIPT), role], env=env, text=True,
+                                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                try:
+                    if during:
+                        during(root)
+                    stdout, stderr = script.communicate(timeout=30)
+                finally:
+                    if script.poll() is None:
+                        script.kill()
+                        script.communicate()
+                result = SimpleNamespace(returncode=script.returncode, stdout=stdout, stderr=stderr)
             self.finish_deploy(root)
             self.assertEqual(list(runner.iterdir()), [], "temporary credentials leaked")
             deploy = root / "deploy.json"
@@ -179,6 +192,28 @@ class SshDeploymentTest(unittest.TestCase):
         self.assertLess(out.index("deploy: draining\n"), out.index("deploy: activated\n"))
         self.assertNotIn("no poll came", out)
         self.assertNotIn("DEPLOY_EXIT", out)
+        # The pid the log names leads the deploy's process group.
+        self.assertIn(f"\nDEPLOY_PID={run.deploy['sid']}\n", out)
+        self.assertEqual(run.deploy["pgid"], run.deploy["sid"])
+
+    # The way to stop a detached deploy: TERM its process group. The deploy's
+    # own handler runs, and the shell around it still reports the exit.
+    def test_a_deploy_stopped_by_its_process_group_reports_its_exit(self):
+        def stop(root):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                text = "".join(log.read_text() for log in (root / "logs").glob("*.log"))
+                found = re.search(r"^DEPLOY_PID=(\d+)$", text, re.M)
+                if found and "deploy: activated" in text:
+                    os.killpg(int(found.group(1)), signal.SIGTERM)
+                    return
+                time.sleep(0.05)
+            self.fail("the deploy never named its pid")
+
+        run = self.run_ssh("builder", during=stop, FAKE_DEPLOY_HANG="1")
+        self.assertEqual(run.result.returncode, 143, run.result.stderr)
+        self.assertIn("deploy: stopped\n", run.result.stdout)
+        self.assertIn("deploy.sh exited 143", run.result.stderr)
 
     # Appended to that last line, the exit would never match, and the job
     # would wait out the deploy's whole bound.

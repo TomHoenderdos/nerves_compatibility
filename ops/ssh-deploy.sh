@@ -15,7 +15,11 @@
 #   3. the job exits with deploy.sh's own exit code: 124 when no DEPLOY_EXIT
 #      came within the wait, 255 when the host stayed unreachable
 # A job cancelled or timed out here leaves the deploy running; its log on the
-# host says how it ended.
+# host says how it ended. The log's first line, DEPLOY_PID=<pid>, names the
+# detached shell, which leads the deploy's process group: on the host,
+# `kill -TERM -- -<pid>` stops the deploy (a builder deploy then resumes its
+# queues), and the shell, which only waits through that TERM, still writes
+# the DEPLOY_EXIT line.
 #
 # Written for the bash 3.2 macOS ships, which runs ops/test_ssh_deploy.py.
 set -euo pipefail
@@ -131,7 +135,7 @@ remote() { ssh -n -F "$ssh_dir/config" "$role" "$1"; }
 # already taken. Logs older than 30 days go.
 log=$log_dir/$role-$GITHUB_SHA-$(date -u +%Y%m%dT%H%M%SZ).log
 start="mkdir -p $log_dir && { find $log_dir -name '*.log' -mtime +30 -delete || true; } && set -C && : >$log"
-start+=" && setsid -f nohup bash -c 'if ! exec 8>$lock; then echo \"cannot open the deploy lock $lock\"; echo DEPLOY_EXIT=1; exit 1; fi; flock -n 8 || { echo \"another deployment is running (it holds $lock)\"; echo DEPLOY_EXIT=1; exit 1; }; $*; printf \"\nDEPLOY_EXIT=%s\n\" \$?' >>$log 2>&1 </dev/null"
+start+=" && setsid -f nohup bash -c 'echo DEPLOY_PID=\$\$; trap : TERM; if ! exec 8>$lock; then echo \"cannot open the deploy lock $lock\"; echo DEPLOY_EXIT=1; exit 1; fi; flock -n 8 || { echo \"another deployment is running (it holds $lock)\"; echo DEPLOY_EXIT=1; exit 1; }; $*; printf \"\nDEPLOY_EXIT=%s\n\" \$?' >>$log 2>&1 </dev/null"
 remote "$start" || {
   status=$?
   echo "could not start the deploy on the $role host (ssh exited $status); if it started anyway, its log there is $log" >&2
