@@ -218,6 +218,34 @@ defmodule NccWorker.Portability.ContextTest do
     refute Context.dep?(ctx, :outside)
   end
 
+  # Every mark of a window, in trace order and each once: the Mix VM's by
+  # owner, then a child VM's by its app. A mark that comes after the first
+  # is kept too, so a judge that needs every mark of the window sees it.
+  test "nested keeps every mark of a window, first first", %{dir: dir, proj: proj} do
+    mark = fn ts, mfa -> %{"channel" => "nested_compile", "ts" => ts, "mfa" => mfa} end
+
+    report = %{
+      report(dir, proj, ["pkg"])
+      | events: [
+          mark.(32, "Module.create/3"),
+          %{"channel" => "config", "ts" => 33, "mfa" => "application:get_env/2"},
+          mark.(34, "Code.with_diagnostics/2"),
+          mark.(35, "Module.create/3"),
+          mark.(15, "Code.eval_string/3"),
+          mark.(50, "Kernel.ParallelCompiler.compile/2")
+        ],
+        children: %{"pkg" => %{events: [mark.(1, "elixir_compiler:string/3")]}}
+    }
+
+    ctx = build(dir, proj, "pkg", report)
+
+    assert ctx.nested == %{
+             "pkg" => ["Module.create/3", "Code.with_diagnostics/2", "elixir_compiler:string/3"],
+             "nat" => ["Code.eval_string/3"],
+             outside: ["Kernel.ParallelCompiler.compile/2"]
+           }
+  end
+
   describe "the package as an OTP app" do
     test "a Hex name that is not the app name resolves through the closure's packages",
          %{dir: dir, proj: proj} do

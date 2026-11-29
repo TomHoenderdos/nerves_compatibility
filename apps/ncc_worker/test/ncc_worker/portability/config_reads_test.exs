@@ -392,7 +392,7 @@ defmodule NccWorker.Portability.ConfigReadsTest do
       for {first, app, key} <- reads,
           do: obs("dep", read(app, key, kind: "toolchain", first: first))
 
-    nested = %{"dep" => "Code.with_diagnostics/2"}
+    nested = %{"dep" => ["Code.with_diagnostics/2"]}
 
     assert %{items: [], problems: [], unreviewed: [], refusals: [], dropped: 2} =
              ConfigReads.judge(decided, "1.19.5", snap(%{}), @trees, nested)
@@ -432,14 +432,14 @@ defmodule NccWorker.Portability.ConfigReadsTest do
 
     test "is dropped in a window where package code compiled nothing itself" do
       entries = %{{"elixir", "ansi_enabled"} => enc({:ok, true})}
-      nested = %{"other" => "Code.compile_string/2"}
+      nested = %{"other" => ["Code.compile_string/2"]}
 
       assert %{items: [], problems: [], unreviewed: [], dropped: 1} =
                ConfigReads.judge([types_obs("pkg")], "1.20.4", snap(entries), @trees, nested)
     end
 
     test "cannot be judged in a window with a nested compile or a diagnostics capture" do
-      nested = %{"pkg" => "Code.with_diagnostics/2"}
+      nested = %{"pkg" => ["Code.with_diagnostics/2"]}
 
       assert %{items: [], dropped: 0, unreviewed: [], problems: [problem]} =
                ConfigReads.judge([types_obs("pkg")], "1.20.4", snap(%{}), @trees, nested)
@@ -450,7 +450,7 @@ defmodule NccWorker.Portability.ConfigReadsTest do
     end
 
     test "a mark outside every window counts for reads outside every window" do
-      nested = %{outside: "Kernel.ParallelCompiler.compile/2"}
+      nested = %{outside: ["Kernel.ParallelCompiler.compile/2"]}
 
       assert %{dropped: 0, problems: [_]} =
                ConfigReads.judge([types_obs(:outside)], "1.20.4", snap(%{}), @trees, nested)
@@ -461,7 +461,7 @@ defmodule NccWorker.Portability.ConfigReadsTest do
         for first <- ["Elixir.Mix.Shell.IO", "logger_h_common", "elixir_errors"],
             do: obs("pkg", read("elixir", "ansi_enabled", kind: "toolchain", first: first))
 
-      nested = %{"pkg" => "Code.with_diagnostics/2"}
+      nested = %{"pkg" => ["Code.with_diagnostics/2"]}
 
       assert %{problems: [], dropped: 3} =
                ConfigReads.judge(decided, "1.20.4", snap(%{}), @trees, nested)

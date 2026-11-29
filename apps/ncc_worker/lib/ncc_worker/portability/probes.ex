@@ -320,7 +320,7 @@ defmodule NccWorker.Portability.Probes do
       :error ->
         :ignore
 
-      {:ok, nested} ->
+      {:ok, [nested | _]} ->
         if loaded_lookup_on_path?(event, ctx, owner),
           do: :ignore,
           else: in_nested(event, ctx, owner, nested)

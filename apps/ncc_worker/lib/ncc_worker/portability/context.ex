@@ -5,7 +5,8 @@ defmodule NccWorker.Portability.Context do
   manager, Hex file list and whether it builds native code), the windows and
   quiet intervals, the roots R2 searches literals for, the modules the
   tracer loaded before anything compiled (`preloaded`), the windows
-  package code started a nested compile in (`nested`), and, for the VM
+  package code started a nested compile in, each with every call that
+  marked it (`nested`), and, for the VM
   whose events are being decided, its `code:ensure_loaded/1` probes
   (`ensured`, `NccWorker.Portability.Probes.ensured/1`), the modules
   each closure dependency's build holds (`modules`, from its `ebin`), and
@@ -104,7 +105,7 @@ defmodule NccWorker.Portability.Context do
           cd: MapSet.t(),
           hex: {String.t() | nil, map()},
           preloaded: %{String.t() => String.t()},
-          nested: %{(String.t() | atom()) => String.t()},
+          nested: %{(String.t() | atom()) => [String.t()]},
           ensured: %{{term(), String.t(), String.t()} => integer()},
           trees: %{String.t() => Trees.tree()},
           hook_scripts: %{String.t() => String.t()},
@@ -277,8 +278,11 @@ defmodule NccWorker.Portability.Context do
   def driver(%__MODULE__{drivers: drivers}, app), do: Map.get(drivers, app)
 
   # The windows a nested compile or diagnostics capture was started in
-  # (channel `nested_compile`), each with the first such call: by owner for
-  # the Mix VM's events (`:outside` too), by app for a child VM's.
+  # (channel `nested_compile`), each with every such call, in trace order
+  # and each once, the Mix VM's before a child VM's: by owner for the Mix
+  # VM's events (`:outside` too), by app for a child VM's. The first is the
+  # one a reason names; a judge that lets a window through by its marks
+  # (`NccWorker.Portability.ConfigReads`) needs every one.
   defp nested(ctx, report) do
     main =
       for %{"channel" => "nested_compile"} = e <- report.events, do: {owner(ctx, e), e["mfa"]}
@@ -288,9 +292,9 @@ defmodule NccWorker.Portability.Context do
           %{"channel" => "nested_compile"} = e <- events,
           do: {app, e["mfa"]}
 
-    Enum.reduce(Enum.reverse(main ++ children), %{}, fn {owner, mfa}, acc ->
-      Map.put(acc, owner, mfa)
-    end)
+    (main ++ children)
+    |> Enum.uniq()
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
 
   defp hex_source(project_dir, opts) do

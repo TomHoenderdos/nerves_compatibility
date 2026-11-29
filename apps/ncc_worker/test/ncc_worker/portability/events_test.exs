@@ -597,7 +597,7 @@ defmodule NccWorker.Portability.EventsTest do
     assert {:refuse, _} =
              Events.decide(Map.update!(all.(true), "arg", &Map.delete(&1, "checker")), ctx, "pkg")
 
-    nested = %{ctx | nested: %{"pkg" => "Elixir.Code:with_diagnostics/2"}}
+    nested = %{ctx | nested: %{"pkg" => ["Elixir.Code:with_diagnostics/2"]}}
     assert {:refuse, why} = Events.decide(all.(true), nested, "pkg")
     assert why =~ "nested compile (Elixir.Code:with_diagnostics/2)"
   end

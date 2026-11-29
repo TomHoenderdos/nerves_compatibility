@@ -633,7 +633,7 @@ defmodule NccWorker.Portability.Events do
       :error ->
         :ignore
 
-      {:ok, nested} ->
+      {:ok, [nested | _]} ->
         {:refuse, host_read(e) <> ", in a window with a nested compile (#{nested})"}
     end
   end

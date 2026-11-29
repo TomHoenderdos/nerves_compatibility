@@ -190,7 +190,7 @@ defmodule NccWorker.Portability.ProbesTest do
   describe "a probe or call the type checker makes" do
     test "is dropped in a window with no nested compile", %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["kernel"], "dep" => ["kernel"]})
-      c = %{c | nested: %{"dep" => "Elixir.Code:eval_string/3"}}
+      c = %{c | nested: %{"dep" => ["Elixir.Code:eval_string/3"]}}
 
       for event <- [
             probe("httpc", mfa: "erlang:module_loaded/1", arg: %{"checker" => true}),
@@ -202,7 +202,7 @@ defmodule NccWorker.Portability.ProbesTest do
 
     test "counts in a window with a nested compile, which it names", %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["kernel"]})
-      c = %{c | nested: %{"pkg" => "Elixir.Code:with_diagnostics/2"}}
+      c = %{c | nested: %{"pkg" => ["Elixir.Code:with_diagnostics/2"]}}
       event = probe("httpc", mfa: "erlang:module_loaded/1", arg: %{"checker" => true})
 
       assert Probes.decide(event, c, "pkg") ==
@@ -222,7 +222,7 @@ defmodule NccWorker.Portability.ProbesTest do
     test "in a marked window, function_exported/3 of a module on the path is dropped",
          %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["kernel", "inets"]})
-      c = %{c | nested: %{"pkg" => "Elixir.Module:create/3"}}
+      c = %{c | nested: %{"pkg" => ["Elixir.Module:create/3"]}}
       on_path = &probe("httpc", mfa: &1, arg: %{"checker" => true})
 
       assert Probes.decide(on_path.("erlang:function_exported/3"), c, "pkg") == :ignore
@@ -239,7 +239,7 @@ defmodule NccWorker.Portability.ProbesTest do
     test "in a marked window, cache_module's module_loaded/1 of an Erlang module on the path is dropped",
          %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["kernel", "inets"]})
-      c = %{c | nested: %{"pkg" => "Elixir.Module:create/3"}}
+      c = %{c | nested: %{"pkg" => ["Elixir.Module:create/3"]}}
       c = put_in(c.preloaded["Elixir.Version"], "inets")
 
       loaded = fn module, first, kind ->
@@ -268,7 +268,7 @@ defmodule NccWorker.Portability.ProbesTest do
       c = ctx(dir, %{"pkg" => ["kernel"]})
       event = probe("httpc", mfa: "erlang:module_loaded/1", arg: %{"checker" => true})
       assert Probes.decide(event, c, :outside) == :ignore
-      c = %{c | nested: %{outside: "Elixir.Module:create/3"}}
+      c = %{c | nested: %{outside: ["Elixir.Module:create/3"]}}
       assert {:unjudged, _} = Probes.decide(event, c, :outside)
     end
 
@@ -611,7 +611,7 @@ defmodule NccWorker.Portability.ProbesTest do
       event = otp("wx", "wx", arg: %{"checker" => true})
       assert Probes.decide(event, c, "pkg") == :ignore
 
-      c = %{c | nested: %{"pkg" => "Elixir.Code:with_diagnostics/2"}}
+      c = %{c | nested: %{"pkg" => ["Elixir.Code:with_diagnostics/2"]}}
 
       assert Probes.decide(event, c, "pkg") ==
                {:observe, "probe_inputs",
@@ -628,7 +628,7 @@ defmodule NccWorker.Portability.ProbesTest do
       # A refusal there keeps its suffix: another closure application lists wx.
       c = ctx(dir, %{"pkg" => ["kernel"], "third" => ["kernel"], "other" => ["wx"]})
       c = put_in(c.deps["pkg"].children, ["third", "other"])
-      c = %{c | nested: %{"third" => "x:y/1"}}
+      c = %{c | nested: %{"third" => ["x:y/1"]}}
 
       assert {:refuse, why} = Probes.decide(event, c, "third")
       assert why =~ "wx via Code.ensure_loaded?/1, in a window with a nested compile (x:y/1)"

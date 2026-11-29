@@ -426,7 +426,7 @@ defmodule NccWorker.Portability.ConfigReads do
   # can reach the package there.
   defp nested_drop({:drop, entry}, owner, nested) when entry in @diagnostic_drops do
     case Map.fetch(nested, owner) do
-      {:ok, mfa} ->
+      {:ok, [mfa | _]} ->
         {_first, app, key} = entry
 
         {:unjudged,

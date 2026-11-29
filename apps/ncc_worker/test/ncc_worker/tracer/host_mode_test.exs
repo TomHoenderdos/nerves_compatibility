@@ -685,7 +685,7 @@ defmodule NccWorker.Tracer.HostModeTest do
     assert {:ok, 0} = traced.result, traced.log
 
     ctx = NccWorker.Portability.Context.build(proj, "fx_probe", traced.report, [], releases: %{})
-    assert ctx.nested["fx_probe"] == "elixir_compiler:string/3"
+    assert ["elixir_compiler:string/3" | _] = ctx.nested["fx_probe"]
 
     assert %{status: :skip, reason: "portability could not be judged", observations: obs} =
              TracerFixtures.judge(proj, "fx_probe", traced)
