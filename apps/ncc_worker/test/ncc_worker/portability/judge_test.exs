@@ -1000,6 +1000,35 @@ defmodule NccWorker.Portability.JudgeTest do
                )
     end
 
+    # S12 fix round 1, review W3: a refused firmware trace keeps no item, so
+    # a dependency's probe is its taint again, as before S12.
+    test "a firmware target's refused trace takes a dependency's probe as its taint",
+         %{proj: proj} do
+      r =
+        report(proj, %{
+          events: [poison_probe(15, "lib/dep.ex"), event(35, "os:version/0", "lib/pkg.ex")]
+        })
+
+      probe =
+        "compile-time probe of a dependency outside the closure: " <>
+          "Elixir.Poison via Code.ensure_loaded?/1"
+
+      assert %{status: :skip, reason: "compile-time host read: os:version/0" <> _} =
+               verdict = judge(proj, r, nif_waiver: true, target: "rpi4", probe_inputs: true)
+
+      assert verdict.observations["taint"] == %{"dep" => probe}
+      assert "closure dependency observed the host: dep (#{probe})" in verdict.refusal_texts
+      assert verdict.probe_refusals == ["dep: " <> probe]
+
+      # A pass keeps it an item and taints nothing.
+      r = report(proj, %{events: [poison_probe(15, "lib/dep.ex")]})
+
+      assert %{status: :pass, observations: %{"taint" => taint}} =
+               judge(proj, r, nif_waiver: true, target: "rpi4", probe_inputs: true)
+
+      assert taint == %{}
+    end
+
     test "outside every window it refuses", %{proj: proj} do
       r = report(proj, %{events: [poison_probe(5, "lib/x.ex")]})
 

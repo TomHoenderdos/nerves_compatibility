@@ -119,6 +119,10 @@ defmodule NccWorker.FirmwareJudge do
   package's and each dependency's rebar3 rule, which an earlier reason
   hides) and each `observations["taint"]` entry, as the R3 refusal names
   it. A refusal or rebar3 record keeps its owner as a prefix, `"<app>: "`.
+  So does each of its `probe_refusals` (S12 fix round 1, review W3): a probe
+  the trace kept as an observation for a compile input
+  (`NccWorker.Portability`, `probe_inputs`) is no item on a refused verdict,
+  so it is the refusal it replaced, whatever the verdict's own reason.
   Anything that is not a string is left out, and each text is kept once.
   """
   @spec texts(map()) :: [String.t()]
@@ -137,10 +141,11 @@ defmodule NccWorker.FirmwareJudge do
           do: "#{@taint}#{app} (#{why})"
 
     uncut = for t <- list(Map.get(verdict, :refusal_texts)), is_binary(t), do: t
+    probes = for t <- list(Map.get(verdict, :probe_refusals)), is_binary(t), do: t
     rebar = for {app, r} <- map(obs["rebar"]), is_binary(r), do: owned(app, r)
 
     (Enum.filter([Map.get(verdict, :reason)], &is_binary/1) ++
-       uncut ++ refusals ++ problems ++ rebar ++ taint)
+       uncut ++ probes ++ refusals ++ problems ++ rebar ++ taint)
     |> Enum.uniq()
   end
 

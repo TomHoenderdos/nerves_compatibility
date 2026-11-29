@@ -147,6 +147,24 @@ defmodule NccWorker.FirmwareJudgeTest do
       assert FirmwareJudge.classes(texts) == ["plugins_hooks", "probe"]
     end
 
+    # S12 fix round 1, review W3: a probe the trace kept as an observation
+    # (`probe_inputs`) never became an item on a refused verdict, so it is a
+    # refusal text again, whatever the verdict's own reason.
+    test "the probes the trace kept as observations, each as its owner's refusal" do
+      probe = "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+
+      verdict = %{
+        reason: "portability could not be judged",
+        observations: %{},
+        probe_refusals: ["pkg: " <> probe, "dep: " <> probe, 7]
+      }
+
+      texts = FirmwareJudge.texts(verdict)
+      assert texts == ["portability could not be judged", "pkg: " <> probe, "dep: " <> probe]
+      assert FirmwareJudge.classes(texts, "pkg") == ["probe", "taint"]
+      assert FirmwareJudge.taints(texts, "pkg") == ["dep"]
+    end
+
     test "a verdict without observations has only its reason" do
       assert FirmwareJudge.texts(%{reason: "rebar3 build runs plugins"}) == [
                "rebar3 build runs plugins"

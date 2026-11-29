@@ -3492,8 +3492,6 @@ defmodule NccWorker.Portability do
   # a host-native build (`host_native: true`) has no such pass, so R2 on the
   # package's ebin is part of its verdict, as on the toolchain judge.
   defp target_verdict_of(facts) do
-    problems = problems(facts)
-
     reason =
       Enum.find_value(
         [
@@ -3511,6 +3509,8 @@ defmodule NccWorker.Portability do
       )
 
     status = if reason, do: :skip, else: :pass
+    facts = if status == :skip, do: probe_taints(facts), else: facts
+    problems = problems(facts)
 
     %{
       status: status,
@@ -3522,6 +3522,31 @@ defmodule NccWorker.Portability do
       refusal_texts: refusal_texts(facts),
       probe_refusals: probe_refusals(facts)
     }
+  end
+
+  # S12 fix round 1 (review W3): a refused firmware trace keeps no compile
+  # input, so a probe it kept as an observation (`probe_inputs`) is the
+  # refusal it replaced, as before S12: a dependency with no other taint
+  # takes its first such probe as its taint. Every probe, the package's own
+  # too, also reaches the judge's classes as `probe_refusals`
+  # (`NccWorker.FirmwareJudge.texts/1`).
+  defp probe_taints(facts) do
+    deps =
+      Map.new(facts.deps, fn {app, result} ->
+        {app, %{result | taint: result.taint || first_probe(facts.decided, app)}}
+      end)
+
+    %{facts | deps: deps}
+  end
+
+  defp first_probe(decided, owner) do
+    Enum.find_value(decided, fn
+      {^owner, {:observe, "probe_inputs", %{"refusal" => refusal}}} when is_binary(refusal) ->
+        refusal
+
+      _ ->
+        nil
+    end)
   end
 
   # Every rebar3 refusal of the closure, the package's and each

@@ -910,6 +910,49 @@ defmodule NccWorker.FirmwareInputsTest do
       assert which(c.proj, "_build/rpi4") == {:ok, "build"}
     end
 
+    # S12 fix round 1, review W3: a refused trace's probes never became items,
+    # so they are its refusals again, whatever its reason. A could-not-judge
+    # reason has no class of its own: without them the target would publish
+    # unjudged, with no item and no class.
+    test "a refused trace's probes withhold the target, its own and a dependency's", c do
+      toolchain = Path.join([c.tmp_dir, "artifacts", "nerves_toolchain_fx-1.0.0"])
+      File.mkdir_p!(toolchain)
+      nerves_env = fn _proj, _env, _dir -> {:ok, [{"NERVES_TOOLCHAIN", toolchain}]} end
+      probe = "compile-time probe of a dependency outside the closure: Elixir.Igniter via x"
+      cnj = "portability could not be judged"
+
+      for {owner, classes, taints} <- [{"pkg", ["probe"], nil}, {"dep", ["taint"], ["dep"]}] do
+        refused = fn _proj, _package, _opts ->
+          %{
+            status: :skip,
+            reason: cnj,
+            observations: %{},
+            probe_refusals: ["#{owner}: " <> probe]
+          }
+        end
+
+        record = fn name, _target_env, ctx, result ->
+          FirmwareInputs.record(name, {"rpi4", c.env}, ctx, result,
+            nerves_env: nerves_env,
+            target_inputs: refused
+          )
+        end
+
+        ctx =
+          %{ctx(c.proj, ["rpi4"]) | work_dir: c.tmp_dir, log_dir: c.tmp_dir}
+          |> Map.put(:probe_inputs, true)
+          |> judging()
+
+        {systems, _lines} = FirmwareInputs.put(%{"rpi4" => pass()}, ctx, record: record)
+
+        result = systems["rpi4"]
+        assert withheld?(result), owner
+        judge = %{status: "skipped", reason: cnj, classes: classes}
+        judge = if taints, do: Map.put(judge, :taints, taints), else: judge
+        assert result.firmware_judge == judge
+      end
+    end
+
     # A refusal is evidence whether or not the beams bind: the judge's
     # texts come back for `put/3` to class.
     test "a refused trace returns its reason and texts, the project put back", c do
