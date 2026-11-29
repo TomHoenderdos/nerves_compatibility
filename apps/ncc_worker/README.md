@@ -665,7 +665,9 @@ refuses every recorded probe as before (`observations.probe_inputs` lists them),
 trace unless its inputs are recorded (stream S12: `mix firmware` compiles on the host, where client 0.10 decides the
 item with the project's own `MIX_ENV` and `MIX_TARGET`; a device misses every one). Then the probes are the target's
 `probe` items, its declared-absent records stay records, and a pass whose beams do not bind refuses with the texts
-the items replaced (`probe_refusals`). A module whose package a closure member's `mix.exs` declares only for other
+the items replaced (`probe_refusals`). So does a trace the judge refuses for any reason, also one with no class of its
+own (could not be judged, a host read): it keeps no item, so each probe is a refusal text again and a dependency's is
+its taint. A module whose package a closure member's `mix.exs` declares only for other
 envs (nerves_motd's `{:igniter, ..., only: [:dev, :test]}`, which Hex leaves out of the requirements) and which
 passes the review gate gets that package as a definer and as `declared` (`Declared`'s `env_gated`). A
 recorded probe at a reviewed guarded-module site in a dependency's window (below) is first offered to that waiver: a
@@ -1381,10 +1383,12 @@ dependency's taint by one (`NccWorker.FirmwareJudge`, the toolchain judge's own 
 refusal, no verdict, beams that do not bind, a spent budget or a target built against another closure (optional deps
 kept, variants) is `unjudged` and publishes here as before; the portal holds it while an earlier judge refusal of the
 target stands (`Portal.Precompiled.Holds`), and withdraws the target's older builds. A target that publishes its `.app`
-alone, from a `mix.exs` that runs no dependency code (`NccWorker.FirmwareAppOnly`: nerves_pack has no `lib/`), takes no
-`taint` class: Mix writes that file from the package's own project. A `taint` verdict also lists `taints`, the tainting
-dependencies' app names; the portal then withdraws and holds only the builds of the target whose closure holds one of
-them at the same release (stream S12). A `pass` keeps the trace's
+alone, of a package with no `lib/` or `src/` and a `mix.exs` that runs no dependency code (`NccWorker.FirmwareAppOnly`:
+nothing but `use Mix.Project`, `Mix.env/0`, attributes, data and its own zero-arity functions; nerves_pack 0.7.2),
+takes no `taint` class: Mix writes that file from the package's own project. A `taint` verdict also lists `taints`,
+the tainting dependencies' app names; the portal then withdraws and holds only the builds of the target with a
+closure, its own or a published variant's, that holds one of them at the same release or is not on record (stream
+S12). A `pass` keeps the trace's
 `compile_inputs` and `compile_env` as above for every package, not only an env-reading one (stream S11: an OS type
 read a module attribute bakes, or Logger's purge config, reached the published beams with no client check); the
 portal's `NCC_FIRMWARE_INPUTS=0` keeps them out here too. A target the judge alone traces starts only within its own budget,
