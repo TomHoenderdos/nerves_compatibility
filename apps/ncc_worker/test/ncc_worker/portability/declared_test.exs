@@ -154,6 +154,69 @@ defmodule NccWorker.Portability.DeclaredTest do
     assert "fx_dev" in Declared.env_only_names(home, %{"pkg" => pkg, "fx_dep" => dep})
   end
 
+  # Stream S15: websock_adapter declares plug_cowboy (optional, absent from
+  # the build), which requires cowboy, whose `cowboy_websocket`
+  # websock_adapter probes. cowboy is no declared dependency of any member,
+  # so it is no declared-absent one; a package an absent declared
+  # dependency requires, which the build lacks too, is `required_declarers`
+  # (by the members that declare what requires it), with its modules past
+  # the review gate (its own tarball, its namespace) in `required_gated`.
+  test "what an absent declared dependency requires", %{tmp_dir: dir} do
+    home = Path.join(dir, "hex")
+
+    {_, pkg} =
+      TracerFixtures.hex_release(home, "pkg", ["lib"], %{}, [
+        {"requirements", [req("fx_pc"), req("fx_dep", false)]}
+      ])
+
+    {_, dep} = TracerFixtures.hex_release(home, "fx_dep", ["lib"])
+
+    # fx_pc requires fx_cow (its application fx_cow_app) and fx_dep (locked)
+    # and declares fx_extra optional: only fx_cow counts.
+    cow = List.keyreplace(req("fx_cow", false), "app", 0, {"app", "fx_cow_app"})
+
+    TracerFixtures.hex_release(home, "fx_pc", ["lib"], %{}, [
+      {"requirements", [cow, req("fx_dep", false), req("fx_extra")]}
+    ])
+
+    TracerFixtures.hex_release(home, "fx_cow", ["src"], %{
+      "src/fx_cow_app.erl" => "-module(fx_cow_app).\n",
+      "src/fx_cow_app_websocket.erl" => "-module(fx_cow_app_websocket).\n",
+      "src/other_erl.erl" => "-module(other_erl).\n"
+    })
+
+    TracerFixtures.hex_release(home, "fx_extra", ["src"], %{
+      "src/fx_extra.erl" => "-module(fx_extra).\n"
+    })
+
+    deps =
+      Map.new(["pkg", "fx_dep"], fn app ->
+        {app,
+         %{build: nil, dest: nil, manager: "mix", children: [], native?: false, hex_files: nil}}
+      end)
+
+    ctx = %Context{package: "pkg", deps: deps, hex: {home, %{"pkg" => pkg, "fx_dep" => dep}}}
+    index = Declared.index(ctx)
+
+    assert index.required_gated == %{
+             "fx_cow_app" => ["fx_cow"],
+             "fx_cow_app_websocket" => ["fx_cow"]
+           }
+
+    assert index.required_declarers == %{"fx_cow" => ["pkg"]}
+    assert index.required_apps == %{"fx_cow" => "fx_cow_app"}
+    # Not declared-absent: the record path needs Mix's optional-child rule,
+    # and a user with fx_cow but not fx_pc has this build's closure.
+    refute Map.has_key?(index.modules, "fx_cow_app_websocket")
+    assert index.gated == %{}
+
+    # A requirement the lock holds is the closure's own.
+    releases = %{"pkg" => pkg, "fx_dep" => dep, "fx_cow_app" => dep}
+    index = Declared.index(%{ctx | hex: {home, releases}})
+    assert index.required_gated == %{}
+    assert index.required_declarers == %{}
+  end
+
   test "gate?/3: own tarball, own namespace, no implementation" do
     facts = %{
       modules: ~w(Elixir.Jason Elixir.Jason.Encoder Elixir.Jason.Encoder.Decimal jason_nif),
@@ -282,6 +345,66 @@ defmodule NccWorker.Portability.DeclaredFetchTest do
     TracerFixtures.hex_release(home, "jason", ["lib"])
     assert Declared.fetch(home, releases, [], fetch: fetch) == {:ok, %{fetched: [], failed: []}}
     refute_received {:fetch, _, _}
+  end
+
+  # Stream S15: the requirements of a declared-absent dependency (cached
+  # before, or fetched by the first round) that the lock lacks are fetched
+  # in a second round, so their modules can be read.
+  test "fetches what an absent declared dependency requires", %{tmp_dir: dir} do
+    home = Path.join(dir, "hex")
+
+    {_, pkg} =
+      TracerFixtures.hex_release(home, "pkg", ["lib"], %{}, [{"requirements", [req("fx_pc")]}])
+
+    required = fn name -> List.keyreplace(req(name), "optional", 0, {"optional", false}) end
+    me = self()
+
+    fetch = fn names, opts ->
+      send(me, {:fetch, names})
+
+      case names do
+        ["fx_pc"] ->
+          TracerFixtures.hex_release(opts[:home], "fx_pc", ["lib"], %{}, [
+            {"requirements", [required.("fx_cow"), required.("pkg"), req("fx_extra")]}
+          ])
+
+          {:ok, %{fetched: ["fx_pc-0.1.0"], failed: []}}
+
+        ["fx_cow"] ->
+          {:ok, %{fetched: [], failed: ["fx_cow"]}}
+      end
+    end
+
+    assert Declared.fetch(home, %{"pkg" => pkg}, [], fetch: fetch) ==
+             {:ok, %{fetched: ["fx_pc-0.1.0"], failed: ["fx_cow"]}}
+
+    assert_received {:fetch, ["fx_pc"]}
+    # Not fx_extra (optional) nor pkg (locked).
+    assert_received {:fetch, ["fx_cow"]}
+
+    # fx_pc cached now: only the second round runs.
+    assert Declared.fetch(home, %{"pkg" => pkg}, [], fetch: fetch) ==
+             {:ok, %{fetched: [], failed: ["fx_cow"]}}
+
+    assert_received {:fetch, ["fx_cow"]}
+    refute_received {:fetch, _}
+
+    # A first round that errs is the answer.
+    off = fn names, _opts ->
+      send(me, {:fetch, names})
+      {:error, :off}
+    end
+
+    File.rm!(Path.join(home, "packages/hexpm/fx_pc-0.1.0.tar"))
+    assert Declared.fetch(home, %{"pkg" => pkg}, [], fetch: off) == {:error, :off}
+    assert_received {:fetch, ["fx_pc"]}
+    refute_received {:fetch, _}
+
+    # No probe the index decides was traced: no fetch at all.
+    assert Declared.fetch(home, %{"pkg" => pkg}, [], fetch: fetch, relevant: false) ==
+             {:ok, %{fetched: [], failed: []}}
+
+    refute_received {:fetch, _}
   end
 
   # Round 3, R2-5: only a package the script reported fetched, with the

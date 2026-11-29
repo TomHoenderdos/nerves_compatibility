@@ -60,7 +60,10 @@ defmodule NccWorker.Portability.Declared do
           required(:packages) => %{String.t() => String.t()},
           required(:gated) => %{String.t() => [String.t()]},
           optional(:env_gated) => %{String.t() => [String.t()]},
-          optional(:env_declarers) => %{String.t() => [String.t()]}
+          optional(:env_declarers) => %{String.t() => [String.t()]},
+          optional(:required_gated) => %{String.t() => [String.t()]},
+          optional(:required_declarers) => %{String.t() => [String.t()]},
+          optional(:required_apps) => %{String.t() => String.t()}
         }
 
   @doc """
@@ -74,6 +77,10 @@ defmodule NccWorker.Portability.Declared do
   `optional: true` requirement (round 3, R2-3: a non-optional one the build
   lacks is a `targets:` dependency, which Mix still makes a child of its
   declarer) whose application the lock does not hold.
+
+  `required_gated`, `required_declarers` and `required_apps` (stream S15)
+  are the same for the packages a declared-absent dependency requires that
+  the build lacks too (`required_index/3`).
   """
   @spec index(Context.t()) :: t()
   def index(%Context{deps: deps, hex: {home, releases}} = ctx) do
@@ -109,6 +116,7 @@ defmodule NccWorker.Portability.Declared do
       end
 
     {env_gated, env_declarers} = env_index(ctx, present)
+    {required_gated, required_declarers, required_apps} = required_index(home, declared, present)
 
     %{
       modules: Map.new(modules, fn {m, ms} -> {m, Enum.sort(ms)} end),
@@ -117,7 +125,10 @@ defmodule NccWorker.Portability.Declared do
       packages: packages,
       gated: Map.new(gated, fn {m, ns} -> {m, Enum.sort(ns)} end),
       env_gated: env_gated,
-      env_declarers: env_declarers
+      env_declarers: env_declarers,
+      required_gated: required_gated,
+      required_declarers: required_declarers,
+      required_apps: required_apps
     }
   rescue
     _ -> empty()
@@ -135,8 +146,74 @@ defmodule NccWorker.Portability.Declared do
       packages: %{},
       gated: %{},
       env_gated: %{},
-      env_declarers: %{}
+      env_declarers: %{},
+      required_gated: %{},
+      required_declarers: %{},
+      required_apps: %{}
     }
+
+  # Stream S15: the packages a declared-absent dependency D requires (a
+  # non-optional requirement of one of D's cached tarballs, newest
+  # @max_versions) that the build lacks too, each with D's declarers
+  # (`required_declarers`) and the application the requirement names
+  # (`required_apps`), and their modules past the review gate (`gate?/3`, the
+  # package's own tarballs, that application), by package
+  # (`required_gated`): websock_adapter declares plug_cowboy, which requires
+  # cowboy, whose cowboy_websocket websock_adapter probes. A user who has
+  # such a package but not D has the build's closure, so it is no
+  # declared-absent one and the record path does not hold it; as
+  # env_index/2's, it only marks a module probe item `declared`, which
+  # client 0.10 decides by the release index: a user with the package, or
+  # with any other dependency whose locked release defines the module, is
+  # not served the build.
+  defp required_index(home, declared, present) do
+    required =
+      for {req, member} <- declared,
+          dep <- required_of(home, req.name),
+          not MapSet.member?(present, dep.app),
+          do: {dep, member}
+
+    declarers =
+      required
+      |> Enum.group_by(fn {dep, _} -> dep.name end, &elem(&1, 1))
+      |> Map.new(fn {name, members} -> {name, members |> Enum.uniq() |> Enum.sort()} end)
+
+    apps = Map.new(required, fn {dep, _} -> {dep.name, dep.app} end)
+
+    gated =
+      for {name, _members} <- declarers,
+          facts = facts_of(home, name),
+          module <- facts.modules,
+          gate?(module, facts, Map.fetch!(apps, name)),
+          reduce: %{} do
+        acc -> Map.update(acc, module, [name], &Enum.uniq([name | &1]))
+      end
+
+    {Map.new(gated, fn {m, ns} -> {m, Enum.sort(ns)} end), declarers, apps}
+  end
+
+  # The non-optional `hexpm` requirements of package `name`'s cached
+  # tarballs, newest @max_versions, each package once.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp required_of(home, name) when is_binary(home) do
+    dir = Path.join([home, "packages", "hexpm"])
+
+    case File.ls(dir) do
+      {:ok, files} ->
+        files
+        |> Enum.flat_map(&release_of(&1, name, dir))
+        |> Enum.sort_by(&elem(&1, 0), &newer?/2)
+        |> Enum.take(@max_versions)
+        |> Enum.flat_map(fn {_version, path} -> requirements(read_tarball(path)) end)
+        |> Enum.reject(& &1.optional)
+        |> Enum.uniq_by(& &1.name)
+
+      _ ->
+        []
+    end
+  end
+
+  defp required_of(_home, _name), do: []
 
   # Stream S12: the dependencies the members declare only for other envs
   # (`env_only/1`) that the build lacks, each with its declarers
@@ -314,8 +391,12 @@ defmodule NccWorker.Portability.Declared do
   Downloads into `home` (the run's `HEX_HOME`) the declared-absent
   dependencies of the locked `releases` (`%{app => %{name, version,
   checksum}}`, each read from its verified tarball) that `home` holds no
-  tarball of. Returns `{:ok, %{fetched: ["name-version"], failed: [name]}}`
-  or the fetch's error. `relevant: false` (no probe `index/1` decides was
+  tarball of, then (stream S15) the packages those require that the lock
+  lacks and `home` holds no tarball of, as their tarballs in `home` name
+  them after the first round: two downloads at most. Returns `{:ok,
+  %{fetched: ["name-version"], failed: [name]}}` or the first download's
+  error (a second one's leaves its packages failed). `relevant: false` (no
+  probe `index/1` decides was
   traced, round 3, R2-5) fetches nothing. `fetch:` replaces the download
   (tests).
 
@@ -332,35 +413,55 @@ defmodule NccWorker.Portability.Declared do
   def fetch(home, releases, env, opts \\ [])
 
   def fetch(home, releases, env, opts) when is_binary(home) and is_map(releases) do
-    locked = MapSet.new(Map.keys(releases))
+    if Keyword.get(opts, :relevant, true) do
+      locked = MapSet.new(Map.keys(releases))
+      fun = Keyword.get_lazy(opts, :fetch, &default_fetch/0)
 
-    names =
-      if Keyword.get(opts, :relevant, true),
-        do:
-          for(
-            {app, _release} <- releases,
+      optional =
+        for {app, _release} <- releases,
             req <- requirements(Context.release_tarball(home, releases, app)),
             req.optional,
             not MapSet.member?(locked, req.app),
-            not cached?(home, req.name),
             uniq: true,
             do: req.name
-          ) ++ Enum.reject(env_only_names(home, releases), &cached?(home, &1)),
-        else: []
 
-    case names |> Enum.uniq() |> Enum.sort() |> Enum.take(@max_fetch) do
-      [] ->
-        {:ok, %{fetched: [], failed: []}}
+      first = Enum.reject(optional ++ env_only_names(home, releases), &cached?(home, &1))
 
-      names ->
-        fun = Keyword.get_lazy(opts, :fetch, &default_fetch/0)
-        fun.(names, home: home, env: env)
+      # Stream S15: then what those dependencies require (`required_index/3`),
+      # read from their tarballs as the first round left the cache. A second
+      # round that fails leaves those packages unknown.
+      with {:ok, got} <- fetch_round(first, fun, home, env) do
+        second =
+          for name <- optional,
+              dep <- required_of(home, name),
+              not MapSet.member?(locked, dep.app),
+              not cached?(home, dep.name),
+              uniq: true,
+              do: dep.name
+
+        case fetch_round(second, fun, home, env) do
+          {:ok, more} ->
+            {:ok, %{fetched: got.fetched ++ more.fetched, failed: got.failed ++ more.failed}}
+
+          _error ->
+            {:ok, %{got | failed: got.failed ++ Enum.sort(second)}}
+        end
+      end
+    else
+      {:ok, %{fetched: [], failed: []}}
     end
   rescue
     e -> {:error, Exception.message(e)}
   end
 
   def fetch(_home, _releases, _env, _opts), do: {:ok, %{fetched: [], failed: []}}
+
+  defp fetch_round(names, fun, home, env) do
+    case names |> Enum.uniq() |> Enum.sort() |> Enum.take(@max_fetch) do
+      [] -> {:ok, %{fetched: [], failed: []}}
+      names -> fun.(names, home: home, env: env)
+    end
+  end
 
   defp default_fetch do
     if System.get_env("NCC_DECLARED_FETCH") == "0",
@@ -634,18 +735,26 @@ defmodule NccWorker.Portability.Declared do
     end
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
   defp tarball_facts(path) do
-    max = Compatibility.StaticPriv.max_tarball_bytes()
-
-    with {:ok, bytes} when is_binary(bytes) <-
-           File.open(path, [:read, :raw, :binary], &IO.binread(&1, max + 1)),
-         {:ok, read} <- Compatibility.HexModules.read(bytes) do
-      Map.take(read, [:modules, :protocols, :impls])
-    else
+    case Compatibility.HexModules.read(read_tarball(path)) do
+      {:ok, read} -> Map.take(read, [:modules, :protocols, :impls])
       _ -> @no_facts
     end
   rescue
     _ -> @no_facts
+  end
+
+  # A cached tarball's bytes, at most one past the tarball cap (which the
+  # readers then refuse), or nil.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_tarball(path) do
+    max = Compatibility.StaticPriv.max_tarball_bytes()
+
+    case File.open(path, [:read, :raw, :binary], &IO.binread(&1, max + 1)) do
+      {:ok, bytes} when is_binary(bytes) -> bytes
+      _ -> nil
+    end
+  rescue
+    _ -> nil
   end
 end

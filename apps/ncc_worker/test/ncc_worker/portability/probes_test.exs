@@ -1111,6 +1111,43 @@ defmodule NccWorker.Portability.ProbesTest do
       assert item["definers"] == []
     end
 
+    # Stream S15: websock_adapter's `Code.ensure_loaded?(:cowboy_websocket)`,
+    # cowboy required by plug_cowboy, which websock_adapter declares optional
+    # and the build lacks. The item names cowboy as `declared_of`, and cowboy
+    # and its application as definers, when a declarer of plug_cowboy is in
+    # the owner's closure, so client 0.10 decides it by the release index.
+    test "of a module an absent declared dependency's requirement defines names it",
+         %{tmp_dir: dir} do
+      c =
+        dir
+        |> ctx(%{"pkg" => ["kernel"], "child" => ["kernel"], "other" => ["kernel"]})
+        |> Map.put(:declared, %{
+          modules: %{},
+          apps: %{},
+          owners: %{},
+          packages: %{},
+          gated: %{},
+          required_gated: %{"fx_cow_websocket" => ["fx_cow"]},
+          required_declarers: %{"fx_cow" => ["pkg"]},
+          required_apps: %{"fx_cow" => "fx_cow_app"}
+        })
+
+      assert {:observe, "probe_inputs", %{"name" => "fx_cow_websocket"} = item} =
+               Probes.decide(hex("fx_cow_websocket"), c, "pkg")
+
+      assert item["declared_of"] == ["fx_cow"]
+      assert item["definers"] == ["fx_cow", "fx_cow_app"]
+
+      # A declarer outside the owner's closure names nothing.
+      other = put_in(c.declared.required_declarers, %{"fx_cow" => ["other"]})
+
+      assert {:observe, "probe_inputs", item} =
+               Probes.decide(hex("fx_cow_websocket"), other, "pkg")
+
+      refute Map.has_key?(item, "declared_of")
+      assert item["definers"] == []
+    end
+
     # Round-2 ruling 1: a module of a dependency a closure member declares
     # and the build lacks (an optional dependency left out). The client
     # serves a build only to a project whose package closure is the build's,

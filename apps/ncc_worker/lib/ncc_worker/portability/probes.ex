@@ -636,16 +636,23 @@ defmodule NccWorker.Portability.Probes do
     declared = Map.get(ctx.declared.owners, module, [])
     apps = Enum.map(declared, &Map.get(Map.get(ctx.declared, :packages, %{}), &1, &1))
     env_only = env_declared(module, ctx, owner)
+    required = required_declared(module, ctx, owner)
+
+    required_apps =
+      Enum.map(required, &Map.get(Map.get(ctx.declared, :required_apps, %{}), &1, &1))
+
+    declared_of = Enum.uniq(env_only ++ required) |> Enum.sort()
 
     item = %{
       "of" => "module",
       "name" => module,
-      "definers" => (declared ++ apps ++ env_only) |> Enum.uniq() |> Enum.sort(),
+      "definers" =>
+        (declared ++ apps ++ env_only ++ required ++ required_apps) |> Enum.uniq() |> Enum.sort(),
       "via" => via(event),
       "refusal" => dependency(module, event)
     }
 
-    if env_only == [], do: item, else: Map.put(item, "declared_of", env_only)
+    if declared_of == [], do: item, else: Map.put(item, "declared_of", declared_of)
   end
 
   # Stream S12: the packages a member of the owner's closure declares only
@@ -659,6 +666,21 @@ defmodule NccWorker.Portability.Probes do
     closure = Context.closure_of(ctx, owner)
 
     for package <- ctx.declared |> Map.get(:env_gated, %{}) |> Map.get(module, []),
+        Enum.any?(Map.get(declarers, package, []), &(&1 in closure)),
+        do: package
+  end
+
+  # Stream S15: the packages a declared-absent dependency requires and the
+  # build lacks too (`Declared`'s `required_gated`, past the review gate)
+  # that define the module, when a member of the owner's closure declares
+  # what requires them: websock_adapter's cowboy, through plug_cowboy. Each
+  # is a definer with its application, and the item is decided by the
+  # declared rule, as an env-only one's.
+  defp required_declared(module, ctx, owner) do
+    declarers = Map.get(ctx.declared, :required_declarers, %{})
+    closure = Context.closure_of(ctx, owner)
+
+    for package <- ctx.declared |> Map.get(:required_gated, %{}) |> Map.get(module, []),
         Enum.any?(Map.get(declarers, package, []), &(&1 in closure)),
         do: package
   end
