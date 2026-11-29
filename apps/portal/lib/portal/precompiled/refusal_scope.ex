@@ -30,7 +30,11 @@ defmodule Portal.Precompiled.RefusalScope do
   closures it serves holds a cause release, and every one of them is on
   record. A refusal with no `cause_lock` (no `causes`, a cause its closure
   does not hold at that version, other classes, or stored before S17)
-  keeps its whole scope.
+  keeps its whole scope. The same image is the same judge code, not the
+  same run settings (`NCC_INPUT`'s `firmware_inputs`, the judge's budget):
+  that is harmless, because a pass from a run with the inputs pass off kept
+  no probe as an input, so any probe would have refused it on its merits,
+  and the refusal's kept probes say nothing about that setting (review T8).
 
   A pinned build is a refusal only while it stands (`pinned_standing/1`):
   not revoked, revoked with the builder that made it, or built again after

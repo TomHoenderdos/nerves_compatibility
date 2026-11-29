@@ -78,8 +78,11 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   release (version and outer `checksum`) or is not on record. A judge pass
   of the refusal's own image whose closures hold none is no older build of
   the refused code: its own trace judged its own closure, and the refusal
-  says nothing the judge did not record on it. A refusal with no `causes`
-  keeps the whole scope, every one stored before S17 included. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
+  says nothing the judge did not record on it. The same image is the same
+  judge code, not the same run settings (`NCC_INPUT`'s `firmware_inputs`):
+  a pass from a run with the inputs pass off kept no probe as an input, so a
+  probe would have refused it on its merits (review T8). A refusal with no
+  `causes` keeps the whole scope, every one stored before S17 included. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
   timestamp, the refusing build's `inserted_at` (the newest refusal's, when
   several apply), the same hold `Portal.Precompiled.Holds` gives a new
   build of the target at ingest.
