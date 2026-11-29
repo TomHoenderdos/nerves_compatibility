@@ -1,87 +1,259 @@
-"""Verify jump-host configuration and credential cleanup using synthetic keys."""
+"""Verify the detached deploy, jump-host configuration and credential cleanup with a fake ssh.
 
+The fake ssh runs each command string the way a host's shell would, here, so the
+start and poll commands the script sends are the ones under test. A fake deploy.sh
+records how it was started and goes on only once a poll came, so a start that
+waited for the deploy would never return.
+"""
+
+import fcntl
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
+import time
+from types import SimpleNamespace
 import unittest
 
 
 SCRIPT = Path(__file__).with_name("ssh-deploy.sh")
+SHA = "a" * 40
+
+FAKE_SSH = r"""#!/usr/bin/env python3
+import json, os, stat, sys
+from pathlib import Path
+args, flags, config = sys.argv[1:], [], None
+while args and args[0].startswith("-"):
+    flag = args.pop(0)
+    flags.append(flag)
+    if flag == "-F":
+        config = Path(args.pop(0))
+host, command = args[0], " ".join(args[1:])
+with open(os.environ["SSH_TEST_CALLS"], "a") as calls:
+    calls.write(json.dumps({
+        "flags": flags, "host": host, "command": command, "config": config.read_text(),
+        "key_modes": sorted(stat.S_IMODE(p.stat().st_mode) for p in config.parent.glob("*key")),
+        "sid": os.getsid(0),
+    }) + "\n")
+status = int(os.environ["SSH_STATUS"])
+if status:
+    sys.exit(status)
+if command.startswith("tail "):
+    failures = Path(os.environ["SSH_TEST_FAILURES"])
+    failed = int(failures.read_text()) if failures.exists() else 0
+    if failed < int(os.environ["SSH_FAIL_POLLS"]):
+        failures.write_text(str(failed + 1))
+        sys.exit(255)
+    Path(os.environ["SSH_TEST_GO"]).touch()
+# sshd hands the command a pipe; -n closes its other end at once.
+channel, other_end = os.pipe()
+os.close(other_end)
+os.dup2(channel, 0)
+os.execvp("bash", ["bash", "-c", command])
+"""
+
+FAKE_DEPLOY = r"""#!/usr/bin/env python3
+import json, os, stat, sys, time
+from pathlib import Path
+root = Path(__file__).parent
+null, stdin = os.stat(os.devnull), os.fstat(0)
+(root / "deploy.json").write_text(json.dumps({
+    "args": sys.argv[1:], "sid": os.getsid(0),
+    "stdin_is_null": stat.S_ISCHR(stdin.st_mode) and stdin.st_rdev == null.st_rdev,
+}))
+print("deploy: draining", flush=True)
+deadline = time.monotonic() + 10
+while not (root / "go").exists():
+    if time.monotonic() > deadline:
+        print("deploy: no poll came", flush=True)
+        sys.exit(99)
+    time.sleep(0.05)
+print("deploy: activated", flush=True)
+if os.environ.get("FAKE_DEPLOY_HANG"):
+    deadline = time.monotonic() + 30
+    while not (root / "stop").exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+sys.exit(int(os.environ.get("FAKE_DEPLOY_STATUS", "0")))
+"""
+
+# Linux has both; macOS has neither.
+FAKE_SETSID = r"""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+if args[:1] == ["-f"]:
+    args = args[1:]
+    if os.fork():
+        sys.exit(0)
+os.setsid()
+os.execvp(args[0], args)
+"""
+
+FAKE_FLOCK = r"""#!/usr/bin/env python3
+import fcntl, sys
+args, mode = sys.argv[1:], fcntl.LOCK_EX
+if args[:1] == ["-n"]:
+    args, mode = args[1:], mode | fcntl.LOCK_NB
+try:
+    fcntl.flock(int(args[0]), mode)
+except BlockingIOError:
+    sys.exit(1)
+"""
+
+
+def executable(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
 
 
 class SshDeploymentTest(unittest.TestCase):
-    def run_ssh(self, role, **overrides):
+    def run_ssh(self, role, hold_lock=False, **overrides):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             runner = root / "runner"
             runner.mkdir()
-            log = root / "log"
-            ssh = root / "ssh"
-            ssh.write_text("""#!/usr/bin/env python3
-import json, os, stat, sys
-from pathlib import Path
-config = Path(sys.argv[2])
-data = {"args": sys.argv[3:], "config": config.read_text(),
-        "key_modes": [stat.S_IMODE(p.stat().st_mode) for p in config.parent.glob("*key")]}
-Path(os.environ["SSH_TEST_LOG"]).write_text(json.dumps(data))
-sys.exit(int(os.environ["SSH_STATUS"]))
-""")
-            ssh.chmod(0o755)
+            fakes = root / "bin"
+            fakes.mkdir()
+            executable(fakes / "ssh", FAKE_SSH)
+            for name, text in (("setsid", FAKE_SETSID), ("flock", FAKE_FLOCK)):
+                if shutil.which(name) is None:
+                    executable(fakes / name, text)
+            executable(root / "deploy.sh", FAKE_DEPLOY)
+            calls = root / "calls"
             env = {
                 **os.environ,
-                "PATH": f"{root}{os.pathsep}{os.environ['PATH']}",
-                "SSH_TEST_LOG": str(log), "SSH_STATUS": "0",
-                "RUNNER_TEMP": str(runner), "GITHUB_SHA": "a" * 40,
-                "DEPLOY_HOST": "portal.example.test", "BUILDER_HOST": "100.64.1.2",
+                "PATH": f"{fakes}{os.pathsep}{os.environ['PATH']}",
+                "SSH_TEST_CALLS": str(calls), "SSH_TEST_FAILURES": str(root / "failures"),
+                "SSH_TEST_GO": str(root / "go"), "SSH_STATUS": "0", "SSH_FAIL_POLLS": "0",
+                "RUNNER_TEMP": str(runner), "GITHUB_SHA": SHA,
+                "DEPLOY_HOST": "portal.example.test", "BUILDER_HOST": "builder.example.test",
                 "DEPLOY_SSH_KEY": "synthetic-portal-key",
                 "BUILDER_DEPLOY_SSH_KEY": "synthetic-builder-key",
                 "DEPLOY_KNOWN_HOSTS": "synthetic-known-hosts",
-                "NCC_REMOTE_DEPLOY": "/srv/example/deploy.sh",
+                "NCC_REMOTE_DEPLOY": str(root / "deploy.sh"),
+                "NCC_DEPLOY_LOG_DIR": str(root / "logs"), "NCC_DEPLOY_LOCK": str(root / "deploy.lock"),
+                "NCC_DEPLOY_POLL_SECONDS": "0",
                 **overrides,
             }
-            result = subprocess.run(
-                ["bash", str(SCRIPT), role], env=env, capture_output=True, text=True, timeout=5
-            )
-            data = json.loads(log.read_text()) if log.exists() else None
+            with open(root / "deploy.lock", "w") as lock:
+                if hold_lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                result = subprocess.run(
+                    ["bash", str(SCRIPT), role], env=env, capture_output=True, text=True, timeout=30
+                )
+            self.finish_deploy(root)
             self.assertEqual(list(runner.iterdir()), [], "temporary credentials leaked")
-            return result, data
+            deploy = root / "deploy.json"
+            return SimpleNamespace(
+                result=result,
+                calls=[json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else [],
+                deploy=json.loads(deploy.read_text()) if deploy.exists() else None,
+            )
 
-    def test_builder_uses_jump_host_strict_verification_and_exact_sha(self):
-        result, data = self.run_ssh("builder")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("ProxyJump portal", data["config"])
-        self.assertIn("StrictHostKeyChecking yes", data["config"])
-        self.assertEqual(data["args"], ["builder", "/srv/example/deploy.sh", "a" * 40, "builder"])
-        self.assertEqual(data["key_modes"], [0o600, 0o600])
+    # Lets a deploy the script left running end before its directory goes.
+    def finish_deploy(self, root):
+        (root / "go").touch()
+        (root / "stop").touch()
+        for log in (root / "logs").glob("*.log"):
+            deadline = time.monotonic() + 15
+            while "DEPLOY_EXIT=" not in log.read_text() and time.monotonic() < deadline:
+                time.sleep(0.05)
 
-    def test_portal_has_no_jump_and_failed_ssh_cleans_up(self):
-        result, data = self.run_ssh("portal", SSH_STATUS="255")
-        self.assertEqual(result.returncode, 255)
-        self.assertNotIn("ProxyJump", data["config"])
-        self.assertEqual(data["key_modes"], [0o600])
+    def polls(self, run):
+        return [call for call in run.calls if call["command"].startswith("tail ")]
 
-    def test_portal_runs_the_configured_remote_script(self):
-        result, data = self.run_ssh("portal")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(data["args"], ["portal", "/srv/example/deploy.sh", "a" * 40])
+    def starts(self, run):
+        return [call for call in run.calls if "setsid -f nohup" in call["command"]]
+
+    def test_the_deploy_runs_detached_and_its_exit_code_is_the_jobs(self):
+        run = self.run_ssh("builder", FAKE_DEPLOY_STATUS="7")
+        self.assertEqual(run.result.returncode, 7, run.result.stderr)
+        self.assertIn("deploy.sh exited 7", run.result.stderr)
+        self.assertEqual(run.deploy["args"], [SHA, "builder"])
+        self.assertTrue(run.deploy["stdin_is_null"])
+        [start] = self.starts(run)
+        self.assertNotEqual(run.deploy["sid"], start["sid"], "the deploy shares the ssh session")
+        out = run.result.stdout
+        self.assertLess(out.index("deploy: draining\n"), out.index("deploy: activated\n"))
+        self.assertNotIn("no poll came", out)
+        self.assertNotIn("DEPLOY_EXIT", out)
+
+    def test_builder_calls_jump_with_keepalives_and_strict_verification(self):
+        run = self.run_ssh("builder")
+        self.assertEqual(run.result.returncode, 0, run.result.stderr)
+        self.assertEqual(run.calls[0]["command"], "true")
+        self.assertGreater(len(run.calls), 2)
+        for call in run.calls:
+            self.assertEqual(call["host"], "builder")
+            self.assertIn("-n", call["flags"])
+            for line in ("ProxyJump portal", "StrictHostKeyChecking yes", "ServerAliveInterval 15",
+                         "ServerAliveCountMax 4", "ConnectTimeout 60"):
+                self.assertIn(line, call["config"])
+            self.assertEqual(call["key_modes"], [0o600, 0o600])
+
+    def test_portal_runs_the_configured_remote_script_detached(self):
+        run = self.run_ssh("portal")
+        self.assertEqual(run.result.returncode, 0, run.result.stderr)
+        self.assertEqual(run.deploy["args"], [SHA])
+        self.assertEqual(len(self.starts(run)), 1)
+        for call in run.calls:
+            self.assertEqual(call["host"], "portal")
+            self.assertNotIn("ProxyJump", call["config"])
+            self.assertIn("ConnectTimeout 15", call["config"])
+            self.assertIn("ServerAliveInterval 15", call["config"])
+            self.assertEqual(call["key_modes"], [0o600])
+
+    def test_a_failed_start_cleans_up(self):
+        run = self.run_ssh("portal", SSH_STATUS="255")
+        self.assertEqual(run.result.returncode, 255)
+        self.assertEqual(len(run.calls), 1)
+        self.assertIsNone(run.deploy)
+
+    def test_a_poll_that_fails_once_is_retried(self):
+        run = self.run_ssh("portal", SSH_FAIL_POLLS="1")
+        self.assertEqual(run.result.returncode, 0, run.result.stderr)
+        self.assertIn("failed (1 of 5); retrying", run.result.stderr)
+        self.assertGreaterEqual(len(self.polls(run)), 2)
+        self.assertEqual(len(self.starts(run)), 1)
+        self.assertIn("deploy: activated\n", run.result.stdout)
+
+    def test_polls_that_keep_failing_give_up_and_leave_the_deploy_running(self):
+        run = self.run_ssh("portal", SSH_FAIL_POLLS="99")
+        self.assertEqual(run.result.returncode, 255)
+        self.assertIn("lost contact with the portal host", run.result.stderr)
+        self.assertEqual(len(self.polls(run)), 5)
+        self.assertEqual(len(self.starts(run)), 1)
+
+    def test_a_deploy_that_never_writes_its_exit_times_out(self):
+        run = self.run_ssh("portal", FAKE_DEPLOY_HANG="1",
+                           NCC_DEPLOY_WAIT_SECONDS="2", NCC_DEPLOY_POLL_SECONDS="1")
+        self.assertEqual(run.result.returncode, 124)
+        self.assertIn("no DEPLOY_EXIT from the portal host within 2s", run.result.stderr)
+        self.assertIn("deploy: activated\n", run.result.stdout)
+
+    def test_a_deploy_holding_the_lock_keeps_ci_out(self):
+        run = self.run_ssh("builder", hold_lock=True)
+        self.assertEqual(run.result.returncode, 1)
+        self.assertIn("another deployment is running", run.result.stdout)
+        self.assertIsNone(run.deploy)
 
     # No path in the repository to fall back to: without the secret, nothing runs.
     def test_a_missing_or_odd_remote_script_never_reaches_ssh(self):
         for value in ("", "deploy.sh", "/srv/../etc/deploy.sh", "/srv/x;reboot"):
             with self.subTest(value=value):
-                result, data = self.run_ssh("portal", NCC_REMOTE_DEPLOY=value)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn("NCC_REMOTE_DEPLOY", result.stderr)
-                self.assertIsNone(data)
+                run = self.run_ssh("portal", NCC_REMOTE_DEPLOY=value)
+                self.assertNotEqual(run.result.returncode, 0)
+                self.assertIn("NCC_REMOTE_DEPLOY", run.result.stderr)
+                self.assertEqual(run.calls, [])
 
-    def test_invalid_commit_or_host_never_reaches_ssh(self):
-        for overrides in ({"GITHUB_SHA": "main"}, {"BUILDER_HOST": "host\nProxyCommand unsafe"}):
+    def test_invalid_commit_host_or_wait_never_reaches_ssh(self):
+        for overrides in ({"GITHUB_SHA": "main"}, {"BUILDER_HOST": "host\nProxyCommand unsafe"},
+                          {"NCC_DEPLOY_WAIT_SECONDS": "4h"}, {"NCC_DEPLOY_LOG_DIR": "/var/log/x y"}):
             with self.subTest(overrides=overrides):
-                result, data = self.run_ssh("builder", **overrides)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIsNone(data)
+                run = self.run_ssh("builder", **overrides)
+                self.assertNotEqual(run.result.returncode, 0)
+                self.assertEqual(run.calls, [])
 
 
 if __name__ == "__main__":
