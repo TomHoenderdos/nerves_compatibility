@@ -58,6 +58,19 @@ defmodule PortalWeb.Router do
     plug PortalWeb.Plugs.RateLimit, bucket: :precompiled_report
   end
 
+  # `/precompiled`, the page about the precompiled client. No session and a
+  # policy that loads nothing: the page has no script, only inline styles and
+  # a `data:` favicon.
+  pipeline :precompiled_home do
+    plug :accepts, ["html"]
+
+    plug :put_secure_browser_headers, %{
+      "content-security-policy" =>
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; " <>
+          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+    }
+  end
+
   # For endpoints a browser calls with `fetch`, not by navigating: they need a
   # session and a CSRF check like any other browser route, but they answer
   # JSON. `:browser` cannot serve them -- it opens with `plug :accepts,
@@ -284,6 +297,21 @@ defmodule PortalWeb.Router do
     pipe_through :precompiled_report_retract
 
     delete "/precompiled/reports/:id", PrecompiledReportController, :delete, log: false
+  end
+
+  scope "/", PortalWeb do
+    pipe_through :precompiled_home
+
+    get "/precompiled", PrecompiledHomeController, :index
+  end
+
+  # The API's own root sends a browser to `/precompiled`; any other client gets
+  # a 404. Also `/api/precompiled/`: the router ignores a trailing slash, and
+  # a pull zone asks for exactly that when someone opens the content host's
+  # `/`. No pipeline, so no `accepts` plug turns a client away before the
+  # controller decides.
+  scope "/api", PortalWeb do
+    get "/precompiled", PrecompiledHomeController, :api_root
   end
 
   # Every route in this scope must have an `operation` spec on its controller

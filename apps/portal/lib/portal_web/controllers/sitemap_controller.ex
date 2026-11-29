@@ -19,7 +19,7 @@ defmodule PortalWeb.SitemapController do
   # a build finishes, the rest whenever the catalog does; `changefreq` and
   # `priority` are advisory and every major crawler ignores them, so they are
   # omitted rather than invented.
-  @static_paths ["/", "/packages", "/failure_clusters", "/stats"]
+  @static_paths ["/", "/packages", "/failure_clusters", "/stats", "/precompiled"]
 
   # One hour. The catalog moves when a build finishes, which is minutes at
   # best, and a crawler refetching this more often than hourly is not learning

@@ -68,6 +68,14 @@ than cache by default and bypass a list:
   its own endpoint) — none of it is
   content-addressed, so none of it belongs on a pull zone built for this API
 
+The one exception is the zone's own `/`, which a person may open. The
+origin answers `/api/precompiled` (and `/api/precompiled/`) with a `302` to
+the portal's `/precompiled` page when the request accepts `text/html`, and
+`404` otherwise, both `no-store` and `vary: accept`. Let that path through
+uncached: some providers block a zone's root path by default (Bunny's
+"Block root path access"), and a visitor then sees the provider's error page
+instead of the redirect. Clients never request it.
+
 ## 4. Turn it on
 
 1. Check the zone: `curl -sI https://cdn.example/files/<a sha256 from any manifest>`

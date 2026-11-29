@@ -19,7 +19,7 @@ defmodule PortalWeb.ApiSpec do
   alias OpenApiSpex.{ExternalDocumentation, Info, OpenApi, Paths, Tag}
 
   # Routes under /api that describe the API rather than being part of it.
-  @self_paths ["/api/docs", "/api/openapi.json"]
+  @self_paths ["/api/docs", "/api/openapi.json", "/api/precompiled"]
 
   # Path parameters the controller accepts with or without a `.json` suffix.
   # The suffixed form is the one the documentation and clients use, so the

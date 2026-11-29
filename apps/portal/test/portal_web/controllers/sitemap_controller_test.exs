@@ -40,7 +40,7 @@ defmodule PortalWeb.SitemapControllerTest do
     test "lists the static pages a crawler would otherwise have to guess", %{conn: conn} do
       body = conn |> get(~p"/sitemap.xml") |> response(200)
 
-      for path <- ["/packages", "/failure_clusters", "/stats"] do
+      for path <- ["/packages", "/failure_clusters", "/stats", "/precompiled"] do
         assert body =~ "<loc>#{PortalWeb.Endpoint.url()}#{path}</loc>"
       end
     end

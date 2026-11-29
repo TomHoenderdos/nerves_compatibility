@@ -25,7 +25,7 @@ defmodule PortalWeb.ApiSpecTest do
       end
     end
 
-    test "every /api route is documented except the spec and its docs page" do
+    test "every /api route is documented except the spec and the pages about it" do
       api_paths =
         PortalWeb.Router.__routes__()
         |> Enum.map(& &1.path)
@@ -36,7 +36,7 @@ defmodule PortalWeb.ApiSpecTest do
 
       left_out = MapSet.difference(api_paths, documented)
 
-      assert left_out == MapSet.new(["/api/docs", "/api/openapi.json"]),
+      assert left_out == MapSet.new(["/api/docs", "/api/openapi.json", "/api/precompiled"]),
              "left out of the spec: #{inspect(MapSet.to_list(left_out))}"
     end
 
