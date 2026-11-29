@@ -1315,9 +1315,12 @@ defmodule NccWorker.Portability do
 
   # Stream S17: the releases whose trees refused (`native_output/2`), as
   # `%{app, version}` from the run's lock, when every one is a locked Hex
-  # release and no beam of the package's ebin is a foreign one: then the
-  # trees alone refused. Anything else is nil.
+  # release of a dependency and no beam of the package's ebin is a foreign
+  # one: then the trees alone refused. The package's own tree is no
+  # dependency's release (review T2). Anything else is nil.
   defp native_causes(%Context{hex: {_home, releases}} = ctx, dirty) when is_map(releases) do
+    own? = ctx.package in dirty
+
     causes =
       for app <- dirty do
         case Map.get(releases, app) do
@@ -1326,7 +1329,7 @@ defmodule NccWorker.Portability do
         end
       end
 
-    if Enum.all?(causes, &is_map/1) and foreign_beam(ctx) == nil, do: causes
+    if not own? and Enum.all?(causes, &is_map/1) and foreign_beam(ctx) == nil, do: causes
   end
 
   defp native_causes(_ctx, _dirty), do: nil

@@ -100,8 +100,9 @@ defmodule NccWorker.FirmwareJudge do
     * its reason is the native output check's for a natively built
       dependency's source tree (`NccWorker.Portability`, whose
       `native_causes` names each such release only when every check before
-      it passed, each is a locked Hex release and no beam of the package's
-      ebin is foreign), the first release's;
+      it passed, each is a locked Hex release of a dependency, never the
+      package's own tree, and no beam of the package's ebin is foreign), the
+      first release's;
     * its classes (`classes/2` of `texts/1`, `package`'s) are exactly
       `["probe"]`;
     * without its `probe_refusals` its texts hit no class: the class comes

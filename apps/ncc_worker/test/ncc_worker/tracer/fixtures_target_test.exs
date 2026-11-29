@@ -181,6 +181,12 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
       "fx_dep_tree" => gen_board("fx_dep_tree", @gen_tree),
       "fx_board_dep_tree" => dep_tree_board(board("fx_board_dep_tree")),
       "fx_board_beam_dep_tree" => dep_tree_board(gen_board("fx_board_beam_dep_tree", @gen_beam)),
+      # Review T2: a package whose own native build writes into its own
+      # source dir. Review T3: a package that reads the host, with such a
+      # dependency in its closure.
+      "fx_board_tree" => gen_board("fx_board_tree", @gen_tree),
+      "fx_board_os_dep_tree" =>
+        dep_tree_board(board("fx_board_os_dep_tree", "@os :os.version()\n  def os, do: @os")),
       # The package's compile reading a file the native build put in its ebin.
       "fx_board_data" =>
         gen_board(
@@ -246,7 +252,8 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
 
   @apps ~w(elixir_make fx_board fx_board_os fx_board_sneaky fx_board_tool_lib fx_board_tool_alias
            fx_board_make_env fx_board_gen fx_board_beam fx_board_data fx_dep_data
-           fx_board_dep_data fx_dep_tree fx_board_dep_tree fx_board_beam_dep_tree)
+           fx_board_dep_data fx_dep_tree fx_board_dep_tree fx_board_beam_dep_tree fx_board_tree
+           fx_board_os_dep_tree)
 
   setup_all do
     root =
@@ -469,6 +476,26 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
     end
 
     assert %{status: :pass, native_causes: nil} = target_verdict(ctx, "fx_board")
+  end
+
+  # Review T3: an earlier refusal is the reason, whatever the trees are.
+  test "a host read with a dependency's dirty tree in the closure names no causes", ctx do
+    assert %{status: :skip} = v = target_verdict(ctx, "fx_board_os_dep_tree")
+    refute v.reason =~ "source tree is not its verified tarball's"
+
+    assert "natively built dependency's source tree is not its verified tarball's: fx_dep_tree" in v.refusal_texts
+
+    assert v.native_causes == nil
+  end
+
+  # Review T2: the package's own tree is no dependency's release.
+  test "a package whose own native build wrote into its source tree names no causes", ctx do
+    assert %{status: :skip} = v = target_verdict(ctx, "fx_board_tree")
+
+    assert v.reason ==
+             "natively built dependency's source tree is not its verified tarball's: fx_board_tree"
+
+    assert v.native_causes == nil
   end
 
   test "without the Nerves roots the toolchain path is the builder's own", ctx do
