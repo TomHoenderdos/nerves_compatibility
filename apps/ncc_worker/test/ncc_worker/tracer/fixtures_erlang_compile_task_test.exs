@@ -10,10 +10,11 @@ defmodule NccWorker.Tracer.FixturesErlangCompileTaskTest do
   # S19: opentelemetry_process_propagator 0.4.0's `lib/task.ex` asks
   # `function_exported?(Task, :completed, 1)` at compile time. Alone,
   # `mix deps.compile` of a pure-Elixir dependency leaves Task unloaded
-  # there and `mix compile` does not, so the loaded-now rule refuses it. But
-  # a dependency with a `src/*.erl` has Mix's Erlang compiler run first, in
-  # the same VM, and its `compile_entries/6` calls Task.async_stream/3
-  # whenever a source is stale, as every one is in a fresh compile.
+  # there and 1.20's `mix compile` does not, so the loaded-now rule refuses
+  # it. But a dependency with a `src/*.erl` has Mix's Erlang compiler run
+  # first, in the same VM, and its `compile_entries/6` calls
+  # Task.async_stream/3 whenever a source is stale, as every one is in a
+  # fresh compile.
   @refusal "compile-time probe of whether a module is loaded: "
   @probe "function_exported?(Task, :completed, 1)"
 
@@ -109,7 +110,9 @@ defmodule NccWorker.Tracer.FixturesErlangCompileTaskTest do
   test "the same dependency without its Erlang source still refuses", %{tmp_dir: dir} do
     proj = fixture(dir, expr: @probe, erl: false)
     assert {"false", _} = untraced(proj, ["deps.compile"])
-    assert {"true", _} = untraced(proj, ["compile"])
+    # 1.20's `deps.loadpaths` checks the locks through Task.async_stream/3 first; 1.19's does not.
+    compile_value = if Version.match?(System.version(), ">= 1.20.0"), do: "true", else: "false"
+    assert {^compile_value, _} = untraced(proj, ["compile"])
 
     traced = traced(proj)
     # `compile.erlang` finds no source and never calls the compiler.
