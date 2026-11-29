@@ -12,13 +12,13 @@ defmodule NccWorker.FirmwareAppOnlyTest do
 
   test "a call into another module, by alias, atom or name, or a compiler or alias key, may" do
     for {from, to} <- [
-          {"def application do\n    []", "def application do\n    [env: [m: NervesMotd.f()]]"},
-          {"def application do\n    []", "def application do\n    [env: [m: :motd.f()]]"},
+          {"def application do\n    []", "def application do\n    [x: [m: NervesMotd.f()]]"},
+          {"def application do\n    []", "def application do\n    [x: [m: :motd.f()]]"},
           {"def application do\n    []",
-           ~s|def application do\n    [env: [m: String.to_atom("x")]]|},
-          {"def application do\n    []", "def application do\n    [env: [m: apply(M, :f, [])]]"},
+           ~s|def application do\n    [x: [m: String.to_atom("x")]]|},
+          {"def application do\n    []", "def application do\n    [x: [m: apply(M, :f, [])]]"},
           {"def application do\n    []",
-           "def application do\n    [env: [m: Code.eval_string(\"1\")]]"},
+           "def application do\n    [x: [m: Code.eval_string(\"1\")]]"},
           {"deps: deps(),", "deps: deps(),\n      compilers: [:x] ++ Mix.compilers(),"},
           {"deps: deps(),", "deps: deps(),\n      aliases: [compile: [\"x\"]],"},
           {"deps: deps(),", "deps: deps(),\n      elixirc_paths: [\"other\"],"},
@@ -39,23 +39,23 @@ defmodule NccWorker.FirmwareAppOnlyTest do
   # construction (the reviewer's `appcheck.exs`).
   @application "def application do\n    []"
   @reaching [
-    "[env: [m: struct(:\"Elixir.NervesMotd.S\", [])]]",
-    "[env: [m: Enum.sort([1, 2], :\"Elixir.NervesMotd.Cmp\")]]",
-    "[env: [m: Enum.sort([1, 2], :nerves_motd_cmp)]]",
-    "[env: [m: \"\#{%{__struct__: :\"Elixir.NervesMotd.S\"}}\"]]",
-    "[env: [m: get_in(%{__struct__: :\"Elixir.NervesMotd.S\"}, [:k])]]",
-    "[env: [m: Mix.Project.in_project(:nerves_motd, \"deps/nerves_motd\", fn _ -> 1 end)]]",
-    "[env: [m: System.cmd(\"mix\", [\"run\", \"-e\", \"NervesMotd.f()\"])]]",
-    "[env: [m: length(Path.wildcard(Mix.Project.build_path() <> \"/lib/x/ebin/*.beam\"))]]",
-    "[env: [m: List.to_atom(~c\"x\")]]",
-    "(\n    alias :\"Elixir.NervesMotd\", as: Keyword\n    [env: [m: Keyword.f()]])",
-    "(\n    import :nerves_motd_erl\n    [env: [m: f()]])",
-    "[env: [m: Mix.Project.config()[:version]]]",
-    "[env: [m: inspect(%{__struct__: :\"Elixir.NervesMotd.S\"})]]",
-    "[env: [m: :\"Elixir.\#{\"NervesMotd\"}\"]]",
-    "[env: [m: %{__struct__: :\"Elixir.NervesMotd.S\"}]]",
-    "[env: [m: \"\#{Mix.env()}\"]]",
-    "[env: [m: Map.get(%{}, :k)]]"
+    "[x: [m: struct(:\"Elixir.NervesMotd.S\", [])]]",
+    "[x: [m: Enum.sort([1, 2], :\"Elixir.NervesMotd.Cmp\")]]",
+    "[x: [m: Enum.sort([1, 2], :nerves_motd_cmp)]]",
+    "[x: [m: \"\#{%{__struct__: :\"Elixir.NervesMotd.S\"}}\"]]",
+    "[x: [m: get_in(%{__struct__: :\"Elixir.NervesMotd.S\"}, [:k])]]",
+    "[x: [m: Mix.Project.in_project(:nerves_motd, \"deps/nerves_motd\", fn _ -> 1 end)]]",
+    "[x: [m: System.cmd(\"mix\", [\"run\", \"-e\", \"NervesMotd.f()\"])]]",
+    "[x: [m: length(Path.wildcard(Mix.Project.build_path() <> \"/lib/x/ebin/*.beam\"))]]",
+    "[x: [m: List.to_atom(~c\"x\")]]",
+    "(\n    alias :\"Elixir.NervesMotd\", as: Keyword\n    [x: [m: Keyword.f()]])",
+    "(\n    import :nerves_motd_erl\n    [x: [m: f()]])",
+    "[x: [m: Mix.Project.config()[:version]]]",
+    "[x: [m: inspect(%{__struct__: :\"Elixir.NervesMotd.S\"})]]",
+    "[x: [m: :\"Elixir.\#{\"NervesMotd\"}\"]]",
+    "[x: [m: %{__struct__: :\"Elixir.NervesMotd.S\"}]]",
+    "[x: [m: \"\#{Mix.env()}\"]]",
+    "[x: [m: Map.get(%{}, :k)]]"
   ]
 
   test "any call but use Mix.Project and Mix.env/0 may run a dependency's code" do
@@ -71,7 +71,7 @@ defmodule NccWorker.FirmwareAppOnlyTest do
         "defmodule NervesPack.MixProject do",
         "defmodule Helper do\n  defmodule NervesMotd do\n  end\nend\n\ndefmodule NervesPack.MixProject do"
       )
-      |> String.replace(@application, "def application do\n    [env: [m: NervesMotd.f()]]")
+      |> String.replace(@application, "def application do\n    [x: [m: NervesMotd.f()]]")
 
     refute FirmwareAppOnly.runs_no_dependency_code?(nested)
 
@@ -143,12 +143,97 @@ defmodule NccWorker.FirmwareAppOnlyTest do
     end
   end
 
+  # S12 fix round 2, review G2: Mix writes `to_charlist(description)` into
+  # the `.app`, and `List.Chars` on a tuple or a map dispatches to an
+  # implementation any closure dependency may define. A value Mix
+  # stringifies or takes as a path is a literal, a list of literals or an
+  # attribute every definition of which is one.
+  #
+  # nerves_pack 0.7.1's mix.exs (Apache-2.0), rebuilt from 0.7.2's: the file
+  # its Hex tarball holds has the sha256 the test checks.
+  @nerves_pack_071 @nerves_pack
+                   |> String.replace(~s|@version "0.7.2"|, ~s|@version "0.7.1"|)
+                   |> String.replace(~s|elixir: "~> 1.15"|, ~s|elixir: "~> 1.10"|)
+                   |> String.replace("Common dependencies for", "Initialization setup for")
+                   |> String.replace(~s|"LICENSES/*"|, ~s|"LICENSE"|)
+                   |> String.replace(~s|"README.md",\n        "REUSE.toml"|, ~s|"README.md"|)
+                   |> String.replace(
+                     ~r/licenses: \["CC0-1.0"\],\n      links: %\{.*?\n      \}/s,
+                     ~s|licenses: ["Apache-2.0"],\n      links: %{"GitHub" => @source_url}|
+                   )
+  @description ~s|description: "Common dependencies for Nerves devices",|
+
+  test "a value Mix stringifies or takes as a path is a literal" do
+    assert Base.encode16(:crypto.hash(:sha256, @nerves_pack_071), case: :lower) ==
+             "a4494ce6af11ca6ade8bd32f82bb71a4dee833900e6e6884ddac9104930e9247"
+
+    assert FirmwareAppOnly.runs_no_dependency_code?(@nerves_pack_071)
+
+    for {extra, entry} <- [
+          {"@d \"x\"", "description: @d,"},
+          {"", "description: [\"a\", \"b\"],"},
+          {"", "description: nil,"},
+          {"@d [\"a\", 1]", "description: @d,"}
+        ] do
+      changed = with_entry(extra, "x: 1") |> String.replace(@description, entry)
+      assert changed =~ entry
+      assert FirmwareAppOnly.runs_no_dependency_code?(changed), entry
+    end
+
+    for {extra, entry} <- [
+          {"", ~s|description: {"a", "b"},|},
+          {"", ~s|description: %{"a" => "b"},|},
+          {"", ~s|description: ["a", {"b"}],|},
+          {"", ~s|description: [["a"]],|},
+          {"@d {\"a\", \"b\"}", "description: @d,"},
+          {"@d \"a\"\n  @d %{}", "description: @d,"},
+          {"@d [{\"a\"}]", "description: @d,"},
+          {"", "description: @undefined,"},
+          {"defp d, do: \"a\"", "description: d(),"},
+          {"", "description: Mix.env() == :prod && \"a\","},
+          {"", "description: \"a\#{1}\","},
+          {"", ~s|description: "a", version: {"0", "7"},|},
+          {"", ~s|description: "a", app: %{},|},
+          {"", ~s|description: "a", erlc_include_path: {"include"},|},
+          {"", ~s|description: "a", build_path: {"_build"},|},
+          {"", ~s|description: "a", elixir: {"~> 1.15"},|}
+        ] do
+      changed = with_entry(extra, "x: 1") |> String.replace(@description, entry)
+      assert changed =~ entry
+      assert {:ok, _} = Code.string_to_quoted(changed), entry
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), entry
+    end
+
+    assert FirmwareAppOnly.runs_no_dependency_code?(
+             String.replace(
+               @nerves_pack,
+               @application,
+               "def application do\n    [extra_applications: [:logger], mod: [], env: []]"
+             )
+           )
+
+    for body <- [
+          "[env: [k: 1]]",
+          "[env: [k: {1, 2}]]",
+          "[mod: {:\"Elixir.NervesMotd\", []}]",
+          "[extra_applications: [{:logger, :optional}]]",
+          "[registered: [%{}]]",
+          "[description: {[97]}]",
+          "[vsn: %{}]",
+          "[start_phases: [go: []]]"
+        ] do
+      changed = String.replace(@nerves_pack, @application, "def application do\n    " <> body)
+      assert changed != @nerves_pack, body
+      refute FirmwareAppOnly.runs_no_dependency_code?(changed), body
+    end
+  end
+
   test "attributes, interpolation of literals and attributes, Mix.env/0 and data are clean" do
     changed =
       String.replace(
         @nerves_pack,
         @application,
-        "def application do\n    [env: [a: \"v\#{@version}-\#{1}\", b: {1, 2, 3}, c: Mix.env() != :test and true, d: %{\"k\" => [1.5, nil]}]]"
+        "def application do\n    [x: [a: \"v\#{@version}-\#{1}\", b: {1, 2, 3}, c: Mix.env() != :test and true, d: %{\"k\" => [1.5, nil]}]]"
       )
 
     assert changed != @nerves_pack

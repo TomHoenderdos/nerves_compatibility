@@ -56,8 +56,13 @@ defmodule NccWorker.FirmwareAppOnly do
   a task, a source path or a module to call (`compilers`, `aliases`,
   `elixirc_paths`, `erlc_paths`, ...) or `__struct__` appears anywhere as a
   literal (S12 fix round 2, review G1): as no atom is constructed, no key
-  can evaluate to one. Anything else, or a file that does not parse, keeps
-  the class.
+  can evaluate to one. A value Mix stringifies into the `.app` or takes as
+  a path (`description:`, `version:`, `app:`, `env:`, `mod:`, the `*_path`
+  keys, ...) is a literal string, atom or integer, a list of those, or an
+  attribute every definition of which is one (review G2): Mix writes
+  `to_charlist(description)`, and `List.Chars` on a tuple or a map
+  dispatches to an implementation any closure dependency may define.
+  Anything else, or a file that does not parse, keeps the class.
 
   This does not reopen ruling D2 (a dependency's taint is not scoped by
   reachability): a package that compiles no module and runs no dependency
@@ -86,6 +91,39 @@ defmodule NccWorker.FirmwareAppOnly do
     :listeners,
     :manager,
     :test_paths
+  ]
+  # The project keys (Mix 1.20.5's `compile.app`, `Mix.Project`, the Erlang
+  # compiler) and `application/0` keys whose value Mix stringifies into the
+  # `.app` (`to_charlist(description)`) or takes as a path, or that the `.app`
+  # holds as an application's name, version or modules.
+  @literal_keys [
+    :app,
+    :applications,
+    :build_path,
+    :config_path,
+    :consolidation_path,
+    :deps_app_path,
+    :deps_build_path,
+    :deps_path,
+    :description,
+    :elixir,
+    :env,
+    :erlc_include_path,
+    :extra_applications,
+    :id,
+    :included_applications,
+    :language,
+    :lockfile,
+    :maxP,
+    :maxT,
+    :mod,
+    :modules,
+    :optional_applications,
+    :registered,
+    :runtime_dependencies,
+    :start_phases,
+    :version,
+    :vsn
   ]
   @sources ["lib", "src"]
   @binary_operators [:==, :!=, :===, :!==, :<, :>, :<=, :>=, :and, :or, :&&, :||]
@@ -138,7 +176,12 @@ defmodule NccWorker.FirmwareAppOnly do
   defp statements(statement), do: [statement]
 
   defp clean_body?(statements) do
-    scope = %{own: own_functions(statements), scalars: scalar_attributes(statements)}
+    scope = %{
+      own: own_functions(statements),
+      scalars: attributes(statements, &scalar?/1),
+      literals: attributes(statements, &literal_value?/1)
+    }
+
     Enum.all?(statements, &statement?(&1, scope))
   end
 
@@ -149,13 +192,15 @@ defmodule NccWorker.FirmwareAppOnly do
         do: name
   end
 
-  # The attributes every definition of which is a literal atom, number or
-  # string: only those are interpolated, as `String.Chars` dispatches on any
-  # other term to an implementation any dependency may define.
-  defp scalar_attributes(statements) do
+  # The attributes every definition of which `kind` accepts. Only a scalar
+  # attribute (a literal atom, number or string) is interpolated, and only a
+  # literal one stands where Mix stringifies a value, as `String.Chars` and
+  # `List.Chars` dispatch on any other term to an implementation any
+  # dependency may define.
+  defp attributes(statements, kind) do
     statements
     |> Enum.flat_map(fn
-      {:@, _, [{name, _, [value]}]} when is_atom(name) -> [{name, scalar?(value)}]
+      {:@, _, [{name, _, [value]}]} when is_atom(name) -> [{name, kind.(value)}]
       _ -> []
     end)
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -180,7 +225,11 @@ defmodule NccWorker.FirmwareAppOnly do
     do: true
 
   defp value?(list, scope) when is_list(list), do: Enum.all?(list, &value?(&1, scope))
-  defp value?({key, value}, scope), do: key?(key) and value?(value, scope)
+
+  defp value?({key, value}, scope),
+    do:
+      key?(key) and value?(value, scope) and (key not in @literal_keys or literal?(value, scope))
+
   defp value?({:{}, _, []}, _scope), do: true
 
   defp value?({:{}, _, [head | _] = elements}, scope),
@@ -220,6 +269,19 @@ defmodule NccWorker.FirmwareAppOnly do
   defp part?(_part, _scope), do: false
 
   defp scalar?(value), do: is_atom(value) or is_number(value) or is_binary(value)
+
+  # A value Mix stringifies or takes as a path (review G2): a literal
+  # string, atom or integer, a list of those, or an attribute every
+  # definition of which is one. No tuple, map or own call.
+  defp literal?({:@, _, [{name, _, context}]}, scope) when is_atom(name) and is_atom(context),
+    do: name in scope.literals
+
+  defp literal?(value, _scope), do: literal_value?(value)
+
+  defp literal_value?(list) when is_list(list), do: Enum.all?(list, &literal_scalar?/1)
+  defp literal_value?(value), do: literal_scalar?(value)
+
+  defp literal_scalar?(value), do: is_atom(value) or is_integer(value) or is_binary(value)
 
   defp scalar_attribute?({:@, _, [{name, _, context}]}, scope)
        when is_atom(name) and is_atom(context),
