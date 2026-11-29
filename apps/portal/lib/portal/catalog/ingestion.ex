@@ -1553,11 +1553,12 @@ defmodule Portal.Catalog.Ingestion do
   # (`Withheld.records_config_reads?/1`: rule 1 next to a kept `compile_env`,
   # written by this run) and passed is no longer withheld, so the rebuild
   # un-revokes it, in the transaction that wrote the row. So is a row revoked
-  # for its own compile-time probe (`ToolchainBuild.probe_revocation/0`) at
+  # for a compile-time probe (`ToolchainBuild.probe_revocation/0`) at
   # or before that revocation ran (`ToolchainBuild.probe_revocation_cutover/0`)
   # whose passing rebuild was judged by a worker that records probe inputs
   # (`records_probe_inputs?/1`): that judge decided each probe afresh, as a
-  # compile input the client checks, a reviewed site, or a refusal that
+  # compile input the client checks, a probe whose answer is the same
+  # everywhere (`ToolchainBuild.probe_revocation/0`), or a refusal that
   # would not pass. A rebuild without that proof (an older worker image), a
   # failed, skipped or kept rebuild, or a row revoked for any other reason
   # stays revoked and keeps its mark. The un-revoke serves the rebuild

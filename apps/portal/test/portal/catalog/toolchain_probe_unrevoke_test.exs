@@ -1,6 +1,6 @@
 defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
   @moduledoc """
-  A toolchain build revoked for its own compile-time probe
+  A toolchain build revoked for a compile-time probe
   (`ToolchainBuild.probe_revocation/0`) is served again by a rebuild that
   passes and was judged by a worker that records probe inputs (the
   `probe_inputs` observations key). Every other rebuild leaves it revoked,

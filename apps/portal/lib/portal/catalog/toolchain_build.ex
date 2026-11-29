@@ -181,11 +181,16 @@ defmodule Portal.Catalog.ToolchainBuild do
   def withheld_revocation, do: @withheld_revocation
 
   @doc """
-  The `revoked_reason` of a pass revoked because its own compile made a
-  compile-time probe that a worker before probe inputs judged without
-  recording it (2026-11-21, F330). A rebuild by a worker that records probe
-  inputs (`probe_inputs` in its observations) judges each such probe afresh:
-  a compile input the client checks, or a refusal.
+  The `revoked_reason` of a pass revoked on 2026-11-21 (F330) for a
+  compile-time probe a worker before probe inputs judged without recording
+  it: the build's own probe of an OTP application, of a module or
+  application outside its closure, or of whether a module is loaded, or a
+  closure dependency's probe of an OTP application. A rebuild by a worker
+  that records probe inputs (`probe_inputs` in its observations) judges each
+  such probe afresh: a compile input the client checks (`probe` in
+  `compile_inputs`), a probe allowed because its answer is the same
+  everywhere (a module of the `mix.exs` base list, an earlier ensure-load in
+  the same process, a reviewed or guarded site), or a refusal.
 
   The text belongs to that one revocation (`probe_revocation_cutover/0`). A
   new revocation, of what a judge that records probe inputs passed, must use
@@ -314,7 +319,7 @@ defmodule Portal.Catalog.ToolchainBuild do
 
     # The rebuild of a row revoked for its withheld closure recorded its
     # config reads, so the withheld list no longer applies to it; that of a
-    # row revoked for its own compile-time probe (at or before
+    # row revoked for a compile-time probe (at or before
     # `probe_revocation_cutover/0`) recorded its probe inputs, so the probe
     # is judged afresh. The caller names the reason its proof is for
     # (`reason`, one of the two), and only a row revoked with exactly that
