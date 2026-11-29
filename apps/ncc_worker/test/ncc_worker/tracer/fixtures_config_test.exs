@@ -300,7 +300,11 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
         """
       }
     },
-    # The same, its diagnostics captured and kept.
+    # The same inside `Code.with_diagnostics/1`, its result baked into an
+    # attribute. Inside a compile the capture does not get the checker's
+    # warning (it goes to the compiler around it), but the window has a mark
+    # that can hand diagnostics back, so the read stays unjudged: a
+    # conservative miss.
     "fx_tc_create_kept" =>
       lib("fx_tc_create_kept", """
       defmodule FxTcCreateKept do
@@ -992,7 +996,8 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
   end
 
   # The same module defined inside a capture of diagnostics: the window has
-  # another mark, so the read cannot be judged.
+  # another mark, so the read cannot be judged, though here the capture
+  # does not get the checker's warning.
   test "a type-checker warning on a Module.create/3 module the package captures cannot be judged",
        ctx do
     assert %{status: :skip, reason: @cnj, observations: obs} =

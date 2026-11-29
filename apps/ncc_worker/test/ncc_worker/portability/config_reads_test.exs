@@ -548,8 +548,11 @@ defmodule NccWorker.Portability.ConfigReadsTest do
     # checker's warning on the new module goes to the
     # `Kernel.ParallelCompiler` around it (the checker the calling process
     # names is the compiler's own process, here the test's), which returns
-    # it to its caller, Mix in a real build, with the compile's warnings. An
-    # Elixir that changes either fails here.
+    # it to its caller, Mix in a real build, with the compile's warnings;
+    # the caller's mailbox stays empty and nothing is collected for a
+    # `Code.with_diagnostics/2` around it. An Elixir that changes any of
+    # these fails here. It runs on the Elixir the suite runs on: CI runs
+    # 1.20 only, so 1.19 is pinned by a run on 1.19.
     @tag :tmp_dir
     @tag skip: is_nil(ConfigReads.reviewed(System.version())) && "no reviewed toolchain reads"
     test "Module.create/3 in a compile hands its checker warning to the compiler, not its caller",
@@ -568,7 +571,9 @@ defmodule NccWorker.Portability.ConfigReadsTest do
         )
 
       {checker_owner, _cache} = Process.get(:elixir_checker_info)
-      send(:erlang.list_to_pid(#{inspect(:erlang.pid_to_list(self()))}), {:created, created, self(), checker_owner})
+      {:messages, messages} = Process.info(self(), :messages)
+      diagnostics = Process.get(:elixir_code_diagnostics)
+      send(:erlang.list_to_pid(#{inspect(:erlang.pid_to_list(self()))}), {:created, created, self(), checker_owner, messages, diagnostics})
       """)
 
       on_exit(fn ->
@@ -582,11 +587,16 @@ defmodule NccWorker.Portability.ConfigReadsTest do
         end)
 
       assert {:ok, [^module], %{runtime_warnings: runtime}} = result
-      assert_received {:created, created, caller, checker_owner}
+      assert_received {:created, created, caller, checker_owner, messages, diagnostics}
       assert {:module, ^module, binary, {:f, 0}} = created
       assert is_binary(binary)
       assert checker_owner == self()
       refute caller == self()
+
+      # Nothing reached the caller: no message, and nothing where
+      # `Code.with_diagnostics/2` collects (`:elixir_code_diagnostics`).
+      assert messages == []
+      assert diagnostics == nil
 
       assert [warning] = for(w <- runtime, w.message =~ "Integer.to_string", do: w)
       assert warning.file == file

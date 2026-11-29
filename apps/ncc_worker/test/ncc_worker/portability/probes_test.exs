@@ -222,7 +222,7 @@ defmodule NccWorker.Portability.ProbesTest do
     test "in a marked window, function_exported/3 of a module on the path is dropped",
          %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["kernel", "inets"]})
-      c = %{c | nested: %{"pkg" => ["Elixir.Module:create/3"]}}
+      c = %{c | nested: %{"pkg" => ["Module.create/3"]}}
       on_path = &probe("httpc", mfa: &1, arg: %{"checker" => true})
 
       assert Probes.decide(on_path.("erlang:function_exported/3"), c, "pkg") == :ignore
@@ -230,7 +230,7 @@ defmodule NccWorker.Portability.ProbesTest do
 
       off_path = probe("dbg", mfa: "erlang:function_exported/3", arg: %{"checker" => true})
       assert {:unjudged, why} = Probes.decide(off_path, c, "pkg")
-      assert why =~ "nested compile (Elixir.Module:create/3)"
+      assert why =~ "nested compile (Module.create/3)"
     end
 
     # cache_module/2 asks module_loaded/1 before loading, but for an Erlang
@@ -239,7 +239,7 @@ defmodule NccWorker.Portability.ProbesTest do
     test "in a marked window, cache_module's module_loaded/1 of an Erlang module on the path is dropped",
          %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["kernel", "inets"]})
-      c = %{c | nested: %{"pkg" => ["Elixir.Module:create/3"]}}
+      c = %{c | nested: %{"pkg" => ["Module.create/3"]}}
       c = put_in(c.preloaded["Elixir.Version"], "inets")
 
       loaded = fn module, first, kind ->
@@ -268,7 +268,7 @@ defmodule NccWorker.Portability.ProbesTest do
       c = ctx(dir, %{"pkg" => ["kernel"]})
       event = probe("httpc", mfa: "erlang:module_loaded/1", arg: %{"checker" => true})
       assert Probes.decide(event, c, :outside) == :ignore
-      c = %{c | nested: %{outside: ["Elixir.Module:create/3"]}}
+      c = %{c | nested: %{outside: ["Module.create/3"]}}
       assert {:unjudged, _} = Probes.decide(event, c, :outside)
     end
 
