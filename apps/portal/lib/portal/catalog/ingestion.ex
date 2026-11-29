@@ -1555,12 +1555,13 @@ defmodule Portal.Catalog.Ingestion do
   # un-revokes it, in the transaction that wrote the row. So is a row revoked
   # for its own compile-time probe (`ToolchainBuild.probe_revocation/0`)
   # whose passing rebuild was judged by a worker that records probe inputs
-  # (`records_probe_inputs?/1`): each probe is a compile input the client
-  # checks, or the build would not pass. A rebuild without that proof (an
-  # older worker image), a failed, skipped or kept rebuild, or a row revoked
-  # for any other reason stays revoked and keeps its mark. The un-revoke
-  # serves the rebuild alone: the earlier builds the revocation hid stay
-  # dropped (`EarlierBuilds.push/3`).
+  # (`records_probe_inputs?/1`): that judge decided each probe afresh, as a
+  # compile input the client checks, a reviewed site, or a refusal that
+  # would not pass. A rebuild without that proof (an older worker image), a
+  # failed, skipped or kept rebuild, or a row revoked for any other reason
+  # stays revoked and keeps its mark. The un-revoke serves the rebuild
+  # alone: the earlier builds the revocation hid stay dropped
+  # (`EarlierBuilds.push/3`).
   defp maybe_unrevoke(%ToolchainBuild{status: :pass, revoked_at: %DateTime{}} = tb) do
     if cause_gone?(tb), do: unrevoke(tb), else: {:ok, tb}
   end
