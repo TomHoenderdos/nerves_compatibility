@@ -10,8 +10,10 @@ builder_activating=false
 # activating (builder_own_pause): the same reason holds until this run
 # activates, so its cleanup must not resume either.
 builder_keep_paused=false
-# Set once a docker call of the image prune timed out (builder_prune_docker).
+# Set once a docker call of the image prune timed out, or the prune ran out
+# of time (builder_prune_docker).
 builder_prune_stuck=false
+builder_prune_deadline=0
 builder_prune_out=
 
 # The host layout (where the checkout, the release and the config files live)
@@ -649,6 +651,7 @@ builder_activate_image() {
 builder_prune_old_images() {
   local keep=' ' tag live repo entries image_id
   builder_prune_stuck=false
+  builder_prune_deadline=$((SECONDS + ${NCC_DEPLOY_PRUNE_TOTAL_SECONDS:-600}))
 
   for live in ncc-worker:local ncc-worker:previous; do
     builder_prune_docker image inspect --format '{{.Id}}' "$live" || continue
@@ -688,15 +691,24 @@ builder_prune_old_images() {
 # in it for 2 h 16 min. A call that times out (124; 137 once -k kills it)
 # fails like any other, and every later call of the prune then fails at
 # once: a daemon that stopped answering one call is no quicker with the
-# next. NCC_DEPLOY_PRUNE_SECONDS is for the tests.
+# next. The whole prune has 10 min, so a daemon slow on every call does not
+# hold the deploy lock for long either; past them, the rest is skipped the
+# same way. NCC_DEPLOY_PRUNE_SECONDS and NCC_DEPLOY_PRUNE_TOTAL_SECONDS are
+# for the tests.
 builder_prune_docker() {
-  local status=0
+  local status=0 limit=${NCC_DEPLOY_PRUNE_SECONDS:-120} left=$((builder_prune_deadline - SECONDS))
   builder_prune_out=
   [[ $builder_prune_stuck == false ]] || return 124
-  builder_prune_out=$(timeout -k 10 "${NCC_DEPLOY_PRUNE_SECONDS:-120}" docker "$@" 2>/dev/null) || status=$?
+  if ((left <= 0)); then
+    builder_prune_stuck=true
+    echo "warning: the image prune used up its ${NCC_DEPLOY_PRUNE_TOTAL_SECONDS:-600}s; the rest of the prune is skipped" >&2
+    return 124
+  fi
+  ((left >= limit)) || limit=$left
+  builder_prune_out=$(timeout -k 10 "$limit" docker "$@" 2>/dev/null) || status=$?
   if ((status == 124 || status == 137)); then
     builder_prune_stuck=true
-    echo "warning: docker $1 gave no answer within ${NCC_DEPLOY_PRUNE_SECONDS:-120}s; the rest of the prune is skipped" >&2
+    echo "warning: docker $1 gave no answer within ${limit}s; the rest of the prune is skipped" >&2
   fi
   return "$status"
 }

@@ -5,6 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import tempfile
+import time
 import unittest
 
 
@@ -1051,6 +1052,7 @@ case "$1" in
     ;;
   rmi)
     hang rmi
+    if [ -n "${SLOW_RMI:-}" ]; then sleep 1; fi
     exit "${RMI_STATUS:-0}" ;;
 esac
 '''
@@ -1236,6 +1238,26 @@ except subprocess.TimeoutExpired:
                          [f"docker rmi {self.WORKER_REPO}:oldsha"])
         self.assertNotIn("docker image prune -f", lines)
         self.assertIn("after", lines)
+
+    # A daemon that answers every call, just slowly, gets the prune's whole
+    # budget and no more: the rest is skipped with the same warning.
+    def test_a_slow_daemon_is_given_the_prunes_budget_and_no_more(self):
+        worker_listing = "".join(f"{self.WORKER_REPO}:old{n} {self.OLD_ID}\n" for n in range(8))
+        started = time.monotonic()
+        result, lines = self.run_prune(
+            worker_listing=worker_listing,
+            WORKER_LOCAL_ID=self.LOCAL_ID,
+            WORKER_PREVIOUS_ID=self.PREVIOUS_ID,
+            SLOW_RMI="1",
+            NCC_DEPLOY_PRUNE_TOTAL_SECONDS="2",
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the rest of the prune is skipped", result.stderr)
+        removals = [line for line in lines if line.startswith("docker rmi")]
+        self.assertTrue(1 <= len(removals) <= 3, removals)
+        self.assertNotIn("docker image prune -f", lines)
+        self.assertIn("after", lines)
+        self.assertLess(time.monotonic() - started, 8)
 
     # A listing or an inspect that never returns is bounded the same way, and
     # with the kept images unknown, nothing is removed.
