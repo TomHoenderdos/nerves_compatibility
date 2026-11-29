@@ -1384,8 +1384,10 @@ refusal, no verdict, beams that do not bind, a spent budget or a target built ag
 kept, variants) is `unjudged` and publishes here as before; the portal holds it while an earlier judge refusal of the
 target stands (`Portal.Precompiled.Holds`), and withdraws the target's older builds. A target that publishes its `.app`
 alone, of a package with no `lib/` or `src/` and a `mix.exs` that runs no dependency code (`NccWorker.FirmwareAppOnly`:
-nothing but `use Mix.Project`, `Mix.env/0`, attributes, data and its own zero-arity functions; nerves_pack 0.7.2),
-takes no `taint` class: Mix writes that file from the package's own project. A `taint` verdict also lists `taints`,
+nothing but `use Mix.Project`, `Mix.env/0`, attributes but the reserved ones other than `@moduledoc` and `@doc`, data
+and its own zero-arity functions; every key a literal, no compiler, task, path or module key such as `compilers:`,
+`aliases:` or `elixirc_paths:` anywhere, and a literal wherever Mix stringifies a value or takes it as a path, such as
+`description:`; nerves_pack 0.7.1 and 0.7.2), takes no `taint` class: Mix writes that file from the package's own project. A `taint` verdict also lists `taints`,
 the tainting dependencies' app names; the portal then withdraws and holds only the builds of the target with a
 closure, its own or a published variant's, that holds one of them at the same release or is not on record (stream
 S12). A `pass` keeps the trace's
