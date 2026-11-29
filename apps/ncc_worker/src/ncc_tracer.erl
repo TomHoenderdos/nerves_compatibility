@@ -56,6 +56,14 @@
 %% run before it is made current (erlang:call_on_load_function/1, which no
 %% pattern can trace).
 -define(FINISH_LOADING, {erlang, finish_loading, 1}).
+%% Mix's compiler of Erlang sources (S19): its compile_entries/6 calls
+%% Task.async_stream/3 on its way to every return but {noop, _} (Elixir
+%% 1.19.1 to 1.20.5, lib/mix/compilers/erlang.ex), which loads Task. Traced in
+%% the Mix VM without a stack, whoever calls it, with its return: one
+%% `erlang_compile` line per return (erlang_compiled/4), which
+%% NccWorker.Portability.Probes takes for Task loaded in the rest of the
+%% window.
+-define(ERLANG_COMPILE, {'Elixir.Mix.Compilers.Erlang', compile_entries, 6}).
 %% Prepared code references code_finished/2 waits on at once, either way
 %% round; past that every check fails.
 -define(MAX_REFS, 4096).
@@ -72,6 +80,8 @@
 %% traced erlang:system_flag(backtrace_depth, N) call says so; every stack is
 %% judged against it. lowered: a lowering was seen since the last check.
 %% sources: compile:file/2 calls awaiting their return (child mode).
+%% erlang_compiles: per process, a stack of the Mix Erlang compiler's calls
+%% awaiting their return ({CallTs, Stale, Ext}, main mode).
 %% spawning: processes whose spawn call was made in user extent, awaiting
 %% the `spawn` trace message that names the child.
 %% wanted: every pattern as {MFA, MatchSpec}, checked at each sentinel,
@@ -93,7 +103,7 @@
 %% of value lines written, at most max_value_bytes.
 %% gc_at: the heap size, in words, past which collected/1 collects.
 -record(st, {fd, file, session, initial = #{}, procs = #{}, native = #{}, holders = #{},
-             holders_wanted = #{}, sources = #{},
+             holders_wanted = #{}, sources = #{}, erlang_compiles = #{},
              spawning = #{}, parents = #{}, set_depth = ?DEPTH, depth = ?DEPTH, lowered = false,
              wanted = [], unpatterned = false, final_pid, final_nonce, unloaded = [],
              token, watcher, wref, tampered = false, libs = unavailable, libs_written = false,
@@ -106,8 +116,13 @@
 %% --- API used by the driver ---------------------------------------------
 
 %% Both take the loaded modules first, before the tracer loads anything:
-%% what it loads from here on is `preloaded` (preloaded/1).
+%% what it loads from here on is `preloaded` (preloaded/1). In the Mix VM,
+%% Mix's Erlang compiler is loaded before that (?ERLANG_COMPILE is
+%% patterned only where loaded, as mix_patterns/1's are): a module loaded
+%% before the start that no bare VM has is no `preloaded` one, and its
+%% probes are traced and judged as an installed one's (installed/3).
 start_main() ->
+    _ = quietly(fun() -> code:ensure_loaded(element(1, ?ERLANG_COMPILE)) end),
     Before = loaded(),
     Dir = os:getenv("NCC_TRACE_DIR"),
     case os:getenv("MIX_OS_DEPS_COMPILE_PARTITION_COUNT") of
@@ -456,7 +471,7 @@ canary_patterns() ->
      || M <- lists:usort(Named ++ ncc_tracer_stack:wrappers() ++ Shapes ++ [epp, erlang])].
 
 role_patterns(child) -> [{compile, file, 2}];
-role_patterns(main) -> [].
+role_patterns(main) -> [MFA || {M, _, _} = MFA <- [?ERLANG_COMPILE], erlang:module_loaded(M)].
 
 %% Mix's compile entry points, in the Mix VM, of the modules Mix has loaded
 %% already: never loaded for a pattern (ncc_tracer_channels mix_patterns/0).
@@ -825,6 +840,7 @@ match_spec(?PREPARE_LOADING, _Role, _Depth) -> [{'_', [], [{message, code_load},
 match_spec(?FINISH_LOADING, _Role, _Depth) ->
     [{'_', [], [{message, code_load}, {exception_trace}]}];
 match_spec({compile, file, 2}, child, _Depth) -> [{'_', [], [{return_trace}]}];
+match_spec(?ERLANG_COMPILE, main, _Depth) -> [{'_', [], [{exception_trace}]}];
 match_spec({erlang, process_info, 2}, _Role, Depth) ->
     Msg = {message, {current_stacktrace, Depth}},
     [{['_', Item], [], [Msg]} || Item <- [dictionary, backtrace, messages, {dictionary, '_'}]]
@@ -912,6 +928,15 @@ traced({trace_ts, Pid, return_from, ?FINISH_LOADING, Result, _Ts}, St) ->
 traced({trace_ts, Pid, exception_from, ?FINISH_LOADING, _Exception, _Ts}, St) ->
     _ = erase({finishing, Pid}),
     St;
+traced({trace_ts, Pid, call, {'Elixir.Mix.Compilers.Erlang', compile_entries,
+                              [_Manifest, Mappings, Ext | _]}, Ts}, St) ->
+    Calls = maps:get(Pid, St#st.erlang_compiles, []),
+    Call = {Ts, stale_entries(Mappings), Ext},
+    St#st{erlang_compiles = (St#st.erlang_compiles)#{Pid => [Call | Calls]}};
+traced({trace_ts, Pid, return_from, ?ERLANG_COMPILE, Result, Ts}, St) ->
+    erlang_compiled(Pid, {value, Result}, Ts, St);
+traced({trace_ts, Pid, exception_from, ?ERLANG_COMPILE, _Exception, Ts}, St) ->
+    erlang_compiled(Pid, exception, Ts, St);
 traced({trace_ts, Pid, call, {M, F, Args}, Stack, Ts}, St) ->
     call_event(Pid, M, F, Args, Stack, Ts, pending(Pid, M, F, Args, St));
 traced({trace_ts, Pid, call, {compile, file, [Src | Rest]}, _Ts}, St) ->
@@ -938,7 +963,8 @@ traced({trace_ts, Pid, exit, _Reason, _Ts}, St) ->
     %% it would have returned (finish_returned/2) is not known.
     _ = is_integer(erase({finishing, Pid})) andalso swapped(finish_loading),
     St#st{procs = maps:remove(Pid, St#st.procs), spawning = maps:remove(Pid, St#st.spawning),
-          parents = maps:remove(Pid, St#st.parents), returns = maps:remove(Pid, St#st.returns)};
+          parents = maps:remove(Pid, St#st.parents), returns = maps:remove(Pid, St#st.returns),
+          erlang_compiles = maps:remove(Pid, St#st.erlang_compiles)};
 traced(_Msg, St) -> St.
 
 %% Every return-traced call pushes one frame, whatever its extent: its
@@ -1528,6 +1554,42 @@ list_refs(_List, _Depth, 0) -> false;
 list_refs([H | T], Depth, N) -> refs_user(H, Depth) orelse list_refs(T, Depth, N - 1);
 list_refs([], _Depth, _N) -> false;
 list_refs(Tail, Depth, _N) -> refs_user(Tail, Depth).
+
+%% --- Mix's Erlang compiler ----------------------------------------------------
+
+%% A return pops its call; one with a value writes an `erlang_compile` line:
+%% the call's and the return's times, how many of the call's mappings were
+%% {stale, Src, Dest}, the source extension and the result's tag. Counted
+%% as a call (counted_line/2), so a package that calls it in a loop
+%% overflows the trace rather than filling the disk. A raise writes none.
+erlang_compiled(_Pid, _Outcome, _Ts, #st{overflow = true} = St) -> St;
+erlang_compiled(Pid, Outcome, Ts, #st{erlang_compiles = Compiles} = St) ->
+    case maps:get(Pid, Compiles, []) of
+        [{CallTs, Stale, Ext} | Rest] ->
+            St1 = St#st{erlang_compiles = put_frames(Pid, Rest, Compiles)},
+            case Outcome of
+                {value, Result} ->
+                    counted_line(#{kind => erlang_compile, call_ts => CallTs, ts => Ts,
+                                   stale => Stale, ext => ext_bin(Ext),
+                                   result => compile_entries_result(Result)}, St1);
+                exception ->
+                    St1
+            end;
+        [] ->
+            St
+    end.
+
+stale_entries(Mappings) ->
+    try length([S || {stale, _, _} = S <- Mappings])
+    catch _:_ -> 0
+    end.
+
+ext_bin(Ext) when is_atom(Ext) -> atom_to_binary(Ext);
+ext_bin(_Ext) -> <<"unknown">>.
+
+compile_entries_result({Tag, _}) when Tag =:= ok; Tag =:= error; Tag =:= noop ->
+    atom_to_binary(Tag);
+compile_entries_result(_Result) -> <<"other">>.
 
 %% --- child compiles ------------------------------------------------------------
 

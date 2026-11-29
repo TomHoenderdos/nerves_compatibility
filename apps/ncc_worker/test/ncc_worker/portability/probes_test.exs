@@ -556,6 +556,114 @@ defmodule NccWorker.Portability.ProbesTest do
                :ignore
     end
 
+    # S19: Mix's Erlang compiler calls Task.async_stream/3 on its way to
+    # every return but `{:noop, _}`, so once the owner's own
+    # `compile_entries/6` returned `{:ok, _}` with a stale source, Task is
+    # loaded in every compile of the dependency that compiles its sources
+    # fresh (opentelemetry_process_propagator 0.4.0's
+    # `function_exported?(Task, :completed, 1)`). `erlang_compiled` holds
+    # those returns' times, by owner (`Context.erlang_compiled/2`).
+    test "Task's loaded-now probe after the owner's own Erlang compile is the same answer",
+         %{tmp_dir: dir} do
+      c = ctx(dir, %{"pkg" => ["kernel"], "dep" => ["kernel"]})
+      c = %{c | erlang_compiled: %{"pkg" => [100]}}
+
+      task = fn mfa, ts ->
+        "Elixir.Task"
+        |> otp("elixir",
+          mfa: mfa,
+          caller: frame("Elixir.Pkg", "f", 0),
+          arg: %{"by_package" => true}
+        )
+        |> Map.put("ts", ts)
+      end
+
+      refusal = "compile-time probe of whether a module is loaded: Elixir.Task via "
+
+      assert Probes.decide(task.("erlang:function_exported/3", 200), c, "pkg") == :ignore
+      assert Probes.decide(task.("erlang:module_loaded/1", 200), c, "pkg") == :ignore
+
+      # Before the compile returned, at the same time, of another owner, or
+      # with no Erlang compile at all.
+      for {ts, owner, compiled} <- [
+            {50, "pkg", c.erlang_compiled},
+            {100, "pkg", c.erlang_compiled},
+            {200, "dep", c.erlang_compiled},
+            {200, "pkg", %{}},
+            {200, "pkg", %{"dep" => [100]}}
+          ] do
+        assert Probes.decide(
+                 task.("erlang:function_exported/3", ts),
+                 %{c | erlang_compiled: compiled},
+                 owner
+               ) == {:refuse, refusal <> "erlang:function_exported/3"},
+               inspect({ts, owner, compiled})
+      end
+
+      # The loaded-now probes whose answer is more than "loaded".
+      for mfa <- ~w(code:is_loaded/1 code:module_status/1),
+          do: assert(Probes.decide(task.(mfa, 200), c, "pkg") == {:refuse, refusal <> mfa})
+
+      # Another module: the Erlang compiler loads no other for certain.
+      for m <- ~w(Elixir.Agent Elixir.Task.Supervisor Elixir.URI) do
+        event = "erlang:function_exported/3" |> task.(200) |> put_in(["arg", "module"], m)
+
+        assert Probes.decide(event, c, "pkg") ==
+                 {:refuse,
+                  "compile-time probe of whether a module is loaded: #{m} via " <>
+                    "erlang:function_exported/3"}
+      end
+
+      # Outside every window, for no closure dependency, for a dependency
+      # Mix does not build, with a Task the closure builds itself, or one
+      # the tracer names another application's.
+      exported = task.("erlang:function_exported/3", 200)
+      everywhere = %{c | erlang_compiled: %{"pkg" => [100], :outside => [100], "x" => [100]}}
+      assert {:refuse, _} = Probes.decide(exported, everywhere, :outside)
+      assert {:refuse, _} = Probes.decide(exported, everywhere, "x")
+      rebar3 = put_in(c.deps["pkg"].manager, "rebar3")
+      assert {:refuse, _} = Probes.decide(exported, rebar3, "pkg")
+
+      assert {:refuse, _} =
+               Probes.decide(exported, %{c | modules: %{"Elixir.Task" => "dep"}}, "pkg")
+
+      assert {:refuse, _} =
+               Probes.decide(put_in(exported, ["arg", "otp_app"], "stdlib"), c, "pkg")
+
+      # A toolchain function's probe stays no concern.
+      toolchain = put_in(task.("erlang:function_exported/3", 50), ["arg", "by_package"], false)
+      assert Probes.decide(toolchain, %{c | erlang_compiled: %{}}, "pkg") == :ignore
+    end
+
+    # A dependency's mix.exs runs before its compile, and again on every
+    # `Mix.Project` push of it: never after its own Erlang compile for
+    # certain.
+    test "Task's loaded-now probe from mix.exs refuses after the Erlang compile too",
+         %{tmp_dir: dir} do
+      c = ctx(dir, %{"pkg" => ["kernel"]})
+      File.mkdir_p!(Path.join(dir, "deps/pkg"))
+      dest = Context.realpath(Path.join(dir, "deps/pkg"))
+      File.write!(Path.join(dest, "mix.exs"), "")
+      c = %{put_in(c.deps["pkg"].dest, dest) | erlang_compiled: %{"pkg" => [100]}}
+
+      in_mix_exs =
+        "Elixir.Task"
+        |> otp("elixir",
+          mfa: "erlang:function_exported/3",
+          caller: frame("Elixir.Pkg.MixProject", "project", 0),
+          arg: %{"by_package" => true}
+        )
+        |> Map.merge(%{"ts" => 200, "user" => %{"file" => Path.join(dest, "mix.exs")}})
+
+      assert Probes.decide(in_mix_exs, c, "pkg") ==
+               {:refuse,
+                "compile-time probe of whether a module is loaded: Elixir.Task via " <>
+                  "erlang:function_exported/3"}
+
+      in_lib = put_in(in_mix_exs["user"]["file"], Path.join(dest, "lib/pkg.ex"))
+      assert Probes.decide(in_lib, c, "pkg") == :ignore
+    end
+
     test "is refused outside every window, or for no closure dependency", %{tmp_dir: dir} do
       c = ctx(dir, %{"pkg" => ["mnesia"]})
       assert {:refuse, _} = Probes.decide(otp("mnesia", "mnesia"), c, :outside)

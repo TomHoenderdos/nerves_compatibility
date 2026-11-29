@@ -350,8 +350,18 @@ defmodule NccWorker.Portability do
   # and `node_name/0`'s `os:env/0` read are dropped (`ReviewedHostReads`),
   # so no `env_all` input is recorded; the `inet_default_udp_options` read
   # anywhere else refuses as a host read (`ConfigReads`, `@host_reads`)
-  # (bumped by two while `makefile_rule2` exists).
-  @judge_revision 31
+  # (bumped by two while `makefile_rule2` exists). 33: a closure
+  # dependency's own loaded-now probe of Task (`function_exported/3`,
+  # `module_loaded/1`), outside its `mix.exs`, is the same answer when Mix
+  # builds it and the trace saw its own Erlang compile return `{:ok, _}`
+  # with a stale source earlier in its window (`Context.erlang_compiled/2`):
+  # Mix's `compile_entries/6` loads Task on that way, so every compile of
+  # the dependency from fresh sources has it loaded there
+  # (opentelemetry_process_propagator 0.4.0's `function_exported?(Task,
+  # :completed, 1)`, and its dependents); every other loaded-now probe
+  # refuses as before (`Probes`) (bumped by two while `makefile_rule2`
+  # exists).
+  @judge_revision 33
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on
@@ -1453,7 +1463,8 @@ defmodule NccWorker.Portability do
   # a closure dependency's child VM's by its app (child clocks do not align
   # with the Mix VM's windows). One `MixExsSlice.analyse/1` per `mix.exs`.
   # Each VM's events are decided with that VM's own ensure_loaded probes
-  # (`Context.ensured`): pids and times mean nothing in another VM.
+  # (`Context.ensured`): pids and times mean nothing in another VM. So only
+  # the Mix VM's keep its Erlang compiler's returns (`Context.erlang_compiled`).
   defp decide_all(report, ctx, scope, target_mode, side) do
     main = for event <- report.events, do: {Context.owner(ctx, event), event}
 
@@ -1470,6 +1481,7 @@ defmodule NccWorker.Portability do
     decided =
       for {vm_name, vm} <- vms,
           vm_ctx = %{ctx | ensured: Probes.ensured(vm)},
+          vm_ctx = if(vm_name == "main", do: vm_ctx, else: %{vm_ctx | erlang_compiled: %{}}),
           {owner, event} <- vm,
           decision =
             event

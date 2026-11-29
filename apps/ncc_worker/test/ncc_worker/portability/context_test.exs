@@ -246,6 +246,46 @@ defmodule NccWorker.Portability.ContextTest do
            }
   end
 
+  # S19: the Mix VM's `erlang_compile` lines, the returns of Mix's
+  # `Mix.Compilers.Erlang.compile_entries/6`, by the dependency whose window
+  # both the call and its return fall in: only an `ok` one with a stale
+  # source, after Task.async_stream/3 ran.
+  test "erlang_compiled keeps the owner's returns that ran Task", %{dir: dir, proj: proj} do
+    line = fn call, ts, stale, result ->
+      %{
+        "kind" => "erlang_compile",
+        "call_ts" => call,
+        "ts" => ts,
+        "stale" => stale,
+        "result" => result,
+        "ext" => "erl"
+      }
+    end
+
+    report = %{
+      report(dir, proj, ["pkg"])
+      | erlang_compiles: [
+          line.(31, 32, 1, "ok"),
+          line.(33, 36, 2, "ok"),
+          line.(11, 12, 1, "ok"),
+          line.(13, 14, 0, "ok"),
+          line.(31, 33, 1, "noop"),
+          line.(31, 34, 1, "error"),
+          line.(15, 35, 1, "ok"),
+          line.(36, 50, 1, "ok"),
+          line.(37, 36, 1, "ok"),
+          line.(21, 21, 1, "ok"),
+          line.(nil, 38, 1, "ok"),
+          %{"kind" => "erlang_compile", "ts" => 39},
+          line.(38, 39, "1", "ok")
+        ]
+    }
+
+    ctx = build(dir, proj, "pkg", report)
+    assert ctx.erlang_compiled == %{"pkg" => [32, 36], "nat" => [12]}
+    assert build(dir, proj, "pkg", report(dir, proj, ["pkg"])).erlang_compiled == %{}
+  end
+
   describe "the package as an OTP app" do
     test "a Hex name that is not the app name resolves through the closure's packages",
          %{dir: dir, proj: proj} do

@@ -6,7 +6,9 @@ defmodule NccWorker.Portability.Context do
   quiet intervals, the roots R2 searches literals for, the modules the
   tracer loaded before anything compiled (`preloaded`), the windows
   package code started a nested compile in, each with every call that
-  marked it (`nested`), and, for the VM
+  marked it (`nested`), the times at which Mix's Erlang compiler returned
+  in each window after it loaded Task (`erlang_compiled`, the Mix VM's
+  only, `erlang_compiled/2`), and, for the VM
   whose events are being decided, its `code:ensure_loaded/1` probes
   (`ensured`, `NccWorker.Portability.Probes.ensured/1`), the modules
   each closure dependency's build holds (`modules`, from its `ebin`), and
@@ -71,6 +73,7 @@ defmodule NccWorker.Portability.Context do
     preloaded: %{},
     nested: %{},
     ensured: %{},
+    erlang_compiled: %{},
     trees: %{},
     hook_scripts: %{},
     rebar_cache: nil,
@@ -107,6 +110,7 @@ defmodule NccWorker.Portability.Context do
           preloaded: %{String.t() => String.t()},
           nested: %{(String.t() | atom()) => [String.t()]},
           ensured: %{{term(), String.t(), String.t()} => integer()},
+          erlang_compiled: %{String.t() => [integer()]},
           trees: %{String.t() => Trees.tree()},
           hook_scripts: %{String.t() => String.t()},
           rebar_cache: String.t() | nil,
@@ -187,6 +191,7 @@ defmodule NccWorker.Portability.Context do
       ctx
       | cd: changed_dir(ctx, report),
         nested: nested(ctx, report),
+        erlang_compiled: erlang_compiled(ctx, report.erlang_compiles),
         moved_deps: moved_deps(Keyword.get(opts, :moved_deps), ctx.deps_path)
     }
   end
@@ -296,6 +301,30 @@ defmodule NccWorker.Portability.Context do
     |> Enum.uniq()
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
+
+  @doc """
+  S19: the times of the Mix VM's `erlang_compile` lines (`Report`) by the
+  closure dependency whose window both the call and its return fall in,
+  each in trace order: only a return of `{:ok, _}` from a call with at
+  least one stale mapping. Mix's `compile_entries/6` reaches that return
+  only after its `Task.async_stream/3` (Elixir 1.19.1 to 1.20.5), which loads
+  Task, so Task is loaded from that time on in the window
+  (`NccWorker.Portability.Probes`). A child VM's clock means nothing here:
+  its events are decided without it (`NccWorker.Portability`).
+  """
+  @spec erlang_compiled(t(), [map()]) :: %{String.t() => [integer()]}
+  def erlang_compiled(ctx, lines) when is_list(lines) do
+    for %{"call_ts" => call, "ts" => ts, "stale" => stale, "result" => "ok"} <- lines,
+        is_integer(call) and is_integer(ts) and is_integer(stale),
+        stale > 0 and call < ts,
+        owner = by_time(ctx, ts),
+        is_binary(owner) and dep?(ctx, owner) and by_time(ctx, call) == owner,
+        reduce: %{} do
+      acc -> Map.update(acc, owner, [ts], &(&1 ++ [ts]))
+    end
+  end
+
+  def erlang_compiled(_ctx, _lines), do: %{}
 
   defp hex_source(project_dir, opts) do
     home = Keyword.get_lazy(opts, :hex_home, fn -> System.get_env("HEX_HOME") end)

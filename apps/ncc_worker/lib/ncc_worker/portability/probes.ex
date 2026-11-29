@@ -207,6 +207,25 @@ defmodule NccWorker.Portability.Probes do
   schedule (round 3, R2-2). A module loaded before the tracer started, or by Mix in every
   compile, is loaded either way and never traced.
 
+  **Task after the owner's Erlang compile (S19, judge revision 33).** One
+  loaded-now probe has the same answer in every compile of a dependency
+  from fresh sources: `function_exported/3` or `module_loaded/1` of
+  `Elixir.Task` (an `elixir` module the closure does not build), made by
+  a dependency Mix builds, outside its `mix.exs`, strictly after a return
+  of its own `Mix.Compilers.Erlang.compile_entries/6` in its window
+  (`Context.erlang_compiled/2`: `{:ok, _}` from a call with a stale
+  mapping, the Mix VM's only). That function calls `Task.async_stream/3`
+  on its way to every return but `{:noop, _}`, which loads Task, and
+  Mix's default compilers run it before the dependency's `lib/` compiles;
+  a fresh compile has every source stale, so Task is loaded at the probe
+  in `mix compile`, `mix deps.compile` and `Mix.install` alike
+  (opentelemetry_process_propagator 0.4.0's `function_exported?(Task,
+  :completed, 1)`). Every other loaded-now probe refuses as above: another
+  module (the call loads Task.Supervised too), another owner's compile, a
+  dependency with no Erlang source, one from a `mix.exs`. The client takes
+  a build only where Mix would compile the dependency fresh (README,
+  "Revision 33").
+
   **Recorded, not refused (S10).** Three of the refusals above are probes
   the builder answered "absent", which client 0.10 can check against the
   user's project before it installs. For a closure dependency's probe
@@ -298,6 +317,11 @@ defmodule NccWorker.Portability.Probes do
      {"0.20.0", "1.2.15"}}
   ]
   @checker_process "Elixir.Module.ParallelChecker"
+  # S19: the module Mix's Erlang compiler loads on its way to a return with
+  # a stale source (`Context.erlang_compiled/2`), and the loaded-now probes
+  # whose answer is then the same either way: `true`, or Task's exports.
+  @task "Elixir.Task"
+  @loaded_by_erlang_compile ~w(erlang:function_exported/3 erlang:module_loaded/1)
   # The stacks the tracer judged (`NccWorker.Portability.Events`).
   @extents ~w(frame dispatcher truncated lineage)
 
@@ -776,10 +800,30 @@ defmodule NccWorker.Portability.Probes do
 
     if event["mfa"] in @path_probes or event["arg"]["by_package"] != true or
          ensured?(event, ctx, owner) or reviewed_direct_call?(event, ctx, owner) or
-         reviewed_warning_site?(event, ctx, owner),
+         reviewed_warning_site?(event, ctx, owner) or erlang_compiled?(event, ctx, owner),
        do: :ignore,
        else: {:refuse, Reasons.loaded_probe() <> "#{module} via #{via(event)}"}
   end
+
+  # S19: whether Task is loaded, asked after the owner's own Erlang compile
+  # loaded it (moduledoc). Only Elixir's Task (the closure builds none of
+  # its own), only the probes whose answer is "loaded", only a dependency
+  # Mix builds, never from a `mix.exs`, and only strictly after a return in
+  # `Context.erlang_compiled`, which holds the Mix VM's own and only for the
+  # owner's window.
+  defp erlang_compiled?(
+         %{"mfa" => mfa, "ts" => ts, "arg" => %{"module" => @task, "otp_app" => "elixir"}} =
+           event,
+         ctx,
+         owner
+       )
+       when mfa in @loaded_by_erlang_compile and is_integer(ts) do
+    Context.dep?(ctx, owner) and Context.manager(ctx, owner) == "mix" and
+      not Map.has_key?(ctx.modules, @task) and is_nil(Context.mix_exs(ctx, event, owner)) and
+      Enum.any?(Map.get(ctx.erlang_compiled, owner, []), &(&1 < ts))
+  end
+
+  defp erlang_compiled?(_event, _ctx, _owner), do: false
 
   # The call site, by its frame (the probe's caller), the application its
   # module must be built by, in the owner's closure, and the locked release

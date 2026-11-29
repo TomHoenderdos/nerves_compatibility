@@ -186,6 +186,27 @@ defmodule NccWorker.Tracer.ReportTest do
     assert [%{app: "r3", ts: 11, integrity_ok: true}, %{app: "pkg", ts: 31}] = r.sentinels
     assert %{"status" => "ok"} = r.ending
     assert %{"unjudged" => 0} = r.stats
+    assert r.erlang_compiles == []
+  end
+
+  # S19: the returns of Mix's Erlang compiler (`compile_entries/6`), in
+  # trace order, for `NccWorker.Portability.Context.erlang_compiled/2`.
+  test "erlang_compile lines are kept in order", %{tmp_dir: dir} do
+    compile = fn ts ->
+      %{
+        "kind" => "erlang_compile",
+        "call_ts" => ts - 1,
+        "ts" => ts,
+        "stale" => 1,
+        "result" => "ok",
+        "ext" => "erl"
+      }
+    end
+
+    {head, tail} = Enum.split(clean(), 8)
+    r = read(dir, head ++ [compile.(32), compile.(34)] ++ tail)
+    assert r.problems == []
+    assert [%{"ts" => 32, "call_ts" => 31}, %{"ts" => 34}] = r.erlang_compiles
   end
 
   test "every failed integrity or delivery check is a problem", %{tmp_dir: dir} do

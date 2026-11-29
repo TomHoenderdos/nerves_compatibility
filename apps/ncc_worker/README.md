@@ -763,6 +763,43 @@ the same: `mix firmware` prunes, but pruning decides only what can be newly foun
 earlier dependency's compile loaded stays visible to every later compile in the VM. The refusal withdraws (R1),
 taints every dependent (R3), and bumps no judge revision: it only refuses more.
 
+Revision 33 (S19): one exception, for Task. A closure dependency's own loaded-now probe of exactly `Elixir.Task`
+(`function_exported/3` or `module_loaded/1`, whose answer is only "loaded"; `code:is_loaded/1` and
+`code:module_status/1` still refuse) is the same answer, when Mix builds the dependency, the probe is not in its
+`mix.exs`, and earlier in its own window the trace saw Mix's Erlang compiler return for it:
+`Mix.Compilers.Erlang.compile_entries/6` returning `{:ok, _}` from a call with at least one `{:stale, src, dest}`
+mapping. On its way to every return but `{:noop, _}` that function calls `Task.async_stream/3` (the same body in
+Elixir 1.19.1 to 1.20.5, read 2026-11-29; serial sources compile before that call, so the return, not the call, is the
+witness), which loads Task, and Mix's default compilers run `compile.erlang` before `compile.elixir` in the same VM
+(`Mix.compilers/0`).
+A fresh compile of a dependency with a `src/*.erl` has every source stale, so in every way a user compiles it
+(`mix compile`, `mix deps.compile`, alone or partitioned, `Mix.install`) Task is loaded by the time its `lib/`
+compiles: opentelemetry_process_propagator 0.4.0's `function_exported?(Task, :completed, 1)` builds `true`
+everywhere, and so does the fixture of its shape (`FixturesErlangCompileTaskTest`, which also pins the toolchain:
+`mix deps.compile` builds `true` with the `.erl` and `false` without it). The tracer loads `Mix.Compilers.Erlang`
+before it counts what it loads, so it is no `preloaded` module (its own probes are judged as an installed one's),
+patterns `compile_entries/6` in the Mix VM without a stack, whoever calls it, and writes one `erlang_compile` line per
+return (`call_ts`, `ts`, `stale`, `ext`, `result`); `Context.erlang_compiled/2` keeps the `ok` returns with a stale
+mapping whose call and return fall in the same dependency's window, and only the Mix VM's events are decided with
+them. Everything else keeps its refusal: a dependency without Erlang sources (nothing in its compile loads Task), a
+`compilers:` list or `erlc_paths:` that runs no Erlang compile before `lib/` (no return before the probe), another
+module (Task.Supervised, which the same call loads, included), another owner's compile, and any probe from a
+`mix.exs` (`application/0` runs in `compile.app`, after the Erlang compile). Task is not added to the modules taken
+as loaded before a dependency's `mix.exs` (`priv/mix_base`): `mix deps.compile` of a pure-Elixir dependency has it
+unloaded there.
+
+The residual is a user compile that recompiles only the Elixir files with Task unloaded: a no-op Erlang compile
+(every beam current) followed by a forced Elixir recompile (a changed Elixir cache key or project dir) in a VM where
+nothing else called Task; Mix's incremental Elixir compile itself calls `Task.async_stream/3` first
+(`compilers/elixir.ex`). That flow cannot reach a precompiled install. Client 0.10 takes a build only for a Hex
+dependency Mix would compile now (status `:compile` or `{:noappfile, _}`, `Precompiled.Env.MixProject.candidates_from/2`),
+and for both Mix's `deps.compile` removes the dependency's build dir before it compiles (`Mix.Dep.compilable?/1`), so
+the compile a build stands in for is a fresh one, every source stale. The incremental flow needs a build dir Mix counts
+compiled and current (`{:ok, _}`), which is no candidate; and a later recompile Mix makes over an installed build is
+Mix's own compile, the same over its own fresh build. A future Mix whose Erlang compiler stops calling Task breaks the
+witness: the fixture pins it on the toolchain CI runs, and each toolchain image's Mix must be read again before it
+is added.
+
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
 natively built in the trace (`NccWorker.NativeBuild.split/4`), as it does not in the static rules. Elixir 1.20's

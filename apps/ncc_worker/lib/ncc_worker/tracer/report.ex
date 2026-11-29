@@ -52,6 +52,11 @@ defmodule NccWorker.Tracer.Report do
   child keeps its `libs` lines; `NccWorker.Portability.MappedLibs` judges
   them.
 
+  The Mix VM's `erlang_compile` lines, one per return of Mix's
+  `Mix.Compilers.Erlang.compile_entries/6` (its `call_ts` and `ts`, its
+  `stale` count, `ext` and `result`), are kept in trace order as
+  `erlang_compiles`, for `NccWorker.Portability.Context.erlang_compiled/2`.
+
   A `built` line follows each window: the digest of the dependency's `ebin`
   and `priv` as its compile left them (`:ncc_tracer_digest`), kept per app in
   `built`; a digest the tracer could not take is kept as `nil`, which the
@@ -90,6 +95,7 @@ defmodule NccWorker.Tracer.Report do
             children: %{},
             built: %{},
             sweeps: [],
+            erlang_compiles: [],
             over_budget: false,
             problems: [],
             # returns: call_id => value (or {:value_id, id}) of the main file's
@@ -144,6 +150,7 @@ defmodule NccWorker.Tracer.Report do
             }
           },
           sweeps: [%{app: String.t() | nil, result: String.t() | nil}],
+          erlang_compiles: [map()],
           over_budget: boolean(),
           problems: [String.t()]
         }
@@ -301,6 +308,10 @@ defmodule NccWorker.Tracer.Report do
   end
 
   defp main_line({:line, %{"kind" => "event"} = l}, r), do: %{r | events: [l | r.events]}
+
+  defp main_line({:line, %{"kind" => "erlang_compile"} = l}, r),
+    do: %{r | erlang_compiles: [l | r.erlang_compiles]}
+
   defp main_line({:line, %{"kind" => "stats"} = l}, r), do: %{r | stats: r.stats || l}
 
   defp main_line({:line, %{"kind" => "end"} = l}, r) do
@@ -557,6 +568,7 @@ defmodule NccWorker.Tracer.Report do
         quiet: Enum.reverse(r.quiet),
         sentinels: Enum.reverse(r.sentinels),
         sweeps: Enum.reverse(r.sweeps),
+        erlang_compiles: Enum.reverse(r.erlang_compiles),
         events:
           r.events
           |> Enum.reverse()
