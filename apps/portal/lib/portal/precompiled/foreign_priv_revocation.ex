@@ -121,7 +121,7 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
 
       for row <- rows do
         Logger.warning(
-          "foreign priv #{if row.restamp, do: "restamped", else: "revoked"}: " <>
+          "foreign priv #{verb(row)}: " <>
             "#{row.package} #{row.version} #{row.table} #{row.id} " <>
             "(#{row.rule}) at #{DateTime.to_iso8601(at)}"
         )
@@ -131,6 +131,9 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     end)
     |> elem(1)
   end
+
+  defp verb(%{restamp: true}), do: "restamped"
+  defp verb(_row), do: "revoked"
 
   defp stamp(table, ids, at) do
     from(t in table,

@@ -118,7 +118,7 @@ defmodule Portal.Precompiled.RelocationRevocation do
 
       for row <- rows do
         Logger.warning(
-          "relocation #{if row.restamp, do: "restamped", else: "revoked"}: " <>
+          "relocation #{verb(row)}: " <>
             "#{row.package} #{row.version} #{row.id} at #{DateTime.to_iso8601(at)}"
         )
       end
@@ -127,6 +127,9 @@ defmodule Portal.Precompiled.RelocationRevocation do
     end)
     |> elem(1)
   end
+
+  defp verb(%{restamp: true}), do: "restamped"
+  defp verb(_row), do: "revoked"
 
   # A row the probe revocation took keeps its `revoked_at` (moduledoc).
   defp restamp([], _at), do: :ok
