@@ -156,7 +156,7 @@ defmodule Portal.PinnedFixtures do
 
     %{
       "scope" => Keyword.get(opts, :scope, "targets"),
-      "finished_at" => "2026-11-19T11:00:00Z",
+      "finished_at" => Keyword.get(opts, :finished_at, "2026-11-19T11:00:00Z"),
       "package" => %{"name" => name, "version" => "1.0.0"},
       "toolchain" => %{"elixir" => "1.20.5", "erlang" => Keyword.get(opts, :otp, "29")},
       "systems" =>

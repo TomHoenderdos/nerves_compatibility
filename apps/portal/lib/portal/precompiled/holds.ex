@@ -23,10 +23,11 @@ defmodule Portal.Precompiled.Holds do
       of the target, whatever its verdict, until the operator undoes it
       (`undo/2`);
     * **a firmware judge refusal**: a build whose `firmware_judge` is
-      "skipped", in an unrevoked run (a system result) or not revoked (a
-      pinned build), not a carried copy. It holds every new build of the
-      target that is not itself a judge pass ("pass"): one the judge did not
-      run on, could not judge, or refused. Its reason is
+      "skipped", in an unrevoked run (a system result) or not revoked, or
+      built again after its revocation (a pinned build,
+      `RefusalScope.pinned_standing/1`), not a carried copy. It holds every
+      new build of the target that is not itself a judge pass ("pass"): one
+      the judge did not run on, could not judge, or refused. Its reason is
       `SystemResult.judge_refusal/0` and its timestamp the refusing build's
       `inserted_at`. A pinned refusal's row keeps its verdict and closure
       until a rebuild of its key is a judge pass (`Portal.Catalog.Ingestion`),
@@ -108,7 +109,7 @@ defmodule Portal.Precompiled.Holds do
            #{RefusalScope.taint_lock("pb.firmware_judge", "pb.deps_lock")}
     FROM catalog_pinned_builds pb
     WHERE pb.package_id = $1 AND pb.version = $2 AND pb.target LIKE 'nerves\\_system\\_%'
-      AND pb.revoked_at IS NULL
+      AND #{RefusalScope.pinned_standing("pb")}
       AND jsonb_typeof(pb.firmware_judge) = 'object' AND pb.firmware_judge->>'status' = 'skipped'
   ), judged AS (
     SELECT target, at,

@@ -452,6 +452,71 @@ defmodule Portal.PinnedFirmwareIngestTest do
       assert is_nil(later.unpublished_at)
     end
 
+    # S12 fix round 2, F1: a rebuild never writes `revoked_at`, so a key
+    # revoked as released keeps it when a forced requeue refuses it again.
+    # Built after the revocation, it is a refusal again for the sweep and the
+    # ingest hold, and a later rebuild that is no judge pass keeps it.
+    test "a released refusal that a forced rebuild of its key refuses again holds again" do
+      name = unique()
+      m18 = motd("0.1.18", String.duplicate("e", 64))
+      decimal = %{"name" => "decimal", "hex" => "decimal", "version" => "2.2.0", "checksum" => @b}
+      refused_pins = pins(name, [m18, decimal])
+      reload = &Ash.get!(Catalog.PinnedBuild, &1.id, domain: Catalog)
+
+      assert {:ok, refusal} = ingest_firmware(name, refused_pins, judge: taint_judge())
+
+      Repo.query!(
+        "UPDATE catalog_pinned_builds SET revoked_at = $2, revoked_reason = $3 WHERE id = $1",
+        [
+          Ecto.UUID.dump!(refusal.id),
+          ~N[2026-11-19 12:00:00.000000],
+          Catalog.SystemResult.refusal_released()
+        ]
+      )
+
+      ring = fn version ->
+        %{"name" => "ring_logger", "hex" => "ring_logger", "version" => version, "checksum" => @b}
+      end
+
+      later_pins = pins(name, [m18, ring.("0.11.7")])
+      assert {:ok, later} = ingest_firmware(name, later_pins)
+      assert is_nil(later.unpublished_at)
+
+      assert {:ok, again} =
+               ingest_firmware(name, refused_pins,
+                 judge: taint_judge(),
+                 finished_at: "2026-11-19T13:00:00Z"
+               )
+
+      assert again.id == refusal.id and again.status == :skipped
+      assert reload.(later).unpublished_reason == Catalog.SystemResult.judge_refusal()
+
+      lock = Compatibility.Pins.to_lock(pins(name, [m18, ring.("0.11.8")])["deps"])
+
+      assert %{"nerves_system_rpi4" => [{_at, reason}]} =
+               Portal.Precompiled.Holds.for_targets(
+                 refusal.package_id,
+                 "1.0.0",
+                 %{"nerves_system_rpi4" => nil},
+                 %{"nerves_system_rpi4" => [lock]}
+               )
+
+      assert reason == Catalog.SystemResult.judge_refusal()
+
+      unjudged = %{"status" => "unjudged", "reason" => "judge budget spent", "classes" => []}
+
+      assert {:ok, kept} =
+               ingest_firmware(name, refused_pins,
+                 judge: unjudged,
+                 finished_at: "2026-11-19T14:00:00Z"
+               )
+
+      assert kept.status == :skipped and kept.firmware_judge == taint_judge()
+
+      assert {:ok, held} = ingest_firmware(name, pins(name, [m18, ring.("0.11.9")]))
+      assert held.unpublished_reason == Catalog.SystemResult.judge_refusal()
+    end
+
     # Review R1, the reviewer's T4: an older regular firmware build of the
     # target is withdrawn by a pinned refusal's own ingest, not only by the
     # next regular run of the version.

@@ -70,7 +70,7 @@ defmodule Portal.Catalog.Ingestion do
 
   alias Portal.Catalog.ToolchainBuild.EarlierBuilds
 
-  alias Portal.Precompiled.{ElfFacts, FirmwareRefusal, Holds, PluginWatch, Withheld}
+  alias Portal.Precompiled.{ElfFacts, FirmwareRefusal, Holds, PluginWatch, RefusalScope, Withheld}
   alias Portal.Repo
 
   @domain Portal.Catalog
@@ -2062,11 +2062,14 @@ defmodule Portal.Catalog.Ingestion do
   # failed or skipped build) keeps the row as it is, its verdict and closure;
   # one the judge refused again is stored with both refusals' scope
   # (`refused_again/3`). A revoked refusal holds nothing and is rebuilt as
-  # any row is.
+  # any row is, until a rebuild after its revocation refuses it again
+  # (`RefusalScope.pinned_standing?/1`, S12 fix round 2, F1).
   defp over_refusal(build, verdict, package_id, %{target: "nerves_system_" <> _} = opts) do
     case pinned_row(package_id, opts, [:pass, :skipped, :fail, :error], false) do
-      %PinnedBuild{revoked_at: nil, firmware_judge: %{"status" => "skipped"}} = refusal ->
-        refusal_rebuilt(refusal, build, verdict)
+      %PinnedBuild{firmware_judge: %{"status" => "skipped"}} = refusal ->
+        if RefusalScope.pinned_standing?(refusal),
+          do: refusal_rebuilt(refusal, build, verdict),
+          else: {:write, build}
 
       _ ->
         {:write, build}

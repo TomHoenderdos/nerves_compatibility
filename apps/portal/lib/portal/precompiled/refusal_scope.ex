@@ -16,6 +16,9 @@ defmodule Portal.Precompiled.RefusalScope do
   of them, or stored before S12) keeps its whole target. A probe, plugin or
   hook class is the package's own code and is wide, whatever its
   `taint_lock`.
+
+  A pinned build is a refusal only while it stands (`pinned_standing/1`):
+  not revoked, or built again after its revocation (S12 fix round 2, F1).
   """
 
   @taint_lock """
@@ -59,6 +62,30 @@ defmodule Portal.Precompiled.RefusalScope do
       |> String.replace("$TL", taint_lock)
       |> String.replace("$LOCK", lock)
       |> String.replace("$VARIANTS", variants)
+
+  @doc """
+  Whether the pinned build `alias` (SQL) stands as a refusal by its
+  revocation: not revoked, or built after it was (`finished_at`), or at a
+  time not on record. A rebuild of a key never writes `revoked_at`, so a key
+  revoked as `Portal.Catalog.SystemResult.refusal_released/0`, or for any
+  other reason, that a forced requeue refuses again keeps the revocation of
+  the refusal the operator released; the new refusal stands. Its firmware
+  judge must still say "skipped".
+  """
+  @spec pinned_standing(String.t()) :: String.t()
+  def pinned_standing(alias),
+    do:
+      "(#{alias}.revoked_at IS NULL OR #{alias}.finished_at IS NULL " <>
+        "OR #{alias}.finished_at > #{alias}.revoked_at)"
+
+  @doc "`pinned_standing/1` on a pinned build row."
+  @spec pinned_standing?(%{revoked_at: DateTime.t() | nil, finished_at: DateTime.t() | nil}) ::
+          boolean()
+  def pinned_standing?(%{revoked_at: nil}), do: true
+  def pinned_standing?(%{finished_at: nil}), do: true
+
+  def pinned_standing?(%{revoked_at: revoked, finished_at: built}),
+    do: DateTime.compare(built, revoked) == :gt
 
   @doc """
   `in_scope/3` on a decoded `taint_lock` (nil for none) and the closures a
