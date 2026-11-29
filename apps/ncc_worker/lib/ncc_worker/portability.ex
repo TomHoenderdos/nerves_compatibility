@@ -333,8 +333,15 @@ defmodule NccWorker.Portability do
   # tree snapshots the build was judged on, and kept only when it is the
   # build but for what the option changes (`Compatibility.DeterministicBeams`);
   # the build's own verdict does not change (bumped by two while
-  # `makefile_rule2` exists).
-  @judge_revision 29
+  # `makefile_rule2` exists). 31: the type checker's `{elixir,
+  # ansi_enabled}` read from `Module.Types.Apply` is dropped in a window
+  # whose every nested-compile mark is `Module.create/3`, as in a window
+  # with none (`ConfigReads`, `@silent_marks`): postgrex 0.14 and 0.15's
+  # top-level `Postgrex.Types.define/3`, and postgrex_tc, agex and
+  # pg_secret; any other mark in the window keeps the read unjudged, and
+  # `Context.nested` keeps every mark of a window for it (bumped by two
+  # while `makefile_rule2` exists).
+  @judge_revision 31
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on

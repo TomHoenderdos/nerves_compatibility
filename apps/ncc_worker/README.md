@@ -1262,6 +1262,22 @@ is judged "portability could not be judged" and publishes nothing. A `pure_elixi
 published carries the same list and `"compile_env_rule": 1`; one whose `.app` cannot be read (`compile_env` `null`,
 which no client matches) publishes nothing either, as "portability could not be judged".
 
+One dropped read depends on its window: the type checker's `{elixir, ansi_enabled}` read from `Module.Types.Apply`,
+which colours the offending argument while it formats a warning. The warning goes to Mix, which keeps it under `.mix`,
+so the read is dropped, but only in a window where package code neither started a compile nor captured diagnostics
+(`Context.nested`: `Code`'s compile, eval, require and load functions, `Code.with_diagnostics/1,2`,
+`Kernel.ParallelCompiler`, a Mix compile task, `Mix.ProjectStack.prepend_after_compiler/2`, `Module.ParallelChecker`,
+`:elixir_compiler`). Each of those can hand the coloured warning back to the package, so in such a window the read is
+"portability could not be judged" (`toolchain config read in a window with a nested compile (<call>): elixir
+ansi_enabled from Elixir.Module.Types.Apply`). From judge revision 31 a window whose every mark is `Module.create/3`
+keeps the drop. `Module.create/3` is `defmodule` as a function: both run `:elixir_module.compile`, which returns
+`{:module, module, binary, result}`, and inside a compile the checker reports on the new module to the enclosing
+`Kernel.ParallelCompiler`, which returns the warning to Mix with the compile's other warnings and never to the caller
+(`ConfigReadsTest` pins both on each Elixir with a reviewed list). postgrex 0.14.0–0.15.13 call it from top-level code
+(`Postgrex.Types.define/3` in `lib/postgrex/default_types.ex`), and so do postgrex_tc, agex and pg_secret. A window
+with any other mark as well, in either order, keeps the refusal, and the reason names the first such mark. The
+checker's probes and its code-path listing in a marked window are judged as before, whatever the marks.
+
 `compile_inputs` (on `pass`, `null` otherwise; also on a published `pure_elixir` system result) lists the compile-time
 environment reads of the package's closure, which no longer refuse a build (`NccWorker.Portability.CompileInputs`):
 `{"kind": "env", "name", "value", "set_by": "host"}` for a value from the builder's environment,
