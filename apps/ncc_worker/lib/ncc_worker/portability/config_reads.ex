@@ -242,16 +242,20 @@ defmodule NccWorker.Portability.ConfigReads do
   # binary, result}` and hands the new module to the checker the calling
   # process names. Inside a compile that is the enclosing
   # `Kernel.ParallelCompiler`'s, which returns the warnings to Mix (its
-  # `runtime_warnings`) and never to the caller; outside one, only a call
-  # that marks the window itself (`Code`'s compile functions,
-  # `Module.ParallelChecker.verify/1`) names a checker, and without one
-  # nothing checks the module. Pinned per toolchain by ConfigReadsTest.
-  # postgrex 0.14 and 0.15 call it from top-level code
+  # `runtime_warnings`) and never to the caller. Outside one, a checker the
+  # package's own call names marks the window (`Code`'s compile functions,
+  # `Module.ParallelChecker.verify/1`), and one Mix names returns the
+  # warnings to Mix: its own `Code.compile_file/1` of a dependency's
+  # `mix.exs` has no package frame and so no mark, and Mix prints those
+  # warnings and drops them. Without either nothing checks the module.
+  # Pinned by ConfigReadsTest on the Elixir the suite runs on (CI runs 1.20
+  # only). postgrex 0.14 and 0.15 call it from top-level code
   # (`Postgrex.Types.define/3`). Every other mark keeps the refusal:
   # `Code`'s compile, eval, require and load functions,
   # `Code.with_diagnostics/1,2`, `Kernel.ParallelCompiler`, a Mix compile
   # task, `Mix.ProjectStack.prepend_after_compiler/2`,
-  # `Module.ParallelChecker` and `:elixir_compiler`.
+  # `Module.ParallelChecker`, the type checker's own `Module.Types` and
+  # `Module.Types.*` functions, and `:elixir_compiler`.
   @silent_marks %{@type_checker_ansi => ["Module.create/3"]}
 
   # OTP's own reads on the way to the host, each in one function of its
