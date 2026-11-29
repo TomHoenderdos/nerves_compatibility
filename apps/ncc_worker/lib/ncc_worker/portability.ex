@@ -176,6 +176,7 @@ defmodule NccWorker.Portability do
     Rebar,
     RebarPlugins,
     Relocate,
+    ReviewedHostReads,
     ReviewedScripts,
     Trees
   }
@@ -1415,6 +1416,7 @@ defmodule NccWorker.Portability do
     vms = [{"main", main} | children]
     owned = Enum.flat_map(vms, &elem(&1, 1))
     slices = Events.mix_exs_slices(ctx, Enum.reject(owned, &match?({:quiet, _}, &1)))
+    reviewed = ReviewedHostReads.reviewed_apps(elem(ctx.hex, 1), ctx.trees)
 
     decided =
       for {vm_name, vm} <- vms,
@@ -1423,6 +1425,7 @@ defmodule NccWorker.Portability do
           decision =
             event
             |> Events.decide(vm_ctx, owner, slices)
+            |> reviewed_host_read(event, owner, vm_name, reviewed)
             |> in_vm(vm_name)
             |> targeted(event, vm_name, target_mode)
             |> probe_refusal(target_mode)
@@ -1443,6 +1446,19 @@ defmodule NccWorker.Portability do
 
     {Enum.map(decided, &elem(&1, 0)), tags}
   end
+
+  # Judge revision 31: a reviewed release's own host reads
+  # (`ReviewedHostReads`), in its own window of the Mix VM, are dropped
+  # before any rule sees them: oban's compile-time `Config.new([])`. An
+  # event the tracer could not judge keeps that.
+  defp reviewed_host_read({:unjudged, _} = decision, _event, _owner, _vm, _reviewed),
+    do: decision
+
+  defp reviewed_host_read(decision, event, owner, "main", reviewed) do
+    if ReviewedHostReads.reviewed?(owner, event, reviewed), do: :ignore, else: decision
+  end
+
+  defp reviewed_host_read(decision, _event, _owner, _vm, _reviewed), do: decision
 
   defp tag_reason({:refuse, reason}), do: reason
   defp tag_reason({:observe, "probe_inputs", %{"refusal" => reason}}), do: reason

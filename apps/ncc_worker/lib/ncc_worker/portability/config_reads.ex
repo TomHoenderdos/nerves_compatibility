@@ -272,6 +272,9 @@ defmodule NccWorker.Portability.ConfigReads do
   # The value never decides only output: the CA store, the versions, the
   # connection or the socket come back to the caller. So these refuse, from
   # those frames only; a package reading the same key itself records it.
+  # oban's reviewed `Oban.Config.node_name/1` reaches the last one through
+  # `:inet.gethostname/0`; its own window drops that read before this list
+  # is consulted (`NccWorker.Portability.ReviewedHostReads`).
   @host_reads [
     {"pubkey_os_cacerts", "public_key", "cacerts_path"},
     {"tls_record", "ssl", "protocol_version"},
