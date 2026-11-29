@@ -43,23 +43,30 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
 
   defp reload(row), do: Ash.get!(ToolchainBuild, row.id, domain: @domain)
 
-  defp revoke!(row, reason) do
+  # Revoked with `reason`, at `at` when given (else now).
+  defp revoke!(row, reason, at \\ nil) do
     row = row |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update!(domain: @domain)
 
-    Repo.query!("UPDATE catalog_toolchain_builds SET revoked_reason = $2 WHERE id = $1", [
-      Ecto.UUID.dump!(row.id),
-      reason
-    ])
+    Repo.query!(
+      """
+      UPDATE catalog_toolchain_builds
+      SET revoked_reason = $2, revoked_at = coalesce($3::timestamp, revoked_at)
+      WHERE id = $1
+      """,
+      [Ecto.UUID.dump!(row.id), reason, at && DateTime.to_naive(at)]
+    )
 
     reload(row)
   end
 
   # A pass of a worker before probe inputs, revoked as the probe revocation
-  # left it.
+  # left it: with its reason, at its time (`probe_revocation_cutover/0`).
   defp probe_revoked!(name, opts \\ []) do
+    {at, opts} = Keyword.pop(opts, :at, ToolchainBuild.probe_revocation_cutover())
+
     name
     |> ingest_toolchain_build(@version, Keyword.put_new(opts, :deps_lock, @decimal))
-    |> revoke!(ToolchainBuild.probe_revocation())
+    |> revoke!(ToolchainBuild.probe_revocation(), at)
   end
 
   defp withheld_revoked!(name) do
@@ -95,6 +102,39 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
   test "the reason is a fixed value, apart from the withheld one" do
     assert ToolchainBuild.probe_revocation() == "compile-time probe revoked (own)"
     refute ToolchainBuild.probe_revocation() == ToolchainBuild.withheld_revocation()
+  end
+
+  test "the cutover is the probe revocation's own time" do
+    assert ToolchainBuild.probe_revocation_cutover() == ~U[2026-11-21 13:01:33.162146Z]
+    assert probe_revoked!(name()).revoked_at == ToolchainBuild.probe_revocation_cutover()
+  end
+
+  test "a row revoked with the reason before the cutover is un-revoked as well" do
+    name = name()
+    at = DateTime.add(ToolchainBuild.probe_revocation_cutover(), -1, :day)
+    row = probe_revoked!(name, at: at)
+
+    rebuild(name)
+    assert reload(row).revoked_at == nil
+  end
+
+  # The proof holds only for a judgment made before probe inputs existed: a
+  # later revocation with the same text is about what such a judge passed.
+  test "a row revoked with the reason after the cutover stays revoked whatever its rebuild" do
+    later = DateTime.add(ToolchainBuild.probe_revocation_cutover(), 1, :microsecond)
+
+    for at <- [later, nil] do
+      name = name()
+
+      row =
+        name
+        |> ingest_toolchain_build(@version, deps_lock: @decimal)
+        |> revoke!(ToolchainBuild.probe_revocation(), at)
+
+      rebuild(name)
+      rebuild(name, compile_observations: %{"probe_inputs" => []}, compile_inputs: nil)
+      assert_revoked(row, name, ToolchainBuild.probe_revocation())
+    end
   end
 
   test "a passing rebuild that records probe inputs un-revokes the row and serves it" do

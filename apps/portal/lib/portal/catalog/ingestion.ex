@@ -1553,7 +1553,8 @@ defmodule Portal.Catalog.Ingestion do
   # (`Withheld.records_config_reads?/1`: rule 1 next to a kept `compile_env`,
   # written by this run) and passed is no longer withheld, so the rebuild
   # un-revokes it, in the transaction that wrote the row. So is a row revoked
-  # for its own compile-time probe (`ToolchainBuild.probe_revocation/0`)
+  # for its own compile-time probe (`ToolchainBuild.probe_revocation/0`) at
+  # or before that revocation ran (`ToolchainBuild.probe_revocation_cutover/0`)
   # whose passing rebuild was judged by a worker that records probe inputs
   # (`records_probe_inputs?/1`): that judge decided each probe afresh, as a
   # compile input the client checks, a reviewed site, or a refusal that
@@ -1570,11 +1571,21 @@ defmodule Portal.Catalog.Ingestion do
 
   defp cause_gone?(%ToolchainBuild{revoked_reason: reason} = tb) do
     cond do
-      reason == ToolchainBuild.withheld_revocation() -> Withheld.records_config_reads?(tb)
-      reason == ToolchainBuild.probe_revocation() -> records_probe_inputs?(tb)
-      true -> false
+      reason == ToolchainBuild.withheld_revocation() ->
+        Withheld.records_config_reads?(tb)
+
+      reason == ToolchainBuild.probe_revocation() ->
+        before_probe_inputs?(tb) and records_probe_inputs?(tb)
+
+      true ->
+        false
     end
   end
+
+  # The revoked judgment was made before probe inputs existed: a later
+  # revocation with the same text was made of what such a judge passed.
+  defp before_probe_inputs?(%ToolchainBuild{revoked_at: at}),
+    do: DateTime.compare(at, ToolchainBuild.probe_revocation_cutover()) != :gt
 
   # The worker that records probe inputs writes the `probe_inputs` list into
   # every trace's observations, empty when the build made no such probe; a

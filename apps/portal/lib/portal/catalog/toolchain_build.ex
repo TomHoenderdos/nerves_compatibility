@@ -109,6 +109,8 @@ defmodule Portal.Catalog.ToolchainBuild do
   @transient_cap 5
   @withheld_revocation "withheld closure"
   @probe_revocation "compile-time probe revoked (own)"
+  # The one revocation with that reason a rebuild may undo (`probe_revocation_cutover/0`).
+  @probe_revocation_cutover ~U[2026-11-21 13:01:33.162146Z]
   # The reasons a passing rebuild that proves the cause gone un-revokes
   # (`:unrevoke_rebuilt`, `Portal.Catalog.Ingestion`).
   @rebuilt_revocations [@withheld_revocation, @probe_revocation]
@@ -184,9 +186,26 @@ defmodule Portal.Catalog.ToolchainBuild do
   recording it (2026-11-21, F330). A rebuild by a worker that records probe
   inputs (`probe_inputs` in its observations) judges each such probe afresh:
   a compile input the client checks, or a refusal.
+
+  The text belongs to that one revocation (`probe_revocation_cutover/0`). A
+  new revocation, of what a judge that records probe inputs passed, must use
+  another text: one with this text after the cutover is never undone by a
+  rebuild, but its reason would read as this revocation's.
   """
   @spec probe_revocation() :: String.t()
   def probe_revocation, do: @probe_revocation
+
+  @doc """
+  When the probe revocation (`probe_revocation/0`) ran, 2026-11-21
+  13:01:33.162146 UTC, its `revoked_at` on every row it took. A rebuild by a
+  worker that records probe inputs is proof against a judgment made before
+  probe inputs existed, so only a row revoked with the reason at or before
+  this time is un-revoked by it (`Portal.Catalog.Ingestion`). A row revoked
+  later with the same text stays revoked whatever its rebuild: it was taken
+  for what a judge that records probe inputs passed.
+  """
+  @spec probe_revocation_cutover() :: DateTime.t()
+  def probe_revocation_cutover, do: @probe_revocation_cutover
 
   postgres do
     table("catalog_toolchain_builds")
