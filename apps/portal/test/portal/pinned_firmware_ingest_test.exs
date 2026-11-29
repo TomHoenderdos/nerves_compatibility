@@ -312,6 +312,100 @@ defmodule Portal.PinnedFirmwareIngestTest do
       assert is_nil(later17.unpublished_at)
     end
 
+    defp motd(version, checksum),
+      do: %{
+        "name" => "nerves_motd",
+        "hex" => "nerves_motd",
+        "version" => version,
+        "checksum" => checksum
+      }
+
+    defp taint_judge(taints \\ ["nerves_motd"]),
+      do: %{
+        "status" => "skipped",
+        "reason" => "closure dependency observed the host: nerves_motd (compile-time probe ...)",
+        "classes" => ["taint"],
+        "taints" => taints
+      }
+
+    # S12 fix round 1, P1: the rows a refusal withdrew carry it no further, so
+    # the refusing row itself must stay a refusal. A forced rebuild of its key
+    # that is no judge pass (unjudged, judge off, a failed or errored build)
+    # keeps the row as it is, and the refusal holds as before.
+    test "a same-key rebuild that is no judge pass keeps the pinned refusal holding" do
+      name = unique()
+      m18 = motd("0.1.18", String.duplicate("e", 64))
+      decimal = %{"name" => "decimal", "hex" => "decimal", "version" => "2.2.0", "checksum" => @b}
+      refused_pins = pins(name, [m18, decimal])
+
+      assert {:ok, refusal} = ingest_firmware(name, refused_pins, judge: taint_judge())
+
+      unjudged = %{"status" => "unjudged", "reason" => "judge budget spent", "classes" => []}
+
+      for opts <- [[judge: unjudged], [], [status: "fail", error: "boom"], [status: "error"]] do
+        assert {:ok, again} = ingest_firmware(name, refused_pins, opts)
+        assert again.id == refusal.id, inspect(opts)
+        assert again.status == :skipped, inspect(opts)
+        assert again.firmware_judge == taint_judge(), inspect(opts)
+        assert again.deps_lock == refusal.deps_lock, inspect(opts)
+        assert shas(again) == [], inspect(opts)
+      end
+
+      ring = %{
+        "name" => "ring_logger",
+        "hex" => "ring_logger",
+        "version" => "0.11.7",
+        "checksum" => @b
+      }
+
+      assert {:ok, later} = ingest_firmware(name, pins(name, [m18, ring]))
+      assert later.unpublished_reason == Catalog.SystemResult.judge_refusal()
+      assert later.unpublished_at == refusal.inserted_at
+    end
+
+    # A rebuild the judge refuses again keeps both refusals' scope: every
+    # class of either, and the old taints only when the new refusal names the
+    # same ones in the same closure. A wide refusal never narrows.
+    test "a same-key rebuild refused again keeps the wider scope of both refusals" do
+      name = unique()
+      m17 = motd("0.1.17", String.duplicate("f", 64))
+      m18 = motd("0.1.18", String.duplicate("e", 64))
+      refused_pins = pins(name, [m18])
+      wide = %{"status" => "skipped", "reason" => "compile-time probe", "classes" => ["probe"]}
+
+      assert {:ok, refusal} = ingest_firmware(name, refused_pins, judge: wide)
+      assert {:ok, again} = ingest_firmware(name, refused_pins, judge: taint_judge())
+
+      assert again.id == refusal.id
+      assert again.firmware_judge["classes"] == ["probe", "taint"]
+      refute Map.has_key?(again.firmware_judge, "taints")
+
+      assert {:ok, later17} = ingest_firmware(name, pins(name, [m17]))
+      assert later17.unpublished_reason == Catalog.SystemResult.judge_refusal()
+
+      narrow = unique()
+      narrow_pins = pins(narrow, [m18])
+      assert {:ok, _} = ingest_firmware(narrow, narrow_pins, judge: taint_judge())
+
+      other = taint_judge(["nerves_motd", "ring_logger"])
+      assert {:ok, again} = ingest_firmware(narrow, narrow_pins, judge: other)
+      assert again.firmware_judge["classes"] == ["taint"]
+      refute Map.has_key?(again.firmware_judge, "taints")
+
+      assert {:ok, same} = ingest_firmware(narrow, narrow_pins, judge: taint_judge())
+      refute Map.has_key?(same.firmware_judge, "taints")
+    end
+
+    test "a same-key rebuild that is a judge pass replaces the pinned refusal" do
+      name = unique()
+      refused_pins = pins(name, [motd("0.1.18", String.duplicate("e", 64))])
+      assert {:ok, refusal} = ingest_firmware(name, refused_pins, judge: taint_judge())
+
+      pass = %{"status" => "pass", "reason" => nil, "classes" => []}
+      assert {:ok, row} = ingest_firmware(name, refused_pins, judge: pass)
+      assert row.id == refusal.id and row.status == :pass and row.firmware_judge == pass
+    end
+
     # Stream S12, the ops release (s12-nerves-pack-release.exs): a refusal
     # stored before S12 (no `taints`) holds its whole target. Revoked as
     # released, it holds nothing, and the undo of its hold serves the rows

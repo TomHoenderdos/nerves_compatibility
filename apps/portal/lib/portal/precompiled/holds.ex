@@ -28,7 +28,9 @@ defmodule Portal.Precompiled.Holds do
       target that is not itself a judge pass ("pass"): one the judge did not
       run on, could not judge, or refused. Its reason is
       `SystemResult.judge_refusal/0` and its timestamp the refusing build's
-      `inserted_at`.
+      `inserted_at`. A pinned refusal's row keeps its verdict and closure
+      until a rebuild of its key is a judge pass (`Portal.Catalog.Ingestion`),
+      so it holds until then; revoking it is the operator's release.
 
   A source holds its own system only, unless it is about the package's own
   code (review S10): a reason naming a probe, a plugin or a rebar3 rule or

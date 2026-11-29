@@ -2043,13 +2043,64 @@ defmodule Portal.Catalog.Ingestion do
   end
 
   defp write_pinned_verdict(result, build, verdict, opts, package_id, staged) do
-    case kept_pinned(verdict, build, package_id, opts) do
-      %PinnedBuild{} = kept ->
-        kept |> Ash.Changeset.for_update(:retried, %{}) |> Ash.update(domain: @domain)
-
-      nil ->
-        upsert_pinned(result, build, verdict, opts, package_id, staged)
+    with nil <- kept_pinned(verdict, build, package_id, opts),
+         {:write, build} <- over_refusal(build, verdict, package_id, opts) do
+      upsert_pinned(result, build, verdict, opts, package_id, staged)
+    else
+      %PinnedBuild{} = kept -> retried(kept)
+      {:keep, refusal} -> retried(refusal)
     end
+  end
+
+  defp retried(row),
+    do: row |> Ash.Changeset.for_update(:retried, %{}) |> Ash.update(domain: @domain)
+
+  # S12 fix round 1 (P1): a firmware judge refusal's own row is its hold's
+  # source (`Portal.Precompiled.Holds`), and the rows it withdrew carry it no
+  # further. So the refusal of a key stands until a rebuild of that key is a
+  # judge pass. A rebuild the judge did not pass (unjudged, judge off, a
+  # failed or skipped build) keeps the row as it is, its verdict and closure;
+  # one the judge refused again is stored with both refusals' scope
+  # (`refused_again/3`). A revoked refusal holds nothing and is rebuilt as
+  # any row is.
+  defp over_refusal(build, verdict, package_id, %{target: "nerves_system_" <> _} = opts) do
+    case pinned_row(package_id, opts, [:pass, :skipped, :fail, :error], false) do
+      %PinnedBuild{revoked_at: nil, firmware_judge: %{"status" => "skipped"}} = refusal ->
+        refusal_rebuilt(refusal, build, verdict)
+
+      _ ->
+        {:write, build}
+    end
+  end
+
+  defp over_refusal(build, _verdict, _package_id, _opts), do: {:write, build}
+
+  defp refusal_rebuilt(
+         _refusal,
+         %{"firmware_judge" => %{"status" => "pass"}} = build,
+         {:pass, _}
+       ),
+       do: {:write, build}
+
+  defp refusal_rebuilt(
+         refusal,
+         %{"firmware_judge" => %{"status" => "skipped"} = judge} = build,
+         _
+       ),
+       do: {:write, %{build | "firmware_judge" => refused_again(refusal, judge, build)}}
+
+  defp refusal_rebuilt(refusal, _build, _verdict), do: {:keep, refusal}
+
+  # Every class of either refusal, so a wide one never narrows, and the
+  # tainting dependencies only when both name the same ones in the same
+  # closure; else none, and the refusal holds its whole target.
+  defp refused_again(%PinnedBuild{firmware_judge: old, deps_lock: old_lock}, judge, build) do
+    classes = (List.wrap(old["classes"]) ++ judge["classes"]) |> Enum.uniq() |> Enum.sort()
+    judge = %{judge | "classes" => classes}
+
+    if old_lock == deps_lock(build["deps_lock"]) and old["taints"] == judge["taints"],
+      do: judge,
+      else: Map.delete(judge, "taints")
   end
 
   # A sibling backfill's rebuild replaces the key's row only with a pass
