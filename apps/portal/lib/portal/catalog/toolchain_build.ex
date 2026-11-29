@@ -196,6 +196,17 @@ defmodule Portal.Catalog.ToolchainBuild do
   new revocation, of what a judge that records probe inputs passed, must use
   another text: one with this text after the cutover is never undone by a
   rebuild, but its reason would read as this revocation's.
+
+  A row has one reason, and the rebuild proves only the probe cause gone.
+  So every lever that revokes toolchain builds for another cause
+  (`Portal.Precompiled.ToolchainRevocation`,
+  `Portal.Precompiled.ForeignPrivRevocation`,
+  `Portal.Precompiled.RelocationRevocation`,
+  `Portal.Catalog.ModuleIndex.recheck/1`) also takes a row revoked with this
+  text at or before the cutover that it matches, and restamps it: the
+  lever's reason, the same `revoked_at`. The row then no longer carries this
+  text, so no rebuild un-revokes it. `:mark_withheld_revoked` never takes
+  such a row: its rebuild un-revokes by recorded config reads alone.
   """
   @spec probe_revocation() :: String.t()
   def probe_revocation, do: @probe_revocation
