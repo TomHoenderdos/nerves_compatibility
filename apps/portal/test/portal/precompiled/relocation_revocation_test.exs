@@ -106,4 +106,44 @@ defmodule Portal.Precompiled.RelocationRevocationTest do
     assert {:revoked, 1, _, _} = RelocationRevocation.revoke(package: a, dry_run: false)
     refute listed?(a)
   end
+
+  defp stamp(row) do
+    row = Ash.get!(Portal.Catalog.ToolchainBuild, row.id, domain: Portal.Catalog)
+    {row.revoked_at, row.revoked_reason}
+  end
+
+  # S18 re-review N1: a row the probe revocation took first, which a
+  # recorded rebuild un-revokes, carries this lever's reason once the lever
+  # matches it, so the rebuild leaves it revoked.
+  test "a row the probe revocation took is restamped and stays revoked after a recorded rebuild",
+       %{a: a, b: b, ra: ra, rb: rb} do
+    cutover = Portal.Catalog.ToolchainBuild.probe_revocation_cutover()
+    Portal.PrecompiledFixtures.probe_revoke!(ra.id)
+
+    assert {:dry_run, rows} = RelocationRevocation.revoke(everything: true)
+    listed = rows |> Enum.filter(&(&1.package in [a, b])) |> Map.new(&{&1.package, &1.restamp})
+    assert listed == %{a => true, b => false}
+
+    assert {:revoked, _n, acted, at} =
+             RelocationRevocation.revoke(everything: true, dry_run: false)
+
+    assert Enum.find(acted, &(&1.package == a)).restamp
+    assert stamp(ra) == {cutover, RelocationRevocation.reason()}
+    assert stamp(rb) == {at, RelocationRevocation.reason()}
+    assert {:dry_run, []} = RelocationRevocation.revoke(package: a)
+
+    # An undo puts back the fresh revocation and never a restamp.
+    assert RelocationRevocation.undo(cutover) == 0
+    assert RelocationRevocation.undo(at) >= 1
+    assert stamp(rb) == {nil, nil}
+    assert stamp(ra) == {cutover, RelocationRevocation.reason()}
+
+    Portal.PrecompiledFixtures.probe_inputs_rebuild!(a, "1.0.0",
+      compile_env_rule: 1,
+      relocation: record(a)
+    )
+
+    assert stamp(ra) == {cutover, RelocationRevocation.reason()}
+    refute listed?(a)
+  end
 end

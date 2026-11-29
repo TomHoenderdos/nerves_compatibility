@@ -13,12 +13,23 @@ defmodule Portal.Precompiled.RelocationRevocation do
   manifest at the next batch with its files. `undo/1` puts back exactly one
   act's rows. Nothing runs it on its own. Turning `relocated_enabled` off is
   the lever for all of them at once without revoking any.
+
+  A row revoked with `ToolchainBuild.probe_revocation/0` at or before its
+  cutover is one a passing rebuild that records probe inputs un-revokes
+  (`Portal.Catalog.Ingestion`), which proves the probe cause gone, not this
+  one. So an act also takes such a row when it matches and restamps it: its
+  reason becomes `reason/0` and its `revoked_at` stays the probe
+  revocation's, so `undo/1`, which matches the act's own timestamp, never
+  serves a build that revocation took. Listed rows carry `restamp: true`
+  for these, so a dry run counts them apart, and `undo/1` never puts a
+  restamp back.
   """
 
   import Ecto.Query
 
   require Logger
 
+  alias Portal.Catalog.ToolchainBuild
   alias Portal.Repo
 
   @reason "relocation revoked"
@@ -29,7 +40,8 @@ defmodule Portal.Precompiled.RelocationRevocation do
           id: Ecto.UUID.t(),
           package: String.t(),
           version: String.t(),
-          config_variant: String.t() | nil
+          config_variant: String.t() | nil,
+          restamp: boolean()
         }
 
   @doc "The `revoked_reason` this lever writes."
@@ -63,7 +75,9 @@ defmodule Portal.Precompiled.RelocationRevocation do
   def undo(%DateTime{} = at) do
     {n, _} =
       from(t in @table,
-        where: t.revoked_at == type(^at, :utc_datetime_usec) and t.revoked_reason == ^@reason,
+        where:
+          t.revoked_at == type(^at, :utc_datetime_usec) and t.revoked_reason == ^@reason and
+            t.revoked_at != type(^cutover(), :utc_datetime_usec),
         update: [
           set: [
             revoked_at: nil,
@@ -86,7 +100,9 @@ defmodule Portal.Precompiled.RelocationRevocation do
 
     Repo.transaction(fn ->
       rows = rows(opts)
-      ids = Enum.map(rows, & &1.id)
+      {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
+      ids = Enum.map(fresh, & &1.id)
+      restamp(Enum.map(restamps, & &1.id), at)
 
       from(t in @table,
         where: t.id in type(^ids, {:array, :binary_id}) and is_nil(t.revoked_at),
@@ -102,7 +118,8 @@ defmodule Portal.Precompiled.RelocationRevocation do
 
       for row <- rows do
         Logger.warning(
-          "relocation revoked: #{row.package} #{row.version} #{row.id} at #{DateTime.to_iso8601(at)}"
+          "relocation #{if row.restamp, do: "restamped", else: "revoked"}: " <>
+            "#{row.package} #{row.version} #{row.id} at #{DateTime.to_iso8601(at)}"
         )
       end
 
@@ -111,13 +128,39 @@ defmodule Portal.Precompiled.RelocationRevocation do
     |> elem(1)
   end
 
+  # A row the probe revocation took keeps its `revoked_at` (moduledoc).
+  defp restamp([], _at), do: :ok
+
+  defp restamp(ids, at) do
+    from(t in @table,
+      where: t.id in type(^ids, {:array, :binary_id}),
+      update: [set: [revoked_reason: ^@reason, updated_at: type(^at, :utc_datetime_usec)]]
+    )
+    |> where(^probe_revoked())
+    |> Repo.update_all([])
+  end
+
+  # An unrevoked row, or one the probe revocation took (moduledoc).
+  defp takeable, do: dynamic([t], is_nil(t.revoked_at) or ^probe_revoked())
+
+  defp probe_revoked do
+    probe = ToolchainBuild.probe_revocation()
+
+    dynamic(
+      [t],
+      t.revoked_reason == ^probe and t.revoked_at <= type(^cutover(), :utc_datetime_usec)
+    )
+  end
+
+  defp cutover, do: ToolchainBuild.probe_revocation_cutover()
+
   defp rows(opts) do
     from(t in @table,
       as: :build,
       join: p in "catalog_packages",
       as: :package,
       on: p.id == t.package_id,
-      where: is_nil(t.revoked_at),
+      where: ^takeable(),
       where:
         t.relocation_run_id == t.run_id or
           fragment(
@@ -129,7 +172,8 @@ defmodule Portal.Precompiled.RelocationRevocation do
         id: type(t.id, Ecto.UUID),
         package: p.name,
         version: t.version,
-        config_variant: t.config_variant
+        config_variant: t.config_variant,
+        restamp: fragment("? IS NOT NULL", t.revoked_at)
       }
     )
     |> where_package(opts[:package])
