@@ -23,7 +23,10 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
   `revoked_at` stays the probe revocation's, so `undo/1`, which matches the
   act's own timestamp, never serves a build that revocation took. Listed
   rows carry `restamp: true` for these, so a dry run counts them apart, and
-  `undo/1` never puts a restamp back.
+  `undo/1` never puts a restamp back. An act lists exactly the rows it
+  wrote: one a recorded rebuild un-revoked after the act read it is revoked
+  at the act's timestamp, and one another writer revoked meanwhile is left
+  out.
   """
 
   import Ecto.Query
@@ -109,15 +112,7 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     at = DateTime.utc_now()
 
     Repo.transaction(fn ->
-      rows = rows(opts)
-
-      {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
-
-      fresh
-      |> Enum.group_by(& &1.table, & &1.id)
-      |> Enum.each(fn {table, ids} -> stamp(table, ids, at) end)
-
-      restamp(Enum.map(restamps, & &1.id), at)
+      rows = opts |> rows() |> take(at)
 
       for row <- rows do
         Logger.warning(
@@ -132,44 +127,73 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     |> elem(1)
   end
 
+  @doc false
+  # Writes a listing's rows at `at` and returns those it changed, so an act
+  # lists exactly what it wrote. The rows are read before they are written
+  # (`rows/1` takes no lock), so each UPDATE checks its row again: a fresh
+  # row another writer revoked meanwhile is left alone, and a restamp also
+  # takes a row a recorded rebuild's ingest un-revoked meanwhile (S18), which
+  # it revokes at `at` (S18 re-review 2, S1).
+  def take(rows, at) do
+    {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
+
+    stamped =
+      fresh
+      |> Enum.group_by(& &1.table, & &1.id)
+      |> Enum.flat_map(fn {table, ids} -> stamp(table, ids, at) end)
+
+    written = MapSet.new(stamped ++ restamp(Enum.map(restamps, & &1.id), at))
+    Enum.filter(rows, &MapSet.member?(written, &1.id))
+  end
+
   defp verb(%{restamp: true}), do: "restamped"
   defp verb(_row), do: "revoked"
 
   defp stamp(table, ids, at) do
-    from(t in table,
-      where: t.id in type(^ids, {:array, :binary_id}) and is_nil(t.revoked_at),
-      update: [
-        set: [
-          revoked_at: type(^at, :utc_datetime_usec),
-          revoked_reason: ^@reason,
-          updated_at: type(^at, :utc_datetime_usec)
-        ]
-      ]
-    )
-    |> Repo.update_all([])
+    {_n, written} =
+      from(t in table,
+        where: t.id in type(^ids, {:array, :binary_id}) and is_nil(t.revoked_at),
+        update: [
+          set: [
+            revoked_at: type(^at, :utc_datetime_usec),
+            revoked_reason: ^@reason,
+            updated_at: type(^at, :utc_datetime_usec)
+          ]
+        ],
+        select: type(t.id, Ecto.UUID)
+      )
+      |> Repo.update_all([])
+
+    written
   end
 
   # A toolchain build the probe revocation took keeps its `revoked_at`
-  # (moduledoc).
-  defp restamp([], _at), do: :ok
+  # (moduledoc); one a recorded rebuild un-revoked since the read is revoked
+  # at `at`.
+  defp restamp([], _at), do: []
 
   defp restamp(ids, at) do
-    from(t in "catalog_toolchain_builds",
-      where: t.id in type(^ids, {:array, :binary_id}),
-      update: [set: [revoked_reason: ^@reason, updated_at: type(^at, :utc_datetime_usec)]]
-    )
-    |> probe_revoked()
-    |> Repo.update_all([])
-  end
+    probe = ToolchainBuild.probe_revocation()
 
-  defp probe_revoked(query),
-    do:
-      where(
-        query,
-        [t],
-        t.revoked_reason == ^ToolchainBuild.probe_revocation() and
-          t.revoked_at <= type(^cutover(), :utc_datetime_usec)
+    {_n, written} =
+      from(t in "catalog_toolchain_builds",
+        where: t.id in type(^ids, {:array, :binary_id}),
+        where:
+          is_nil(t.revoked_at) or
+            (t.revoked_reason == ^probe and t.revoked_at <= type(^cutover(), :utc_datetime_usec)),
+        update: [
+          set: [
+            revoked_at: fragment("coalesce(?, ?)", t.revoked_at, type(^at, :utc_datetime_usec)),
+            revoked_reason: ^@reason,
+            updated_at: type(^at, :utc_datetime_usec)
+          ]
+        ],
+        select: type(t.id, Ecto.UUID)
       )
+      |> Repo.update_all([])
+
+    written
+  end
 
   defp cutover, do: ToolchainBuild.probe_revocation_cutover()
 

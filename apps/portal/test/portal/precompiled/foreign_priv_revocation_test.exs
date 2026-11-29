@@ -117,6 +117,41 @@ defmodule Portal.Precompiled.ForeignPrivRevocationTest do
              {Portal.Catalog.ToolchainBuild.probe_revocation_cutover(), R.reason()}
   end
 
+  # S18 re-review 2, S1: the act reads its rows, then writes them. A row an
+  # S18 ingest un-revokes in between (a recorded rebuild) is revoked all the
+  # same, and a row another writer revoked in between is neither changed nor
+  # listed: the act lists exactly what it wrote.
+  test "a row un-revoked between the read and the write is revoked, and the act lists what it wrote",
+       %{writer: writer} do
+    {:ok, pinned} = F.ingest_pinned!()
+    Portal.PrecompiledFixtures.probe_revoke!(writer.id)
+    writer_id = writer.id
+    assert {:dry_run, rows} = R.revoke(package: "kino_vega_lite")
+    assert length(rows) == 2
+
+    # Meanwhile: the ingest un-revokes the toolchain row; another writer
+    # revokes the pinned one.
+    Portal.Repo.query!(
+      "UPDATE catalog_toolchain_builds SET revoked_at = NULL, revoked_reason = NULL WHERE id = $1",
+      [Ecto.UUID.dump!(writer_id)]
+    )
+
+    Portal.Repo.query!(
+      "UPDATE catalog_pinned_builds SET revoked_at = now(), revoked_reason = 'leaked secret' WHERE id = $1",
+      [Ecto.UUID.dump!(pinned.id)]
+    )
+
+    at = DateTime.utc_now()
+    assert [%{id: ^writer_id}] = R.take(rows, at)
+    assert stamp(writer_id) == {at, R.reason()}
+
+    assert Ash.get!(Portal.Catalog.PinnedBuild, pinned.id, domain: Catalog).revoked_reason ==
+             "leaked secret"
+
+    # Written once: a second write of the same listing changes nothing.
+    assert R.take(rows, DateTime.utc_now()) == []
+  end
+
   defp stamp(id) do
     %{rows: [[at, reason]]} =
       Portal.Repo.query!(
