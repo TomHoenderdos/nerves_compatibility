@@ -596,7 +596,8 @@ defmodule NccWorker.Portability.ConfigReadsTest do
       {"pubkey_os_cacerts", "public_key", "cacerts_path"},
       {"tls_record", "ssl", "protocol_version"},
       {"dtls_record", "ssl", "dtls_protocol_version"},
-      {"inet", "kernel", "inet_default_connect_options"}
+      {"inet", "kernel", "inet_default_connect_options"},
+      {"inet", "kernel", "inet_default_udp_options"}
     ]
 
     for elixir <- ["1.19.5", "1.20.4"],
@@ -1136,14 +1137,16 @@ defmodule NccWorker.Portability.ConfigReadsTest do
   # Each refused read's key is read in one function of its module, on the
   # way to the host: `pubkey_os_cacerts:get/0` loads the host's CA store,
   # the TLS and DTLS version tables check this host's crypto library for
-  # each version, and `inet:connect_options/2` builds a connection's
-  # socket options.
+  # each version, `inet:connect_options/2` builds a connection's socket
+  # options, and `inet:udp_options/2` a UDP socket's (`:inet.gethostname/0`
+  # opens one to ask the host its name).
   test "the refused reads are each read in the one function that reaches the host" do
     for {module, app, key, reader} <- [
           {:pubkey_os_cacerts, :public_key, :cacerts_path, :get},
           {:tls_record, :ssl, :protocol_version, :supported_protocol_versions},
           {:dtls_record, :ssl, :dtls_protocol_version, :supported_protocol_versions},
-          {:inet, :kernel, :inet_default_connect_options, :connect_options}
+          {:inet, :kernel, :inet_default_connect_options, :connect_options},
+          {:inet, :kernel, :inet_default_udp_options, :udp_options}
         ] do
       forms = module_forms(module, Path.join(:code.lib_dir(app), "src/#{module}.erl"))
       assert env_readers(forms, app, key) == [reader], inspect(module)

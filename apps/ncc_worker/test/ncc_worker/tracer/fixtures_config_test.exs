@@ -494,6 +494,14 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
         def r, do: @r
       end
       """),
+    # `:inet.gethostname/0` opens a UDP socket to ask the host its name.
+    "fx_net_hostname" =>
+      lib("fx_net_hostname", """
+      defmodule FxNetHostname do
+        @r elem(:inet.gethostname(), 0)
+        def r, do: @r
+      end
+      """),
     "fx_ver_minor" =>
       lib("fx_ver_minor", """
       defmodule FxVerMinor do
@@ -607,7 +615,8 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
     "fx_tc_dbg",
     "fx_net_cacerts",
     "fx_net_tls",
-    "fx_net_connect"
+    "fx_net_connect",
+    "fx_net_hostname"
   ]
 
   setup_all do
@@ -870,9 +879,10 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
   end
 
   # A compile that loads the host's CA certificates, asks which TLS versions
-  # this host's crypto supports or opens a connection reaches the host: the
-  # certificate store's and the TLS and socket code's own config reads say so
-  # and refuse, beside the host read the same call makes.
+  # this host's crypto supports, opens a connection or asks the host its
+  # name reaches the host: the certificate store's and the TLS and socket
+  # code's own config reads say so and refuse, beside the host read the same
+  # call makes.
   test "OTP's certificate, TLS and socket config reads refuse", ctx do
     for {app, reads} <- [
           {"fx_net_cacerts", [{"pubkey_os_cacerts", "public_key", "cacerts_path"}]},
@@ -881,7 +891,8 @@ defmodule NccWorker.Tracer.FixturesConfigTest do
              {"tls_record", "ssl", "protocol_version"},
              {"dtls_record", "ssl", "dtls_protocol_version"}
            ]},
-          {"fx_net_connect", [{"inet", "kernel", "inet_default_connect_options"}]}
+          {"fx_net_connect", [{"inet", "kernel", "inet_default_connect_options"}]},
+          {"fx_net_hostname", [{"inet", "kernel", "inet_default_udp_options"}]}
         ] do
       v = verdict(ctx, app)
       assert %{status: :skip, observations: obs} = v

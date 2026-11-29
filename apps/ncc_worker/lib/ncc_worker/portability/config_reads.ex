@@ -264,16 +264,20 @@ defmodule NccWorker.Portability.ConfigReads do
   #     (`:ssl.versions/0` and every TLS connection's options) check this
   #     host's crypto library for each version the key allows;
   #   * `inet:connect_options/2` builds the socket options of an outgoing
-  #     connection (`:gen_tcp.connect`, and so every TLS connection).
+  #     connection (`:gen_tcp.connect`, and so every TLS connection);
+  #   * `inet:udp_options/2` builds a UDP socket's options
+  #     (`:gen_udp.open`, and `:inet.gethostname/0`, which opens one to ask
+  #     the host its name; judge revision 31).
   #
-  # The value never decides only output: the CA store, the versions or the
-  # connection come back to the caller. So these refuse, from those frames
-  # only; a package reading the same key itself records it.
+  # The value never decides only output: the CA store, the versions, the
+  # connection or the socket come back to the caller. So these refuse, from
+  # those frames only; a package reading the same key itself records it.
   @host_reads [
     {"pubkey_os_cacerts", "public_key", "cacerts_path"},
     {"tls_record", "ssl", "protocol_version"},
     {"dtls_record", "ssl", "dtls_protocol_version"},
-    {"inet", "kernel", "inet_default_connect_options"}
+    {"inet", "kernel", "inet_default_connect_options"},
+    {"inet", "kernel", "inet_default_udp_options"}
   ]
 
   # Per Elixir minor, the toolchain's own compile-time config reads, reviewed
