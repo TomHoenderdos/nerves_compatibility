@@ -535,11 +535,17 @@ defmodule NccWorker.Worker do
               # "skipped" removed the system's `footprint.file_manifest`. With
               # the "taint" class also `taints`, the tainting dependencies'
               # app names, which scope the portal's withdrawal (stream S12).
+              # A "skipped" one that a dependency's source tree alone
+              # refused, its classes ["probe"] from nothing but the probes
+              # the trace kept, also `causes`, those releases, which scope
+              # the portal's withdrawal of older judge passes (stream S17,
+              # `NccWorker.FirmwareJudge.causes/2`).
               optional(:firmware_judge) => %{
                 required(:status) => String.t(),
                 required(:reason) => String.t() | nil,
                 required(:classes) => [String.t()],
-                optional(:taints) => [String.t()]
+                optional(:taints) => [String.t()],
+                optional(:causes) => [NccWorker.FirmwareJudge.cause()]
               },
               # Only on a passing firmware target that publishes its own
               # build, in a run asked for `deterministic: true`

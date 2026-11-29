@@ -133,6 +133,13 @@ defmodule NccWorker.FirmwareInputs do
       spent), or a target built against another closure; the files
       publish, as every firmware target's did before.
 
+  A `"skipped"` verdict that only a natively built dependency's source tree
+  refused, with the classes `["probe"]` from nothing but the probes its
+  trace kept for compile inputs, also keeps `causes`, the tree's releases
+  as `%{app, version}` (`NccWorker.FirmwareJudge.causes/2`, stream S17);
+  its classes and withholding are as above. The portal scopes the
+  refusal's older judge passes by them.
+
   A `"pass"` also keeps the trace's `compile_inputs` and `compile_env`, as
   for an env-reading package, whatever its package reads (stream S11): a
   compile-time read the `.app` does not list, an OS type a module attribute

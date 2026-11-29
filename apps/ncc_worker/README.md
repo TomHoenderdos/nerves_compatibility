@@ -667,7 +667,8 @@ item with the project's own `MIX_ENV` and `MIX_TARGET`; a device misses every on
 `probe` items, its declared-absent records stay records, and a pass whose beams do not bind refuses with the texts
 the items replaced (`probe_refusals`). So does a trace the judge refuses for any reason, also one with no class of its
 own (could not be judged, a host read): it keeps no item, so each probe is a refusal text again and a dependency's is
-its taint. A module whose package a closure member's `mix.exs` declares only for other
+its taint. When only a natively built dependency's source tree refused, and the class `probe` comes from nothing but
+those kept probes, the verdict names the tree's releases as `causes` (stream S17, below). A module whose package a closure member's `mix.exs` declares only for other
 envs (nerves_motd's `{:igniter, ..., only: [:dev, :test]}`, which Hex leaves out of the requirements) and which
 passes the review gate gets that package as a definer and as `declared` (`Declared`'s `env_gated`). So does a
 module of a package that a declared-absent dependency requires and the build lacks too, when a member of the prober's
@@ -1394,7 +1395,15 @@ and its own zero-arity functions; every key a literal, no compiler, task, path o
 `description:` or a dependency's `hex:`; nerves_pack 0.7.1 and 0.7.2), takes no `taint` class: Mix writes that file from the package's own project. A `taint` verdict also lists `taints`,
 the tainting dependencies' app names; the portal then withdraws and holds only the builds of the target with a
 closure, its own or a published variant's, that holds one of them at the same release or is not on record (stream
-S12). A `pass` keeps the trace's
+S12). A `skipped` verdict whose reason is a natively built dependency's source tree that is not its verified
+tarball's (`make` wrote into it: nerves_time_zones 0.3.11's `tzdata.mk`), every check before that one passed, no beam
+of the package's ebin is foreign, each such dependency a locked Hex release, classes exactly `["probe"]`, and no
+class without the probes the trace kept for compile inputs (`probe_refusals`), also lists `causes`,
+`[{"app", "version"}]` sorted by app, every such dependency and not only the one the reason names
+(`NccWorker.FirmwareJudge.causes/2`, stream S17). Its wide class comes only from probes the same judge records as
+items on a pass, so the portal still holds every build of the version that is no judge pass, on every target, but
+withdraws an older judge pass of the same worker image only when one of its closures holds a cause release or is
+not on record (`Portal.Precompiled.FirmwareRefusal`). Any other verdict, a pass included, lists none. A `pass` keeps the trace's
 `compile_inputs` and `compile_env` as above for every package, not only an env-reading one (stream S11: an OS type
 read a module attribute bakes, or Logger's purge config, reached the published beams with no client check); the
 portal's `NCC_FIRMWARE_INPUTS=0` keeps them out here too. A target the judge alone traces starts only within its own budget,
