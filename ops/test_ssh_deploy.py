@@ -71,7 +71,7 @@ while not (root / "go").exists():
         print("deploy: no poll came", flush=True)
         sys.exit(99)
     time.sleep(0.05)
-print("deploy: activated", flush=True)
+print("deploy: activated", end="" if os.environ.get("FAKE_DEPLOY_NO_NEWLINE") else "\n", flush=True)
 if os.environ.get("FAKE_DEPLOY_HANG"):
     deadline = time.monotonic() + 30
     while not (root / "stop").exists() and time.monotonic() < deadline:
@@ -179,6 +179,15 @@ class SshDeploymentTest(unittest.TestCase):
         self.assertLess(out.index("deploy: draining\n"), out.index("deploy: activated\n"))
         self.assertNotIn("no poll came", out)
         self.assertNotIn("DEPLOY_EXIT", out)
+
+    # Appended to that last line, the exit would never match, and the job
+    # would wait out the deploy's whole bound.
+    def test_last_output_without_a_newline_still_ends_the_wait(self):
+        run = self.run_ssh("portal", FAKE_DEPLOY_NO_NEWLINE="1", FAKE_DEPLOY_STATUS="3",
+                           NCC_DEPLOY_WAIT_SECONDS="5")
+        self.assertEqual(run.result.returncode, 3, run.result.stderr)
+        self.assertIn("deploy: activated\n", run.result.stdout)
+        self.assertNotIn("DEPLOY_EXIT", run.result.stdout)
 
     def test_builder_calls_jump_with_keepalives_and_strict_verification(self):
         run = self.run_ssh("builder")
