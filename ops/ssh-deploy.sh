@@ -71,7 +71,7 @@ ssh_seconds=${NCC_DEPLOY_SSH_SECONDS:-90}
 
 umask 077
 ssh_dir=$(mktemp -d "$RUNNER_TEMP/ncc-ssh.XXXXXX")
-# shellcheck disable=SC2329 # run by the EXIT trap
+# shellcheck disable=SC2317,SC2329 # run by the EXIT trap (older shellcheck says SC2317)
 cleanup_ssh() {
   local ssh_status=$?
   trap - EXIT
