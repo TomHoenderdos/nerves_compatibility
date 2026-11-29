@@ -19,6 +19,7 @@ defmodule Portal.Builders do
 
   alias Portal.Builders.{Builder, BuilderCertificate, CA, EnrolmentToken, Leases}
   alias Portal.Catalog.Run
+  alias Portal.Precompiled.RefusalScope
   alias Portal.Repo
 
   @token_ttl_hours 24
@@ -410,16 +411,17 @@ defmodule Portal.Builders do
   defp mark_revoked(builder), do: update(builder, :revoke, %{})
 
   # Pinned builds (`Portal.Catalog.PinnedBuild`) the builder made are no
-  # runs, and are revoked with its runs.
+  # runs, and are revoked with its runs. A firmware judge refusal among them
+  # still stands (`Portal.Precompiled.RefusalScope.pinned_standing/1`).
   defp revoke_pinned_builds!(%Builder{id: id}) do
     Repo.query!(
       """
       UPDATE catalog_pinned_builds
-      SET revoked_at = now() AT TIME ZONE 'utc', revoked_reason = 'builder revoked',
+      SET revoked_at = now() AT TIME ZONE 'utc', revoked_reason = $2,
           updated_at = now() AT TIME ZONE 'utc'
       WHERE builder_id = $1 AND revoked_at IS NULL
       """,
-      [Ecto.UUID.dump!(id)]
+      [Ecto.UUID.dump!(id), RefusalScope.builder_revoked()]
     )
   end
 

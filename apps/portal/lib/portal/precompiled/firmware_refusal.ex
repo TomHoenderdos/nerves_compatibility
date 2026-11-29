@@ -40,8 +40,9 @@ defmodule Portal.Precompiled.FirmwareRefusal do
 
   A refusal is a system result or pinned firmware build whose
   `firmware_judge` is "skipped": a system result in an unrevoked run, not a
-  carried copy; a pinned build not revoked, or built again after its
-  revocation (`Portal.Precompiled.RefusalScope.pinned_standing/1`). It withdraws every passing
+  carried copy; a pinned build not revoked, revoked with its builder, or
+  built again after its revocation
+  (`Portal.Precompiled.RefusalScope.pinned_standing/1`). It withdraws every passing
   build of the same package version that has files and is not withdrawn
   yet, a system result or a pinned build, of the same target or, when its
   classes include `"probe"` or `"plugins_hooks"` (the package's own code),

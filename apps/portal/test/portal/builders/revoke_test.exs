@@ -97,6 +97,35 @@ defmodule Portal.Builders.RevokeTest do
              Ash.get!(Portal.Catalog.PinnedBuild, row.id, domain: Portal.Catalog)
   end
 
+  # S12 fix round 3, K1: a builder's revocation never makes the catalog
+  # hold less. Its wide pinned refusal still holds every other firmware
+  # target of the version, also one built for the first time after it.
+  test "a wide pinned refusal of a revoked builder still holds another target",
+       %{builder: builder} do
+    import Portal.PinnedFixtures
+
+    name = unique()
+    probe = %{"status" => "skipped", "reason" => "compile-time probe", "classes" => ["probe"]}
+
+    assert {:ok, refusal} =
+             ingest_firmware(name, pins(name), judge: probe, job: [builder_id: builder.id])
+
+    assert {:ok, _} = Builders.revoke(builder)
+
+    assert %{revoked_reason: "builder revoked"} =
+             Ash.get!(Portal.Catalog.PinnedBuild, refusal.id, domain: Portal.Catalog)
+
+    rpi3 = "nerves_system_rpi3"
+    judge_refusal = Portal.Catalog.SystemResult.judge_refusal()
+
+    assert %{^rpi3 => [{_at, ^judge_refusal}]} =
+             Portal.Precompiled.Holds.for_targets(refusal.package_id, "1.0.0", %{rpi3 => nil})
+
+    assert {:ok, row} = ingest_firmware(name, pins(name), target: rpi3, job: [target: rpi3])
+    assert row.target == rpi3 and row.status == :pass
+    assert row.unpublished_reason == judge_refusal
+  end
+
   test "revoking a builder revokes its runs, requeues its leases and pins the rebuilds locally",
        %{builder: builder} do
     _other = other_builder!()

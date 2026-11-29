@@ -2064,7 +2064,8 @@ defmodule Portal.Catalog.Ingestion do
   # refused again is stored with both refusals' scope
   # (`refused_again/3`). A revoked refusal holds nothing and is rebuilt as
   # any row is, until a rebuild after its revocation refuses it again
-  # (`RefusalScope.pinned_standing?/1`, S12 fix round 2, F1).
+  # (`RefusalScope.pinned_standing?/1`, S12 fix round 2, F1), but for one
+  # revoked with its builder, which stands (S12 fix round 3, K1).
   defp over_refusal(build, verdict, package_id, %{target: "nerves_system_" <> _} = opts) do
     case pinned_row(package_id, opts, [:pass, :skipped, :fail, :error], false) do
       %PinnedBuild{firmware_judge: %{"status" => "skipped"}} = refusal ->

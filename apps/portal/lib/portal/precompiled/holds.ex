@@ -23,9 +23,9 @@ defmodule Portal.Precompiled.Holds do
       of the target, whatever its verdict, until the operator undoes it
       (`undo/2`);
     * **a firmware judge refusal**: a build whose `firmware_judge` is
-      "skipped", in an unrevoked run (a system result) or not revoked, or
-      built again after its revocation (a pinned build,
-      `RefusalScope.pinned_standing/1`), not a carried copy. It holds every
+      "skipped", in an unrevoked run (a system result) or not revoked,
+      revoked with its builder, or built again after its revocation (a
+      pinned build, `RefusalScope.pinned_standing/1`), not a carried copy. It holds every
       new build of the target that is not itself a judge pass ("pass"): one
       the judge did not run on, could not judge, or refused. Its reason is
       `SystemResult.judge_refusal/0` and its timestamp the refusing build's
