@@ -263,7 +263,7 @@ defmodule Portal.Workers.PinnedFirmwareBuildTest do
 
   test "an unknown system, or a release that is not one version, is cancelled before any build" do
     cases = [
-      Map.put(args(), "target", "nerves_system_rpi3"),
+      Map.put(args(), "target", "nerves_system_osd32mp1"),
       Map.put(args(), "system_version", "~> 2.1"),
       Map.put(args(), "system_version", "== 2.1.2"),
       Map.delete(args(), "system_version"),
