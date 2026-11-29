@@ -266,14 +266,32 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
     assert served(name) == [row.run_id]
   end
 
-  test ":unrevoke_rebuilt accepts the withheld and the probe reason and nothing else" do
-    for reason <- [ToolchainBuild.withheld_revocation(), ToolchainBuild.probe_revocation()] do
-      row = name() |> ingest_toolchain_build(@version) |> revoke!(reason)
+  defp unrevoke(row, args),
+    do: row |> Ash.Changeset.for_update(:unrevoke_rebuilt, args) |> Ash.update(domain: @domain)
 
-      assert {:ok, %{revoked_at: nil, revoked_reason: nil}} =
-               row
-               |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{})
-               |> Ash.update(domain: @domain)
+  defp stale?({:error, %Ash.Error.Invalid{errors: errors}}),
+    do: Enum.all?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+
+  defp stale?(_result), do: false
+
+  @cutover ToolchainBuild.probe_revocation_cutover()
+
+  test ":unrevoke_rebuilt takes the reason it un-revokes, and only a row revoked with it" do
+    withheld = ToolchainBuild.withheld_revocation()
+    probe = ToolchainBuild.probe_revocation()
+
+    for reason <- [withheld, probe] do
+      row = name() |> ingest_toolchain_build(@version) |> revoke!(reason, @cutover)
+
+      assert {:ok, %{revoked_at: nil, revoked_reason: nil}} = unrevoke(row, %{reason: reason})
+    end
+
+    # Each caller's filter is exact: one reason's proof never un-revokes the other's row.
+    for {row_reason, asked} <- [{withheld, probe}, {probe, withheld}] do
+      row = name() |> ingest_toolchain_build(@version) |> revoke!(row_reason, @cutover)
+
+      assert stale?(unrevoke(row, %{reason: asked}))
+      assert %DateTime{} = reload(row).revoked_at
     end
 
     for reason <- [
@@ -285,16 +303,41 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
           "Compile-time probe revoked (own)",
           "withheld closure, compile-time probe revoked (own)"
         ] do
-      row = name() |> ingest_toolchain_build(@version) |> revoke!(reason)
+      row = name() |> ingest_toolchain_build(@version) |> revoke!(reason, @cutover)
 
-      assert {:error, %Ash.Error.Invalid{errors: errors}} =
-               row
-               |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{})
-               |> Ash.update(domain: @domain)
+      for asked <- [withheld, probe] do
+        assert stale?(unrevoke(row, %{reason: asked}))
+        assert %DateTime{} = reload(row).revoked_at
+      end
+    end
+  end
 
-      assert Enum.all?(errors, &match?(%Ash.Error.Changes.StaleRecord{}, &1))
+  test ":unrevoke_rebuilt refuses a reason it does not un-revoke, or none" do
+    row = name() |> ingest_toolchain_build(@version) |> revoke!("leaked secret", @cutover)
+
+    for args <- [%{}, %{reason: nil}, %{reason: ""}, %{reason: "leaked secret"}] do
+      assert {:error, %Ash.Error.Invalid{} = error} = unrevoke(row, args)
+      refute stale?({:error, error})
       assert %DateTime{} = reload(row).revoked_at
     end
+  end
+
+  test ":unrevoke_rebuilt keeps a probe-reason row revoked after the cutover" do
+    probe = ToolchainBuild.probe_revocation()
+    later = DateTime.add(@cutover, 1, :microsecond)
+
+    for at <- [later, nil] do
+      row = name() |> ingest_toolchain_build(@version) |> revoke!(probe, at)
+      assert stale?(unrevoke(row, %{reason: probe}))
+      assert %DateTime{} = reload(row).revoked_at
+    end
+
+    # A withheld-closure row has no cutover.
+    row =
+      name() |> ingest_toolchain_build(@version) |> revoke!(ToolchainBuild.withheld_revocation())
+
+    assert {:ok, %{revoked_at: nil}} =
+             unrevoke(row, %{reason: ToolchainBuild.withheld_revocation()})
   end
 
   describe "each reason keeps its own proof" do

@@ -1441,7 +1441,13 @@ defmodule Portal.Catalog.IngestionToolchainTest do
       assert %DateTime{} = tb.revoked_at
       assert tb.revoked_reason == ToolchainBuild.withheld_revocation()
 
-      tb = tb |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{}) |> Ash.update!(domain: @domain)
+      tb =
+        tb
+        |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{
+          reason: ToolchainBuild.withheld_revocation()
+        })
+        |> Ash.update!(domain: @domain)
+
       assert {tb.revoked_at, tb.revoked_reason} == {nil, nil}
     end
 
@@ -1466,7 +1472,9 @@ defmodule Portal.Catalog.IngestionToolchainTest do
 
       assert {:error, %Ash.Error.Invalid{}} =
                tb
-               |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{})
+               |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{
+                 reason: ToolchainBuild.withheld_revocation()
+               })
                |> Ash.update(domain: @domain)
 
       assert %DateTime{} = Ash.get!(ToolchainBuild, tb.id, domain: @domain).revoked_at

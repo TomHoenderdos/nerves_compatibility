@@ -1564,21 +1564,24 @@ defmodule Portal.Catalog.Ingestion do
   # alone: the earlier builds the revocation hid stay dropped
   # (`EarlierBuilds.push/3`).
   defp maybe_unrevoke(%ToolchainBuild{status: :pass, revoked_at: %DateTime{}} = tb) do
-    if cause_gone?(tb), do: unrevoke(tb), else: {:ok, tb}
+    case proven_reason(tb) do
+      nil -> {:ok, tb}
+      reason -> unrevoke(tb, reason)
+    end
   end
 
   defp maybe_unrevoke(tb), do: {:ok, tb}
 
-  defp cause_gone?(%ToolchainBuild{revoked_reason: reason} = tb) do
+  # The revocation reason the rebuild proves gone, which the action is
+  # given to filter on, or nil.
+  defp proven_reason(%ToolchainBuild{revoked_reason: reason} = tb) do
+    withheld = ToolchainBuild.withheld_revocation()
+    probe = ToolchainBuild.probe_revocation()
+
     cond do
-      reason == ToolchainBuild.withheld_revocation() ->
-        Withheld.records_config_reads?(tb)
-
-      reason == ToolchainBuild.probe_revocation() ->
-        before_probe_inputs?(tb) and records_probe_inputs?(tb)
-
-      true ->
-        false
+      reason == withheld and Withheld.records_config_reads?(tb) -> withheld
+      reason == probe and before_probe_inputs?(tb) and records_probe_inputs?(tb) -> probe
+      true -> nil
     end
   end
 
@@ -1600,8 +1603,10 @@ defmodule Portal.Catalog.Ingestion do
   # The action's own filter re-checks the reason; a row that no longer
   # matches it (a stale record) keeps its revocation rather than failing the
   # ingest.
-  defp unrevoke(tb) do
-    case tb |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{}) |> Ash.update(domain: @domain) do
+  defp unrevoke(tb, reason) do
+    case tb
+         |> Ash.Changeset.for_update(:unrevoke_rebuilt, %{reason: reason})
+         |> Ash.update(domain: @domain) do
       {:ok, unrevoked} ->
         {:ok, unrevoked}
 

@@ -314,11 +314,27 @@ defmodule Portal.Catalog.ToolchainBuild do
 
     # The rebuild of a row revoked for its withheld closure recorded its
     # config reads, so the withheld list no longer applies to it; that of a
-    # row revoked for its own compile-time probe recorded its probe inputs,
-    # so the probe is judged afresh. A row revoked for any other reason
-    # stays revoked.
+    # row revoked for its own compile-time probe (at or before
+    # `probe_revocation_cutover/0`) recorded its probe inputs, so the probe
+    # is judged afresh. The caller names the reason its proof is for
+    # (`reason`, one of the two), and only a row revoked with exactly that
+    # reason is un-revoked: one reason's proof never takes another's
+    # revocation off. A row revoked for any other reason stays revoked.
     update :unrevoke_rebuilt do
-      change(filter(expr(revoked_reason in ^@rebuilt_revocations)))
+      argument :reason, :string do
+        allow_nil?(false)
+        constraints(trim?: false)
+      end
+
+      validate(one_of(:reason, @rebuilt_revocations))
+      change(filter(expr(revoked_reason == ^arg(:reason))))
+
+      change(
+        filter(
+          expr(revoked_reason != ^@probe_revocation or revoked_at <= ^@probe_revocation_cutover)
+        )
+      )
+
       change(set_attribute(:revoked_at, nil))
       change(set_attribute(:revoked_reason, nil))
     end
