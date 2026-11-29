@@ -55,6 +55,15 @@ docker() {
   [[ $1 != info ]] || printf '%s\n' "$DEFAULT_RUNTIME"
   return "$INFO_STATUS"
 }
+# The build reaper's timer and its last run, as systemd answers for them.
+systemctl() {
+  echo "systemctl $*" >> "$SYSTEMCTL_EVENTS"
+  case $1 in
+    is-active) return "$REAPER_TIMER_STATUS" ;;
+    is-failed) return "$REAPER_FAILED_STATUS" ;;
+  esac
+  return 1
+}
 builder_prepare
 echo build >> "$EVENTS"
 exit "$BUILD_STATUS"
@@ -73,6 +82,7 @@ class BuilderDeploymentTest(unittest.TestCase):
                 marker_file.write_text(marker)
             events = root / "events"
             docker_events = root / "docker"
+            systemctl_events = root / "systemctl"
             state = root / "drained"
             state.write_text(drained)
             env = {
@@ -80,6 +90,7 @@ class BuilderDeploymentTest(unittest.TestCase):
                 "HELPER": str(HELPER),
                 "EVENTS": str(events),
                 "DOCKER_EVENTS": str(docker_events),
+                "SYSTEMCTL_EVENTS": str(systemctl_events),
                 "DRAINED_FILE": str(state),
                 "AVAILABLE": "true",
                 "NCC_INSTALL_DIR": str(install),
@@ -89,6 +100,9 @@ class BuilderDeploymentTest(unittest.TestCase):
                 "BUILD_STATUS": "0",
                 "DEFAULT_RUNTIME": "runsc",
                 "INFO_STATUS": "0",
+                # Active, and its last run did not fail.
+                "REAPER_TIMER_STATUS": "0",
+                "REAPER_FAILED_STATUS": "1",
                 "NCC_DEPLOY_DRAIN_SECONDS": "60",
                 **overrides,
             }
@@ -97,6 +111,9 @@ class BuilderDeploymentTest(unittest.TestCase):
             )
             self.docker_calls = (
                 docker_events.read_text().splitlines() if docker_events.exists() else []
+            )
+            self.systemctl_calls = (
+                systemctl_events.read_text().splitlines() if systemctl_events.exists() else []
             )
             self.marker = marker_file.read_text() if marker_file.exists() else None
             return result, events.read_text().splitlines() if events.exists() else []
@@ -120,6 +137,36 @@ class BuilderDeploymentTest(unittest.TestCase):
             self.assertIn(ROOT_SOCKET, result.stderr)
             if overrides["DEFAULT_RUNTIME"]:
                 self.assertIn("'runc'", result.stderr)
+
+    # A gVisor container docker cannot kill is left by Portal.Builder.Stop
+    # to the host's root build reaper (ops/build-reaper.sh). A builder
+    # without one keeps such a container for as long as the host runs: two
+    # did for six hours, holding the build slice's memory. Refuse before any
+    # queue pauses or image moves.
+    def test_prepare_asks_systemd_for_the_build_reaper(self):
+        result, events = self.run_deploy()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.systemctl_calls,
+                         ["systemctl is-active -q ncc-build-reaper.timer",
+                          "systemctl is-failed -q ncc-build-reaper.service"])
+        self.assertEqual(events, ["pause", "build", "resume"])
+
+    def test_a_builder_without_an_active_build_reaper_refuses_before_anything_moves(self):
+        for status in ("3", "4"):
+            result, events = self.run_deploy(REAPER_TIMER_STATUS=status)
+            self.assertNotEqual(result.returncode, 0, status)
+            self.assertEqual(events, [], status)
+            self.assertIn("ncc-build-reaper.timer is not active", result.stderr)
+            self.assertIn("ops/build-reaper.sh", result.stderr)
+
+    # A reaper whose runs fail (exit 3: systemd does not know
+    # ncc-builds.slice) protects nothing either.
+    def test_a_build_reaper_whose_last_run_failed_refuses_before_anything_moves(self):
+        result, events = self.run_deploy(REAPER_FAILED_STATUS="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(events, [])
+        self.assertIn("ncc-build-reaper.service failed", result.stderr)
+        self.assertIn("journalctl -u ncc-build-reaper.service", result.stderr)
 
     def test_waits_for_running_jobs_before_building(self):
         result, events = self.run_deploy(drained="false")
@@ -930,6 +977,7 @@ builder_pause() { echo pause >> "$EVENTS"; }
 builder_resume() { echo resume >> "$EVENTS"; }
 builder_queues_drained() { echo true; }
 builder_check_runtime() { :; }
+builder_check_reaper() { :; }
 builder_check_egress() { echo check >> "$EVENTS"; return "$CHECK_STATUS"; }
 builder_docker() {
   [[ "$*" != "image inspect ncc-worker:deploy" ]] || return "$INSPECT_STATUS"

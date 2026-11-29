@@ -41,6 +41,9 @@
 #     WantedBy=timers.target
 #
 # Install a root-owned copy (0755). Each kill is logged to the journal.
+# Every builder needs it: without it a wedged container runs for as long as
+# the host does, so ops/builder-deploy.sh refuses a builder whose
+# ncc-build-reaper.timer is not active or whose last run failed.
 #
 # It is also what stops a timed-out build container whose stop no portal
 # process waits for: Portal.Builder.Stop runs in a task of the node that

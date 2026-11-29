@@ -333,11 +333,42 @@ builder_check_runtime() {
   fi
 }
 
+# A gVisor sandbox can wedge so that docker cannot kill its container, and
+# Portal.Builder.Stop leaves such a container to the host's root build
+# reaper (ops/build-reaper.sh). A builder without one keeps it for as long
+# as the host runs, holding the build slice's memory and every docker call
+# that waits on the container. The reaper is the host configuration's, never
+# installed from here. Asked before any queue pauses or image moves.
+builder_check_reaper() {
+  if ! systemctl is-active -q ncc-build-reaper.timer; then
+    cat >&2 <<'EOF'
+refusing deployment: ncc-build-reaper.timer is not active on this builder.
+Without the build reaper (ops/build-reaper.sh, installed by the host
+configuration as /usr/local/libexec/ncc-build-reaper with its service and
+timer) a build container docker cannot kill runs until an operator kills
+it. Install and enable it, then deploy again. See the operator runbook,
+"hung build container".
+EOF
+    return 1
+  fi
+  if systemctl is-failed -q ncc-build-reaper.service; then
+    cat >&2 <<'EOF'
+refusing deployment: ncc-build-reaper.service failed its last run, so it
+may protect nothing (exit 3: systemd does not know ncc-builds.slice) or
+there is a build container it could not kill. Check:
+  journalctl -u ncc-build-reaper.service -n 20
+See the operator runbook, "hung build container".
+EOF
+    return 1
+  fi
+}
+
 builder_prepare() {
   local timeout=${NCC_DEPLOY_DRAIN_SECONDS:-7500}
   [[ "$timeout" =~ ^[0-9]+$ ]] || { echo 'invalid drain timeout' >&2; return 1; }
 
   builder_check_runtime || return 1
+  builder_check_reaper || return 1
 
   # Respect an operator's existing pause; never unpause it as a side effect.
   # A pause an earlier run of this flow left on the same ncc-portal process
