@@ -629,6 +629,45 @@ defmodule Portal.Catalog.FirmwareHoldTest do
       assert rpi4_of(old).unpublished_reason == @judge
     end
 
+    # S12 fix round 2, F4: the sweep after an ingest or an undo takes a row
+    # a world variant puts in scope too, but only as its newest hold when the
+    # row was served. Here the row also takes an older probe revocation, so
+    # only the ingest hold (`locks`) and the undo's re-hold (`reapply/1`)
+    # reading the variant's closure store the newer judge hold first.
+    defp world!(at, bytes),
+      do:
+        run!("1.4.0", at, bytes,
+          lock: @lock_without,
+          variants: [{"world_nerves", "w-" <> bytes, @lock18}]
+        )
+
+    test "the ingest hold takes a world variant's closure, newest hold first" do
+      old = run!("1.4.0", "2026-11-01T10:00:00Z", "old", lock: @lock_without)
+      _ = revoke!(rpi4_of(old), @probe)
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+
+      later = rpi4_of(world!("2026-11-03T10:00:00Z", "later"))
+      assert later.unpublished_reason == @judge
+      assert [%{"reason" => @probe}] = later.other_holds
+    end
+
+    test "an undo's re-hold takes a world variant's closure, newest hold first" do
+      old = run!("1.4.0", "2026-11-01T10:00:00Z", "old", lock: @lock_without)
+      later = world!("2026-11-01T11:00:00Z", "later")
+      assert is_nil(rpi4_of(later).unpublished_at)
+
+      _ = revoke!(rpi4_of(old), @probe)
+      _ = run!("1.4.0", "2026-11-02T10:00:00Z", "refused", lock: @lock18, judge: taint())
+      assert rpi4_of(later).unpublished_reason == @judge
+      assert is_nil(rpi4_of(later).other_holds)
+
+      assert {:ok, _counts} =
+               Holds.undo(@judge, DateTime.to_naive(rpi4_of(later).unpublished_at))
+
+      assert rpi4_of(later).unpublished_reason == @judge
+      assert [%{"reason" => @probe}] = rpi4_of(later).other_holds
+    end
+
     # The ingest hold's own scope (`Holds.for_targets/4`), which the sweep
     # after it would otherwise hide: a target's closures are its own build's
     # and each published variant's.
