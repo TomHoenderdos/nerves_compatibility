@@ -3534,26 +3534,7 @@ defmodule NccWorker.Portability do
   # check before it passed, names that check's causes (`native_causes`);
   # every other verdict names none.
   defp target_verdict_of(facts) do
-    reason =
-      Enum.find_value(
-        [
-          fn -> if facts.trace_problems != [], do: Reasons.could_not_judge() end,
-          fn -> facts.manager_mismatch end,
-          fn -> facts.tree_refusal end,
-          fn -> any_refusal(facts.decided) end,
-          fn -> if facts.package_window, do: Reasons.could_not_judge() end,
-          fn -> if facts.host_native, do: package_r2(facts.package_r2) end,
-          fn -> package_rebar(facts.package_rebar) end,
-          fn -> closure(facts.deps) end
-        ],
-        & &1.()
-      )
-
-    {reason, native_causes} =
-      if reason,
-        do: {reason, nil},
-        else: {facts.native_output, if(facts.native_output, do: facts.native_causes)}
-
+    {reason, native_causes} = target_reason(facts)
     status = if reason, do: :skip, else: :pass
     facts = if status == :skip, do: probe_taints(facts), else: facts
     problems = problems(facts)
@@ -3569,6 +3550,29 @@ defmodule NccWorker.Portability do
       probe_refusals: probe_refusals(facts),
       native_causes: native_causes
     }
+  end
+
+  defp target_reason(facts) do
+    reason =
+      Enum.find_value(
+        [
+          fn -> if facts.trace_problems != [], do: Reasons.could_not_judge() end,
+          fn -> facts.manager_mismatch end,
+          fn -> facts.tree_refusal end,
+          fn -> any_refusal(facts.decided) end,
+          fn -> if facts.package_window, do: Reasons.could_not_judge() end,
+          fn -> if facts.host_native, do: package_r2(facts.package_r2) end,
+          fn -> package_rebar(facts.package_rebar) end,
+          fn -> closure(facts.deps) end
+        ],
+        & &1.()
+      )
+
+    cond do
+      reason -> {reason, nil}
+      facts.native_output -> {facts.native_output, facts.native_causes}
+      true -> {nil, nil}
+    end
   end
 
   # S12 fix round 1 (review W3): a refused firmware trace keeps no compile
