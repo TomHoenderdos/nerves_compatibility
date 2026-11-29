@@ -10,6 +10,7 @@ import fcntl
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -246,6 +247,16 @@ class SshDeploymentTest(unittest.TestCase):
                 self.assertNotEqual(run.result.returncode, 0)
                 self.assertIn("NCC_REMOTE_DEPLOY", run.result.stderr)
                 self.assertEqual(run.calls, [])
+
+    # Below the script's own waits, the job's cap would end a deploy that never
+    # finishes with no word of why. Both 20-minute waits come first.
+    def test_the_deploy_job_outlasts_both_waits(self):
+        workflow = (SCRIPT.parent.parent / ".github" / "workflows" / "deploy.yml").read_text()
+        job = workflow[workflow.index("\n  deploy:\n"):]
+        cap = int(re.search(r"timeout-minutes: (\d+)", job).group(1))
+        waits = [int(s) for s in re.findall(r"NCC_DEPLOY_WAIT_SECONDS:-(\d+)", SCRIPT.read_text())]
+        self.assertEqual(len(waits), 2)
+        self.assertGreater(cap * 60, sum(waits) + 2 * 1200)
 
     def test_invalid_commit_host_or_wait_never_reaches_ssh(self):
         for overrides in ({"GITHUB_SHA": "main"}, {"BUILDER_HOST": "host\nProxyCommand unsafe"},

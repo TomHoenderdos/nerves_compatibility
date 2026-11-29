@@ -510,8 +510,12 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     # Active firmware builds can take two hours. Never cancel a drain/release
-    # in progress when a newer main push arrives.
-    timeout-minutes: 180
+    # in progress when a newer main push arrives. ops/ssh-deploy.sh bounds its
+    # own wait (1 h web host, 4 h builder) and says so when it gives up; the
+    # cap stays above both plus the two 20-minute waits, so the script, not
+    # the cap, ends a deploy that never finishes. Either way the deploy runs
+    # on detached on the host.
+    timeout-minutes: 350
     environment:
       name: production
       url: https://compatibility.nerves-project.org
