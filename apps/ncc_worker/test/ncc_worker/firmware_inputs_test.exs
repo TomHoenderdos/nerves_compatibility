@@ -191,6 +191,26 @@ defmodule NccWorker.FirmwareInputsTest do
       assert lines == ["Compile inputs of rpi4 recorded", "Firmware judge of rpi4: pass"]
     end
 
+    # Review W6: a probe is an item only where a pass records it (`put_one/4`
+    # needs the inputs on), so the trace keeps probes as items only with the
+    # inputs switch on; with it off, they refuse as before stream S12.
+    test "the trace keeps probes as items only when the inputs are recorded",
+         %{tmp_dir: tmp_dir} do
+      proj = project(tmp_dir, @plain)
+      me = self()
+
+      record = fn _name, _target_env, ctx, _result ->
+        send(me, {:probe_inputs, ctx.probe_inputs})
+        {:ok, %{compile_inputs: [], compile_env: []}}
+      end
+
+      for {enabled, probe_inputs} <- [{true, true}, {false, false}] do
+        ctx = ctx(proj, ["rpi4"]) |> Map.put(:enabled, enabled) |> judging()
+        _ = FirmwareInputs.put(%{"rpi4" => pass()}, ctx, record: record)
+        assert_received {:probe_inputs, ^probe_inputs}
+      end
+    end
+
     test "a pass lists the trace's config reads after the .app's own, as R5 does",
          %{tmp_dir: tmp_dir} do
       proj = project(tmp_dir, @plain)
