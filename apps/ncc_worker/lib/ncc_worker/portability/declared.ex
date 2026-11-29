@@ -413,48 +413,48 @@ defmodule NccWorker.Portability.Declared do
   def fetch(home, releases, env, opts \\ [])
 
   def fetch(home, releases, env, opts) when is_binary(home) and is_map(releases) do
-    if Keyword.get(opts, :relevant, true) do
-      locked = MapSet.new(Map.keys(releases))
-      fun = Keyword.get_lazy(opts, :fetch, &default_fetch/0)
-
-      optional =
-        for {app, _release} <- releases,
-            req <- requirements(Context.release_tarball(home, releases, app)),
-            req.optional,
-            not MapSet.member?(locked, req.app),
-            uniq: true,
-            do: req.name
-
-      first = Enum.reject(optional ++ env_only_names(home, releases), &cached?(home, &1))
-
-      # Stream S15: then what those dependencies require (`required_index/3`),
-      # read from their tarballs as the first round left the cache. A second
-      # round that fails leaves those packages unknown.
-      with {:ok, got} <- fetch_round(first, fun, home, env) do
-        second =
-          for name <- optional,
-              dep <- required_of(home, name),
-              not MapSet.member?(locked, dep.app),
-              not cached?(home, dep.name),
-              uniq: true,
-              do: dep.name
-
-        case fetch_round(second, fun, home, env) do
-          {:ok, more} ->
-            {:ok, %{fetched: got.fetched ++ more.fetched, failed: got.failed ++ more.failed}}
-
-          _error ->
-            {:ok, %{got | failed: got.failed ++ Enum.sort(second)}}
-        end
-      end
-    else
-      {:ok, %{fetched: [], failed: []}}
-    end
+    if Keyword.get(opts, :relevant, true),
+      do: fetch_rounds(home, releases, env, Keyword.get_lazy(opts, :fetch, &default_fetch/0)),
+      else: {:ok, %{fetched: [], failed: []}}
   rescue
     e -> {:error, Exception.message(e)}
   end
 
   def fetch(_home, _releases, _env, _opts), do: {:ok, %{fetched: [], failed: []}}
+
+  defp fetch_rounds(home, releases, env, fun) do
+    locked = MapSet.new(Map.keys(releases))
+
+    optional =
+      for {app, _release} <- releases,
+          req <- requirements(Context.release_tarball(home, releases, app)),
+          req.optional,
+          not MapSet.member?(locked, req.app),
+          uniq: true,
+          do: req.name
+
+    first = Enum.reject(optional ++ env_only_names(home, releases), &cached?(home, &1))
+
+    # Stream S15: then what those dependencies require (`required_index/3`),
+    # read from their tarballs as the first round left the cache. A second
+    # round that fails leaves those packages unknown.
+    with {:ok, got} <- fetch_round(first, fun, home, env) do
+      second =
+        for name <- optional,
+            dep <- required_of(home, name),
+            not MapSet.member?(locked, dep.app),
+            not cached?(home, dep.name),
+            uniq: true,
+            do: dep.name
+
+      {:ok, merge_round(got, second, fetch_round(second, fun, home, env))}
+    end
+  end
+
+  defp merge_round(got, _names, {:ok, more}),
+    do: %{fetched: got.fetched ++ more.fetched, failed: got.failed ++ more.failed}
+
+  defp merge_round(got, names, _error), do: %{got | failed: got.failed ++ Enum.sort(names)}
 
   defp fetch_round(names, fun, home, env) do
     case names |> Enum.uniq() |> Enum.sort() |> Enum.take(@max_fetch) do
