@@ -46,14 +46,16 @@ for path in "$log_dir" "$lock"; do
   [[ $path =~ ^/[A-Za-z0-9._/-]+$ && $path != *..* ]] || { echo "invalid host path: $path" >&2; exit 1; }
 done
 # A builder deploy drains its build queues first (NCC_DEPLOY_DRAIN_SECONDS,
-# about 2 h), then swaps the worker image, warms the Nerves cache and
-# migrates: 4 h, as ops/deploy-builders.sh waits. A web host deploy takes
-# minutes.
+# 2 h 5 min), swaps the worker image, builds the release, migrates and warms
+# the Nerves cache (at most 1 h): 3 h 30 min, the most the deploy job's cap
+# leaves room for (deploy.yml has the sum). A deploy that also had to build
+# its worker image locally can outlast it; the job then fails with 124 while
+# the deploy runs on. A web host deploy takes well under its 55 min.
 poll_seconds=${NCC_DEPLOY_POLL_SECONDS:-30}
 if [[ "$role" == builder ]]; then
-  wait_seconds=${NCC_DEPLOY_WAIT_SECONDS:-14400}
+  wait_seconds=${NCC_DEPLOY_WAIT_SECONDS:-12600}
 else
-  wait_seconds=${NCC_DEPLOY_WAIT_SECONDS:-3600}
+  wait_seconds=${NCC_DEPLOY_WAIT_SECONDS:-3300}
 fi
 # Every ssh call is bounded here as well: keepalives end a dead connection,
 # not a live one whose command hangs (a `tail` on a wedged disk). A call

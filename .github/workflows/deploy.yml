@@ -510,12 +510,21 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     # Active firmware builds can take two hours. Never cancel a drain/release
-    # in progress when a newer main push arrives. ops/ssh-deploy.sh bounds its
-    # own wait (1 h web host, 4 h builder) and says so when it gives up; the
-    # cap stays above both plus the two 20-minute waits, so the script, not
-    # the cap, ends a deploy that never finishes. Either way the deploy runs
-    # on detached on the host.
-    timeout-minutes: 350
+    # in progress when a newer main push arrives. The cap is the hosted
+    # runner's 6 h maximum, over 30 minutes above the worst case of every
+    # step, so ops/ssh-deploy.sh, not the cap, reports a deploy that never
+    # finishes; either way the deploy runs on, detached on the host. In
+    # seconds (an ssh call is at most 90 + 5 s):
+    #   job setup and checkout                            60
+    #   wait-for-checks: 1200 + 15 sleep + 45 gh calls  1260
+    #   web host deploy: 95 start + 3300 + 36 last poll  3431
+    #   site check: 6 tries x 30 + 5 x 5 delay           205
+    #   wait-for-images: 1200 + 15 sleep + 45 gh calls  1260
+    #   builder deploy: 4 x 95 + 20 + 40 + 60 probe,
+    #     95 start, 12600 wait, 36 last poll            13231
+    #   total 19447 of 21600: 2153 s (35 min) to spare.
+    # ops/test_ssh_deploy.py recomputes it from the scripts.
+    timeout-minutes: 360
     environment:
       name: production
       url: https://compatibility.nerves-project.org

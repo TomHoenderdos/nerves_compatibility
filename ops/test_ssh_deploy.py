@@ -367,15 +367,44 @@ class SshDeploymentTest(unittest.TestCase):
                 self.assertIn("NCC_REMOTE_DEPLOY", run.result.stderr)
                 self.assertEqual(run.calls, [])
 
-    # Below the script's own waits, the job's cap would end a deploy that never
-    # finishes with no word of why. Both 20-minute waits come first.
-    def test_the_deploy_job_outlasts_both_waits(self):
-        workflow = (SCRIPT.parent.parent / ".github" / "workflows" / "deploy.yml").read_text()
+    # Too close to the worst case of the job's steps, the cap would end a
+    # deploy that never finishes before the script could say why. Recomputed
+    # from the scripts' own bounds, as deploy.yml's comment lists them; only
+    # job setup (60 s) and a round of gh calls (45 s) are allowances.
+    def test_the_deploy_job_cap_leaves_30_minutes_over_every_step(self):
+        def number(pattern, text):
+            return [int(n) for n in re.search(pattern, text).groups()]
+
+        ops = SCRIPT.parent
+        workflow = (ops.parent / ".github" / "workflows" / "deploy.yml").read_text()
         job = workflow[workflow.index("\n  deploy:\n"):]
-        cap = int(re.search(r"timeout-minutes: (\d+)", job).group(1))
-        waits = [int(s) for s in re.findall(r"NCC_DEPLOY_WAIT_SECONDS:-(\d+)", SCRIPT.read_text())]
-        self.assertEqual(len(waits), 2)
-        self.assertGreater(cap * 60, sum(waits) + 2 * 1200)
+        [cap] = number(r"timeout-minutes: (\d+)", job)
+        script = SCRIPT.read_text()
+        [builder_wait, portal_wait] = [int(n) for n in re.findall(r"NCC_DEPLOY_WAIT_SECONDS:-(\d+)", script)]
+        [ssh] = number(r"NCC_DEPLOY_SSH_SECONDS:-(\d+)", script)
+        [grace] = number(r"timeout -k (\d+)", script)
+        [poll] = number(r"NCC_DEPLOY_POLL_SECONDS:-(\d+)", script)
+        [attempts] = number(r"attempt >= (\d+)", script)
+        [step] = number(r"sleep \$\(\(attempt \* (\d+)\)\)", script)
+        checks = (ops / "wait-for-checks.sh").read_text()
+        images = (ops / "wait-for-images.sh").read_text()
+        [max_time] = number(r"--max-time (\d+)", job)
+        [retries, delay] = number(r"--retry (\d+) --retry-delay (\d+)", job)
+
+        call = ssh + grace
+        last_poll = poll + 1 + grace
+        probe = attempts * call + sum(i * step for i in range(1, attempts))
+        steps = [
+            60,
+            sum(number(r"SECONDS \+ (\d+)", checks)) + sum(number(r"sleep (\d+)", checks)) + 45,
+            call + portal_wait + last_poll,
+            (retries + 1) * max_time + retries * delay,
+            sum(number(r"NCC_IMAGES_WAIT_SECONDS:-(\d+)", images)) + sum(number(r"sleep (\d+)", images)) + 45,
+            probe + call + builder_wait + last_poll,
+        ]
+        self.assertEqual(steps, [60, 1260, 3431, 205, 1260, 13231], "update deploy.yml's comment")
+        self.assertLessEqual(cap, 360, "the hosted runner's maximum")
+        self.assertGreaterEqual(cap * 60 - sum(steps), 30 * 60)
 
     def test_invalid_commit_host_or_wait_never_reaches_ssh(self):
         for overrides in ({"GITHUB_SHA": "main"}, {"BUILDER_HOST": "host\nProxyCommand unsafe"},
