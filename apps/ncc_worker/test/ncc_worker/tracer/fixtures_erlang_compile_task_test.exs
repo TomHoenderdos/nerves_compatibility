@@ -151,7 +151,13 @@ defmodule NccWorker.Tracer.FixturesErlangCompileTaskTest do
 
     proj = fixture(dir, mix_exs: mix_exs)
     traced = traced(proj)
-    assert [%{"stale" => 1, "result" => "ok"}] = compiles(traced)
+    assert [%{"stale" => 1, "result" => "ok"} = line] = compiles(traced)
+
+    # One of its probes comes after the Erlang compile's return, from mix.exs.
+    assert Enum.any?(traced.report.events, fn e ->
+             e["channel"] == "probe" and e["arg"]["module"] == "Elixir.Task" and
+               e["ts"] > line["ts"] and Path.basename(e["user"]["file"] || "") == "mix.exs"
+           end)
 
     assert %{status: :skip, reason: reason} = TracerFixtures.judge(proj, "fx_probe", traced)
     assert reason == @refusal <> "Elixir.Task via erlang:function_exported/3"
