@@ -214,9 +214,14 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
     assert_revoked(row, name, ToolchainBuild.probe_revocation())
   end
 
+  # The kept row is itself a pass with the key, revoked with the reason at
+  # the cutover (what a node without the un-revoke ingests): were the kept
+  # path to un-revoke, this row would be served.
   test "a kept row (a transient could-not-judge) stays revoked" do
     name = name()
-    row = probe_revoked!(name)
+    row = probe_revoked!(name, compile_observations: recorded(name), compile_inputs: [@input])
+    assert %{"probe_inputs" => [_]} = row.compile_observations
+    assert {row.status, row.revoked_at} == {:pass, ToolchainBuild.probe_revocation_cutover()}
 
     observations = Map.put(recorded(name), "trace_stats", %{"transient" => true})
 
