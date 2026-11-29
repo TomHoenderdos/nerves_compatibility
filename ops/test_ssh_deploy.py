@@ -114,9 +114,11 @@ def executable(path, text):
 
 
 class SshDeploymentTest(unittest.TestCase):
-    def run_ssh(self, role, hold_lock=False, during=None, **overrides):
+    def run_ssh(self, role, hold_lock=False, during=None, prepare=None, **overrides):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            if prepare:
+                prepare(root)
             runner = root / "runner"
             runner.mkdir()
             fakes = root / "bin"
@@ -159,8 +161,10 @@ class SshDeploymentTest(unittest.TestCase):
             self.finish_deploy(root)
             self.assertEqual(list(runner.iterdir()), [], "temporary credentials leaked")
             deploy = root / "deploy.json"
+            logs = root / "logs"
             return SimpleNamespace(
                 result=result,
+                logs=sorted(str(p.relative_to(logs)) for p in logs.rglob("*") if p.is_file()),
                 calls=[json.loads(line) for line in calls.read_text().splitlines()] if calls.exists() else [],
                 deploy=json.loads(deploy.read_text()) if deploy.exists() else None,
             )
@@ -169,7 +173,7 @@ class SshDeploymentTest(unittest.TestCase):
     def finish_deploy(self, root):
         (root / "go").touch()
         (root / "stop").touch()
-        for log in (root / "logs").glob("*.log"):
+        for log in (root / "logs").glob(f"*-{SHA}-*.log"):
             deadline = time.monotonic() + 15
             while "DEPLOY_EXIT=" not in log.read_text() and time.monotonic() < deadline:
                 time.sleep(0.05)
@@ -282,6 +286,26 @@ class SshDeploymentTest(unittest.TestCase):
         self.assertEqual(run.result.returncode, 1)
         self.assertIn("another deployment is running", run.result.stdout)
         self.assertIsNone(run.deploy)
+
+    # Only this script's own old logs go: never another file in the
+    # directory, nor anything below it, however old.
+    def test_only_old_deploy_logs_are_cleaned_up(self):
+        old = time.time() - 40 * 86400
+        names = ("portal-old.log", "builder-old.log", "other.log", "sub/portal-deep.log",
+                 "portal-recent.log")
+
+        def prepare(root):
+            for name in names:
+                path = root / "logs" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("x\n")
+                if "recent" not in name:
+                    os.utime(path, (old, old))
+
+        run = self.run_ssh("portal", prepare=prepare)
+        self.assertEqual(run.result.returncode, 0, run.result.stderr)
+        self.assertEqual([name for name in run.logs if SHA not in name],
+                         ["other.log", "portal-recent.log", "sub/portal-deep.log"])
 
     # A lock that cannot even be opened (a read-only /run) is not another
     # deployment, and the log says which it was.

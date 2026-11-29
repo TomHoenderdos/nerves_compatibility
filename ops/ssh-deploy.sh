@@ -132,9 +132,10 @@ fi
 remote() { ssh -n -F "$ssh_dir/config" "$role" "$1"; }
 
 # One log per deploy, named after the commit; noclobber refuses a name
-# already taken. Logs older than 30 days go.
+# already taken. This script's own logs older than 30 days go, and nothing
+# else in the directory, nor below it.
 log=$log_dir/$role-$GITHUB_SHA-$(date -u +%Y%m%dT%H%M%SZ).log
-start="mkdir -p $log_dir && { find $log_dir -name '*.log' -mtime +30 -delete || true; } && set -C && : >$log"
+start="mkdir -p $log_dir && { find $log_dir -maxdepth 1 -type f \\( -name 'portal-*.log' -o -name 'builder-*.log' \\) -mtime +30 -delete || true; } && set -C && : >$log"
 start+=" && setsid -f nohup bash -c 'echo DEPLOY_PID=\$\$; trap : TERM; if ! exec 8>$lock; then echo \"cannot open the deploy lock $lock\"; echo DEPLOY_EXIT=1; exit 1; fi; flock -n 8 || { echo \"another deployment is running (it holds $lock)\"; echo DEPLOY_EXIT=1; exit 1; }; $*; printf \"\nDEPLOY_EXIT=%s\n\" \$?' >>$log 2>&1 </dev/null"
 remote "$start" || {
   status=$?
