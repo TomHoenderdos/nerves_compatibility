@@ -129,9 +129,12 @@ file blob on the strength of a newer batch existing:
   older, still-fresh client's batch may still name it.
 - **Deleting old batches deletes no manifest.** The portal keeps signed
   batches for 7 days (`Portal.Workers.BatchRetention`, the newest always
-  kept). The by-sha routes do not read the batches: they serve any sha some
-  batch once named, so a manifest named only by a deleted batch stays
-  servable, and a client's recorded `manifest_sha256` stays fetchable.
+  kept). The by-sha routes do not read the batches: they serve any sha a
+  batch has named since the by-sha routes exist (`precompiled_manifest_refs`),
+  so a manifest named only by a deleted batch stays servable, and a client's
+  recorded `manifest_sha256` stays fetchable. A sha named only by batches
+  signed before that table existed already answers `404`, as it did before
+  any batch was deleted.
 - **Purging is only for taking bytes off the CDN outright** — for example on
   a legal request — never for correctness. The cached paths (section 2) never
   need it in the ordinary course of operation.

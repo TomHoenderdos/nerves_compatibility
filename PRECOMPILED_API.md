@@ -329,17 +329,19 @@ Status codes:
 
 Returns a past batch by its sequence number, in the same envelope shape as `batch.json`. Used to audit recent history, or to re-verify a manifest that was fetched against an older batch.
 
-Only the last 7 days are kept. Once a day the portal deletes every batch
-inserted more than 7 days ago (`Portal.Workers.BatchRetention`), except the
-newest batch, which is always kept: the next batch's sequence follows it, so
-sequences never restart or go back. A deleted sequence answers the same
-`404` as one never signed; nothing is archived. No client needs an older
-batch: the reference client refuses a batch issued more than 24 hours ago
-(see "Trust" below), so an old batch is audit material only, such as the
-`batch_sequence` a client records for an installed dependency. Deleting a
-batch removes only that batch: the manifests it named stay servable by
-their SHA-256 (`manifests/by-sha/`, `v2/manifests/by-sha/`), and the files
-they list are served as before.
+Batches are kept for 7 days. Every night the portal deletes the batches
+inserted more than 7 days ago (`Portal.Workers.BatchRetention`), oldest
+first and a bounded number per night (at most 1,000), so a batch past 7
+days can still be served until a run reaches it. The newest batch is always
+kept: the next batch's sequence follows it, so sequences never restart or
+go back. A deleted sequence answers the same `404` as one never signed;
+nothing is archived. No client needs an older batch: the reference client
+refuses a batch issued more than 24 hours ago (see "Trust" below), so an
+old batch is audit material only, such as the `batch_sequence` a client
+records for an installed dependency. Deleting a batch removes only that
+batch: the manifests it named stay servable by their SHA-256
+(`manifests/by-sha/`, `v2/manifests/by-sha/`), and the files they list are
+served as before.
 
 Same `etag`, `304` and `cache-control` as `batch.json`; a `404` carries
 `cache-control: no-store`.

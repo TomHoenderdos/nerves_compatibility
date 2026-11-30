@@ -414,8 +414,8 @@ defmodule PortalWeb.CatalogApiController do
     description:
       "A batch by its sequence number, in the same envelope as the newest one: to audit " <>
         "recent history, or to re-verify a manifest fetched against an older batch. Batches " <>
-        "older than 7 days are deleted, except the newest, and then answer 404 like a " <>
-        "sequence never signed.",
+        "older than 7 days are deleted, oldest first and a bounded number a night, except " <>
+        "the newest, and then answer 404 like a sequence never signed.",
     parameters: [
       sequence: [
         in: :path,
