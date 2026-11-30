@@ -24,6 +24,9 @@ defmodule NccAgent.Client do
   prefix is what authenticates it.
   """
   @spec fetch_ca(String.t()) :: {:ok, String.t()} | error()
+  # Unverified by design: the request carries no secret, and `enrol/1` in
+  # `NccAgent.Identity` trusts the PEM only once `verify_ca/2` matched it.
+  # sobelow_skip ["Config.TLSVerify"]
   def fetch_ca(portal_url) do
     [
       base_url: portal_url,
