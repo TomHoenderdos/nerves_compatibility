@@ -440,9 +440,15 @@ defmodule NccWorker.Tracer.ChannelsTest do
     for {f, a} <- [target: 0, target: 1],
         do: assert({Mix, f, a} in mix)
 
-    for f <- [:build_path, :app_path, :compile_path],
+    for f <- [:build_path, :app_path, :compile_path, :manifest_path, :consolidation_path],
         a <- [0, 1],
         do: assert({Mix.Project, f, a} in mix)
+
+    # Design S24 I4: the two that reach the others from a Mix frame.
+    assert {:mix_state, %{fun: "manifest_path"}} = classify(Mix.Project, :manifest_path, [])
+
+    assert {:mix_state, %{fun: "consolidation_path"}} =
+             classify(Mix.Project, :consolidation_path, [[]])
 
     refute {Mix.Project, :config, 0} in mix
     assert {:mix_state, %{fun: "target"}} = classify(Mix, :target, [])

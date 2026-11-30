@@ -195,13 +195,17 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
 %% it for Mix's own work (ncc_tracer_stack:target_read_by_mix/2), a build
 %% path read when Mix made it with no dispatcher or fun-calling helper on
 %% top (ncc_tracer_stack:made_by_mix_strict/2), so Mix's own reads are never
-%% written. Mix.Project.config/0 is not patterned: it is
+%% written. manifest_path and consolidation_path too (design S24, I4): a
+%% package's call to one reaches build_path or app_path from a Mix frame,
+%% which that check takes for Mix's own. Mix.Project.config/0 is not patterned: it is
 %% hot, and packages read its static keys (`:version`, `:app`) at compile
 %% time.
 -define(MIX_STATE, [{'Elixir.Mix', target, [0, 1]},
                     {'Elixir.Mix.Project', build_path, [0, 1]},
                     {'Elixir.Mix.Project', app_path, [0, 1]},
                     {'Elixir.Mix.Project', compile_path, [0, 1]},
+                    {'Elixir.Mix.Project', manifest_path, [0, 1]},
+                    {'Elixir.Mix.Project', consolidation_path, [0, 1]},
                     {'Elixir.Mix.State', get, [1, 2]},
                     {'Elixir.Mix.State', fetch, [1]},
                     {ets, lookup, [2]},
@@ -504,7 +508,8 @@ specific(ets, lookup, ['Elixir.Mix.State', target]) -> mix_target();
 specific(ets, lookup_element, ['Elixir.Mix.State', target | Rest]) when length(Rest) =< 2 ->
     mix_target();
 specific('Elixir.Mix.Project', F, Args)
-  when (F =:= build_path orelse F =:= app_path orelse F =:= compile_path), length(Args) =< 1 ->
+  when (F =:= build_path orelse F =:= app_path orelse F =:= compile_path orelse
+        F =:= manifest_path orelse F =:= consolidation_path), length(Args) =< 1 ->
     {mix_state, #{'fun' => atom_to_binary(F)}};
 specific(os, putenv, [Name, Value]) -> {env_write, (env_value(Value))#{name => chars(Name)}};
 specific(os, unsetenv, [Name]) -> {env_write, (written(error))#{name => chars(Name)}};

@@ -163,6 +163,22 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
         def t, do: @t
       end
       """),
+    # Design S24 I4: manifest_path/0 and consolidation_path/0 reach the
+    # build path from a Mix frame, so they are patterned themselves.
+    "fx_manifest_path" =>
+      lib("fx_manifest_path", """
+      defmodule FxManifestPath do
+        @p Path.basename(Mix.Project.manifest_path())
+        def p, do: @p
+      end
+      """),
+    "fx_consolidation_path" =>
+      lib("fx_consolidation_path", """
+      defmodule FxConsolidationPath do
+        @p Path.basename(Mix.Project.consolidation_path())
+        def p, do: @p
+      end
+      """),
     "fx_project_version" =>
       lib("fx_project_version", """
       defmodule FxProjectVersion do
@@ -220,6 +236,25 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
 
   test "Mix.Project.config/0 is not traced", ctx do
     assert %{status: :pass} = verdict(ctx, "fx_project_version")
+  end
+
+  test "manifest_path/0 and consolidation_path/0 are observed as the package's", ctx do
+    for {app, mfa} <- [
+          {"fx_manifest_path", "Mix.Project.manifest_path/0"},
+          {"fx_consolidation_path", "Mix.Project.consolidation_path/0"}
+        ] do
+      %{observations: obs} = verdict(ctx, app)
+
+      assert Enum.any?(obs["mix_project_paths"], &(&1["owner"] == app and &1["mfa"] == mfa)),
+             inspect({app, obs["mix_project_paths"]})
+    end
+  end
+
+  # Mix's own calls to every path function, compiling any package, are
+  # never written (`ncc_tracer_stack:made_by_mix_strict/2`).
+  test "Mix's own compile of a plain package records no path read", ctx do
+    %{status: :pass, observations: obs} = verdict(ctx, "fx_project_version")
+    assert obs["mix_project_paths"] == [], inspect(obs["mix_project_paths"])
   end
 
   test "a lib/ frame naming mix.exs with @file refuses", ctx do
