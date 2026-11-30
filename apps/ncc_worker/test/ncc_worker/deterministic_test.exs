@@ -165,7 +165,7 @@ defmodule NccWorker.DeterministicTest do
     build = result.toolchain_build
     sibling = result.deterministic_build
     assert %{status: "pass", reason: nil, erl_compiler_options: ["deterministic"]} = sibling
-    assert sibling.judge_revision == 33
+    assert sibling.judge_revision == 35
     assert sibling.deps_lock == build.deps_lock
     assert sibling.compile_env == build.compile_env
 
@@ -196,7 +196,7 @@ defmodule NccWorker.DeterministicTest do
              reason: "the build without the option did not pass",
              erl_compiler_options: ["deterministic"],
              file_manifest: nil,
-             judge_revision: 33
+             judge_revision: 35
            } = result.deterministic_build
   end
 

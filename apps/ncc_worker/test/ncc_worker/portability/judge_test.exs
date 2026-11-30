@@ -3814,9 +3814,9 @@ defmodule NccWorker.Portability.JudgeTest do
                judge(proj, traced(proj, [config_event(35, "fx", "k")], snap))
     end
 
-    test "the judge revision is 33, 34 with item 1 on" do
-      assert NccWorker.Portability.judge_revision() == 33
-      assert NccWorker.Portability.judge_revision(makefile_rule2: true) == 34
+    test "the judge revision is 35, 36 with item 1 on" do
+      assert NccWorker.Portability.judge_revision() == 35
+      assert NccWorker.Portability.judge_revision(makefile_rule2: true) == 36
 
       # The portal withdraws only on refusals of a judge at least this new.
       # Revision 5 only loosens what revision 3 refused, so a revision 3 or 4

@@ -360,8 +360,18 @@ defmodule NccWorker.Portability do
   # (opentelemetry_process_propagator 0.4.0's `function_exported?(Task,
   # :completed, 1)`, and its dependents); every other loaded-now probe
   # refuses as before (`Probes`) (bumped by two while `makefile_rule2`
-  # exists).
-  @judge_revision 33
+  # exists). 35: an `os:type/0` read a closure dependency's `mix.exs` makes
+  # itself (the read's caller is the user frame), on a line whose every
+  # `:os.type()` reaches the family alone (`MixExsSlice.os_family_line?/2`:
+  # the subject of an unguarded `case` on `_`, `{atom, _}` or `{_, _}`, a
+  # `match?/2` on such a tuple, a dropped `{var, _} =`; no require, import
+  # or other use in the file), is scope "family" (`Events`), so its build
+  # records the `os_type` item without the name: circuits_uart 1.7.0's
+  # `make_executable/0` and `make_error_message/0` (`{:win32, _} -> ...; _
+  # -> ...`), on its firmware targets and in every dependent's host build;
+  # a pattern on the name (file_system 1.1.1's `{:unix, :darwin}`) keeps it
+  # (bumped by two while `makefile_rule2` exists).
+  @judge_revision 35
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on

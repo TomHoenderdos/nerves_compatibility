@@ -517,7 +517,8 @@ it themselves: kino's `File.rm_rf!/1` in `Kino.JS.__before_compile__/1`, and eve
 hook) as an `os_type` compile input valued from the tracer's start line (`os_type`, `[family, name]`), instead of
 refusing it as a host read. It names `family` alone only when every read was the toolchain's own `File.rm_rf/1`
 (`{major, _} = :os.type()`, by the event's `caller` and the tracer's `caller_kind` verdict on that module's loaded
-code), or OTP's `os:type/0` reading `system_info(os_type)` for such a call; any other read keeps `name` as well. A
+code), or OTP's `os:type/0` reading `system_info(os_type)` for such a call, or (revision 35, below) a closure
+dependency's `mix.exs` matching the read on the family alone; any other read keeps `name` as well. A
 read whose OS type the trace does not record is "portability could not be judged". `os:version/0` still refuses.
 Every module whose frames are trusted by name (the path internals' `Path`, `filename` and `erl_prim_loader`, `File`,
 the stack wrappers, the code-loading shapes' modules, `epp`, `erlang`) carries a trace pattern on `module_info/0`
@@ -806,6 +807,34 @@ reads its Mix (the same class as `priv/mix_base`). The fixture pins the witness 
 toolchain image's Mix must be read again before it is added. Release watch: diff Mix's `lib/mix/compilers/erlang.ex`
 on every Elixir patch release, and when `compile_entries/6`'s use of `Task.async_stream/3` changes, bump the judge
 revision or refuse.
+
+Revision 35 (S21): an `os:type/0` read in a closure dependency's `mix.exs` that can reach only the OS family records
+the family alone. The read must be the `mix.exs` code's own call (the event's `caller` is its user frame, frame for
+frame, and `caller_kind` is `user`), in a closure dependency's `mix.exs` (`Context.mix_exs/3`: the package's own too,
+under a firmware target's `deps_<target>` as well), and every `:os.type()` on that line must be one of
+(`MixExsSlice.os_family_line?/2`): the subject of a `case` whose every clause is an unguarded `_`, `{atom, _}` or
+`{_, _}`, with the bare `_` (no variable is bound, so only which clause runs depends on the value, and only on its first
+element); the second argument of Kernel's `match?/2` on such a tuple; or the right side of `{variable_or_atom, _} =`
+as a block statement that is not the block's last, whose value, the whole tuple, is dropped. Nothing else on the line
+may call a `type` function or a fun (a `type` call on another module, a local `type` call, an anonymous call, an `:os`
+or `:type` atom of a capture or an MFA), and a file with any `require`, `import` or `use` but `use Mix.Project` passes
+no line, since a macro could expand to a read the line cannot show (Kernel's macros read no OS type). Such a read is
+scope `family` (`Events`), the `system_info(os_type)` read under it stays `covered`, and the build's `os_type` item is
+`{"family": "unix"}`, a shape every client since revision 17 reads. This is circuits_uart 1.7.0's `make_executable/0`
+and `make_error_message/0` (`mix.exs:88` and `:109`, `{:win32, _} -> ...; _ -> :default`), which hand elixir_make the
+same config on every unix machine (`:default`: `make`, and the default failure text); the item reaches its own firmware
+targets (the rpi, rpi2, rpi3 and rpi3a 2.2.4 builds carried only that item) and every host build of a dependent
+(blue_heron, numato_gpio, mh_z19, circuits_uart_framing_pms7003 record exactly that pair), where a macOS client takes
+it at once (client 0.10.3 compares the family alone for an item without a name). A pattern on the name keeps it:
+file_system 1.1.1's `{:unix, :darwin} -> compile_mac()` (`mix.exs:47`, which builds `priv/mac_listener` on darwin, so
+weld and every package with credo in its closure keep `unix:linux`) and circuits_i2c 2.1.1's `{:unix, :linux} -> ...`
+(`mix.exs:93`, the default backend); so do a guard (elixir_make's `{:unix, type} when type in [...]`, which is not a
+`mix.exs` anyway), a pin, a bound variable, an argument or a pipe (`elem/2`), a `mix.exs` the slice refuses (dynamic
+code), a read the trace puts on another line (a tail call is attributed to its caller's), a read by a function the
+`mix.exs` called, and every read outside a `mix.exs`. Whatever such a read decides, it decides on the family, which
+the item still carries and the client compares. The residual is R4's: the rule trusts the tracer's user-frame
+line in a `mix.exs`, which a dependency could forge only with a module compiled under `@file` naming that path; and a
+device still misses on any `os_type` item until a client takes a family-only `unix` one there.
 
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
@@ -1367,7 +1396,8 @@ cannot compile, or not ASCII, records `config_unrecorded`), `{"kind": "endian", 
 closure read the byte order at compile time, with the byte order the traced compile ran with (judge revision 13; the
 client compares its own `System.endianness/0`), and `{"kind": "os_type", "family": "unix" | "win32", "name"}`: the
 closure read the OS type at compile time, with the traced compile's `:os.type/0` (judge revision 17; `name` left out
-only when no read could reach it; the client compares its own). A value the trace could not
+only when no read could reach it, which judge revision 35 also finds in a `mix.exs` `case` or `match?` on the family
+alone; the client compares its own). A value the trace could not
 capture, over 64 KiB, under a private-looking name (`NCC_*`, `*TOKEN*`, `*SECRET*`, `*_KEY`, `*_PASS`, `*_PROXY`,
 ...) or holding a URL with userinfo (`scheme://user:pass@`) is `"unrecordable"`.
 Each kind has its own cap inside the list's 256 items: more than 128 `env` items record `env_all` instead, more

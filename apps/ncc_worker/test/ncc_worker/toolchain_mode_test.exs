@@ -233,7 +233,7 @@ defmodule NccWorker.ToolchainModeTest do
 
       for verdict <- [@traced_pass, @refused, @not_judged, @unfinished, nil] do
         build = Worker.toolchain_build(project, "sample", passing_host(), @toolchain, verdict)
-        assert build.judge_revision == 33, inspect(verdict)
+        assert build.judge_revision == 35, inspect(verdict)
         assert build.judge_revision == Portability.judge_revision()
       end
 
@@ -295,9 +295,9 @@ defmodule NccWorker.ToolchainModeTest do
           makefile_rule2: true
         )
 
-      assert %{judge_revision: 34, manager: "mix"} = build
-      assert Portability.judge_revision(makefile_rule2: true) == 34
-      assert Portability.judge_revision(makefile_rule2: "true") == 33
+      assert %{judge_revision: 36, manager: "mix"} = build
+      assert Portability.judge_revision(makefile_rule2: true) == 36
+      assert Portability.judge_revision(makefile_rule2: "true") == 35
 
       unfinished = Map.put(@unfinished, :manager, "rebar3")
 
@@ -1074,9 +1074,9 @@ defmodule NccWorker.ToolchainModeTest do
   test "NCC_INPUT.judge.makefile_rule2 reaches the compile and the revision only when true",
        %{tmp_dir: dir} do
     for {judge, want, revision} <- [
-          {%{makefile_rule2: true}, true, 34},
-          {%{makefile_rule2: "yes"}, false, 33},
-          {nil, false, 33}
+          {%{makefile_rule2: true}, true, 36},
+          {%{makefile_rule2: "yes"}, false, 35},
+          {nil, false, 35}
         ] do
       parent = self()
       sub = Path.join(dir, "case#{System.unique_integer([:positive])}")
@@ -1667,7 +1667,7 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-      assert result.toolchain_build.judge_revision == 33
+      assert result.toolchain_build.judge_revision == 35
     end
   end
 
@@ -1696,7 +1696,7 @@ defmodule NccWorker.ToolchainModeTest do
       assert_received {:flag, ^want}
 
       assert result.toolchain_build.judge_revision ==
-               if(judge == %{makefile_rule2: true}, do: 34, else: 33)
+               if(judge == %{makefile_rule2: true}, do: 36, else: 35)
     end
   end
 
@@ -1722,7 +1722,7 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-      assert result.toolchain_build.judge_revision == 33
+      assert result.toolchain_build.judge_revision == 35
     end
   end
 
@@ -1774,7 +1774,7 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-      assert result.toolchain_build.judge_revision == 33
+      assert result.toolchain_build.judge_revision == 35
     end
   end
 
