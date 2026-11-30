@@ -150,6 +150,15 @@ defmodule Portal.BuilderDrainTest do
       %{clock: clock, sleep: sleep, now: fn -> :counters.get(clock, 1) end}
     end
 
+    # Every backoff slept so far, in order.
+    defp slept(acc \\ []) do
+      receive do
+        {:slept, ms} -> slept([ms | acc])
+      after
+        0 -> Enum.reverse(acc)
+      end
+    end
+
     defp dropped do
       DBConnection.ConnectionError.exception(
         message:
@@ -209,6 +218,23 @@ defmodule Portal.BuilderDrainTest do
 
       # 250 + 500 + 1000 + 2000; the next backoff, 4000, would end past 5000.
       assert :counters.get(ctx.clock, 1) == 3_750
+    end
+
+    @tag :capture_log
+    test "the backoff stops growing at 4 s", ctx do
+      live = job("executing", [@node, @uuid])
+
+      assert_raise DBConnection.ConnectionError, fn ->
+        BuilderDrain.status([:builds],
+          check: check([live.id]),
+          fetch: fn _ids -> raise dropped() end,
+          retry_ms: 20_000,
+          sleep: ctx.sleep,
+          now: ctx.now
+        )
+      end
+
+      assert slept() == [250, 500, 1_000, 2_000, 4_000, 4_000, 4_000, 4_000]
     end
 
     @tag :capture_log
