@@ -1377,6 +1377,186 @@ defmodule NccWorker.Portability.EventsTest do
     end
   end
 
+  describe "a patch-invariant module-body read (judge revision 37)" do
+    # path_glob 0.2.0's line 10, cut down.
+    @source """
+    defmodule Pkg do
+      @moduledoc false
+      if System.version() >= "1.11" && Code.ensure_loaded?(Mix) && Mix.env() == :test do
+        @debug true
+      end
+
+      @headers [{"X", System.version()}]
+    end
+    """
+
+    # The module body's own call, as the tracer writes it.
+    defp body_read(line, overrides \\ %{}) do
+      frame = %{
+        "module" => "elixir_compiler_4",
+        "function" => "__MODULE__",
+        "arity" => 1,
+        "file" => "lib/pkg.ex",
+        "line" => line
+      }
+
+      Map.merge(
+        %{
+          "ts" => 50,
+          "channel" => "elixir_version",
+          "mfa" => "System.version/0",
+          "arg" => %{},
+          "extent" => "frame",
+          "first" => frame,
+          "first_kind" => "user",
+          "user" => frame,
+          "caller" => frame,
+          "caller_kind" => "user"
+        },
+        overrides
+      )
+    end
+
+    defp sha(path), do: :sha256 |> :crypto.hash(File.read!(path)) |> Base.encode16(case: :lower)
+
+    # pkg's tree verified before the compile, holding lib/pkg.ex as it is now.
+    defp verified(ctx, source \\ @source) do
+      file = Path.join(ctx.pkg, "lib/pkg.ex")
+      File.write!(file, source)
+      trees = %{"pkg" => {:ok, %{"lib/pkg.ex" => sha(file), "mix.exs" => "x"}}}
+      %{ctx.ctx | trees: trees}
+    end
+
+    defp mark(decision) do
+      assert {:observe, "elixir_version", item} = decision
+      item["invariant"]
+    end
+
+    test "a read on a patch-invariant line is marked with the line's forms", ctx do
+      context = verified(ctx)
+
+      assert %{"reads" => 1, "forms" => [%{"form" => "compare", "literal" => "1.11"}]} =
+               mark(Events.decide(body_read(3), context, "pkg"))
+
+      # The read baked into data is observed as before, with no mark.
+      assert mark(Events.decide(body_read(7), context, "pkg")) == nil
+    end
+
+    test "the analysis is read once per file into the slices", ctx do
+      context = verified(ctx)
+      slices = Events.mix_exs_slices(context, [{"pkg", body_read(3)}, {"pkg", body_read(7)}])
+      real = Path.join(Context.dest(context, "pkg"), "lib/pkg.ex")
+      assert [{{:patch_invariant, ^real}, {:ok, _}}] = Map.to_list(slices)
+      assert %{"reads" => 1} = mark(Events.decide(body_read(3), context, "pkg", slices))
+    end
+
+    test "only the module body's own read, by the user frame", ctx do
+      context = verified(ctx)
+      frame = body_read(3)["user"]
+
+      for overrides <- [
+            %{"mfa" => "Version.match?/2"},
+            %{"first_kind" => "glue"},
+            %{"caller_kind" => "toolchain"},
+            %{"caller" => %{frame | "line" => 4}},
+            %{"caller" => %{frame | "module" => "Elixir.Helper"}},
+            %{
+              "user" => %{frame | "module" => "Elixir.Pkg"},
+              "caller" => %{frame | "module" => "Elixir.Pkg"}
+            },
+            %{
+              "user" => %{frame | "module" => "elixir_compiler_x"},
+              "caller" => %{frame | "module" => "elixir_compiler_x"}
+            }
+          ] do
+        assert mark(Events.decide(body_read(3, overrides), context, "pkg")) == nil,
+               inspect(overrides)
+      end
+    end
+
+    test "a file outside the verified tree or changed since the check", ctx do
+      context = verified(ctx)
+      frame = body_read(3)["user"]
+
+      for file <- [
+            Path.join(ctx.pkg, "lib/pkg.ex"),
+            "lib/../lib/pkg.ex",
+            "./lib/pkg.ex",
+            "lib/other.ex"
+          ] do
+        moved = %{frame | "file" => file}
+
+        assert mark(
+                 Events.decide(
+                   body_read(3, %{"user" => moved, "caller" => moved}),
+                   context,
+                   "pkg"
+                 )
+               ) ==
+                 nil,
+               file
+      end
+
+      for trees <- [
+            %{},
+            %{"pkg" => {:unverified, "native build"}},
+            %{"other" => context.trees["pkg"]}
+          ] do
+        assert mark(Events.decide(body_read(3), %{context | trees: trees}, "pkg")) == nil
+      end
+
+      File.write!(Path.join(ctx.pkg, "lib/pkg.ex"), @source <> "# edited\n")
+      assert mark(Events.decide(body_read(3), context, "pkg")) == nil
+    end
+
+    test "a linked directory on the way, or a FIFO in place of the file", ctx do
+      context = verified(ctx)
+      lib = Path.join(ctx.pkg, "lib")
+      elsewhere = Path.join(ctx.dir, "elsewhere")
+      File.mkdir_p!(elsewhere)
+      File.cp!(Path.join(lib, "pkg.ex"), Path.join(elsewhere, "pkg.ex"))
+      File.rm_rf!(lib)
+      File.ln_s!(elsewhere, lib)
+      assert mark(Events.decide(body_read(3), context, "pkg")) == nil
+
+      File.rm!(lib)
+      File.mkdir_p!(lib)
+      {_, 0} = System.cmd("mkfifo", [Path.join(lib, "pkg.ex")])
+      assert mark(Events.decide(body_read(3), context, "pkg")) == nil
+    end
+
+    test "a link in place of the file", ctx do
+      context = verified(ctx)
+      file = Path.join(ctx.pkg, "lib/pkg.ex")
+      copy = Path.join(ctx.dir, "pkg_copy.ex")
+      File.cp!(file, copy)
+      File.rm!(file)
+      File.ln_s!(copy, file)
+      assert mark(Events.decide(body_read(3), context, "pkg")) == nil
+    end
+
+    test "a window that compiled code itself or changed directory, another owner", ctx do
+      context = verified(ctx)
+
+      assert mark(
+               Events.decide(
+                 body_read(3),
+                 %{context | nested: %{"pkg" => ["Elixir.Code:compile_string/2"]}},
+                 "pkg"
+               )
+             ) ==
+               nil
+
+      assert mark(Events.decide(body_read(3), %{context | cd: MapSet.new(["pkg"])}, "pkg")) == nil
+      assert mark(Events.decide(body_read(3), context, :outside)) == nil
+      assert mark(Events.decide(body_read(3), context, "other")) == nil
+
+      # A nested compile in another window changes nothing here.
+      assert %{"reads" => 1} =
+               mark(Events.decide(body_read(3), %{context | nested: %{"dep" => ["x"]}}, "pkg"))
+    end
+  end
+
   describe "an OS-family read in a dependency's mix.exs (judge revision 35)" do
     @fixtures Path.expand("../../fixtures/mix_exs", __DIR__)
     @circuits_uart File.read!(Path.join(@fixtures, "circuits_uart-1.7.0.mix_exs"))

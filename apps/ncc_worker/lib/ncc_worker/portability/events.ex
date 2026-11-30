@@ -185,7 +185,7 @@ defmodule NccWorker.Portability.Events do
   """
 
   alias Compatibility.Portability, as: Reasons
-  alias NccWorker.Portability.{Context, ForeignPriv, MixExsSlice, Probes}
+  alias NccWorker.Portability.{Context, ForeignPriv, MixExsSlice, PatchInvariant, Probes}
 
   # Shared with the tracer, which counts these path-handling reads rather
   # than writing them (`:ncc_tracer_channels.path_os_read/3`): the rule
@@ -270,8 +270,15 @@ defmodule NccWorker.Portability.Events do
           | {:refuse, String.t()}
           | {:unjudged, String.t()}
 
-  @typedoc "Per `mix.exs` real path, its `MixExsSlice.analyse/1` result."
-  @type slices :: %{String.t() => {:ok, MixExsSlice.t()} | {:refuse, String.t()}}
+  @typedoc """
+  Per `mix.exs` real path, its `MixExsSlice.analyse/1` result; per
+  `{:patch_invariant, real path}` of a source file a module-body
+  `System.version/0` read names, its `PatchInvariant.analyse/1` result.
+  """
+  @type slices :: %{
+          (String.t() | {:patch_invariant, String.t()}) =>
+            {:ok, MixExsSlice.t()} | {:refuse, String.t()} | {:ok, PatchInvariant.t()} | :error
+        }
 
   @doc false
   # The callers whose `:os.type/0` read is recorded as the family alone, as
@@ -294,16 +301,27 @@ defmodule NccWorker.Portability.Events do
 
   @doc """
   The R4 analyses of every closure dependency's `mix.exs` that one of
-  `owned_events` (`{owner, event}`) has its first user frame in, each file
+  `owned_events` (`{owner, event}`) has its first user frame in, and the
+  `PatchInvariant` analyses of every source file a module-body
+  `System.version/0` read of theirs names (judge revision 37), each file
   read and analysed once.
   """
   @spec mix_exs_slices(Context.t(), [{term(), map()}]) :: slices()
   def mix_exs_slices(ctx, owned_events) do
-    owned_events
-    |> Enum.map(fn {owner, event} -> Context.mix_exs(ctx, event, owner) end)
-    |> Enum.filter(&is_binary/1)
-    |> Enum.uniq()
-    |> Map.new(&{&1, analyse(&1)})
+    mix_exs =
+      owned_events
+      |> Enum.map(fn {owner, event} -> Context.mix_exs(ctx, event, owner) end)
+      |> Enum.filter(&is_binary/1)
+      |> Enum.uniq()
+      |> Map.new(&{&1, analyse(&1)})
+
+    sources =
+      owned_events
+      |> Enum.flat_map(fn {owner, event} -> List.wrap(version_source(event, ctx, owner)) end)
+      |> Enum.uniq()
+      |> Map.new(fn {real, sha} -> {{:patch_invariant, real}, invariant_analysis(real, sha)} end)
+
+    Map.merge(mix_exs, sources)
   end
 
   defp shape(%{"channel" => channel, "mfa" => mfa, "arg" => arg, "extent" => extent})
@@ -335,8 +353,11 @@ defmodule NccWorker.Portability.Events do
 
   defp owned(%{"channel" => "elixir_version"} = event, ctx, owner, slices) do
     case Context.mix_exs(ctx, event, owner) do
-      path when is_binary(path) -> version_in_mix_exs(event, path, slices)
-      _ -> {:observe, "elixir_version", traced_summary(event)}
+      path when is_binary(path) ->
+        version_in_mix_exs(event, path, slices)
+
+      _ ->
+        {:observe, "elixir_version", invariant(traced_summary(event), event, ctx, owner, slices)}
     end
   end
 
@@ -1119,6 +1140,67 @@ defmodule NccWorker.Portability.Events do
 
         {:refuse,
          "compile-time Elixir patch dependence: #{event["mfa"]} #{why} (#{path}:#{line})"}
+    end
+  end
+
+  # Judge revision 37: a `System.version/0` read the module body of a
+  # closure dependency's source file made itself (the user frame is an
+  # `elixir_compiler_N` frame and the read's caller, frame for frame), in a
+  # window where package code compiled nothing itself (`Context.nested`:
+  # such a compile can name any file and line), from a file of the
+  # dependency's tree that matched its verified tarball before the compile
+  # and still has that member's bytes (so the analysed source is the
+  # compiled one), on a line `PatchInvariant.site/2` passes, carries
+  # `"invariant"`: the line's read count and forms, which `ElixirVersion`
+  # checks against every read the window has at that site.
+  defp invariant(summary, event, ctx, owner, slices) do
+    with {real, sha} <- version_source(event, ctx, owner),
+         {:ok, analysis} <-
+           Map.get_lazy(slices, {:patch_invariant, real}, fn -> invariant_analysis(real, sha) end),
+         {:ok, site} <- PatchInvariant.site(analysis, event["user"]["line"]) do
+      Map.put(summary, "invariant", site)
+    else
+      _ -> summary
+    end
+  end
+
+  # The real path and verified sha256 of the source file a module-body
+  # read names, when the read can be judged by its line at all; else nil.
+  defp version_source(
+         %{"mfa" => "System.version/0", "user" => %{} = user, "caller" => caller} = event,
+         ctx,
+         owner
+       ) do
+    with true <- own_frame?(user, caller, event["caller_kind"]),
+         "user" <- event["first_kind"],
+         %{"module" => "elixir_compiler_" <> n, "file" => file} when n != "" <- user,
+         true <- String.match?(n, ~r/\A[0-9]+\z/),
+         [] <- Map.get(ctx.nested, owner, []),
+         dir when is_binary(dir) <- Context.cwd(ctx, owner),
+         {:ok, members} <- Map.get(ctx.trees, owner),
+         sha when is_binary(sha) <- Map.get(members, file) do
+      {Path.join(dir, file), sha}
+    else
+      _ -> nil
+    end
+  end
+
+  defp version_source(_event, _ctx, _owner), do: nil
+
+  # The file still a regular file at its real path (no link on the way, no
+  # `.` or `..`: a member name has none), with the verified member's bytes.
+  # The size bound only keeps a large member out of memory: `PatchInvariant`
+  # parses a quarter of it at most.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp invariant_analysis(real, sha) do
+    with ^real <- Context.realpath(real),
+         {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_mix_exs_bytes <-
+           File.lstat(real),
+         {:ok, source} <- File.read(real),
+         ^sha <- :crypto.hash(:sha256, source) |> Base.encode16(case: :lower) do
+      PatchInvariant.analyse(source)
+    else
+      _ -> :error
     end
   end
 
