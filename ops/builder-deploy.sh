@@ -7,8 +7,10 @@
 # release, whose queues start running.
 #
 #   1. The pause marker (builder_pause_marker) is written before any queue
-#      pauses, naming the process. A run that cannot write it pauses
-#      nothing and refuses.
+#      pauses, naming the process, and again after every pause
+#      (builder_pause_marked): ncc-portal restarts by itself on a crash, and
+#      a pause sent after that reaches a process the first marker does not
+#      name. A run that cannot write it pauses nothing and refuses.
 #   2. From the pause until the restart, every exit of the deploy runs
 #      builder_cleanup (EXIT, INT, TERM and HUP traps; only SIGKILL or a
 #      lost host skip it). It resumes the queues, unless the run was
@@ -20,12 +22,18 @@
 #      pool and answers :ok even when it went nowhere. The marker goes
 #      only with a confirmed resume. One that cannot be confirmed keeps
 #      it, so the next deploy on the same process takes the pause over
-#      instead of refusing, and prints the command that resumes by hand.
+#      instead of refusing, and prints the command that resumes by hand
+#      and then removes the marker.
 #   4. The restart ends the pause (builder_restarted): its process is
 #      gone, and the marker goes with it.
 #   5. Queues found paused without a marker naming the running process
 #      are an operator's, or nobody's: the deploy refuses and never
-#      resumes them, and names each one with the command that resumes it.
+#      resumes them, and prints the command that resumes them.
+#
+# What the deploy prints goes into the public CI log, so it names the host
+# layout by its variables (NCC_INSTALL_DIR and the rest, set in the deploy
+# env file), never by their values, and never a queue name, which can carry
+# the node's.
 
 builder_paused=false
 # Set while the new worker image is being activated. A failure there leaves
@@ -220,30 +228,26 @@ builder_quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
-# Prints the command that resumes the named builder queues (every one when
-# none is named) on the running release, as the service user, and shows
-# each queue's paused flag two seconds later.
+# The rpc expression of the manual recovery: resumes every builder queue
+# paused on the running release (except one the release holds paused by
+# itself), shows each queue's paused flag two seconds later, and raises
+# when one is still paused, so the command it is part of stops there.
+builder_resume_expression() {
+  local queues=${builder_queues//$'\n'/ } held=${builder_auto_paused//$'\n'/ }
+  printf '%s' "held = Enum.map($held, &to_string/1); queues = Enum.map($queues, &to_string/1); paused = Enum.filter(queues, &(&1 not in held and match?(%{paused: true}, Oban.check_queue(queue: &1)))); Enum.each(paused, &(:ok = Oban.resume_queue(queue: &1, local_only: true))); Process.sleep(2_000); states = Enum.map(queues, &{&1, Oban.check_queue(queue: &1)[:paused]}); IO.inspect(states, label: \"paused\"); still = for {queue, true} <- states, queue not in held, do: queue; if still != [], do: raise(\"still paused: \" <> Enum.join(still, \" \") <> \"; run the command again\")"
+}
+
+# Prints the command that resumes this node's builder queues by hand, to run
+# as root on the host: it reads the host layout from the deploy env file,
+# runs builder_resume_expression on the running release as the service
+# user, and removes the pause marker only once that confirms every queue
+# runs. It names the layout by its variables, never by their values.
 builder_print_resume_command() {
-  local list='' queue expression
-  for queue in "$@"; do
-    if [[ ! $queue =~ ^[A-Za-z0-9_]+$ ]]; then
-      list=''
-      break
-    fi
-    list+="${list:+, }\"$queue\""
-  done
-  if [[ -n $list ]]; then
-    list="[$list]"
-  else
-    list=${builder_queues//$'\n'/ }
-  fi
-  expression="queues = $list; Enum.each(queues, &(:ok = Oban.resume_queue(queue: &1, local_only: true))); Process.sleep(2_000); IO.inspect(Enum.map(queues, &{&1, Oban.check_queue(queue: &1)[:paused]}))"
-  # The script's "$1".."$4" are the printed command's, as in builder_rpc.
+  # The command's own "$1".."$4" and ${NCC_*} are expanded where it is pasted.
   # shellcheck disable=SC2016
-  printf '  sudo -u ncc bash -c %s -- %s %s %s %s\n' \
+  printf '  ( set -a; . "${NCC_DEPLOY_ENV:-/etc/ncc-deploy.env}"; set +a; sudo -u ncc bash -c %s -- "$NCC_PORTAL_WORKDIR" "$NCC_PORTAL_ENV" "$NCC_INSTALL_DIR/portal/bin/portal" %s && rm -f "$NCC_INSTALL_DIR/builder-paused-by-deploy" )\n' \
     "$(builder_quote 'cd "$1" && set -a && . "$2" && set +a && exec "$3" rpc "$4"')" \
-    "$(builder_quote "$builder_portal_workdir")" "$(builder_quote "$builder_portal_env")" \
-    "$(builder_quote "$builder_portal_bin")" "$(builder_quote "$expression")"
+    "$(builder_quote "$(builder_resume_expression)")"
 }
 
 # The pause marker. A pause is local to the running ncc-portal process
@@ -278,9 +282,24 @@ builder_mark_paused() { # phase
   if ! { printf '%s\n%s\n' "$invocation" "$1" >"$builder_pause_marker.tmp" &&
     mv "$builder_pause_marker.tmp" "$builder_pause_marker"; } 2>/dev/null; then
     rm -f "$builder_pause_marker.tmp" 2>/dev/null || true
-    echo "could not write the pause marker $builder_pause_marker" >&2
+    # shellcheck disable=SC2016 # the variable's name, not its value
+    echo 'could not write the pause marker $NCC_INSTALL_DIR/builder-paused-by-deploy' >&2
     return 1
   fi
+}
+
+# Every pause of this flow: the marker names the running process before the
+# pause is sent and again after it. ncc-portal is restarted by systemd when
+# it crashes: a pause sent after such a restart reaches a process the marker
+# written before it does not name, and a later deploy would refuse that
+# pause as an operator's. Fails when either write fails; the caller's
+# cleanup then resumes.
+builder_pause_marked() { # phase
+  local status=0
+  builder_mark_paused "$1" || return 1
+  builder_pause || status=$?
+  builder_mark_paused "$1" || return 1
+  return "$status"
 }
 
 builder_unmark_paused() {
@@ -373,11 +392,12 @@ builder_send_resume() {
 # hours, and every later deploy refused the pause as an operator's. So a
 # resume counts only once builder_queues_available, which asks each
 # producer and no database, says every queue runs. Until then it is sent
-# again every 10 s, for up to NCC_DEPLOY_RESUME_SECONDS (300). The queues
-# the last answer named paused are left in builder_still_paused.
+# again every 10 s, for up to NCC_DEPLOY_RESUME_SECONDS (300, checked by
+# builder_check_limits before anything pauses). The queues the last answer
+# named paused are left in builder_still_paused.
 builder_still_paused=
 builder_resume() {
-  local deadline=$((SECONDS + ${NCC_DEPLOY_RESUME_SECONDS:-300})) answer
+  local deadline=$((SECONDS + 10#${NCC_DEPLOY_RESUME_SECONDS:-300})) answer
   while true; do
     answer=''
     if builder_send_resume; then
@@ -432,20 +452,21 @@ EOF
     if builder_resume; then
       builder_unmark_paused
     else
-      local still=${builder_still_paused//$'\n'/ }
+      local count still=''
+      count=$(printf '%s' "$builder_still_paused" | grep -c . || true)
+      [[ $count == 0 ]] || still="$count of "
       cat >&2 <<EOF
 ERROR: the builder queues did not resume: the running release still
-reports ${still:-them} paused, or did not answer, after every resume this
+reports ${still}them paused, or did not answer, after every resume this
 deploy sent (each one is a pg_notify through the database pool, and goes
 nowhere while the pool has no connection to spare). The pause marker
-$builder_pause_marker stays, so the next deploy on this
-ncc-portal process takes the pause over and resumes it. To resume them by
-hand now, on the running release (every queue must then show false; run
-it again for one that shows true):
+\$NCC_INSTALL_DIR/builder-paused-by-deploy stays, so the next deploy on
+this ncc-portal process takes the pause over and resumes it. To resume
+them by hand now, run this as root on this host; it removes the marker
+once every builder queue runs, and stops, saying which queue is still
+paused, otherwise (run it again then):
 EOF
-      # One queue name per word.
-      # shellcheck disable=SC2086
-      builder_print_resume_command $still >&2
+      builder_print_resume_command >&2
       [[ "$result" -ne 0 ]] || result=1
     fi
   fi
@@ -494,11 +515,33 @@ EOF
   fi
 }
 
+# Every numeric NCC_DEPLOY_* limit a builder deploy reads, checked before
+# anything pauses: read later (NCC_DEPLOY_RESUME_SECONDS in the EXIT trap,
+# the prune's after the restart), a value bash cannot compute with ends that
+# step at once under set -u, with no resume sent and nothing said. Whole
+# decimal numbers only, without a leading zero, which bash would read as
+# octal (010 is 8 s, 08 an error).
+builder_check_limits() {
+  local name value
+  for name in NCC_DEPLOY_DRAIN_SECONDS NCC_DEPLOY_RESUME_SECONDS \
+    NCC_DEPLOY_PRUNE_SECONDS NCC_DEPLOY_PRUNE_TOTAL_SECONDS; do
+    value=${!name:-0}
+    if [[ ! $value =~ ^(0|[1-9][0-9]*)$ ]]; then
+      echo "invalid $name '$value': a whole number of seconds without a leading zero; refusing deployment" >&2
+      return 1
+    fi
+  done
+  value=${NCC_DEPLOY_DRAIN_READ_FAILURES:-4}
+  if [[ ! $value =~ ^[1-9][0-9]*$ ]]; then
+    echo "invalid drain read failure limit: NCC_DEPLOY_DRAIN_READ_FAILURES '$value' must be a whole number from 1, without a leading zero; refusing deployment" >&2
+    return 1
+  fi
+}
+
 builder_prepare() {
+  builder_check_limits || return 1
   local timeout=${NCC_DEPLOY_DRAIN_SECONDS:-7500}
-  [[ "$timeout" =~ ^[0-9]+$ ]] || { echo 'invalid drain timeout' >&2; return 1; }
   local limit=${NCC_DEPLOY_DRAIN_READ_FAILURES:-4}
-  [[ "$limit" =~ ^[1-9][0-9]*$ ]] || { echo 'invalid drain read failure limit' >&2; return 1; }
 
   builder_check_runtime || return 1
   builder_check_reaper || return 1
@@ -510,28 +553,25 @@ builder_prepare() {
   # run's cleanup resumes it or leaves it paused by the same rules as a
   # pause of its own. One left while activating stays paused until this run
   # has activated (builder_keep_paused).
-  local answer available phase paused
+  local answer available phase count
   answer=$(builder_queues_available) || answer=''
   available=${answer%%$'\n'*}
   if [[ $available == paused ]] && phase=$(builder_own_pause); then
     echo "builder queues were left paused by an earlier deploy (it was $phase); taking the pause over"
     [[ $phase != activating ]] || builder_keep_paused=true
   elif [[ $available == paused ]]; then
-    paused=$(builder_paused_queues "$answer")
-    paused=${paused//$'\n'/ }
+    count=$(builder_paused_queues "$answer" | grep -c . || true)
     cat >&2 <<EOF
-builder queues are already paused, and not by an earlier deploy on this ncc-portal process (no current $builder_pause_marker); refusing deployment
-paused here: ${paused:-(the release named none)}
+builder queues are already paused, and not by an earlier deploy on this ncc-portal process (no current \$NCC_INSTALL_DIR/builder-paused-by-deploy); refusing deployment
+builder queues paused here: $count (the command below lists each by name)
 A pause an operator made on purpose stands: deploy again once they run.
 One nobody meant (left by a deploy older than the marker-first pause, or
-made in Oban Web and forgotten) is resumed on the running release with
-the command below. Every queue must then show false; run it again for one
-that shows true (the signal goes through the database pool, and is lost
-while the pool has no connection to spare). Then deploy again.
+made in Oban Web and forgotten) is resumed by running this as root on
+this host. It stops, saying which queue is still paused, when one is (the
+signal goes through the database pool, and is lost while the pool has no
+connection to spare): run it again then. Then deploy again.
 EOF
-    # One queue name per word.
-    # shellcheck disable=SC2086
-    builder_print_resume_command $paused >&2
+    builder_print_resume_command >&2
     return 1
   elif [[ $available != true ]]; then
     echo 'builder queues are missing or the running release did not answer; refusing deployment' >&2
@@ -558,7 +598,7 @@ EOF
   trap 'exit 130' INT
   trap 'exit 143' TERM
   trap 'exit 129' HUP
-  builder_pause
+  builder_pause_marked "$phase"
 
   # A drain question the running release raised on (its pool had no
   # connection to spare, as on 2026-11-30) is asked again at the next poll;
@@ -582,11 +622,14 @@ EOF
         echo 'builder did not drain; leaving the running release in place' >&2
         return 1
       fi
-      # A pause that went nowhere (Oban sends it through the same pool) is
-      # sent again; pausing a paused queue changes nothing.
+      # A pause that went nowhere (Oban sends it through the same pool), or
+      # a process systemd started after ncc-portal crashed, whose queues
+      # run: the pause is sent again, and the marker names the process it
+      # reaches. Pausing a paused queue changes nothing.
       if [[ -n $unpaused ]]; then
-        echo "builder queues still running: ${unpaused//$'\n'/ }; sending the pause again"
-        builder_pause
+        count=$(printf '%s\n' "$unpaused" | grep -c .)
+        echo "builder queues still running: $count; sending the pause again"
+        builder_pause_marked "$phase"
       fi
     else
       failures=$((failures + 1))

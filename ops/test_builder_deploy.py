@@ -49,7 +49,13 @@ sudo() { echo "sudo $*" >> "$EVENTS"; }
 builder_pause() { echo pause >> "$EVENTS"; return "$PAUSE_STATUS"; }
 builder_resume() { echo resume >> "$EVENTS"; return "$RESUME_STATUS"; }
 # `fail` is a drain read the running release raised on (a pool timeout).
+# DRAINED_SEQUENCE, when set, gives one answer per poll.
 builder_queues_drained() {
+  if [[ -n ${DRAINED_SEQUENCE:-} ]]; then
+    head -n 1 "$DRAINED_SEQUENCE" > "$DRAINED_FILE"
+    tail -n +2 "$DRAINED_SEQUENCE" > "$DRAINED_SEQUENCE.next"
+    mv "$DRAINED_SEQUENCE.next" "$DRAINED_SEQUENCE"
+  fi
   [[ $(cat "$DRAINED_FILE") != fail ]] || { echo 'DBConnection.ConnectionError' >&2; return 1; }
   cat "$DRAINED_FILE"
 }
@@ -77,28 +83,67 @@ echo build >> "$EVENTS"
 exit "$BUILD_STATUS"
 '''
 
-# The recovery command a refusal or a failed cleanup prints.
-RESUME_EXPRESSION = (
-    "queues = {queues}; "
-    "Enum.each(queues, &(:ok = Oban.resume_queue(queue: &1, local_only: true))); "
-    "Process.sleep(2_000); "
-    "IO.inspect(Enum.map(queues, &{{&1, Oban.check_queue(queue: &1)[:paused]}}))"
-)
+# The host layout as the deploy env file on the host sets it, for running
+# the printed recovery command there.
+HOST_LAYOUT = {
+    "NCC_PORTAL_WORKDIR": "/host/work",
+    "NCC_PORTAL_ENV": "/host/config/portal.env",
+}
 
 
-def resume_command_args(text):
-    """The arguments the printed `sudo ...` recovery line passes to sudo."""
-    [line] = [line for line in text.splitlines() if line.startswith("  sudo -u ncc ")]
-    script = 'sudo() { printf \'%s\\0\' "$@"; }\n' + line + "\n"
-    out = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5,
-                         check=True).stdout
-    return out.split("\0")[:-1]
+def run_recovery(text, install, sudo_status=0):
+    """Runs the recovery command a deploy printed, as an operator pastes it
+    into a root shell on the host: the layout comes from the deploy env
+    file, none of it from the deploy's output. Returns the arguments it
+    passed to sudo and the shell's exit status."""
+    [line] = [line for line in text.splitlines() if line.startswith("  ( set -a; ")]
+    with tempfile.TemporaryDirectory() as directory:
+        env_file = Path(directory) / "ncc-deploy.env"
+        env_file.write_text("".join(f"{k}={v}\n" for k, v in
+                                    {**HOST_LAYOUT, "NCC_INSTALL_DIR": install}.items()))
+        args = Path(directory) / "args"
+        script = ('sudo() { printf \'%s\\0\' "$@" > "$ARGS"; return "$SUDO_STATUS"; }\n'
+                  + line + "\n")
+        env = {k: v for k, v in os.environ.items() if not k.startswith("NCC_")}
+        result = subprocess.run(
+            ["bash", "-c", script],
+            env={**env, "NCC_DEPLOY_ENV": str(env_file), "ARGS": str(args),
+                 "SUDO_STATUS": str(sudo_status)},
+            capture_output=True, text=True, timeout=5,
+        )
+        return args.read_text().split("\0")[:-1], result.returncode
+
+
+RECOVERY_SCRIPT = 'cd "$1" && set -a && . "$2" && set +a && exec "$3" rpc "$4"'
+
+
+def assert_recovery(test, text, install):
+    """The printed recovery runs the resume on the release the host layout
+    names, as ncc, and removes the marker only when the rpc confirmed every
+    queue runs (it raises otherwise, so the rpc exits non-zero)."""
+    marker = Path(install) / "builder-paused-by-deploy"
+    for status in (1, 0):
+        marker.write_text("x\n")
+        args, code = run_recovery(text, install, sudo_status=status)
+        test.assertEqual(args[:9], ["-u", "ncc", "bash", "-c", RECOVERY_SCRIPT, "--",
+                                    "/host/work", "/host/config/portal.env",
+                                    f"{install}/portal/bin/portal"])
+        expression = args[9]
+        for part in ("Portal.Workers.Ingest.builder_queues()",
+                     "Portal.Builder.AutoPause.held_queues()",
+                     "Oban.resume_queue(queue: &1, local_only: true)",
+                     "Oban.check_queue(queue: &1)[:paused]",
+                     'raise("still paused: "'):
+            test.assertIn(part, expression)
+        test.assertEqual(code, status)
+        test.assertEqual(marker.exists(), status != 0)
 
 
 class BuilderDeploymentTest(unittest.TestCase):
     INVOCATION = "0123456789abcdef0123456789abcdef"
 
-    def run_deploy(self, drained="true", marker=None, readonly_install=False, **overrides):
+    def run_deploy(self, drained="true", marker=None, readonly_install=False, after=None,
+                   drained_sequence=None, **overrides):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             install = root / "install"
@@ -113,6 +158,9 @@ class BuilderDeploymentTest(unittest.TestCase):
             systemctl_events = root / "systemctl"
             state = root / "drained"
             state.write_text(drained)
+            sequence = root / "sequence"
+            if drained_sequence is not None:
+                sequence.write_text("".join(f"{answer}\n" for answer in drained_sequence))
             env = {
                 **BASE_ENV,
                 "HELPER": str(HELPER),
@@ -132,6 +180,7 @@ class BuilderDeploymentTest(unittest.TestCase):
                 "REAPER_TIMER_STATUS": "0",
                 "REAPER_FAILED_STATUS": "1",
                 "NCC_DEPLOY_DRAIN_SECONDS": "60",
+                "DRAINED_SEQUENCE": str(sequence) if drained_sequence is not None else "",
                 **overrides,
             }
             result = subprocess.run(
@@ -145,6 +194,8 @@ class BuilderDeploymentTest(unittest.TestCase):
             )
             self.marker = marker_file.read_text() if marker_file.exists() else None
             install.chmod(0o755)
+            if after is not None:
+                after(result, str(install))
             return result, events.read_text().splitlines() if events.exists() else []
 
     # Every build container needs runsc, and the authz policy denies any
@@ -397,7 +448,8 @@ class BuilderDeploymentTest(unittest.TestCase):
         result, events = self.run_deploy(drained="false\nunpaused builds\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(events, ["pause", "pause", "wait", "build", "resume"])
-        self.assertIn("still running: builds", result.stdout)
+        self.assertIn("builder queues still running: 1; sending the pause again", result.stdout)
+        self.assertNotIn("still running: builds", result.stdout)
 
     PAUSED = "paused\npaused_queue builds\npaused_queue node_portal_b\n"
 
@@ -405,19 +457,62 @@ class BuilderDeploymentTest(unittest.TestCase):
     # never resumed from here, but the refusal names the paused queues and
     # the exact command that resumes them.
     def test_a_pause_without_a_marker_says_how_to_resume_it(self):
-        result, events = self.run_deploy(AVAILABLE=self.PAUSED)
+        def check(result, install):
+            assert_recovery(self, result.stderr, install)
+            # CI copies this output into the public run log: no host layout
+            # value and no queue name (a node queue carries the node's).
+            for value in ("/test/work", "/test/config", install, "node_portal_b"):
+                self.assertNotIn(value, result.stdout + result.stderr)
+
+        result, events = self.run_deploy(AVAILABLE=self.PAUSED, after=check)
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(events, [])
         self.assertIn("already paused", result.stderr)
-        self.assertIn("paused here: builds node_portal_b", result.stderr)
+        self.assertIn("builder queues paused here: 2", result.stderr)
         self.assertIn("on purpose", result.stderr)
+        self.assertIn("$NCC_INSTALL_DIR/builder-paused-by-deploy", result.stderr)
         self.assertIsNone(self.marker)
-        args = resume_command_args(result.stderr)
-        self.assertEqual(args[:5], ["-u", "ncc", "bash", "-c",
-                                    'cd "$1" && set -a && . "$2" && set +a && exec "$3" rpc "$4"'])
-        self.assertEqual(args[5:8], ["--", "/test/work", "/test/config/portal.env"])
-        self.assertTrue(args[8].endswith("/install/portal/bin/portal"), args)
-        self.assertEqual(args[9], RESUME_EXPRESSION.format(queues='["builds", "node_portal_b"]'))
+
+    # A deploy that resumed but could not confirm it prints the same
+    # recovery, and the same nothing of the host layout.
+    def test_an_unconfirmed_resume_prints_no_host_layout(self):
+        def check(result, install):
+            assert_recovery(self, result.stderr, install)
+            for value in ("/test/work", "/test/config", install):
+                self.assertNotIn(value, result.stdout + result.stderr)
+
+        result, events = self.run_deploy(RESUME_STATUS="1", BUILD_STATUS="42", after=check)
+        self.assertEqual(result.returncode, 42)
+        self.assertIn("$NCC_INSTALL_DIR/builder-paused-by-deploy stays", result.stderr)
+
+    # A limit read only later (the resume's in the EXIT trap, the prune's
+    # after the restart) would end that step at once under set -u, with no
+    # resume sent. Every one is checked before anything pauses; a leading
+    # zero is refused, since bash reads it as octal.
+    def test_an_invalid_deploy_limit_refuses_before_pausing(self):
+        for name in ("NCC_DEPLOY_RESUME_SECONDS", "NCC_DEPLOY_DRAIN_SECONDS",
+                     "NCC_DEPLOY_PRUNE_SECONDS", "NCC_DEPLOY_PRUNE_TOTAL_SECONDS"):
+            for value in ("5m", "abc", "010", "08", "-1", " 1"):
+                with self.subTest(name=name, value=value):
+                    result, events = self.run_deploy(**{name: value})
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(events, [])
+                    self.assertIn(f"invalid {name} '{value}'", result.stderr)
+                    self.assertIsNone(self.marker)
+            with self.subTest(name=name, value="0"):
+                result, events = self.run_deploy(**{name: "0"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+
+    # "In a row": a good answer between failed reads starts the count again.
+    def test_failed_drain_reads_count_only_in_a_row(self):
+        result, events = self.run_deploy(
+            drained_sequence=["fail", "fail", "fail", "false", "fail", "fail", "fail", "false",
+                              "fail", "fail", "fail", "true"],
+            STICKY_DRAINED="1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(events, ["pause"] + ["wait"] * 11 + ["build", "resume"])
+        self.assertNotIn("4 times in a row", result.stderr)
+        self.assertIn("(3 of 4 in a row)", result.stderr)
 
     # A job whose process hung on this node after its row was rescued and
     # retried elsewhere stays in the producer's running list. The running
@@ -1183,16 +1278,28 @@ echo activated >> "$EVENTS"
 # producers (Oban's resume is a pg_notify through the same exhausted pool).
 # The cleanup removed the pause marker, the queues stayed paused for six
 # hours, and every later deploy refused them as an operator's pause.
-INCIDENT = r'''
+#
+# The harness models the ncc-portal process: PROCESS holds its InvocationID,
+# STATE whether its queues run. systemd restarts a crashed ncc-portal, and
+# the new process starts with its queues running: CRASH_AT=pause crashes it
+# between the marker write and the pause, CRASH_AT=drain before the first
+# drain answer.
+INCIDENT = r"""
 set -euo pipefail
 source "$HELPER"
 # Every rpc below is stubbed; one that is not shows up as an event.
 sudo() { echo "sudo $*" >> "$EVENTS"; return 1; }
-builder_portal_invocation() { echo "$INVOCATION"; }
+builder_portal_invocation() { cat "$PROCESS"; }
 builder_check_runtime() { :; }
 builder_check_reaper() { :; }
-# What this node's producers answer through Oban.check_queue: STATE is
-# running or paused.
+crash() {
+  if [[ $CRASH_AT == "$1" && ! -e $CRASHED ]]; then
+    touch "$CRASHED"
+    echo "$NEXT_PROCESS" > "$PROCESS"
+    echo running > "$STATE"
+  fi
+}
+process() { cut -c1-4 "$PROCESS"; }
 builder_queues_available() {
   if [[ $(cat "$STATE") == running ]]; then
     echo true
@@ -1200,31 +1307,42 @@ builder_queues_available() {
     printf 'paused\npaused_queue builds\npaused_queue node_portal_b\n'
   fi
 }
-builder_pause() { echo pause >> "$EVENTS"; echo paused > "$STATE"; }
+builder_pause() {
+  crash pause
+  echo "pause $(process)" >> "$EVENTS"
+  echo paused > "$STATE"
+}
 # The rpc answers :ok every time; the resume lands from send LANDS_ON on
 # (0: never), as one does once the pool has a connection to send it on.
 builder_send_resume() {
   local sends
   sends=$(( $(cat "$SENDS") + 1 ))
   echo "$sends" > "$SENDS"
-  echo resume >> "$EVENTS"
+  echo "resume $(process)" >> "$EVENTS"
   [[ $LANDS_ON == 0 || $sends -lt $LANDS_ON ]] || echo running > "$STATE"
 }
 builder_queues_drained() {
+  crash drain
   if [[ $DRAIN_READ_FAILS == 1 ]]; then
     echo '** (DBConnection.ConnectionError) connection not available and request was dropped from queue after 9877ms' >&2
     return 1
   fi
-  echo true
+  if [[ $(cat "$STATE") == paused ]]; then
+    echo true
+  else
+    printf 'false\nunpaused builds\nunpaused node_portal_b\n'
+  fi
 }
 sleep() { echo "wait $1" >> "$EVENTS"; SECONDS=$((SECONDS + $1)); }
 builder_prepare
 echo build >> "$EVENTS"
-'''
+exit "$BUILD_STATUS"
+"""
 
 
 class BuilderResumeTest(unittest.TestCase):
-    INVOCATION = "0123456789abcdef0123456789abcdef"
+    A = "a" * 32
+    B = "b" * 32
 
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
@@ -1234,18 +1352,23 @@ class BuilderResumeTest(unittest.TestCase):
         self.install.mkdir()
         self.state = self.root / "state"
         self.state.write_text("running\n")
+        self.process = self.root / "process"
+        self.process.write_text(self.A + "\n")
         self.marker = self.install / "builder-paused-by-deploy"
 
-    def deploy(self, lands_on, drain_read_fails):
+    def deploy(self, lands_on, drain_read_fails=0, crash_at="", build_status=0):
         events = self.root / "events"
         events.unlink(missing_ok=True)
+        crashed = self.root / "crashed"
+        crashed.unlink(missing_ok=True)
         sends = self.root / "sends"
         sends.write_text("0\n")
         result = subprocess.run(
             ["bash", "-c", INCIDENT],
             env={**BASE_ENV, "HELPER": str(HELPER), "EVENTS": str(events),
-                 "STATE": str(self.state), "SENDS": str(sends),
-                 "NCC_INSTALL_DIR": str(self.install), "INVOCATION": self.INVOCATION,
+                 "STATE": str(self.state), "SENDS": str(sends), "PROCESS": str(self.process),
+                 "CRASHED": str(crashed), "NEXT_PROCESS": self.B, "CRASH_AT": crash_at,
+                 "NCC_INSTALL_DIR": str(self.install), "BUILD_STATUS": str(build_status),
                  "LANDS_ON": str(lands_on), "DRAIN_READ_FAILS": str(drain_read_fails),
                  "NCC_DEPLOY_DRAIN_READ_FAILURES": "2", "NCC_DEPLOY_RESUME_SECONDS": "20"},
             capture_output=True, text=True, timeout=10,
@@ -1256,39 +1379,74 @@ class BuilderResumeTest(unittest.TestCase):
         result, events = self.deploy(lands_on=0, drain_read_fails=1)
         self.assertEqual(result.returncode, 1)
         # Sent again every 10 s while the budget lasts, never confirmed.
-        self.assertEqual(events, ["pause", "wait 15", "resume", "wait 10", "resume", "wait 10",
-                                  "resume"])
+        self.assertEqual(events, ["pause aaaa", "wait 15", "resume aaaa", "wait 10",
+                                  "resume aaaa", "wait 10", "resume aaaa"])
         self.assertEqual(self.state.read_text(), "paused\n")
-        self.assertEqual(self.marker.read_text(), f"{self.INVOCATION}\ndraining\n")
+        self.assertEqual(self.marker.read_text(), f"{self.A}\ndraining\n")
         self.assertIn("did not resume", result.stderr)
-        self.assertIn("builds node_portal_b", result.stderr)
+        self.assertIn("reports 2 of them paused", result.stderr)
         self.assertIn("takes the pause over", result.stderr)
-        args = resume_command_args(result.stderr)
-        self.assertEqual(args[9], RESUME_EXPRESSION.format(queues='["builds", "node_portal_b"]'))
+        assert_recovery(self, result.stderr, str(self.install))
+        self.marker.write_text(f"{self.A}\ndraining\n")
 
         # The next deploy on the same process takes the pause over instead
         # of refusing it, and resumes it once its own run is done.
-        result, events = self.deploy(lands_on=1, drain_read_fails=0)
+        result, events = self.deploy(lands_on=1)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("taking the pause over", result.stdout)
-        self.assertEqual(events, ["pause", "build", "resume"])
+        self.assertEqual(events, ["pause aaaa", "build", "resume aaaa"])
         self.assertEqual(self.state.read_text(), "running\n")
         self.assertFalse(self.marker.exists())
 
     def test_a_resume_that_lands_late_is_confirmed_then(self):
         result, events = self.deploy(lands_on=2, drain_read_fails=1)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(events, ["pause", "wait 15", "resume", "wait 10", "resume"])
+        self.assertEqual(events, ["pause aaaa", "wait 15", "resume aaaa", "wait 10",
+                                  "resume aaaa"])
         self.assertEqual(self.state.read_text(), "running\n")
         self.assertFalse(self.marker.exists())
 
     def test_a_resume_that_lands_removes_the_marker(self):
         result, events = self.deploy(lands_on=1, drain_read_fails=1)
         self.assertEqual(result.returncode, 1)
-        self.assertEqual(events, ["pause", "wait 15", "resume"])
+        self.assertEqual(events, ["pause aaaa", "wait 15", "resume aaaa"])
         self.assertEqual(self.state.read_text(), "running\n")
         self.assertFalse(self.marker.exists())
         self.assertIn("did not answer the drain question 2 times in a row", result.stderr)
+
+    # ncc-portal crashed during the drain and systemd started a new process,
+    # whose queues run: the drain pauses it again, and the marker must then
+    # name it. Should the deploy then fail with a resume that goes nowhere,
+    # the next deploy on the new process takes the pause over; with a marker
+    # naming the dead process it refused it as an operator's (review B1).
+    def test_a_pause_sent_to_a_restarted_process_is_marked_for_it(self):
+        result, events = self.deploy(lands_on=0, crash_at="drain", build_status=134)
+        self.assertEqual(result.returncode, 134)
+        self.assertEqual(events, ["pause aaaa", "pause bbbb", "wait 15", "build", "resume bbbb",
+                                  "wait 10", "resume bbbb", "wait 10", "resume bbbb"])
+        self.assertEqual(self.state.read_text(), "paused\n")
+        self.assertEqual(self.marker.read_text(), f"{self.B}\ndraining\n")
+
+        result, events = self.deploy(lands_on=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("taking the pause over", result.stdout)
+        self.assertEqual(events, ["pause bbbb", "build", "resume bbbb"])
+        self.assertEqual(self.state.read_text(), "running\n")
+        self.assertFalse(self.marker.exists())
+
+    # The same, when ncc-portal restarts between the marker write and the
+    # first pause: the pause reaches the new process, so the marker is
+    # written again after it.
+    def test_the_first_pause_is_marked_for_the_process_it_reached(self):
+        result, events = self.deploy(lands_on=0, crash_at="pause", build_status=1)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(events[:2], ["pause bbbb", "build"])
+        self.assertEqual(self.state.read_text(), "paused\n")
+        self.assertEqual(self.marker.read_text(), f"{self.B}\ndraining\n")
+
+        result, events = self.deploy(lands_on=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("taking the pause over", result.stdout)
 
 
 class BuilderPruneOldImagesTest(unittest.TestCase):
