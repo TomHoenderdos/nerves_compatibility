@@ -594,4 +594,158 @@ defmodule NccWorker.Portability.MixExsSliceTest do
       end
     end
   end
+
+  describe "os_family_line?/2" do
+    # Judge revision 35: a dependency's `mix.exs` reading `:os.type()` only to
+    # pick on its family, so its build records the family alone.
+    @fixtures Path.expand("../../fixtures/mix_exs", __DIR__)
+    @circuits_uart File.read!(Path.join(@fixtures, "circuits_uart-1.7.0.mix_exs"))
+    @file_system File.read!(Path.join(@fixtures, "file_system-1.1.1.mix_exs"))
+    @circuits_i2c File.read!(Path.join(@fixtures, "circuits_i2c-2.1.1.mix_exs"))
+
+    defp family_line?(source, line) do
+      assert {:ok, analysis} = MixExsSlice.analyse(source)
+      MixExsSlice.os_family_line?(analysis, line)
+    end
+
+    # A mix.exs whose line 5 is `defp x, do: (<body>)`, after `header` on line 3.
+    defp os_line(body, header \\ "alias Foo.Bar") do
+      """
+      defmodule O.MixProject do
+        use Mix.Project
+        #{header}
+        def project, do: [app: :o, version: "1.0.0", deps: [], make_executable: x()]
+        defp x, do: (#{body})
+      end
+      """
+    end
+
+    test "circuits_uart 1.7.0's make_executable/0 and make_error_message/0 reach the family" do
+      assert family_line?(@circuits_uart, 88)
+      assert family_line?(@circuits_uart, 109)
+
+      # The rest of the file: the case's own lines, the project keys that
+      # call them, a line the file does not have.
+      for line <- [18, 20, 87, 89, 90, 92, 93, 108, 110, 111, 999] do
+        refute family_line?(@circuits_uart, line), "line #{line}"
+      end
+    end
+
+    test "a read matched on the name keeps it: file_system 1.1.1 and circuits_i2c 2.1.1" do
+      # `{:unix, :darwin} -> compile_mac()`: on darwin the alias builds priv/mac_listener.
+      refute family_line?(@file_system, 47)
+      # `{:unix, :linux} -> Circuits.I2C.I2CDev`: the default backend.
+      refute family_line?(@circuits_i2c, 93)
+    end
+
+    test "a case on the read whose every clause is _, {atom, _} or {_, _}, unguarded" do
+      for body <- [
+            ~S|case :os.type() do {:win32, _} -> "mingw32-make"; _ -> :default end|,
+            ~S|case :os.type() do {_, _} -> 1 end|,
+            ~S|case :os.type() do _ -> 1 end|,
+            ~S|case :os.type() do {nil, _} -> 1; {true, _} -> 2; _ -> 3 end|,
+            ~S|case :os.type() do {:win32, _} -> (case :os.type() do {:nt, _} -> 1; _ -> 2 end); _ -> 3 end|
+          ] do
+        assert family_line?(os_line(body), 5), body
+      end
+    end
+
+    test "match?/2 with a family pattern, and a match whose value is dropped" do
+      for body <- [
+            ~S|match?({:win32, _}, :os.type())|,
+            ~S|match?({_, _}, :os.type()) and match?({:unix, _}, :os.type())|,
+            ~S|if match?({:win32, _}, :os.type()), do: "a", else: "b"|,
+            ~S|({family, _} = :os.type(); family)|,
+            ~S|({:unix, _} = :os.type(); :ok)|,
+            ~S|({_, _} = :os.type(); :ok)|
+          ] do
+        assert family_line?(os_line(body), 5), body
+      end
+    end
+
+    test "a bound value, a pattern on the name, a guard, a pin, an argument or a pipe" do
+      for body <- [
+            ~S|case :os.type() do {:unix, name} -> name; _ -> nil end|,
+            ~S|case :os.type() do {:unix, n} when n in [:freebsd, :openbsd] -> "gmake"; _ -> "make" end|,
+            ~S|case :os.type() do os -> os end|,
+            ~S|case :os.type() do {:unix, :darwin} -> :mac; _ -> :ok end|,
+            ~S|case :os.type() do {:win32, _n} -> 1; _ -> 2 end|,
+            ~S|case :os.type() do {:win32, _} = os -> os; _ -> 2 end|,
+            ~S|case :os.type() do {^fam, _} -> 1; _ -> 2 end|,
+            ~S|case :os.type() do {:a, _, _} -> 1; _ -> 2 end|,
+            ~S|case :os.type() do _ when true -> 1 end|,
+            ~S|case :os.type() do {:win32, _} -> 1; _ -> :os.type() end|,
+            ~S|case elem(:os.type(), 1) do :linux -> 1; _ -> 2 end|,
+            ~S|elem(:os.type(), 0)|,
+            ~S|f(:os.type())|,
+            ~S/:os.type() |> elem(0)/,
+            ~S/:os.type() |> case do {:win32, _} -> 1; _ -> 2 end/,
+            ~S|:os.type()|,
+            ~S|:os.type(:x)|,
+            ~S|{f, _} = :os.type()|,
+            ~S|(os = :os.type(); elem(os, 0))|,
+            ~S|({_, name} = :os.type(); name)|,
+            ~S|(x = {f, _} = :os.type(); {x, f})|,
+            ~S|({^fam, _} = :os.type(); :ok)|,
+            ~S|match?(_, :os.type())|,
+            ~S|match?({:win32, n} when n != :x, :os.type())|,
+            ~S|match?({:unix, :darwin}, :os.type())|
+          ] do
+        refute family_line?(os_line(body), 5), body
+      end
+    end
+
+    test "anything else on the line that could call os:type/0 keeps the name" do
+      safe = ~S|case :os.type() do {:win32, _} -> 1; _ -> 2 end|
+
+      for other <- [
+            "f.()",
+            "Os.type()",
+            "mod.type()",
+            "type()",
+            "&:os.type/0",
+            "Function.capture(:os, :type, 0)",
+            "elem(:os.type(), 1)",
+            ":os.getenv(\"X\")"
+          ] do
+        refute family_line?(os_line("{#{safe}, #{other}}"), 5), other
+      end
+
+      # With nothing else, the same line passes.
+      assert family_line?(os_line("{#{safe}, 3}"), 5)
+    end
+
+    test "a line with no read, a file that can expand a macro, a match?/2 of its own" do
+      for body <- [~S|System.get_env("X")|, ~S|"no read"|] do
+        refute family_line?(os_line(body), 5), body
+      end
+
+      # A macro the file brings in could expand to a read the line cannot show.
+      for header <- ["import Bitwise", "require Logger", "use Foo", "use Mix.Project.Other"],
+          body <- [~S|case :os.type() do _ -> 1 end|, ~S|match?({:win32, _}, :os.type())|] do
+        refute family_line?(os_line(body, header), 5), "#{header}: #{body}"
+      end
+
+      source =
+        String.replace(
+          @circuits_uart,
+          "  use Mix.Project\n",
+          "  use Mix.Project\n  require Logger\n"
+        )
+
+      refute family_line?(source, 89)
+
+      # A match?/2 of its own is not Kernel's; a case cannot be renamed.
+      header = "defp match?(_a, _b), do: true"
+      refute family_line?(os_line(~S|match?({:win32, _}, :os.type())|, header), 5)
+      assert family_line?(os_line(~S|case :os.type() do _ -> 1 end|, header), 5)
+    end
+
+    test "a mix.exs the slice refuses is false" do
+      source = os_line(~S|case :os.type() do _ -> 1 end|, ~S|Code.eval_string("1")|)
+      assert {:refuse, _} = analysis = MixExsSlice.analyse(source)
+      refute MixExsSlice.os_family_line?(analysis, 5)
+      refute MixExsSlice.os_family_line?(%MixExsSlice{index: %{}}, 5)
+    end
+  end
 end

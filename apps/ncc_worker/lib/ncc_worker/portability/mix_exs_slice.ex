@@ -32,6 +32,14 @@ defmodule NccWorker.Portability.MixExsSlice do
     * A `mix.exs` that evaluates code dynamically anywhere (`Code`,
       `Module`, `quote`/`unquote`, macros, `apply`, `Mix.Project.config/0`)
       refuses outright.
+
+  Two narrower questions about one line of an analysed file, for reads the
+  trace records rather than refuses: whether an Elixir-version read there
+  is a direct literal comparison (`direct_version_line?/3`), and whether an
+  `:os.type()` read there reaches the OS family alone
+  (`os_family_line?/2`, judge revision 35: circuits_uart's `case :os.type()
+  do {:win32, _} -> ...; _ -> ... end`), so its build records the family
+  without the name.
   """
 
   @not_compile_relevant ~w(deps docs package description name source_url homepage_url
@@ -280,6 +288,166 @@ defmodule NccWorker.Portability.MixExsSlice do
     do: Enum.any?(parts, &(&1 in [:Version, :System]))
 
   defp names_version_part?(_node), do: false
+
+  @doc """
+  Whether every `:os.type()` read on `line` reaches the OS family alone
+  (judge revision 35), so `NccWorker.Portability.Events` records the read's
+  `os_type` input without the name. True only when the line holds at least
+  one `:os.type()` call and each one is
+
+    * the subject of a `case` whose every clause is `pattern -> body` with
+      no guard, the pattern `_`, `{atom, _}` or `{_, _}` (circuits_uart
+      1.7.0's `make_executable/0`: `{:win32, _} -> "mingw32-make"; _ ->
+      :default`): no variable is bound, so only which clause runs depends on
+      the value, and that only on its first element;
+    * the second argument of `match?/2` whose pattern is `{atom, _}` or
+      `{_, _}`, in a file with no function named `match?` (so it is
+      Kernel's), which returns a boolean;
+    * the right side of `{variable_or_atom, _} =` that is a statement of a
+      block but not its last, so the match's own value, the whole tuple, is
+      dropped and only the family is bound;
+
+  where `_` is the bare underscore (`_name` binds the name). Nothing else
+  on the line may call a `type` function or a fun: no `type` call on
+  another module (an alias of `:os`, a variable), no local `type` call (an
+  import), no anonymous call, and no `:os` or `:type` atom outside those
+  reads (a capture, an MFA). Nor may the file expand a macro the line
+  cannot show: any `require`, `import` or `use` but `use Mix.Project` makes
+  every line `false` (without them only Kernel's macros can run, and none
+  of those reads the OS type). Anything else is `false`: a bound value, a
+  pattern on the name (`{:unix, :darwin}`), a guard, a pin, an argument or
+  a pipe (`elem/2` included), a line with no read or one the file does not
+  have, and an analysis that refused. Never raises.
+  """
+  @spec os_family_line?(t(), pos_integer()) :: boolean()
+  def os_family_line?(%__MODULE__{ast: ast}, line) when is_integer(line) and ast != nil do
+    guarded(fn ->
+      kernel_match? = not walk_any?(ast, &defines_match?/1)
+      nodes = for {kind, ^line, ok?} <- os_nodes(ast, nil, kernel_match?, []), do: {kind, ok?}
+
+      not walk_any?(ast, &macro_source?/1) and Enum.any?(nodes, &(elem(&1, 0) == :read)) and
+        Enum.all?(nodes, &elem(&1, 1))
+    end) == true
+  end
+
+  def os_family_line?(_analysis, _line), do: false
+
+  # `{kind, line, ok?}` for every `:os.type()` read in `ast` (`:read`, ok
+  # only in one of the places `os_family_line?/2` names) and for everything
+  # else that could call `os:type/0` (`:other`, never ok). `at` is the line
+  # of the nearest enclosing node that has one, for the atoms, which carry
+  # none; `m?` whether `match?` is Kernel's.
+  defp os_nodes({:case, meta, [subject, [do: clauses]]}, at, m?, acc) when is_list(clauses) do
+    at = line_of(meta, at)
+
+    if os_read?(subject) do
+      ok? = Enum.all?(clauses, &family_clause?/1)
+      os_nodes(clauses, at, m?, [{:read, line_of(elem(subject, 1), at), ok?} | acc])
+    else
+      os_nodes(clauses, at, m?, os_nodes(subject, at, m?, acc))
+    end
+  end
+
+  defp os_nodes({:match?, meta, [pattern, subject]}, at, true, acc) do
+    at = line_of(meta, at)
+
+    if os_read?(subject) do
+      read = {:read, line_of(elem(subject, 1), at), family_tuple?(pattern)}
+      os_nodes(pattern, at, true, [read | acc])
+    else
+      os_nodes([pattern, subject], at, true, acc)
+    end
+  end
+
+  defp os_nodes({:__block__, meta, [_ | _] = stmts}, at, m?, acc) do
+    at = line_of(meta, at)
+    {init, last} = Enum.split(stmts, -1)
+    acc = Enum.reduce(init, acc, &statement_nodes(&1, at, m?, &2))
+    os_nodes(last, at, m?, acc)
+  end
+
+  defp os_nodes({{:., _, [:os, :type]}, meta, args}, at, m?, acc) when is_list(args) do
+    at = line_of(meta, at)
+    kind = if args == [], do: :read, else: :other
+    os_nodes(args, at, m?, [{kind, at, false} | acc])
+  end
+
+  # A `type` call on any other module, and any anonymous call.
+  defp os_nodes({{:., _, [mod, :type]}, meta, args}, at, m?, acc) when is_list(args) do
+    at = line_of(meta, at)
+    os_nodes([mod | args], at, m?, [{:other, at, false} | acc])
+  end
+
+  defp os_nodes({{:., _, [fun]}, meta, args}, at, m?, acc) when is_list(args) do
+    at = line_of(meta, at)
+    os_nodes([fun | args], at, m?, [{:other, at, false} | acc])
+  end
+
+  defp os_nodes({a, meta, b}, at, m?, acc) do
+    at = line_of(meta, at)
+    os_nodes(b, at, m?, os_nodes(a, at, m?, acc))
+  end
+
+  defp os_nodes({a, b}, at, m?, acc), do: os_nodes(b, at, m?, os_nodes(a, at, m?, acc))
+
+  defp os_nodes(list, at, m?, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &os_nodes(&1, at, m?, &2))
+
+  # A local `type` call's name, a capture's or an MFA's atoms.
+  defp os_nodes(atom, at, _m?, acc) when atom in [:os, :type], do: [{:other, at, false} | acc]
+  defp os_nodes(_leaf, _at, _m?, acc), do: acc
+
+  # A statement of a block that is not its last: its value is dropped.
+  defp statement_nodes({:=, meta, [pattern, subject]} = stmt, at, m?, acc) do
+    if os_read?(subject) do
+      at = line_of(meta, at)
+      read = {:read, line_of(elem(subject, 1), at), family_binding?(pattern)}
+      os_nodes(pattern, at, m?, [read | acc])
+    else
+      os_nodes(stmt, at, m?, acc)
+    end
+  end
+
+  defp statement_nodes(stmt, at, m?, acc), do: os_nodes(stmt, at, m?, acc)
+
+  defp os_read?({{:., _, [:os, :type]}, meta, []}) when is_list(meta), do: true
+  defp os_read?(_node), do: false
+
+  defp family_clause?({:->, _, [[pattern], _body]}),
+    do: underscore?(pattern) or family_tuple?(pattern)
+
+  defp family_clause?(_clause), do: false
+
+  # `{atom, _}` or `{_, _}` (a two-element tuple is its own AST).
+  defp family_tuple?({head, tail}),
+    do: underscore?(tail) and (underscore?(head) or is_atom(head))
+
+  defp family_tuple?(_pattern), do: false
+
+  # `{variable_or_atom, _}`: binds the family at most.
+  defp family_binding?({{name, meta, ctx}, tail})
+       when is_atom(name) and is_list(meta) and is_atom(ctx),
+       do: underscore?(tail)
+
+  defp family_binding?(pattern), do: family_tuple?(pattern)
+
+  defp underscore?({:_, meta, ctx}) when is_list(meta) and is_atom(ctx), do: true
+  defp underscore?(_node), do: false
+
+  # What can bring a macro into the file besides Kernel's.
+  defp macro_source?({form, _, args}) when form in [:require, :import] and is_list(args),
+    do: true
+
+  defp macro_source?({:use, _, args} = node) when is_list(args), do: not mix_project_use?(node)
+  defp macro_source?(_node), do: false
+
+  defp defines_match?({kind, _, [head | _]}) when kind in [:def, :defp],
+    do: match?({:match?, _}, signature(head))
+
+  defp defines_match?(_node), do: false
+
+  defp line_of(meta, at) when is_list(meta), do: Keyword.get(meta, :line, at)
+  defp line_of(_meta, at), do: at
 
   defp guarded(fun) do
     fun.()
