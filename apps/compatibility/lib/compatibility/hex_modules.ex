@@ -61,6 +61,8 @@ defmodule Compatibility.HexModules do
           | {:error, term()}
   def read(bytes, opts \\ [])
 
+  # `tar` is `inflate/1`'s, capped at 64 MiB, of a tarball within `:max_tarball`.
+  # sobelow_skip ["DOS.Tar"]
   def read(bytes, opts) when is_binary(bytes) do
     max = Keyword.get_lazy(opts, :max_tarball, &Compatibility.StaticPriv.max_tarball_bytes/0)
 
@@ -89,6 +91,8 @@ defmodule Compatibility.HexModules do
 
   def read(_bytes, _opts), do: {:error, :not_a_tarball}
 
+  # The outer Hex tar is not compressed, and `read/2` capped `bytes` first.
+  # sobelow_skip ["DOS.Tar"]
   defp outer(bytes) do
     case :erl_tar.extract({:binary, bytes}, [:memory]) do
       {:ok, files} -> {:ok, Map.new(files, fn {name, body} -> {List.to_string(name), body} end)}

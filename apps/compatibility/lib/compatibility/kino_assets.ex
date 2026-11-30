@@ -185,6 +185,9 @@ defmodule Compatibility.KinoAssets do
 
   @doc "Kino.JS's archive hash over `members` (`assets_hash/1` in kino's js.ex)."
   @spec hash([member()]) :: String.t()
+  # MD5 because Kino.JS names its archives with it. `verify/1` proves the
+  # members byte for byte against the verified tarball (`same_members/3`).
+  # sobelow_skip ["Crypto.WeakHash"]
   def hash(members) do
     members
     |> Enum.sort()
@@ -457,6 +460,8 @@ defmodule Compatibility.KinoAssets do
 
   defp read_members(_tar, []), do: {:ok, []}
 
+  # `tar` is `StaticPriv.contents/1`'s: an 8 MiB tarball inflated under 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   defp read_members(tar, wanted) do
     names = for {_rel, name} <- wanted, do: String.to_charlist(name)
 
