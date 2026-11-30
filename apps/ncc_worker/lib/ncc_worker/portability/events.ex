@@ -1194,6 +1194,11 @@ defmodule NccWorker.Portability.Events do
              compiled_sources(ctx, owner)
            end),
          true <- MapSet.member?(compiled, event["user"]["file"]),
+         true <-
+           MapSet.member?(
+             Map.get(ctx.elixir_compiled, owner, MapSet.new()),
+             event["user"]["file"]
+           ),
          {:ok, analysis} <-
            Map.get_lazy(slices, {:patch_invariant, real}, fn -> invariant_analysis(real, sha) end),
          {:ok, site} <- PatchInvariant.site(analysis, event["user"]["line"]) do

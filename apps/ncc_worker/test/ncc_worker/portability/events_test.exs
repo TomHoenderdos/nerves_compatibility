@@ -1427,7 +1427,7 @@ defmodule NccWorker.Portability.EventsTest do
       File.write!(file, source)
       manifest(ctx, compiled)
       trees = %{"pkg" => {:ok, %{"lib/pkg.ex" => sha(file), "mix.exs" => "x"}}}
-      %{ctx.ctx | trees: trees}
+      %{ctx.ctx | trees: trees, elixir_compiled: %{"pkg" => MapSet.new(compiled)}}
     end
 
     defp manifest(ctx, compiled) do
@@ -1472,6 +1472,14 @@ defmodule NccWorker.Portability.EventsTest do
     test "a file Mix did not compile in the window, or no manifest", ctx do
       context = verified(ctx, @source, ["lib/other.ex"])
       assert mark(Events.decide(body_read(3), context, "pkg")) == nil
+
+      # Round 2 (I3): in the manifest, but not handed to the compiler in the
+      # trace (a manifest rewritten after the compile).
+      context = verified(ctx)
+      assert mark(Events.decide(body_read(3), %{context | elixir_compiled: %{}}, "pkg")) == nil
+
+      other = %{context | elixir_compiled: %{"pkg" => MapSet.new(["lib/other.ex"])}}
+      assert mark(Events.decide(body_read(3), other, "pkg")) == nil
 
       File.rm!(Path.join([ctx.proj, "_build/host/lib/pkg/.mix/compile.elixir"]))
       assert mark(Events.decide(body_read(3), context, "pkg")) == nil

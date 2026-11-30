@@ -74,6 +74,7 @@ defmodule NccWorker.Portability.Context do
     nested: %{},
     module_compiles: %{},
     forms_kept: false,
+    elixir_compiled: %{},
     ensured: %{},
     erlang_compiled: %{},
     trees: %{},
@@ -113,6 +114,7 @@ defmodule NccWorker.Portability.Context do
           nested: %{(String.t() | atom()) => [String.t()]},
           module_compiles: %{(String.t() | atom()) => [String.t()]},
           forms_kept: boolean(),
+          elixir_compiled: %{String.t() => MapSet.t(String.t())},
           ensured: %{{term(), String.t(), String.t()} => integer()},
           erlang_compiled: %{String.t() => [integer()]},
           trees: %{String.t() => Trees.tree()},
@@ -196,10 +198,11 @@ defmodule NccWorker.Portability.Context do
       | cd: changed_dir(ctx, report),
         nested: nested(ctx, report),
         module_compiles: module_compiles(ctx, report),
-        forms_kept: forms_kept(report),
         erlang_compiled: erlang_compiled(ctx, report.erlang_compiles),
+        elixir_compiled: elixir_compiled(ctx, report.elixir_compiles),
         moved_deps: moved_deps(Keyword.get(opts, :moved_deps), ctx.deps_path)
     }
+    |> then(&%{&1 | forms_kept: forms_kept(&1, report)})
   end
 
   # Every module a closure dependency's build holds, as #{module => app},
@@ -330,13 +333,59 @@ defmodule NccWorker.Portability.Context do
 
   defp module_compile_mark?(_ctx, _event, _owner), do: false
 
-  # S23 review round 1 (F3): the trace's end line says Version, Float,
-  # String and Kernel ran the Elixir install's code throughout
-  # (`:ncc_tracer.foreign_loads/0`): the untraced functions the
-  # patch-invariant version forms call are Elixir's. Anything else, or no
-  # end line, is false.
-  defp forms_kept(%Report{ending: %{"foreign_loads" => []}}), do: true
-  defp forms_kept(_report), do: false
+  # S23 review rounds 1 (F3) and 2 (B2, I3): what the patch-invariant
+  # version rule needs to hold for the whole trace. The end line says every
+  # module the Elixir install or OTP ships ran the install's code
+  # (`:ncc_tracer.foreign_loads/1`: the forms' functions run untraced); no
+  # closure dependency's ebin holds a module-body beam (`elixir_compiler_N`,
+  # which the compiler never writes: a hand-made body under any file name);
+  # and package code wrote nothing in a closure dependency's build dir but
+  # its ebin in the Mix VM, nor under any build dir's `.mix/` in a child VM
+  # (the manifest `CompiledSources` reads lives there; a write it cannot
+  # place counts). Anything else, or no end line, is false.
+  defp forms_kept(ctx, %Report{ending: %{"foreign_loads" => []}} = report),
+    do: not forged_body_beam?(ctx) and not build_written?(ctx, report)
+
+  defp forms_kept(_ctx, _report), do: false
+
+  defp forged_body_beam?(%__MODULE__{modules: modules}),
+    do: Enum.any?(Map.keys(modules), &String.starts_with?(&1, "elixir_compiler_"))
+
+  defp build_written?(ctx, report) do
+    builds =
+      for app <- Map.keys(ctx.deps),
+          build = build_dir(ctx, app),
+          is_binary(build),
+          do: {build, ebin(ctx, app)}
+
+    Enum.any?(report.events, &build_write?(ctx, &1, owner(ctx, &1), builds, :main)) or
+      Enum.any?(report.children, fn {app, %{events: events}} ->
+        Enum.any?(events, &build_write?(ctx, &1, app, builds, :child))
+      end)
+  end
+
+  defp build_write?(_ctx, %{"channel" => "file_write", "arg" => %{"ram" => true}}, _o, _b, _vm),
+    do: false
+
+  defp build_write?(ctx, %{"channel" => "file_write", "arg" => %{} = arg}, owner, builds, vm) do
+    targets = [arg["path"] | if(arg["from_kind"] == "write", do: [arg["from"]], else: [])]
+
+    Enum.any?(targets, fn target ->
+      case is_binary(target) && resolve(ctx, target, owner) do
+        real when is_binary(real) -> Enum.any?(builds, &in_build?(real, &1, vm))
+        _ -> true
+      end
+    end)
+  end
+
+  defp build_write?(_ctx, _event, _owner, _builds, _vm), do: false
+
+  defp in_build?(real, {build, ebin}, :main),
+    do: at_or_under?(real, build) and not (is_binary(ebin) and at_or_under?(real, ebin))
+
+  defp in_build?(real, {build, _ebin}, :child), do: at_or_under?(real, Path.join(build, ".mix"))
+
+  defp at_or_under?(path, root), do: path == root or under?(path, root)
 
   # The module body itself made the call (its `elixir_compiler_N` frame is
   # the caller, frame for frame), under an Env whose file is that body's
@@ -383,6 +432,26 @@ defmodule NccWorker.Portability.Context do
   end
 
   def erlang_compiled(_ctx, _lines), do: %{}
+
+  # S23 review round 2 (I3): the files Kernel.ParallelCompiler was handed in
+  # each closure dependency's window (the `elixir_compile` lines of the Mix
+  # VM, by the window their time falls in), as sets of the paths Mix passed
+  # (relative to the dependency). Taken from the trace, so a manifest
+  # rewritten on disk after the compile cannot add a file. A line that is
+  # not a list of strings adds nothing.
+  defp elixir_compiled(ctx, lines) when is_list(lines) do
+    for %{"ts" => ts, "files" => files} <- lines,
+        is_list(files),
+        owner = by_time(ctx, ts),
+        is_binary(owner) and dep?(ctx, owner),
+        file <- files,
+        is_binary(file),
+        reduce: %{} do
+      acc -> Map.update(acc, owner, MapSet.new([file]), &MapSet.put(&1, file))
+    end
+  end
+
+  defp elixir_compiled(_ctx, _lines), do: %{}
 
   defp hex_source(project_dir, opts) do
     home = Keyword.get_lazy(opts, :hex_home, fn -> System.get_env("HEX_HOME") end)

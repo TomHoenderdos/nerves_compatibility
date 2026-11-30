@@ -254,6 +254,93 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     """
   }
 
+  # S23 review round 2 (I3): a module-body frame forged without Elixir's
+  # compiler. A hand-made Erlang module named like a module body
+  # (`elixir_compiler_77`, `-file("priv/forged.ex")`), whose `__MODULE__/1`
+  # reads the version at line 4 and returns the patch, loaded by the
+  # dependency's module body; the attribute it bakes holds the patch.
+  @body_forms """
+  [
+    {:attribute, 1, :file, {~c"priv/forged.ex", 1}},
+    {:attribute, 1, :module, :elixir_compiler_77},
+    {:attribute, 1, :export, [__MODULE__: 1]},
+    {:function, 4, :__MODULE__, 1,
+     [{:clause, 4, [{:var, 4, :_}], [],
+       [{:call, 4, {:remote, 4, {:atom, 4, :erlang}, {:atom, 4, :map_get}},
+         [{:atom, 4, :patch},
+          {:call, 4, {:remote, 4, {:atom, 4, Version}, {:atom, 4, :parse!}},
+           [{:call, 4, {:remote, 4, {:atom, 4, System}, {:atom, 4, :version}}, []}]}]}]}]}
+  ]
+  """
+
+  # Fable's I3: the dependency's own Mix compiler, after :elixir, adds
+  # priv/forged.ex to the Elixir manifest; the body is loaded in place.
+  @manifest_mix_exs """
+  defmodule FxManifest.MixProject do
+    use Mix.Project
+
+    def project,
+      do: [app: :fx_manifest, version: "0.1.0", deps: [], compilers: Mix.compilers() ++ [:fx_manifest]]
+  end
+
+  defmodule Mix.Tasks.Compile.FxManifest do
+    use Mix.Task.Compiler
+
+    def run(_args) do
+      path = Path.join(Mix.Project.manifest_path(), "compile.elixir")
+      manifest = path |> File.read!() |> :erlang.binary_to_term()
+      sources = elem(manifest, 2)
+      sources = Map.put(sources, "priv/forged.ex", sources |> Map.values() |> hd())
+      File.write!(path, :erlang.term_to_binary(put_elem(manifest, 2, sources), [:compressed]))
+      :ok
+    end
+  end
+  """
+
+  @manifest %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_manifest.ex" => """
+    defmodule FxManifest do
+      {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
+      {:module, :elixir_compiler_77} = :erlang.load_module(:elixir_compiler_77, bin)
+      @patch :elixir_compiler_77.__MODULE__(nil)
+
+      def patch, do: @patch
+    end
+    """
+  }
+
+  # The same body loaded from a process the module body spawns.
+  @spawned %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_spawned.ex" => """
+    defmodule FxSpawned do
+      {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
+      parent = self()
+      spawn(fn -> send(parent, :erlang.load_module(:elixir_compiler_77, bin)) end)
+      {:module, :elixir_compiler_77} = receive do: (loaded -> loaded)
+      @patch :elixir_compiler_77.__MODULE__(nil)
+
+      def patch, do: @patch
+    end
+    """
+  }
+
+  # The same body as a beam the module body writes into its own ebin
+  # (allowed) and calls, so the code server loads it.
+  @beam %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_beam.ex" => """
+    defmodule FxBeam do
+      {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
+      File.write!(Path.join(Mix.Project.compile_path(), "elixir_compiler_77.beam"), bin)
+      @patch :elixir_compiler_77.__MODULE__(nil)
+
+      def patch, do: @patch
+    end
+    """
+  }
+
   @deps %{
     "fx_dialyxir" => @dialyxir,
     "fx_mimic" => @mimic,
@@ -265,7 +352,10 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     "fx_forged" => @forged,
     "fx_forged_tail" => @forged_tail,
     "fx_innocent" => @innocent,
-    "fx_eval" => @eval
+    "fx_eval" => @eval,
+    "fx_manifest" => {@manifest, @manifest_mix_exs},
+    "fx_spawned" => @spawned,
+    "fx_beam" => @beam
   }
 
   setup_all do
@@ -277,10 +367,15 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     runs =
       @deps
       |> Task.async_stream(
-        fn {name, files} ->
+        fn {name, spec} ->
+          {files, mix_exs} =
+            case spec do
+              {files, mix_exs} -> {files, mix_exs}
+              files -> {files, TracerFixtures.mix_exs(name, "")}
+            end
+
           dir = Path.join(root, name)
           hex_home = Path.join(dir, "hex")
-          mix_exs = TracerFixtures.mix_exs(name, "")
           contents = Map.put(files, "mix.exs", mix_exs)
 
           {app, release} =
@@ -406,6 +501,38 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
 
       refute Map.has_key?(item, "invariant")
       assert Enum.any?(refusals(v), &String.starts_with?(&1, @refusal)), inspect(refusals(v))
+    end
+  end
+
+  # The whole-trace conditions of the version rule (`Context.forms_kept`)
+  # and the window's module compiles, for a fixture.
+  defp kept(ctx, name) do
+    run = ctx.runs[name]
+    built = NccWorker.Portability.Context.build(run.proj, name, run.traced.report, [], run.opts)
+    {built.forms_kept, Map.get(built.module_compiles, name, [])}
+  end
+
+  # S23 review round 2 (I3): a hand-made `elixir_compiler_77` body naming
+  # priv/forged.ex. fx_manifest also adds that file to its manifest (so the
+  # compiled-sources check holds), and only the revision 37 checks below
+  # stand besides the older write rule: the manifest written in the build
+  # dir (forms_kept) and the module load (module_compiles).
+  for {name, kept, marks} <- [
+        {"fx_manifest", false, ["erlang:load_module/2", "erlang:prepare_loading/2"]},
+        {"fx_spawned", true, ["erlang:load_module/2", "erlang:prepare_loading/2"]},
+        {"fx_beam", false, []}
+      ] do
+    test "#{name}: a hand-made module body under a forged file refuses", ctx do
+      assert %{status: :skip} = v = verdict(ctx, unquote(name))
+
+      assert [%{"line" => 4, "module" => "elixir_compiler_77"} = item] =
+               for(%{"file" => "priv/forged.ex"} = item <- reads(v), do: item),
+             inspect(reads(v))
+
+      refute Map.has_key?(item, "invariant")
+      assert Enum.any?(refusals(v), &String.starts_with?(&1, @refusal)), inspect(refusals(v))
+      assert {unquote(kept), marks} = kept(ctx, unquote(name))
+      assert Enum.sort(marks) == unquote(marks)
     end
   end
 end

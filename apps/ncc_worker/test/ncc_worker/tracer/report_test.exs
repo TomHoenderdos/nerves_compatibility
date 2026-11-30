@@ -209,6 +209,18 @@ defmodule NccWorker.Tracer.ReportTest do
     assert [%{"ts" => 32, "call_ts" => 31}, %{"ts" => 34}] = r.erlang_compiles
   end
 
+  # S23 review round 2 (I3): the files each Kernel.ParallelCompiler
+  # compile_to_path/3 call was handed, in trace order, for
+  # `NccWorker.Portability.Context`'s `elixir_compiled`.
+  test "elixir_compile lines are kept in order", %{tmp_dir: dir} do
+    compile = fn ts, files -> %{"kind" => "elixir_compile", "ts" => ts, "files" => files} end
+    {head, tail} = Enum.split(clean(), 8)
+    r = read(dir, head ++ [compile.(32, ["lib/a.ex"]), compile.(34, ["lib/b.ex"])] ++ tail)
+    assert r.problems == []
+    assert [%{"ts" => 32, "files" => ["lib/a.ex"]}, %{"ts" => 34}] = r.elixir_compiles
+    assert read(dir, clean()).elixir_compiles == []
+  end
+
   test "every failed integrity or delivery check is a problem", %{tmp_dir: dir} do
     for {lines, problem} <- [
           {replace(clean(), "window_close", "r3", %{"integrity_ok" => false}),

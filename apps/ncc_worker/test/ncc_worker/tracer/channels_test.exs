@@ -353,8 +353,8 @@ defmodule NccWorker.Tracer.ChannelsTest do
   end
 
   # S23 review round 1 (B1): every module compile, with the file its Env
-  # names; the judge counts one as a nested compile unless a module body
-  # made it in its own file (`NccWorker.Portability.Context`, `nested`).
+  # names; the judge keeps one in `NccWorker.Portability.Context`'s
+  # `module_compiles` unless a module body made it in its own file.
   test "a module compile is recorded with its Env's file" do
     patterns = :ncc_tracer_channels.patterns()
     assert {:elixir_module, :compile, 6} in patterns
@@ -375,6 +375,28 @@ defmodule NccWorker.Tracer.ChannelsTest do
       assert {:module_compile, %{eval: true}} == classify(Module, :eval_quoted, args)
       assert {Module, :eval_quoted, length(args)} in patterns
     end
+  end
+
+  # S23 review round 2 (I3): package code loading a module itself (a
+  # hand-made `elixir_compiler_N` module body under any file name); the
+  # compiler's own loads (through `code:load_binary/3` from its frames) are
+  # filtered by the tracer, and the judge keeps the rest in `module_compiles`.
+  test "a module load is a module compile, with the module it loads" do
+    patterns = :ncc_tracer_channels.patterns()
+
+    for {m, f, args} <- [
+          {:erlang, :load_module, [:elixir_compiler_77, <<>>]},
+          {:erlang, :prepare_loading, [:elixir_compiler_77, <<>>]},
+          {:code, :load_binary, [:elixir_compiler_77, ~c"x", <<>>]},
+          {:code, :load_abs, [~c"/x/elixir_compiler_77"]},
+          {:code, :load_abs, [~c"/x/elixir_compiler_77", :elixir_compiler_77]}
+        ] do
+      assert {:module_compile, %{load: true}} = classify(m, f, args), inspect({m, f})
+      assert {m, f, length(args)} in patterns
+    end
+
+    assert {:module_compile, %{load: true, module: "elixir_compiler_77"}} =
+             classify(:erlang, :load_module, [:elixir_compiler_77, <<>>])
   end
 
   # Mix's compile entry points return the compile's diagnostics to their

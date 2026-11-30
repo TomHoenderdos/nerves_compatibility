@@ -56,6 +56,10 @@ defmodule NccWorker.Tracer.Report do
   `Mix.Compilers.Erlang.compile_entries/6` (its `call_ts` and `ts`, its
   `stale` count, `ext` and `result`), are kept in trace order as
   `erlang_compiles`, for `NccWorker.Portability.Context.erlang_compiled/2`.
+  Its `elixir_compile` lines, the files each `Kernel.ParallelCompiler`
+  `compile_to_path/3` call was handed (`ts`, `files`), are kept in trace
+  order as `elixir_compiles`, for `NccWorker.Portability.Context`'s
+  `elixir_compiled` (judge revision 37).
 
   A `built` line follows each window: the digest of the dependency's `ebin`
   and `priv` as its compile left them (`:ncc_tracer_digest`), kept per app in
@@ -96,6 +100,7 @@ defmodule NccWorker.Tracer.Report do
             built: %{},
             sweeps: [],
             erlang_compiles: [],
+            elixir_compiles: [],
             over_budget: false,
             problems: [],
             # returns: call_id => value (or {:value_id, id}) of the main file's
@@ -151,6 +156,7 @@ defmodule NccWorker.Tracer.Report do
           },
           sweeps: [%{app: String.t() | nil, result: String.t() | nil}],
           erlang_compiles: [map()],
+          elixir_compiles: [map()],
           over_budget: boolean(),
           problems: [String.t()]
         }
@@ -311,6 +317,9 @@ defmodule NccWorker.Tracer.Report do
 
   defp main_line({:line, %{"kind" => "erlang_compile"} = l}, r),
     do: %{r | erlang_compiles: [l | r.erlang_compiles]}
+
+  defp main_line({:line, %{"kind" => "elixir_compile"} = l}, r),
+    do: %{r | elixir_compiles: [l | r.elixir_compiles]}
 
   defp main_line({:line, %{"kind" => "stats"} = l}, r), do: %{r | stats: r.stats || l}
 
@@ -569,6 +578,7 @@ defmodule NccWorker.Tracer.Report do
         sentinels: Enum.reverse(r.sentinels),
         sweeps: Enum.reverse(r.sweeps),
         erlang_compiles: Enum.reverse(r.erlang_compiles),
+        elixir_compiles: Enum.reverse(r.elixir_compiles),
         events:
           r.events
           |> Enum.reverse()

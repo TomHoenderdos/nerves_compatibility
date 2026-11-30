@@ -247,9 +247,9 @@ defmodule NccWorker.Portability.ContextTest do
   end
 
   # S23 review round 1 (B1): a module compile (`:elixir_module.compile/6`)
-  # is a nested compile unless a module body made it itself, frame for
-  # frame, under an Env of that body's own file: what `defmodule` nested in
-  # a module body does. Anything else could name any file.
+  # is kept in `module_compiles` unless a module body made it itself, frame
+  # for frame, under an Env of that body's own file: what `defmodule` nested
+  # in a module body does. Anything else could name any file.
   test "module_compiles keeps a module compile no module body made in its own file",
        %{dir: dir, proj: proj} do
     body = fn module, file ->
@@ -297,7 +297,11 @@ defmodule NccWorker.Portability.ContextTest do
              "user"
            ), "not a body"},
           {compile.(33, abs, nil, nil, "user"), "no frame"},
-          {%{compile.(33, nil, own, own, "user") | "arg" => %{"eval" => true}}, "eval_quoted"}
+          {%{compile.(33, nil, own, own, "user") | "arg" => %{"eval" => true}}, "eval_quoted"},
+          {%{
+             compile.(33, nil, own, own, "user")
+             | "arg" => %{"load" => true, "module" => "elixir_compiler_77"}
+           }, "a module load"}
         ] do
       report = %{report(dir, proj, ["pkg"]) | events: benign ++ [event]}
 
@@ -321,6 +325,93 @@ defmodule NccWorker.Portability.ContextTest do
         ] do
       assert build(dir, proj, "pkg", %{base | ending: ending}).forms_kept == kept, inspect(ending)
     end
+  end
+
+  # S23 review round 2 (I3): the compiled-sources check reads a manifest
+  # under the build dir; a package write there (or anywhere in a closure
+  # dependency's build dir but its ebin, in the Mix VM), or a module-body
+  # beam in an ebin, leaves no version read marked.
+  test "forms_kept refuses a package write in a build dir, or an elixir_compiler beam", %{
+    dir: dir,
+    proj: proj
+  } do
+    write = fn ts, path, extra ->
+      %{
+        "channel" => "file_write",
+        "ts" => ts,
+        "mfa" => "file:write_file/3",
+        "arg" => Map.merge(%{"path" => path}, extra)
+      }
+    end
+
+    build = Path.join(proj, "_build/host/lib/pkg")
+    ending = %{"foreign_loads" => []}
+
+    kept = fn events, children ->
+      build(dir, proj, "pkg", %{
+        report(dir, proj, ["pkg"])
+        | ending: ending,
+          events: events,
+          children: children
+      }).forms_kept
+    end
+
+    assert kept.(
+             [
+               write.(33, Path.join(build, "ebin/x.beam"), %{}),
+               write.(33, Path.join(proj, "deps/pkg/priv/data.txt"), %{})
+             ],
+             %{}
+           )
+
+    assert kept.([write.(33, nil, %{"ram" => true})], %{})
+
+    for {events, children, why} <- [
+          {[write.(33, Path.join(build, ".mix/compile.elixir"), %{})], %{}, "manifest"},
+          {[write.(13, Path.join(proj, "_build/host/lib/nat/include/x"), %{})], %{},
+           "another dep's build dir"},
+          {[
+             write.(33, Path.join(dir, "tmp.bin"), %{
+               "from" => Path.join(build, ".mix/compile.elixir"),
+               "from_kind" => "write"
+             })
+           ], %{}, "renamed away"},
+          {[write.(50, ".mix/x", %{})], %{}, "unresolvable relative path"},
+          {[write.(33, nil, %{})], %{}, "no path"},
+          {[], %{"pkg" => %{events: [write.(1, Path.join(build, ".mix/compile.elixir"), %{})]}},
+           "a child VM's manifest write"}
+        ] do
+      refute kept.(events, children), why
+    end
+
+    File.write!(Path.join(build, "ebin/elixir_compiler_77.beam"), "")
+    refute kept.([], %{})
+  end
+
+  # S23 review round 2 (I3): the files Kernel.ParallelCompiler was handed in
+  # each window, from the trace rather than from the manifest on disk.
+  test "elixir_compiled keeps the files each window's compiler was handed", %{
+    dir: dir,
+    proj: proj
+  } do
+    line = fn ts, files -> %{"kind" => "elixir_compile", "ts" => ts, "files" => files} end
+
+    report = %{
+      report(dir, proj, ["pkg"])
+      | elixir_compiles: [
+          line.(12, ["lib/n.ex"]),
+          line.(33, ["lib/sub/a.ex", "lib/b.ex"]),
+          line.(35, ["lib/c.ex"]),
+          line.(50, ["lib/outside.ex"]),
+          line.(34, [:not_a_path]),
+          line.(36, "lib/not_a_list.ex")
+        ]
+    }
+
+    assert build(dir, proj, "pkg", report).elixir_compiled == %{
+             "nat" => MapSet.new(["lib/n.ex"]),
+             "pkg" => MapSet.new(["lib/sub/a.ex", "lib/b.ex", "lib/c.ex"])
+           }
   end
 
   # S19: the Mix VM's `erlang_compile` lines, the returns of Mix's

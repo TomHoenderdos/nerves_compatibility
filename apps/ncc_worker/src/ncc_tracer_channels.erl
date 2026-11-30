@@ -2,7 +2,7 @@
 %% The primitives the compile-time trace watches (precompiled portability
 %% spec, R1 channel table) and the short summary of one call that the tracer
 %% writes when the call happens in user extent. Pure: no process, no I/O.
--export([patterns/0, probe_mfas/0, patterned/3, classify/3, chars/1, term_bin/1,
+-export([patterns/0, probe_mfas/0, patterned/3, classify/3, chars/1, term_bin/1, module_load/3,
          checker_module/1, mix_patterns/0, mix_entry/1, mix_state/3, mix_state_heads/1,
          path_os_frames/0, path_os_frame/3, os_family_callers/0, checker_pool_frames/0,
          path_os_read/3, returned_mfas/0, returned_mfa/3, returned_value/4,
@@ -148,12 +148,24 @@ patterns() ->
 %% every other rule's nested-compile marks stay as they were.
 -define(MODULE_COMPILE, {elixir_module, compile, 6}).
 -define(EVAL_QUOTED, [{'Elixir.Module', eval_quoted, A} || A <- [2, 3, 4]]).
+%% S23 review round 2 (I3): loading a module from package code (a hand-made
+%% `elixir_compiler_N` module body under any file name); recorded as
+%% `module_compile` too. The compiler's own loads (code:load_binary/3 from
+%% elixir_module and elixir_compiler, erlang:prepare_loading/2 under code)
+%% are the toolchain's and never recorded (ncc_tracer toolchain_entry/7).
+-define(MODULE_LOADS, [{erlang, load_module, 2}, {erlang, prepare_loading, 2},
+                       {code, load_binary, 3}, {code, load_abs, 1}, {code, load_abs, 2}]).
 
 nested_compile_patterns() ->
     [{'Elixir.Code', F, A} || {F, As} <- ?NESTED_CODE, A <- As]
         ++ ?NESTED_ERLANG
         ++ [{'Elixir.Kernel.ParallelCompiler', '_', '_'}, {'Elixir.Module', create, 3},
-            {'Elixir.Module.ParallelChecker', '_', '_'}, ?MODULE_COMPILE | ?EVAL_QUOTED].
+            {'Elixir.Module.ParallelChecker', '_', '_'}, ?MODULE_COMPILE | ?EVAL_QUOTED]
+        ++ ?MODULE_LOADS.
+
+%% The module loads above: the tracer judges who made one as it does a
+%% compiler call (made by the toolchain or not), before it records it.
+module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
 
 %% Mix's compile entry points, which hand a compile's diagnostics to their
 %% caller: running a task whose name says it compiles (Mix.Task.run/rerun of
@@ -415,6 +427,11 @@ classify(M, F, Args) ->
     end.
 
 specific(code, F, [_]) when F =:= unstick_mod; F =:= unstick_dir -> {integrity, #{}};
+specific(erlang, F, [Mod, _Code]) when F =:= load_module; F =:= prepare_loading ->
+    {module_compile, #{load => true, module => term_name(Mod)}};
+specific(code, load_binary, [Mod, _File, _Bin]) ->
+    {module_compile, #{load => true, module => term_name(Mod)}};
+specific(code, load_abs, [File | _]) -> {module_compile, #{load => true, file => chars(File)}};
 specific(code, where_is_file, [File]) -> where_is_file(File);
 specific(code, where_is_file, [_Path, _File]) -> {install, #{what => where_is_file}};
 specific(application_controller, F, [App | _])

@@ -181,12 +181,19 @@ defmodule NccWorker.Portability.JudgeTest do
       }
     end
 
+    # The pkg window's Elixir compile, as the tracer writes it.
+    defp compiled(report),
+      do: %{
+        report
+        | elixir_compiles: [%{"kind" => "elixir_compile", "ts" => 31, "files" => ["lib/pkg.ex"]}]
+      }
+
     defp with_loads(report, loads),
       do: %{report | ending: Map.put(report.ending, "foreign_loads", loads)}
 
     test "passes in the Mix VM, with no foreign load", %{proj: proj} do
       trees = version_site(proj)
-      r = proj |> traced([body_read(35)], @snap) |> with_loads([])
+      r = proj |> traced([body_read(35)], @snap) |> with_loads([]) |> compiled()
       assert %{status: :pass, observations: obs} = judge(proj, r, trees: trees)
       assert [%{"invariant" => %{"reads" => 1}}] = obs["elixir_version"]
     end
@@ -194,13 +201,19 @@ defmodule NccWorker.Portability.JudgeTest do
     test "refuses after a foreign load, and in a child VM", %{proj: proj} do
       trees = version_site(proj)
 
-      r = proj |> traced([body_read(35)], @snap) |> with_loads(["Elixir.Float"])
+      r = proj |> traced([body_read(35)], @snap) |> with_loads(["Elixir.Float"]) |> compiled()
 
       assert %{status: :skip, reason: "compile-time Elixir patch dependence: " <> _} =
                judge(proj, r, trees: trees)
 
       kid = child([body_read(5)])
-      r = proj |> traced([], @snap) |> with_loads([]) |> Map.put(:children, %{"pkg" => kid})
+
+      r =
+        proj
+        |> traced([], @snap)
+        |> with_loads([])
+        |> compiled()
+        |> Map.put(:children, %{"pkg" => kid})
 
       assert %{status: :skip, observations: obs} = judge(proj, r, trees: trees)
       assert [item] = obs["elixir_version"]

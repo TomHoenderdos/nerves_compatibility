@@ -1140,8 +1140,21 @@ call_event(Pid, M, F, Args, Stack, Ts, #st{calls = Calls} = St0) ->
                                  is_script(Pid)),
             %% The call's id is its own count, taken here once.
             Info = {Pid, M, F, Args, Ts, {caller(Stack), bottom(Stack, St#st.depth)}, Calls + 1},
-            classified(M, F, Args, Extent, Info, Stack, St)
+            classified(M, F, Args, Extent, Info, Stack, elixir_compile(M, F, Args, Ts, St))
     end.
+
+%% S23 review round 2 (I3): the files each Kernel.ParallelCompiler
+%% compile_to_path/3 call is handed (Mix's Elixir compiler, Elixir 1.19 and
+%% 1.20), whoever makes it and in any extent: one `elixir_compile` line,
+%% which the judge takes as the set of files the window compiled
+%% (NccWorker.Portability.Context, elixir_compiled) instead of trusting the
+%% manifest on disk alone. Counted as a call (counted_line/2). A file that
+%% is not a string is left out.
+elixir_compile('Elixir.Kernel.ParallelCompiler', compile_to_path, [Files | _], Ts, St)
+  when is_list(Files) ->
+    Names = [ncc_tracer_channels:chars(File) || File <- Files, is_binary(File) orelse is_list(File)],
+    counted_line(#{kind => elixir_compile, ts => Ts, files => [N || N <- Names, is_binary(N)]}, St);
+elixir_compile(_M, _F, _Args, _Ts, St) -> St.
 
 classified(erlang, F, _Args, Extent, {Pid, _, _, _, _, _, _}, _Stack, St)
   when F =:= spawn; F =:= spawn_link; F =:= spawn_monitor; F =:= spawn_opt;
@@ -1150,6 +1163,7 @@ classified(erlang, F, _Args, Extent, {Pid, _, _, _, _, _, _}, _Stack, St)
 classified(_M, _F, _Args, toolchain, _Info, _Stack, St) -> St;
 classified(M, F, Args, {user, _, _, _} = Extent, Info, Stack, St) ->
     case M =:= elixir_compiler orelse M =:= elixir_module
+         orelse ncc_tracer_channels:module_load(M, F, length(Args))
          orelse ncc_tracer_channels:checker_module(M) of
         true -> toolchain_entry(M, F, Args, Extent, Info, Stack, St);
         false ->
@@ -1237,11 +1251,21 @@ mix_entry(M, F, Args, Extent, Info, Stack, St) ->
 %% window only when package code made it: the compiler makes such calls for
 %% every module it compiles (ncc_tracer_stack:made_by_toolchain/2), so those
 %% are not even written.
-toolchain_entry(M, F, Args, Extent, Info, Stack, St) ->
-    case (try ncc_tracer_stack:made_by_toolchain(Stack, fun toolchain/1) catch _:_ -> false end) of
+toolchain_entry(M, F, Args, Extent, {Pid, _, _, _, _, _, _} = Info, Stack, St) ->
+    case (try ncc_tracer_stack:made_by_toolchain(Stack, fun toolchain/1) catch _:_ -> false end)
+         orelse compiler_load(M, F, Args, Stack, Pid, St) of
         true -> St;
         false -> record(probed(channel(M, F, Args, St), Stack), Extent, Info, St)
     end.
+
+%% S23 review round 2 (I3): Kernel.ParallelCompiler loads each module it
+%% compiled from a fun it spawns (Elixir 1.20's load_module/3), which
+%% tail-calls code:load_binary/3: no frame at all, in a process no user code
+%% spawned. A package's own spawn of such a fun makes a user process
+%% (lineage), so its load is still recorded.
+compiler_load(M, F, Args, [], Pid, St) ->
+    ncc_tracer_channels:module_load(M, F, length(Args)) andalso not user_process(Pid, St);
+compiler_load(_M, _F, _Args, _Stack, _Pid, _St) -> false.
 
 %% A package can lower backtrace_depth (phoenix's start/2 sets it). Stacks
 %% are cut at the live value, so they are judged against the lowest value
