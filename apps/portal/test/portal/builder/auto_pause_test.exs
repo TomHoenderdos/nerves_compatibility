@@ -31,6 +31,9 @@ defmodule Portal.Builder.AutoPauseTest do
         send(test, {:signal, action, queue})
 
         case Agent.get(queues, &Map.get(&1, :signal_answer, :ok)) do
+          :lost ->
+            :ok
+
           :ok ->
             Agent.update(queues, &Map.put(&1, queue, action == :pause))
 
@@ -87,6 +90,11 @@ defmodule Portal.Builder.AutoPauseTest do
   defp passes(%{probes: probes}, check), do: Agent.update(probes, &Map.put(&1, check, :ok))
   defp paused?(%{queues: queues}, queue), do: Agent.get(queues, &Map.fetch!(&1, queue))
   defp hold_echoes(%{queues: queues}), do: Agent.update(queues, &Map.put(&1, :hold_echoes, true))
+
+  # Oban.pause_queue/resume_queue answer :ok even when their pg_notify went
+  # nowhere (no free connection in the pool): signals then change nothing.
+  defp lose_signals(%{queues: queues}, lost? \\ true),
+    do: Agent.update(queues, &Map.put(&1, :signal_answer, if(lost?, do: :lost, else: :ok)))
 
   # A tick, and the re-check it starts, finished.
   defp tick(server) do
@@ -233,6 +241,118 @@ defmodule Portal.Builder.AutoPauseTest do
 
       refute_received {:signal, :resume, _}
       assert paused?(ctx, "toolchain")
+    end
+  end
+
+  # Its resume is a pg_notify through the repo's pool, which Oban answers
+  # :ok even when no connection was there to send it on. A resume that went
+  # nowhere left the queue paused and no longer held: nothing resumed it,
+  # and the next builder deploy refused it as an operator's pause.
+  describe "a resume counts once the producer runs the queue" do
+    setup ctx do
+      capture_log(fn -> AutoPause.defer("toolchain", :egress, ctx.server) end)
+      assert_received {:signal, :pause, "toolchain"}
+      passes(ctx, :egress)
+      :ok
+    end
+
+    test "a confirmed resume is not sent again", ctx do
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+
+      capture_log(fn -> tick(ctx.server) end)
+      refute_received {:signal, :resume, _}
+      assert AutoPause.held_queues(ctx.server) == []
+    end
+
+    test "one that went nowhere is held and sent again, then held again, loudly", ctx do
+      lose_signals(ctx)
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+      assert paused?(ctx, "toolchain")
+      # Still this node's own pause: a deploy takes it over, never refuses it.
+      assert AutoPause.held_queues(ctx.server) == ["toolchain"]
+
+      for attempt <- 2..3 do
+        log = capture_log(fn -> tick(ctx.server) end)
+        assert_received {:signal, :resume, "toolchain"}
+        assert log =~ "[warning]"
+        assert log =~ "still paused after its resume"
+        assert log =~ "(#{attempt} of 3)"
+        assert AutoPause.held_queues(ctx.server) == ["toolchain"]
+      end
+
+      log = capture_log(fn -> tick(ctx.server) end)
+      assert log =~ "[error]"
+      assert log =~ "Could not confirm the resume of queue toolchain on this node after 3"
+      assert_received {:gossip, %{held: [%{queue: "toolchain"}]}}
+      # Held again, so the same tick's re-check resumes it again.
+      assert_received {:signal, :resume, "toolchain"}
+
+      # The pool has a connection again: the next resume lands.
+      lose_signals(ctx, false)
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+      refute paused?(ctx, "toolchain")
+      assert AutoPause.held_queues(ctx.server) == []
+
+      capture_log(fn -> tick(ctx.server) end)
+      refute_received {:signal, :resume, _}
+    end
+
+    test "a deploy that lets go of it ends the resend", ctx do
+      lose_signals(ctx)
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+
+      capture_log(fn -> assert :ok = AutoPause.let_go(["toolchain"], ctx.server) end)
+      assert AutoPause.held_queues(ctx.server) == []
+
+      capture_log(fn -> tick(ctx.server) end)
+      refute_received {:signal, :resume, _}
+    end
+
+    test "someone else's pause ends the resend", ctx do
+      lose_signals(ctx)
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+
+      capture_log(fn -> signal(ctx.server, %{"action" => "pause", "queue" => "toolchain"}) end)
+      assert AutoPause.held_queues(ctx.server) == []
+
+      capture_log(fn -> tick(ctx.server) end)
+      refute_received {:signal, :resume, _}
+    end
+
+    test "a refusal after the resume landed holds the queue again, and it stays held", ctx do
+      hold_echoes(ctx)
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+      refute paused?(ctx, "toolchain")
+
+      Agent.update(ctx.probes, &Map.delete(&1, :egress))
+
+      capture_log(fn ->
+        assert {:snooze, 60} = AutoPause.defer("toolchain", :egress, ctx.server)
+      end)
+
+      assert_received {:signal, :pause, "toolchain"}
+
+      capture_log(fn -> tick(ctx.server) end)
+      refute_received {:signal, :resume, _}
+      assert paused?(ctx, "toolchain")
+      assert AutoPause.held_queues(ctx.server) == ["toolchain"]
+    end
+
+    test "a crash resumes a queue whose resume has not landed", ctx do
+      lose_signals(ctx)
+      capture_log(fn -> tick(ctx.server) end)
+      assert_received {:signal, :resume, "toolchain"}
+
+      lose_signals(ctx, false)
+      capture_log(fn -> GenServer.stop(ctx.server, :boom) end)
+      assert_received {:signal, :resume, "toolchain"}
+      refute paused?(ctx, "toolchain")
     end
   end
 

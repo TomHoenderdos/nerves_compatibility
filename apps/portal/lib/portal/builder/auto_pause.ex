@@ -55,6 +55,22 @@ defmodule Portal.Builder.AutoPause do
     * A crash gives back the queues it holds (`terminate/2`); a node restart
       starts every queue running and this process holding nothing.
 
+  ## A resume counts once the queue runs
+
+  Oban sends a pause or resume as a `pg_notify` through the repo's pool,
+  and answers `:ok` even when the pool had no connection to send it on
+  (`Oban.Notifiers.Postgres` ignores the query's error). A resume that went
+  nowhere would leave its queue paused and no longer held: nothing would
+  resume it, and the next builder deploy would refuse it as an operator's
+  pause, as it did on 2026-11-30 after the deploy's own lost resume. So a
+  queue it resumes stays its own (`held_queues/0` names it) until
+  `Oban.check_queue/1`, which asks the producer and no database, shows it
+  running: when its resume comes back, or at the next tick. A queue still
+  paused at a tick is sent the resume again, three sends in all; then it is
+  logged as an error and held again, so the same tick's re-check resumes
+  it once more. Someone else's pause or resume of it, a refusal that pauses
+  it again, or `let_go/2` ends the resend.
+
   ## What the admin page sees
 
   Each node announces what it holds on the notifier's `:ncc_auto_pause`
@@ -98,6 +114,9 @@ defmodule Portal.Builder.AutoPause do
   @probe_timeout_ms :timer.minutes(3)
   # A signal of its own that has not come back by then is taken as lost.
   @pending_ttl_ms 30_000
+  # A resume is sent this many times, one tick apart, before a queue still
+  # paused is logged as an error and held again.
+  @resume_sends 3
   # How long the builder deploy waits for `let_go/2` before it gives up.
   @let_go_timeout_ms :timer.minutes(1)
   @channel :ncc_auto_pause
@@ -168,7 +187,10 @@ defmodule Portal.Builder.AutoPause do
     end
   end
 
-  @doc "The queues this process holds paused on this node, for the builder deploy."
+  @doc """
+  The queues this process holds paused on this node, and those it resumed
+  that do not run yet, for the builder deploy.
+  """
   @spec held_queues(GenServer.server()) :: [String.t()]
   def held_queues(server \\ __MODULE__), do: call(server, :held_queues, [])
 
@@ -264,6 +286,8 @@ defmodule Portal.Builder.AutoPause do
        # queue => true: `let_go/2` handed it to the deploy, and it is not
        # taken again until someone else resumes it.
        kept: %{},
+       # queue => %{check, reason, since, sent}: resumed, not yet seen running
+       resuming: %{},
        next_id: 1,
        probing: nil,
        peers: %{}
@@ -320,11 +344,17 @@ defmodule Portal.Builder.AutoPause do
   end
 
   def handle_call(:held_queues, _from, state),
-    do: {:reply, state.held |> Map.keys() |> Enum.sort(), state}
+    do:
+      {:reply, (Map.keys(state.held) ++ Map.keys(state.resuming)) |> Enum.uniq() |> Enum.sort(),
+       state}
 
   def handle_call({:let_go, queues}, _from, state) do
     state =
-      Enum.reduce(queues, state, &release(&2, &1, "the builder deploy takes the pause over"))
+      Enum.reduce(queues, state, fn queue, state ->
+        state
+        |> stop_resuming(queue)
+        |> release(queue, "the builder deploy takes the pause over")
+      end)
 
     {:reply, :ok, %{state | kept: Map.merge(state.kept, Map.new(queues, &{&1, true}))}}
   end
@@ -342,7 +372,7 @@ defmodule Portal.Builder.AutoPause do
 
   @impl GenServer
   def handle_info(:tick, state) do
-    state = state |> expire_pending() |> expire_peers() |> start_probe()
+    state = state |> expire_pending() |> expire_peers() |> confirm_resumes() |> start_probe()
     if state.held != %{}, do: announce(state)
     schedule(state.interval_ms)
     {:noreply, state}
@@ -374,10 +404,11 @@ defmodule Portal.Builder.AutoPause do
       )
       when action in ["pause", "resume"] and is_binary(queue) do
     if payload["auto_pause"] == state.tag do
-      {:noreply, come_back(state, queue, payload["auto_pause_id"])}
+      state = come_back(state, queue, payload["auto_pause_id"])
+      {:noreply, if(action == "resume", do: resume_came_back(state, queue), else: state)}
     else
       action = if action == "pause", do: :pause, else: :resume
-      {:noreply, state |> free(queue, action) |> foreign(queue, action)}
+      {:noreply, state |> stop_resuming(queue) |> free(queue, action) |> foreign(queue, action)}
     end
   end
 
@@ -396,7 +427,7 @@ defmodule Portal.Builder.AutoPause do
   def terminate({:shutdown, _}, _state), do: :ok
 
   def terminate(reason, state) do
-    Enum.each(state.held, fn {queue, held} ->
+    Enum.each(Map.merge(state.resuming, state.held), fn {queue, held} ->
       Logger.warning(
         "Auto-pause stopping (#{inspect(reason)}); resuming queue #{queue} on this node " <>
           "(was: #{held.reason})"
@@ -419,7 +450,7 @@ defmodule Portal.Builder.AutoPause do
         )
 
         held = %{check: check, reason: reason, since: DateTime.utc_now()}
-        state = put_in(state.held[queue], held)
+        state = put_in(state.held[queue], held) |> stop_resuming(queue)
         announce(state)
         {:reply, :paused, state}
 
@@ -436,7 +467,12 @@ defmodule Portal.Builder.AutoPause do
           "Resuming queue #{queue} on this node: the check passes again (was: #{held.reason})"
         )
 
-        state = %{state | held: Map.delete(state.held, queue)}
+        state = %{
+          state
+          | held: Map.delete(state.held, queue),
+            resuming: Map.put(state.resuming, queue, Map.put(held, :sent, 1))
+        }
+
         announce(state)
         state
 
@@ -445,6 +481,57 @@ defmodule Portal.Builder.AutoPause do
         state
     end
   end
+
+  # Its resume came back through the notifier: the producer has it too, so
+  # it usually runs by now. If not, the next tick decides.
+  defp resume_came_back(state, queue) when is_map_key(state.resuming, queue) do
+    case state.ops.check_queue.(queue) do
+      %{paused: false} -> stop_resuming(state, queue)
+      _paused_or_no_answer -> state
+    end
+  end
+
+  defp resume_came_back(state, _queue), do: state
+
+  defp confirm_resumes(state) do
+    Enum.reduce(state.resuming, state, fn {queue, resuming}, state ->
+      case state.ops.check_queue.(queue) do
+        %{paused: true} -> resume_again(state, queue, resuming)
+        _running_or_gone -> stop_resuming(state, queue)
+      end
+    end)
+  end
+
+  defp resume_again(state, queue, %{sent: sent}) when sent < @resume_sends do
+    Logger.warning(
+      "Queue #{queue} on this node is still paused after its resume (the signal goes " <>
+        "through the database pool, and is lost while the pool has no connection to " <>
+        "spare); sending it again (#{sent + 1} of #{@resume_sends})"
+    )
+
+    case send_signal(state, :resume, queue) do
+      {:ok, state} -> put_in(state.resuming[queue].sent, sent + 1)
+      {:error, _error} -> state
+    end
+  end
+
+  defp resume_again(state, queue, resuming) do
+    Logger.error(
+      "Could not confirm the resume of queue #{queue} on this node after " <>
+        "#{@resume_sends} resumes: it is still paused (the database pool may have no " <>
+        "connection to spare). Holding it again; the re-check resumes it again while " <>
+        "its check passes (was: #{resuming.reason})"
+    )
+
+    held = Map.take(resuming, [:check, :reason, :since])
+    state = %{state | resuming: Map.delete(state.resuming, queue)}
+    state = put_in(state.held[queue], held)
+    announce(state)
+    state
+  end
+
+  defp stop_resuming(state, "*"), do: %{state | resuming: %{}}
+  defp stop_resuming(state, queue), do: %{state | resuming: Map.delete(state.resuming, queue)}
 
   defp send_signal(state, action, queue) do
     id = state.next_id
