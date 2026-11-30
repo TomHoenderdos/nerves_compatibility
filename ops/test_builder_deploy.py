@@ -604,6 +604,28 @@ builder_rpc() { printf '%s' "$1" > "$OUT"; }
         self.assertIn("if to_string(queue) not in auto_paused", expression)
         self.assertIn(":ok = Oban.resume_queue(queue: queue, local_only: true)", expression)
 
+    # The printed recovery removes the marker only when its rpc exits 0,
+    # and the rpc exits non-zero only because the expression raises while
+    # a builder queue (other than one the release holds) is still paused:
+    # without the raise, the operator's own command would remove the
+    # marker of a node that is still paused.
+    def test_the_recovery_expression_raises_while_a_queue_is_still_paused(self):
+        script = 'set -euo pipefail\nsource "$HELPER"\nbuilder_resume_expression\n'
+        expression = subprocess.run(
+            ["bash", "-c", script], env={**BASE_ENV, "HELPER": str(HELPER)},
+            capture_output=True, text=True, timeout=5, check=True,
+        ).stdout
+        steps = [step.strip() for step in expression.split("; ")]
+        self.assertIn(
+            "states = Enum.map(queues, &{&1, Oban.check_queue(queue: &1)[:paused]})", steps)
+        self.assertIn("still = for {queue, true} <- states, queue not in held, do: queue", steps)
+        self.assertTrue(expression.endswith(
+            '; if still != [], do: raise("still paused: " <> Enum.join(still, " ") <> '
+            '"; run the command again")'), expression)
+        # The check comes after the resume and the wait, not before.
+        self.assertLess(expression.index("Oban.resume_queue("), expression.index("states ="))
+        self.assertLess(expression.index("Process.sleep(2_000)"), expression.index("states ="))
+
     # The release lets go of its own pauses before the deploy pauses, so it
     # can never resume a queue the deploy paused.
     def test_the_release_lets_go_of_its_own_pauses_before_the_deploy_pauses(self):
@@ -1311,6 +1333,9 @@ builder_pause() {
   crash pause
   echo "pause $(process)" >> "$EVENTS"
   echo paused > "$STATE"
+  # TERM_AT=repause: the deploy is stopped (SIGTERM) as the drain's
+  # re-pause of a restarted process returns, before the write after it.
+  if [[ $TERM_AT == repause && -e $CRASHED ]]; then kill -TERM $$; fi
 }
 # The rpc answers :ok every time; the resume lands from send LANDS_ON on
 # (0: never), as one does once the pool has a connection to send it on.
@@ -1356,7 +1381,7 @@ class BuilderResumeTest(unittest.TestCase):
         self.process.write_text(self.A + "\n")
         self.marker = self.install / "builder-paused-by-deploy"
 
-    def deploy(self, lands_on, drain_read_fails=0, crash_at="", build_status=0):
+    def deploy(self, lands_on, drain_read_fails=0, crash_at="", build_status=0, term_at=""):
         events = self.root / "events"
         events.unlink(missing_ok=True)
         crashed = self.root / "crashed"
@@ -1368,9 +1393,13 @@ class BuilderResumeTest(unittest.TestCase):
             env={**BASE_ENV, "HELPER": str(HELPER), "EVENTS": str(events),
                  "STATE": str(self.state), "SENDS": str(sends), "PROCESS": str(self.process),
                  "CRASHED": str(crashed), "NEXT_PROCESS": self.B, "CRASH_AT": crash_at,
+                 "TERM_AT": term_at,
                  "NCC_INSTALL_DIR": str(self.install), "BUILD_STATUS": str(build_status),
                  "LANDS_ON": str(lands_on), "DRAIN_READ_FAILS": str(drain_read_fails),
-                 "NCC_DEPLOY_DRAIN_READ_FAILURES": "2", "NCC_DEPLOY_RESUME_SECONDS": "20"},
+                 # Resumes are sent at 0, 10 and 20 s of stubbed sleep. The
+                 # 5 s above the last absorbs the real seconds SECONDS also
+                 # counts, so a wall-clock second boundary cannot drop one.
+                 "NCC_DEPLOY_DRAIN_READ_FAILURES": "2", "NCC_DEPLOY_RESUME_SECONDS": "25"},
             capture_output=True, text=True, timeout=10,
         )
         return result, events.read_text().splitlines() if events.exists() else []
@@ -1432,6 +1461,22 @@ class BuilderResumeTest(unittest.TestCase):
         self.assertIn("taking the pause over", result.stdout)
         self.assertEqual(events, ["pause bbbb", "build", "resume bbbb"])
         self.assertEqual(self.state.read_text(), "running\n")
+        self.assertFalse(self.marker.exists())
+
+    # The marker is written before the re-pause as well as after it: a
+    # deploy stopped as the re-pause returns runs its TERM trap and cleanup
+    # there, and never reaches the write after it.
+    def test_a_deploy_stopped_during_the_re_pause_leaves_the_marker_on_that_process(self):
+        result, events = self.deploy(lands_on=0, crash_at="drain", term_at="repause")
+        self.assertEqual(result.returncode, 143)
+        self.assertEqual(events, ["pause aaaa", "pause bbbb", "resume bbbb", "wait 10",
+                                  "resume bbbb", "wait 10", "resume bbbb"])
+        self.assertEqual(self.state.read_text(), "paused\n")
+        self.assertEqual(self.marker.read_text(), f"{self.B}\ndraining\n")
+
+        result, events = self.deploy(lands_on=1)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("taking the pause over", result.stdout)
         self.assertFalse(self.marker.exists())
 
     # The same, when ncc-portal restarts between the marker write and the
