@@ -3567,6 +3567,173 @@ defmodule NccWorker.Portability.JudgeTest do
              judge(proj, r, declassified: %{"dep" => "rebar3"})
   end
 
+  # Design S24 A2, section 1.1: `native_clean`, the trace's facts that let
+  # the static rule ignore the package's native heuristics. Each condition
+  # alone makes it false.
+  describe "native_clean (S24 A2)" do
+    # `pkg` natively built (on the native list), a verified Hex release of
+    # its tree whose `build_tools` say mix, and the tree snapshot taken with
+    # it kept (`Trees.snapshot/5`'s `keep:`).
+    defp clean_setup(proj, dir, tools \\ ["mix"]) do
+      home = Path.join(dir, "hex-#{System.unique_integer([:positive])}")
+      dest = Path.join([proj, "deps", "pkg"])
+      contents = Map.new(["mix.exs", "lib/pkg.ex"], &{&1, File.read!(Path.join(dest, &1))})
+
+      {_, release} =
+        NccWorker.TracerFixtures.hex_release(home, "pkg", Map.keys(contents), contents, [
+          {"build_tools", tools}
+        ])
+
+      releases = %{"pkg" => release}
+
+      trees =
+        NccWorker.Portability.Trees.snapshot(proj, releases, home, ["pkg"], keep: ["pkg"])
+
+      [
+        built_check: false,
+        makefile_rule2: true,
+        releases: releases,
+        hex_home: home,
+        trees: trees
+      ]
+    end
+
+    defp clean(proj, r, opts, native \\ ["pkg"]),
+      do: Portability.judge(proj, "pkg", r, native, opts)
+
+    defp clean_stat(v), do: v.observations["trace_stats"]["native_clean"]
+
+    test "a clean trace of a natively built package is native_clean", %{proj: proj, dir: dir} do
+      v = clean(proj, report(proj), clean_setup(proj, dir))
+      assert %{status: :pass, native_clean: true} = v, inspect({v.reason, v.observations})
+      assert clean_stat(v) == "yes"
+    end
+
+    test "a package not on the native list is n/a", %{proj: proj, dir: dir} do
+      v = clean(proj, report(proj), clean_setup(proj, dir), [])
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "n/a"
+    end
+
+    test "not a pass, or makefile_rule2 off", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+      refused = report(proj, %{events: [event(35, "os:version/0", "lib/pkg.ex")]})
+      v = clean(proj, refused, opts)
+      assert %{status: :skip, native_clean: false} = v
+      assert clean_stat(v) == "no: not a pass"
+
+      v = clean(proj, report(proj), Keyword.put(opts, :makefile_rule2, false))
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: makefile_rule2 off"
+    end
+
+    test "a manager the tarball does not give", %{proj: proj, dir: dir} do
+      v = clean(proj, report(proj), clean_setup(proj, dir, ["rebar3"]))
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: manager"
+    end
+
+    test "a beam not compiled from the package's own sources", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+      ebin = Path.join(proj, "_build/host/lib/pkg/ebin")
+      own = Path.join([proj, "deps", "pkg", "lib", "pkg.ex"])
+      put = fn module, file -> put_beam(ebin, module, file) end
+
+      put.(NccS24Own, own)
+      assert %{status: :pass, native_clean: true} = clean(proj, report(proj), opts)
+
+      put.(NccS24Foreign, Path.join(dir, "elsewhere.ex"))
+      v = clean(proj, report(proj), opts)
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: beam not compiled from the package's own sources"
+    end
+
+    test "a tree not its tarball's before or after the compile", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      for trees <- [%{}, %{"pkg" => {:differs, "extra file x"}}] do
+        v = clean(proj, report(proj), Keyword.put(opts, :trees, trees))
+        assert %{status: :pass, native_clean: false} = v
+        assert clean_stat(v) == "no: tree before the compile"
+      end
+
+      File.write!(Path.join([proj, "deps", "pkg", "lib", "extra.ex"]), "")
+      v = clean(proj, report(proj), opts)
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: tree after the compile"
+    end
+
+    # I4: a build path names the target (`_build/rpi4_prod`), so a native
+    # step gated on one is gated on the target with no recorded input.
+    test "the package's own build-path read; a dependency's leaves it", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      path_read = fn ts, file ->
+        ts
+        |> event("Mix.Project.build_path/0", file, "mix_state")
+        |> Map.put("arg", %{"fun" => "build_path"})
+      end
+
+      v = clean(proj, report(proj, %{events: [path_read.(35, "lib/pkg.ex")]}), opts)
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: build path read"
+
+      # In pkg's own mix.exs, wherever it runs.
+      mix_exs = Path.join([proj, "deps", "pkg", "mix.exs"])
+      v = clean(proj, report(proj, %{events: [path_read.(15, mix_exs)]}), opts)
+      assert clean_stat(v) == "no: build path read"
+
+      v = clean(proj, report(proj, %{events: [path_read.(15, "lib/dep.ex")]}), opts)
+      assert %{status: :pass, native_clean: true} = v
+    end
+
+    test "a natively built package whose rebar3 hook was reviewed is never native_clean",
+         %{dir: dir} do
+      ctx = Context.build(dir, "quic", %Report{closure: %{"packages" => ["quic"]}}, ["quic"])
+      assert Portability.native_clean_problem(ctx, [], [], true) == "reviewed rebar3 hook"
+    end
+
+    test "a native build or a library under the package's dirs", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+      ctx = Context.build(proj, "pkg", report(proj), ["pkg"], opts)
+      assert Portability.native_clean_problem(ctx, [], [], true) == nil
+
+      decided = [{"pkg", {:observe, "native_build", %{}}}]
+      assert Portability.native_clean_problem(ctx, decided, [], true) == "native build"
+      dep_side = [{"dep", {:observe, "native_build", %{}}}]
+      assert Portability.native_clean_problem(ctx, dep_side, [], true) == nil
+
+      lib = Path.join([proj, "_build/host/lib/pkg/priv/x.so"])
+
+      assert Portability.native_clean_problem(ctx, [], [lib], true) ==
+               "native library mapped"
+
+      src = Path.join([proj, "deps/pkg/priv/x.so"])
+      assert Portability.native_clean_problem(ctx, [], [src], true) == "native library mapped"
+      other = Path.join([proj, "_build/host/lib/dep/priv/x.so"])
+      assert Portability.native_clean_problem(ctx, [], [other], true) == nil
+    end
+
+    # Condition 1 after the holds: `run/3`'s last step.
+    test "a verdict that is no pass after settling is never native_clean" do
+      held = %{status: :skip, native_clean: true, observations: %{"trace_stats" => %{}}}
+      settled = Portability.settle_native_clean(held)
+      assert %{native_clean: false} = settled
+      assert settled.observations["trace_stats"]["native_clean"] == "no: not a pass"
+
+      pass = %{status: :pass, native_clean: true, observations: %{}}
+      assert Portability.settle_native_clean(pass) == pass
+    end
+  end
+
+  defp put_beam(ebin, module, file) do
+    source = "defmodule #{inspect(module)} do\n  def f, do: 1\nend\n"
+    [{^module, beam}] = Code.compile_string(source, file)
+    :code.purge(module)
+    :code.delete(module)
+    File.write!(Path.join(ebin, "#{inspect(module)}.beam"), beam)
+  end
+
   describe "run/3" do
     test "without a pre-compile lock snapshot nothing runs", %{proj: proj, dir: dir} do
       trace_dir = Path.join(dir, "trace")

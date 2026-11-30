@@ -534,6 +534,7 @@ defmodule NccWorker.Portability do
     |> put_differential_flag(opts)
     |> GuardedProof.settle(project_dir, package, guarded_opts(opts, project_dir), &build_digest/1)
     |> settle_declared()
+    |> settle_native_clean()
     |> put_stat("wall_ms", System.monotonic_time(:millisecond) - started)
     |> put_transient()
   end
@@ -1339,6 +1340,7 @@ defmodule NccWorker.Portability do
       native_output: native_output,
       native_causes: native_causes,
       host_native: host_native,
+      rule2: makefile_rule2?(opts),
       relocate: Relocate.enabled(opts),
       slots: Relocate.slots(ctx, opts),
       foreign: %{
@@ -3431,6 +3433,7 @@ defmodule NccWorker.Portability do
         manager: Context.manager(facts.ctx, facts.ctx.package)
       }
       |> ForeignPriv.put_verdict(facts.foreign, status, facts.ctx.package)
+      |> put_native_clean(native_clean(facts, status))
 
     if status == :pass,
       do:
@@ -3440,6 +3443,111 @@ defmodule NccWorker.Portability do
         |> GuardedProof.hold(facts.guarded, guarded_context(facts)),
       else: Relocate.hold(verdict, facts, &verdict_of(relocation_facts(facts, &1)))
   end
+
+  # Design S24 A2 (section 1.1): whether the trace shows that no native
+  # step ran for the natively built package under test, so the static rule
+  # may ignore its native heuristics (`NccWorker.BuildSelection`'s
+  # `native_clean:`). `{value, trace_stats["native_clean"]}`: `"n/a"` for a
+  # package off the native list (the static rule then reads its sources as
+  # before), `"yes"`, or `"no: <the first condition that failed>"`. A
+  # verdict a hold makes no pass later loses it (`settle_native_clean/1`).
+  defp native_clean(%{ctx: ctx} = facts, status) do
+    cond do
+      not (Context.dep?(ctx, ctx.package) and ctx.deps[ctx.package].native?) ->
+        {false, "n/a"}
+
+      status != :pass ->
+        {false, "no: not a pass"}
+
+      why = native_clean_problem(ctx, facts.decided, facts.libs.native, facts.rule2) ->
+        {false, "no: " <> why}
+
+      true ->
+        {true, "yes"}
+    end
+  end
+
+  defp put_native_clean(verdict, {clean, stat}),
+    do: verdict |> Map.put(:native_clean, clean) |> put_stat("native_clean", stat)
+
+  @doc false
+  # Public for tests. The first of section 1.1's conditions (2 to 9) the
+  # trace of the natively built package under test fails, `nil` when none:
+  # `decided` the judged events by owner, `libs` every library mapped
+  # after the start (`MappedLibs`, the allowed ones), `rule2?` the
+  # `makefile_rule2` flag. Cheapest first; the tree after the compile last.
+  @spec native_clean_problem(Context.t(), list(), [String.t()], boolean()) :: String.t() | nil
+  def native_clean_problem(%Context{package: package} = ctx, decided, libs, rule2?) do
+    Enum.find_value(
+      [
+        fn -> unless rule2?, do: "makefile_rule2 off" end,
+        # quic's reviewed hook runs its native build when `QUIC_BUILD_NIF=1`,
+        # which no input records (`Rebar.reviewed_hooks/0`).
+        fn -> if Map.has_key?(Rebar.reviewed_hooks(), package), do: "reviewed rebar3 hook" end,
+        fn -> unless own_manager?(ctx), do: "manager" end,
+        fn -> if owned?(decided, package, "native_build"), do: "native build" end,
+        fn -> if package_lib?(ctx, libs), do: "native library mapped" end,
+        fn -> if owned?(decided, package, "mix_project_paths"), do: "build path read" end,
+        fn ->
+          if foreign_beam(ctx) != nil, do: "beam not compiled from the package's own sources"
+        end,
+        fn -> own_tree_problem(ctx) end
+      ],
+      & &1.()
+    )
+  end
+
+  # Condition 3: the trace's manager for the package is mix or rebar3 and
+  # the one its verified tarball gives (`NativeBuild.manager/2`, design A3).
+  defp own_manager?(%Context{package: package} = ctx) do
+    traced = Context.manager(ctx, package)
+
+    case Context.tarball(ctx, package) do
+      bytes when is_binary(bytes) and traced in ["mix", "rebar3"] ->
+        NativeBuild.manager({:binary, bytes}, Context.dest(ctx, package)) == traced
+
+      _ ->
+        false
+    end
+  end
+
+  defp owned?(decided, owner, kind),
+    do: Enum.any?(decided, &match?({^owner, {:observe, ^kind, _item}}, &1))
+
+  # Condition 5: no library under the package's source or build dir was
+  # mapped (`mapped_libs/5` allows none outside host-native; asserted).
+  defp package_lib?(%Context{package: package} = ctx, libs) do
+    dirs = [ctx.deps[package].dest, ctx.deps[package].build]
+
+    Enum.any?(libs, fn lib ->
+      real = Context.realpath(lib) || lib
+      Enum.any?(dirs, &(is_binary(&1) and Context.under?(real, &1)))
+    end)
+  end
+
+  # Condition 7: the package's tree was exactly its verified tarball's
+  # right after `deps.get` (`native_trees`, `Trees.snapshot/5`'s `keep:`)
+  # and still is after the compile (`clean_tree/2`).
+  defp own_tree_problem(%Context{package: package} = ctx) do
+    case Map.get(ctx.native_trees, package) do
+      {:ok, members} ->
+        if clean_tree(ctx, package) == members, do: nil, else: "tree after the compile"
+
+      _ ->
+        "tree before the compile"
+    end
+  end
+
+  @doc false
+  # Public for tests. `run/3`'s last step (section 1.1, condition 1): a
+  # verdict that is no pass once every hold settled is never native_clean.
+  @spec settle_native_clean(verdict()) :: verdict()
+  def settle_native_clean(%{status: :pass} = verdict), do: verdict
+
+  def settle_native_clean(%{native_clean: true} = verdict),
+    do: put_native_clean(verdict, {false, "no: not a pass"})
+
+  def settle_native_clean(verdict), do: verdict
 
   # What a guarded-module proof needs of the first build
   # (`GuardedProof.hold/3`): the package's build dir and the closure's apps
