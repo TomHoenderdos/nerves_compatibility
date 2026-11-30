@@ -1,0 +1,253 @@
+defmodule NccWorker.Tracer.FixturesVersionSitesTest do
+  # Judge revision 37 on real traced compiles: Hex-released path
+  # dependencies (trees verified against their tarballs) shaped like the
+  # module-body `System.version/0` reads of dialyxir 1.4.8 and 1.4.9, mimic
+  # 2.5.0 and path_glob 0.2.0, which keep the major and minor alone and now
+  # pass, and like spandex_datadog 1.4.0, version_tasks 0.12.0 and serum
+  # 1.5.1, which bake the whole version into a beam and still refuse. One
+  # more: a line that passes by itself, with a later macro emitting a second
+  # read under its line, which the exact count refuses. Starts real `elixir`
+  # VMs: the :real_vm group.
+  use ExUnit.Case, async: true, group: :real_vm
+
+  alias NccWorker.Portability.Trees
+  alias NccWorker.TracerFixtures
+
+  @moduletag timeout: 900_000
+
+  @refusal "compile-time Elixir patch dependence: System.version/0 read without a patch-invariant Version comparison"
+
+  # dialyxir's lib/dialyxir/project.ex:467, with an imported module of its
+  # own and aliases before it.
+  @dialyxir %{
+    "lib/fx_dialyxir/output.ex" => """
+    defmodule FxDialyxir.Output do
+      def info(text), do: text
+    end
+    """,
+    "lib/fx_dialyxir/project.ex" => """
+    defmodule FxDialyxir.Project do
+      @moduledoc false
+      import FxDialyxir.Output
+
+      alias FxDialyxir.Output
+
+      @max_dep_traversal_depth 100
+
+      def plts_list(deps), do: info("elixir-\#{System.version()}") <> deps
+
+      if System.version() |> Version.parse!() |> (&(&1.major >= 1 and &1.minor >= 15)).() do
+        defp app_dep_specs(app), do: {Application.spec(app, :applications) || [], []}
+      else
+        defp app_dep_specs(app), do: {Application.spec(app, :applications) || []}
+      end
+
+      def specs(app), do: app_dep_specs(app)
+      def depth, do: {@max_dep_traversal_depth, Output}
+    end
+    """
+  }
+
+  # mimic's lib/mimic/module.ex:4 and the attribute's one use.
+  @mimic %{
+    "lib/fx_mimic/module.ex" => """
+    defmodule FxMimic.Module do
+      alias FxMimic.{Cover, Server}
+
+      @elixir_version System.version() |> Float.parse() |> elem(0)
+      @moduledoc false
+
+      def original(module), do: "\#{module}.Original" |> String.to_atom()
+
+      if @elixir_version >= 1.18 do
+        def struct_kind, do: {:new, Cover, Server}
+      else
+        def struct_kind, do: {:old, Cover, Server}
+      end
+    end
+    """
+  }
+
+  # path_glob's lib/path_glob.ex:10, an imported macro used after it, as
+  # path_glob uses NimbleParsec's defparsecp/3.
+  @path_glob %{
+    "lib/fx_path_glob/macros.ex" => """
+    defmodule FxPathGlob.Macros do
+      defmacro defhello(name), do: quote(do: def(unquote(name)(), do: :hello))
+    end
+    """,
+    "lib/fx_path_glob.ex" => """
+    defmodule FxPathGlob do
+      @moduledoc \"\"\"
+      Glob matching without any filesystem interaction.
+      \"\"\"
+
+      import FxPathGlob.Macros, only: [defhello: 1]
+
+      if System.version() >= "1.11" && Code.ensure_loaded?(Mix) && Mix.env() == :test do
+        require Logger
+        def debug(message), do: Logger.debug(message)
+      else
+        def debug(_message), do: :ok
+      end
+
+      defhello(:hello)
+    end
+    """
+  }
+
+  # spandex_datadog's lib/spandex_datadog/api_server.ex:41.
+  @spandex %{
+    "lib/fx_spandex.ex" => """
+    defmodule FxSpandex do
+      @headers [
+        {"Content-Type", "application/msgpack"},
+        {"Datadog-Meta-Lang-Version", System.version()}
+      ]
+
+      def headers, do: @headers
+    end
+    """
+  }
+
+  # version_tasks' lib/version_tasks.ex:365.
+  @version_tasks %{
+    "lib/fx_version_tasks.ex" => """
+    defmodule FxVersionTasks do
+      def elixir_version(), do: unquote(System.version())
+    end
+    """
+  }
+
+  # serum's lib/serum/plugin/loader.ex:12.
+  @serum %{
+    "lib/fx_serum.ex" => """
+    defmodule FxSerum do
+      @elixir_version Version.parse!(System.version())
+
+      def elixir_version, do: to_string(@elixir_version)
+    end
+    """
+  }
+
+  # Line 4 passes by itself; `again/1` later emits `@leak System.version()`
+  # under line 4's metadata, a read the trace puts on the same site.
+  @hidden %{
+    "lib/fx_hidden/macros.ex" => """
+    defmodule FxHidden.Macros do
+      defmacro again(line) do
+        read = {{:., [line: line], [{:__aliases__, [line: line], [:System]}, :version]}, [line: line], []}
+        quote(do: @leak(unquote(read)))
+      end
+    end
+    """,
+    "lib/fx_hidden.ex" => """
+    defmodule FxHidden do
+      import FxHidden.Macros
+
+      @new System.version() >= "1.11"
+
+      def new, do: @new
+
+      again(4)
+
+      def leak, do: @leak
+    end
+    """
+  }
+
+  @deps %{
+    "fx_dialyxir" => @dialyxir,
+    "fx_mimic" => @mimic,
+    "fx_path_glob" => @path_glob,
+    "fx_spandex" => @spandex,
+    "fx_version_tasks" => @version_tasks,
+    "fx_serum" => @serum,
+    "fx_hidden" => @hidden
+  }
+
+  setup_all do
+    root =
+      Path.join(System.tmp_dir!(), "ncc-fixtures-vsites-#{System.unique_integer([:positive])}")
+
+    on_exit(fn -> File.rm_rf(root) end)
+
+    runs =
+      @deps
+      |> Task.async_stream(
+        fn {name, files} ->
+          dir = Path.join(root, name)
+          hex_home = Path.join(dir, "hex")
+          mix_exs = TracerFixtures.mix_exs(name, "")
+          contents = Map.put(files, "mix.exs", mix_exs)
+
+          {app, release} =
+            TracerFixtures.hex_release(hex_home, name, Map.keys(contents), contents)
+
+          releases = %{app => release}
+          dep = %{mix_exs: mix_exs, files: files}
+          proj = TracerFixtures.project(dir, [name], %{name => dep})
+          trees = Trees.snapshot(proj, releases, hex_home, [])
+          traced = TracerFixtures.trace(proj, [name])
+          opts = [releases: releases, hex_home: hex_home, trees: trees]
+          {name, %{proj: proj, traced: traced, trees: trees, opts: opts}}
+        end,
+        timeout: :infinity,
+        ordered: false
+      )
+      |> Map.new(fn {:ok, run} -> run end)
+
+    %{runs: runs}
+  end
+
+  defp verdict(ctx, name) do
+    run = ctx.runs[name]
+    assert {:ok, 0} = run.traced.result, run.traced.log
+    assert %{^name => {:ok, _}} = run.trees
+    TracerFixtures.judge(run.proj, name, run.traced, [], run.opts)
+  end
+
+  defp reads(v) do
+    for %{"mfa" => "System.version/0"} = item <- v.observations["elixir_version"] || [],
+        do: item
+  end
+
+  for {name, file, form} <- [
+        {"fx_dialyxir", "lib/fx_dialyxir/project.ex", "capture"},
+        {"fx_mimic", "lib/fx_mimic/module.ex", "float"},
+        {"fx_path_glob", "lib/fx_path_glob.ex", "compare"}
+      ] do
+    test "#{name}: a module-body read that keeps the major and minor passes", ctx do
+      assert %{status: :pass, reason: nil} = v = verdict(ctx, unquote(name))
+
+      marked =
+        for %{"invariant" => %{"reads" => 1, "forms" => [%{"form" => form}]}} = item <- reads(v),
+            do: {item["module"], item["file"], form}
+
+      assert [{"elixir_compiler_" <> _, unquote(file), unquote(form)}] = marked, inspect(reads(v))
+    end
+  end
+
+  for name <- ["fx_spandex", "fx_version_tasks", "fx_serum"] do
+    test "#{name}: a read that bakes the whole version still refuses", ctx do
+      assert %{status: :skip, reason: @refusal <> _} = v = verdict(ctx, unquote(name))
+      assert Enum.all?(reads(v), &(not Map.has_key?(&1, "invariant"))), inspect(reads(v))
+    end
+  end
+
+  test "a second read a macro emits under a passing line refuses by the count", ctx do
+    assert %{status: :skip, reason: @refusal <> rest} = v = verdict(ctx, "fx_hidden")
+    assert rest =~ "(lib/fx_hidden.ex:4)"
+
+    # Both reads carry the line's mark (one read on it), so the judge sees
+    # two reads for a line of one; the verdict's list holds each item once.
+    assert [%{"line" => 4, "invariant" => %{"reads" => 1}}] = reads(v)
+
+    events =
+      for %{"mfa" => "System.version/0", "user" => %{"file" => "lib/fx_hidden.ex"} = user} <-
+            ctx.runs["fx_hidden"].traced.report.events,
+          do: user["line"]
+
+    assert events == [4, 4]
+  end
+end
