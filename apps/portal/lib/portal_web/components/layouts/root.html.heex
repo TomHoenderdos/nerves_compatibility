@@ -37,30 +37,7 @@
         window.addEventListener("phx:set-theme", (e) => setTheme(e.target.dataset.phxTheme));
       })();
     </script>
-    <%= if umami_id = Application.get_env(:portal, :umami_website_id) do %>
-      <%!-- data-cfasync="false" keeps Cloudflare Rocket Loader from rewriting the
-           tag. Rocket Loader loads it through its own shim, which leaves
-           document.currentScript null, and that is where the tracker reads its
-           website id from, so every pageview would be dropped.
-           data-performance="true" is opt-in per tag: without it the tracker
-           never starts its PerformanceObserver, so ttfb/fcp/lcp/cls/inp stay
-           empty and the Performance view in Umami shows nothing.
-           async rather than defer only stops the tracker from delaying
-           DOMContentLoaded; it still delays `load` either way. Umami's slow
-           POST /api/send (0.13 / 0.47 / 2.1 s on 2026-10-07) never blocked the
-           page: it is a keepalive fetch started after readyState "complete".
-           document.currentScript is still set for an async classic script,
-           so the website id is still read, and data-cfasync="false" still
-           keeps Rocket Loader away. --%>
-      <script
-        async
-        data-cfasync="false"
-        src={PortalWeb.Layouts.umami_script_host() <> "/script.js"}
-        data-website-id={umami_id}
-        data-performance="true"
-      >
-      </script>
-    <% end %>
+    <PortalWeb.Layouts.umami />
   </head>
   <body>
     {@inner_content}

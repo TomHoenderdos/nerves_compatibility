@@ -3,7 +3,9 @@ defmodule PortalWeb.PrecompiledHomeController do
   `/precompiled`: the page about the `precompiled` client. It says what the
   client does, how fast, where it works, and how to add it. One
   self-contained document (`PortalWeb.PrecompiledHomeHTML`): no layout, no
-  script, no session.
+  script of its own, no session. It loads the site's Umami tag
+  (`PortalWeb.Layouts.umami/1`) when one is configured, and only then does
+  its policy allow that one origin.
 
   `/api/precompiled` itself, the root of the API and so the `/` of every
   content host in front of it (`docs/PRECOMPILED_CDN.md`), sends a browser
@@ -47,6 +49,7 @@ defmodule PortalWeb.PrecompiledHomeController do
     %{packages: packages, systems: systems} = Cache.fetch({__MODULE__, :live}, &live/0)
 
     conn
+    |> allow_analytics()
     |> put_resp_header("cache-control", "public, max-age=300")
     |> render(:index,
       packages: packages,
@@ -57,6 +60,26 @@ defmodule PortalWeb.PrecompiledHomeController do
       timings: timings(),
       timings_setup: @timings_setup
     )
+  end
+
+  # The `:precompiled_home` pipeline's policy loads nothing. The Umami tag
+  # needs its script from the analytics origin and its page views sent back
+  # there with `fetch`, so a configured site id adds that origin to both.
+  defp allow_analytics(conn) do
+    case {Application.get_env(:portal, :umami_website_id),
+          get_resp_header(conn, "content-security-policy")} do
+      {nil, _} ->
+        conn
+
+      {_id, [policy]} ->
+        host = PortalWeb.Layouts.umami_script_host()
+
+        put_resp_header(
+          conn,
+          "content-security-policy",
+          policy <> "; script-src #{host}; connect-src #{host}"
+        )
+    end
   end
 
   # `no-store` and `vary: accept` on both answers: a pull zone keys its cache

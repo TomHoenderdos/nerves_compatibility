@@ -32,7 +32,7 @@ defmodule PortalWeb.Layouts do
   @umami_script_host "https://analytics.tomhoenderdos.nl"
 
   @doc """
-  Origin of the Umami analytics tag `root.html.heex` renders.
+  Origin of the Umami analytics tag `umami/1` renders.
 
   Exposed as a function for the same reason as `title_suffix/0`:
   `PortalWeb.Plugs.ContentSecurityPolicy` has to allow this exact origin in
@@ -40,6 +40,41 @@ defmodule PortalWeb.Layouts do
   would drift.
   """
   def umami_script_host, do: @umami_script_host
+
+  @doc """
+  The Umami analytics tag, when `:umami_website_id` is set; nothing
+  otherwise. The root layout renders it, and so does `/precompiled`, which
+  has no layout of its own.
+  """
+  def umami(assigns) do
+    assigns = assign(assigns, :website_id, Application.get_env(:portal, :umami_website_id))
+
+    ~H"""
+    <%!-- data-cfasync="false" keeps Cloudflare Rocket Loader from rewriting the
+         tag. Rocket Loader loads it through its own shim, which leaves
+         document.currentScript null, and that is where the tracker reads its
+         website id from, so every pageview would be dropped.
+         data-performance="true" is opt-in per tag: without it the tracker
+         never starts its PerformanceObserver, so ttfb/fcp/lcp/cls/inp stay
+         empty and the Performance view in Umami shows nothing.
+         async rather than defer only stops the tracker from delaying
+         DOMContentLoaded; it still delays `load` either way. Umami's slow
+         POST /api/send (0.13 / 0.47 / 2.1 s on 2026-10-07) never blocked the
+         page: it is a keepalive fetch started after readyState "complete".
+         document.currentScript is still set for an async classic script,
+         so the website id is still read, and data-cfasync="false" still
+         keeps Rocket Loader away. --%>
+    <script
+      :if={@website_id}
+      async
+      data-cfasync="false"
+      src={umami_script_host() <> "/script.js"}
+      data-website-id={@website_id}
+      data-performance="true"
+    >
+    </script>
+    """
+  end
 
   @doc """
   The `<head>` metadata that is not the title: description, canonical URL, and
