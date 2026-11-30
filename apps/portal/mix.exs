@@ -77,7 +77,7 @@ defmodule Portal.MixProject do
       {:jason, "~> 1.2"},
       {:dns_cluster, "~> 0.3.1"},
       {:bandit, "~> 1.5"},
-      {:cinder, "~> 0.17"},
+      {:cinder, "~> 0.18"},
       {:open_api_spex, "~> 3.22"}
     ]
   end
