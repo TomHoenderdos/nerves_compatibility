@@ -165,15 +165,15 @@ defmodule Portal.BuilderDrainTest do
       {:ok, script} = Agent.start_link(fn -> outcomes end)
 
       fn ids ->
-        case Agent.get_and_update(script, fn
-               [next | rest] -> {next, rest}
-               [] -> {:ok, []}
-             end) do
+        case Agent.get_and_update(script, &next_outcome/1) do
           :fail -> raise dropped()
           :ok -> BuilderDrain.fetch_rows(ids)
         end
       end
     end
+
+    defp next_outcome([next | rest]), do: {next, rest}
+    defp next_outcome([]), do: {:ok, []}
 
     @tag :capture_log
     test "a dropped job read is retried with a growing backoff", ctx do
