@@ -329,7 +329,11 @@ defmodule NccWorker.Tracer.ChannelsTest do
           {Code, :load_file, ["x.exs", "."]},
           {:elixir_compiler, :string, ["1", "nofile", :f]},
           {:elixir_compiler, :quoted, [:ok, "nofile", :f]},
-          {:elixir_compiler, :file, ["x.ex", :f]}
+          {:elixir_compiler, :file, ["x.ex", :f]},
+          # S23 review round 1 (B1, F4): the primitives under them, which can
+          # compile a module body under any file name.
+          {:elixir_compiler, :compile, [:ok, [], [], %{}]},
+          {:elixir_compiler, :interpret, [:ok, [], %{}]}
         ] do
       assert {:nested_compile, %{}} == classify(m, f, args)
       assert {m, f, length(args)} in patterns or {m, :_, :_} in patterns
@@ -346,6 +350,31 @@ defmodule NccWorker.Tracer.ChannelsTest do
     assert :unknown == classify(:elixir_compiler, :get_opt, [:x])
     assert :unknown == classify(Code, :ensure_loaded?, [:x])
     assert :unknown == classify(Module, :concat, [A, B])
+  end
+
+  # S23 review round 1 (B1): every module compile, with the file its Env
+  # names; the judge counts one as a nested compile unless a module body
+  # made it in its own file (`NccWorker.Portability.Context`, `nested`).
+  test "a module compile is recorded with its Env's file" do
+    patterns = :ncc_tracer_channels.patterns()
+    assert {:elixir_module, :compile, 6} in patterns
+
+    env = %{__ENV__ | file: "/deps/x/priv/forged.ex"}
+
+    assert {:module_compile, %{file: "/deps/x/priv/forged.ex"}} ==
+             classify(:elixir_module, :compile, [[], X, :ok, [], false, env])
+
+    assert {:module_compile, %{file: :null}} ==
+             classify(:elixir_module, :compile, [[], X, :ok, [], false, %{}])
+
+    assert :unknown == classify(:elixir_module, :next_counter, [nil])
+
+    # Module.eval_quoted/2,3,4 (S23 review F4): code evaluated in a module's
+    # body under any file and line.
+    for args <- [[X, :ok], [X, :ok, []], [X, :ok, [], [file: "priv/forged.ex"]]] do
+      assert {:module_compile, %{eval: true}} == classify(Module, :eval_quoted, args)
+      assert {Module, :eval_quoted, length(args)} in patterns
+    end
   end
 
   # Mix's compile entry points return the compile's diagnostics to their

@@ -246,6 +246,66 @@ defmodule NccWorker.Portability.ContextTest do
            }
   end
 
+  # S23 review round 1 (B1): a module compile (`:elixir_module.compile/6`)
+  # is a nested compile unless a module body made it itself, frame for
+  # frame, under an Env of that body's own file: what `defmodule` nested in
+  # a module body does. Anything else could name any file.
+  test "module_compiles keeps a module compile no module body made in its own file",
+       %{dir: dir, proj: proj} do
+    body = fn module, file ->
+      %{"module" => module, "function" => "__MODULE__", "arity" => 1, "file" => file, "line" => 4}
+    end
+
+    compile = fn ts, env_file, user, caller, kind ->
+      %{
+        "channel" => "module_compile",
+        "ts" => ts,
+        "mfa" => "elixir_module:compile/6",
+        "arg" => %{"file" => env_file},
+        "user" => user,
+        "caller" => caller,
+        "caller_kind" => kind
+      }
+    end
+
+    abs = Path.join(proj, "deps/pkg/lib/sub/a.ex")
+    own = body.("elixir_compiler_3", "lib/sub/a.ex")
+    func = %{own | "module" => "Elixir.Pkg", "function" => "__after_compile__", "arity" => 2}
+
+    benign = [
+      compile.(31, abs, own, own, "user"),
+      compile.(32, "lib/sub/a.ex", own, own, "user")
+    ]
+
+    report = %{report(dir, proj, ["pkg"]) | events: benign}
+    assert %{nested: nested, module_compiles: compiles} = build(dir, proj, "pkg", report)
+    assert {nested, compiles} == {%{}, %{}}
+
+    for {event, why} <- [
+          {compile.(33, Path.join(proj, "deps/pkg/priv/data.txt"), own, own, "user"),
+           "other file"},
+          {compile.(33, "priv/data.txt", own, own, "user"), "other relative file"},
+          {compile.(33, nil, own, own, "user"), "no file"},
+          {compile.(33, abs, func, func, "user"), "a function frame"},
+          {compile.(33, abs, own, %{own | "line" => 5}, "user"), "another caller"},
+          {compile.(33, abs, own, own, "toolchain"), "a toolchain caller"},
+          {compile.(
+             33,
+             abs,
+             body.("elixir_compiler_x", "lib/sub/a.ex"),
+             body.("elixir_compiler_x", "lib/sub/a.ex"),
+             "user"
+           ), "not a body"},
+          {compile.(33, abs, nil, nil, "user"), "no frame"},
+          {%{compile.(33, nil, own, own, "user") | "arg" => %{"eval" => true}}, "eval_quoted"}
+        ] do
+      report = %{report(dir, proj, ["pkg"]) | events: benign ++ [event]}
+
+      assert %{nested: nested, module_compiles: compiles} = build(dir, proj, "pkg", report)
+      assert {nested, compiles} == {%{}, %{"pkg" => ["elixir_module:compile/6"]}}, why
+    end
+  end
+
   # S19: the Mix VM's `erlang_compile` lines, the returns of Mix's
   # `Mix.Compilers.Erlang.compile_entries/6`, by the dependency whose window
   # both the call and its return fall in: only an `ok` one with a stale

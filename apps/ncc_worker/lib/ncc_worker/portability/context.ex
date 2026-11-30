@@ -72,6 +72,7 @@ defmodule NccWorker.Portability.Context do
     hex: {nil, %{}},
     preloaded: %{},
     nested: %{},
+    module_compiles: %{},
     ensured: %{},
     erlang_compiled: %{},
     trees: %{},
@@ -109,6 +110,7 @@ defmodule NccWorker.Portability.Context do
           hex: {String.t() | nil, map()},
           preloaded: %{String.t() => String.t()},
           nested: %{(String.t() | atom()) => [String.t()]},
+          module_compiles: %{(String.t() | atom()) => [String.t()]},
           ensured: %{{term(), String.t(), String.t()} => integer()},
           erlang_compiled: %{String.t() => [integer()]},
           trees: %{String.t() => Trees.tree()},
@@ -191,6 +193,7 @@ defmodule NccWorker.Portability.Context do
       ctx
       | cd: changed_dir(ctx, report),
         nested: nested(ctx, report),
+        module_compiles: module_compiles(ctx, report),
         erlang_compiled: erlang_compiled(ctx, report.erlang_compiles),
         moved_deps: moved_deps(Keyword.get(opts, :moved_deps), ctx.deps_path)
     }
@@ -288,19 +291,63 @@ defmodule NccWorker.Portability.Context do
   # VM's events (`:outside` too), by app for a child VM's. The first is the
   # one a reason names; a judge that lets a window through by its marks
   # (`NccWorker.Portability.ConfigReads`) needs every one.
-  defp nested(ctx, report) do
+  defp nested(ctx, report), do: marks(ctx, report, &nested_mark?/3)
+
+  # S23 review round 1 (B1): the windows a module was compiled in under an
+  # Env no module body of that file made (`module_compile`:
+  # `:elixir_module.compile/6` but the `defmodule` a module body nests,
+  # `Module.eval_quoted/2,3,4`), by owner, each mark once: a module body
+  # there can name any file and line. Only the patch-invariant version rule
+  # reads them (`NccWorker.Portability.Events`); `nested` stays as it was.
+  defp module_compiles(ctx, report), do: marks(ctx, report, &module_compile_mark?/3)
+
+  defp marks(ctx, report, mark?) do
     main =
-      for %{"channel" => "nested_compile"} = e <- report.events, do: {owner(ctx, e), e["mfa"]}
+      for e <- report.events,
+          owner = owner(ctx, e),
+          mark?.(ctx, e, owner),
+          do: {owner, e["mfa"]}
 
     children =
       for {app, %{events: events}} <- report.children,
-          %{"channel" => "nested_compile"} = e <- events,
+          e <- events,
+          mark?.(ctx, e, app),
           do: {app, e["mfa"]}
 
     (main ++ children)
     |> Enum.uniq()
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
   end
+
+  defp nested_mark?(_ctx, %{"channel" => "nested_compile"}, _owner), do: true
+  defp nested_mark?(_ctx, _event, _owner), do: false
+
+  defp module_compile_mark?(ctx, %{"channel" => "module_compile"} = e, owner),
+    do: not own_module_compile?(ctx, e, owner)
+
+  defp module_compile_mark?(_ctx, _event, _owner), do: false
+
+  # The module body itself made the call (its `elixir_compiler_N` frame is
+  # the caller, frame for frame), under an Env whose file is that body's
+  # own: `defmodule` nested in a module body. Mix compiles a top-level
+  # module from the compiler's own frames, so it is never recorded.
+  defp own_module_compile?(ctx, %{"user" => %{} = user, "caller" => %{} = caller} = e, owner) do
+    keys = ~w(module function arity file line)
+    frame = Map.take(user, keys)
+
+    with "user" <- e["caller_kind"],
+         true <- map_size(frame) == 5 and frame == Map.take(caller, keys),
+         "elixir_compiler_" <> n <- user["module"],
+         true <- String.match?(n, ~r/\A[0-9]+\z/),
+         file when is_binary(file) <- get_in(e, ["arg", "file"]),
+         real when is_binary(real) <- resolve(ctx, file, owner) do
+      real == resolve(ctx, user["file"], owner)
+    else
+      _ -> false
+    end
+  end
+
+  defp own_module_compile?(_ctx, _event, _owner), do: false
 
   @doc """
   S19: the times of the Mix VM's `erlang_compile` lines (`Report`) by the

@@ -34,6 +34,12 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
 
       @max_dep_traversal_depth 100
 
+      # A module nested in the body: a module compile the body makes in its
+      # own file, which is no nested compile.
+      defmodule Formatter do
+        def name, do: :short
+      end
+
       def plts_list(deps), do: info("elixir-\#{System.version()}") <> deps
 
       if System.version() |> Version.parse!() |> (&(&1.major >= 1 and &1.minor >= 15)).() do
@@ -193,8 +199,7 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     """
   }
 
-  # The same compile as the body's last statement: a tail call, which leaves
-  # no frame of the module body that made it.
+  # The same compile as the body's last statement.
   @forged_tail %{
     "priv/forged.ex" => @forged_file,
     "lib/fx_forged_tail.ex" => """
@@ -349,6 +354,36 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
   end
 
   defp refusals(v), do: for(%{"reason" => r} <- v.observations["refusals"] || [], do: r)
+
+  # The marks `Context.module_compiles` keeps for the dependency's window;
+  # `Context.nested` keeps none there.
+  defp nested(ctx, name) do
+    run = ctx.runs[name]
+    built = NccWorker.Portability.Context.build(run.proj, name, run.traced.report, [], run.opts)
+    assert Map.get(built.nested, name, []) == []
+    Map.get(built.module_compiles, name, [])
+  end
+
+  test "a module nested in a module body is no nested compile", ctx do
+    assert nested(ctx, "fx_dialyxir") == []
+
+    compiles =
+      for %{"channel" => "module_compile", "user" => %{"file" => file}} <-
+            ctx.runs["fx_dialyxir"].traced.report.events,
+          do: file
+
+    assert compiles == ["lib/fx_dialyxir/project.ex"]
+  end
+
+  # B1's defence in depth: the module compile under another file is itself
+  # a nested compile (Module.eval_quoted/4 is one by name), as the body's
+  # last statement too: the body frame is still on the stack there.
+  test "a module compile under another file, or Module.eval_quoted/4, marks the window", ctx do
+    for name <- ["fx_forged", "fx_forged_tail", "fx_innocent"],
+        do: assert(nested(ctx, name) == ["elixir_module:compile/6"], name)
+
+    assert nested(ctx, "fx_eval") == ["Module.eval_quoted/4"]
+  end
 
   # The forged module bodies name priv/forged.ex, a member of the verified
   # tree Mix never compiled: no read there is marked, and the revision 37

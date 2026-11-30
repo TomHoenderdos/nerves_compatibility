@@ -1551,6 +1551,16 @@ defmodule NccWorker.Portability.EventsTest do
       assert mark(Events.decide(body_read(3), context, "pkg")) == nil
     end
 
+    test "a module compile is the nested-compile list's, never a decision", ctx do
+      compile = %{
+        body_read(3)
+        | "channel" => "module_compile",
+          "mfa" => "elixir_module:compile/6"
+      }
+
+      assert :ignore = Events.decide(Map.put(compile, "arg", %{"file" => "x"}), ctx.ctx, "pkg")
+    end
+
     test "a link in place of the file", ctx do
       context = verified(ctx)
       file = Path.join(ctx.pkg, "lib/pkg.ex")
@@ -1572,6 +1582,11 @@ defmodule NccWorker.Portability.EventsTest do
                )
              ) ==
                nil
+
+      # Review round 1 (B1): a module compiled under an Env no module body of
+      # its file made, or Module.eval_quoted/2,3,4, in the window.
+      compiled = %{context | module_compiles: %{"pkg" => ["elixir_module:compile/6"]}}
+      assert mark(Events.decide(body_read(3), compiled, "pkg")) == nil
 
       assert mark(Events.decide(body_read(3), %{context | cd: MapSet.new(["pkg"])}, "pkg")) == nil
       assert mark(Events.decide(body_read(3), context, :outside)) == nil

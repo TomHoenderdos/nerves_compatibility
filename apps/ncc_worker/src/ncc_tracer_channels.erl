@@ -132,15 +132,28 @@ patterns() ->
                       {require_file, [1, 2]}, {eval_string, [1, 2, 3]}, {eval_quoted, [1, 2, 3]},
                       {eval_file, [1, 2]}, {with_diagnostics, [1, 2]},
                       {eval_quoted_with_env, [3, 4]}, {load_file, [1, 2]}]).
-%% What Code's compile functions run, called directly.
+%% What Code's compile functions run, called directly, and (S23 review
+%% round 1, B1) the compiler's own entry that compiles a module body or a
+%% file's code under the Env it is given, interpret/3 on Elixir 1.20: a
+%% package calling one can run code whose frames name any file.
 -define(NESTED_ERLANG, [{elixir_compiler, string, 3}, {elixir_compiler, quoted, 3},
-                        {elixir_compiler, file, 2}]).
+                        {elixir_compiler, file, 2}, {elixir_compiler, compile, 4},
+                        {elixir_compiler, interpret, 3}]).
+%% S23 review round 1 (B1): what defmodule, Module.create/3 and a defmodule
+%% at run time call, recorded as `module_compile` with the file of the Env
+%% it is given, and Module.eval_quoted/2,3,4, which evaluates code in a
+%% module's body under the file and line it is given (:elixir.eval_quoted/3,
+%% no Code function), as `module_compile` too. Only the patch-invariant
+%% version rule reads them (NccWorker.Portability.Context, module_compiles):
+%% every other rule's nested-compile marks stay as they were.
+-define(MODULE_COMPILE, {elixir_module, compile, 6}).
+-define(EVAL_QUOTED, [{'Elixir.Module', eval_quoted, A} || A <- [2, 3, 4]]).
 
 nested_compile_patterns() ->
     [{'Elixir.Code', F, A} || {F, As} <- ?NESTED_CODE, A <- As]
         ++ ?NESTED_ERLANG
         ++ [{'Elixir.Kernel.ParallelCompiler', '_', '_'}, {'Elixir.Module', create, 3},
-            {'Elixir.Module.ParallelChecker', '_', '_'}].
+            {'Elixir.Module.ParallelChecker', '_', '_'}, ?MODULE_COMPILE | ?EVAL_QUOTED].
 
 %% Mix's compile entry points, which hand a compile's diagnostics to their
 %% caller: running a task whose name says it compiles (Mix.Task.run/rerun of
@@ -391,6 +404,10 @@ written(Term) ->
 nested_compile(true) -> {nested_compile, #{}};
 nested_compile(false) -> unknown.
 
+%% The file an Env names (a %Macro.Env{}, a map): a binary, else null.
+env_file(#{file := File}) when is_binary(File) -> File;
+env_file(_Env) -> null.
+
 classify(M, F, Args) ->
     case specific(M, F, Args) of
         unknown -> generic(M, F, Args);
@@ -429,6 +446,10 @@ specific('Elixir.Mix.Task', F, [Task | Rest]) when (F =:= run orelse F =:= rerun
     nested_compile(compile_task(Task));
 specific('Elixir.Mix.ProjectStack', prepend_after_compiler, [_, _]) -> {nested_compile, #{}};
 specific('Elixir.Module', create, [_, _, _]) -> {nested_compile, #{}};
+specific('Elixir.Module', eval_quoted, Args) when length(Args) >= 2, length(Args) =< 4 ->
+    {module_compile, #{eval => true}};
+specific(elixir_module, compile, [_Meta, _Module, _Block, _Vars, _Prune, Env]) ->
+    {module_compile, #{file => env_file(Env)}};
 specific(elixir_compiler, F, Args) ->
     nested_compile(lists:member({elixir_compiler, F, length(Args)}, ?NESTED_ERLANG));
 specific(erlang, function_exported, [M, _F, _A]) -> {probe, #{module => term_name(M)}};

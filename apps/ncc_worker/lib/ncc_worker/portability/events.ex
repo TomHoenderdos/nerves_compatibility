@@ -538,6 +538,11 @@ defmodule NccWorker.Portability.Events do
   # Marks its window (`Context.nested`); refuses nothing by itself.
   defp channel("nested_compile", _event, _ctx, _owner), do: :ignore
 
+  # A module compile (S23 review round 1, B1): `Context.module_compiles`
+  # keeps one that no module body made in its own file; refuses nothing by
+  # itself.
+  defp channel("module_compile", _event, _ctx, _owner), do: :ignore
+
   defp channel(channel, event, ctx, owner) when channel in @probe_channels,
     do: Probes.decide(event, ctx, owner)
 
@@ -1203,6 +1208,7 @@ defmodule NccWorker.Portability.Events do
          %{"module" => "elixir_compiler_" <> n, "file" => file} when n != "" <- user,
          true <- String.match?(n, ~r/\A[0-9]+\z/),
          [] <- Map.get(ctx.nested, owner, []),
+         [] <- Map.get(ctx.module_compiles, owner, []),
          dir when is_binary(dir) <- Context.cwd(ctx, owner),
          {:ok, members} <- Map.get(ctx.trees, owner),
          sha when is_binary(sha) <- Map.get(members, file) do

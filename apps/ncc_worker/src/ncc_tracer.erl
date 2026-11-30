@@ -1148,7 +1148,8 @@ classified(erlang, F, _Args, Extent, {Pid, _, _, _, _, _, _}, _Stack, St)
     spawn_call(Pid, Extent, St);
 classified(_M, _F, _Args, toolchain, _Info, _Stack, St) -> St;
 classified(M, F, Args, {user, _, _, _} = Extent, Info, Stack, St) ->
-    case M =:= elixir_compiler orelse ncc_tracer_channels:checker_module(M) of
+    case M =:= elixir_compiler orelse M =:= elixir_module
+         orelse ncc_tracer_channels:checker_module(M) of
         true -> toolchain_entry(M, F, Args, Extent, Info, Stack, St);
         false ->
             case {ncc_tracer_channels:mix_state(M, F, length(Args)),
