@@ -146,7 +146,8 @@ defmodule Portal.Precompiled.Batches do
 
     {manifests, manifests_v2} = Enum.reduce(reused ++ rendered, {%{}, %{}}, &put_package/2)
 
-    remember(rendered, Catalog.precompiled_fingerprints())
+    # Nothing rendered, nothing to remember: skip the second full read.
+    if rendered != [], do: remember(rendered, Catalog.precompiled_fingerprints())
     forget_all_but(names)
 
     # Rendered once per batch; no manifest depends on it, so a new system

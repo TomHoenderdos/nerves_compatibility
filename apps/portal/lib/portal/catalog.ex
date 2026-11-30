@@ -1362,9 +1362,18 @@ defmodule Portal.Catalog do
   `deterministic_builds_enabled`, `foreign_priv_enabled`,
   `relocated_enabled`) are in it through a count of their changes.
   """
+  # The bound of the batch's two full-catalog reads (this one and
+  # `packages_with_precompiled_files/0`; only `Portal.Precompiled.Batches`
+  # calls them). On 2026-11-30, under an ingest backfill, the package list
+  # took 119 s of the old 2 minutes and five of six first attempts died at
+  # it, throwing away every manifest already rendered.
+  @precompiled_read_timeout :timer.minutes(10)
+
   @spec precompiled_fingerprints() :: %{String.t() => String.t()}
   def precompiled_fingerprints do
-    %{rows: rows} = Repo.query!(@precompiled_fingerprints_sql, [], timeout: :timer.minutes(2))
+    %{rows: rows} =
+      Repo.query!(@precompiled_fingerprints_sql, [], timeout: @precompiled_read_timeout)
+
     withheld = Enum.join(Withheld.packages(), ",")
 
     Map.new(rows, fn [name, fingerprint] -> {name, fingerprint <> "|withheld:" <> withheld} end)
@@ -1682,7 +1691,7 @@ defmodule Portal.Catalog do
   def packages_with_precompiled_files do
     %{rows: rows} =
       Portal.Repo.query!(@packages_with_precompiled_files_sql, [Withheld.packages()],
-        timeout: :timer.minutes(2)
+        timeout: @precompiled_read_timeout
       )
 
     List.flatten(rows)
