@@ -8,10 +8,15 @@ defmodule PortalWeb.PrecompiledHomeHTML do
 
   embed_templates "precompiled_home_html/*"
 
-  @doc "Where the `precompiled` docs, source and community live."
+  @doc """
+  Where the `precompiled` docs, source, community and sponsors live.
+  `:sponsor` is nil when no sponsor page is configured.
+  """
   def external(:docs), do: "https://hexdocs.pm/precompiled"
   def external(:setup), do: "https://hexdocs.pm/precompiled/setup.html"
   def external(:github), do: Application.fetch_env!(:portal, :precompiled_client_url)
+  def external(:sponsor), do: Application.get_env(:portal, :sponsor_url)
+  def external(:nerves), do: "https://nerves-project.org"
   def external(:discord), do: "https://discord.gg/TRGeamPf6"
 
   def external(:discord_channel),

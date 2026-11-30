@@ -56,6 +56,27 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
         assert html =~ "Elixir #{elixir} · OTP #{otp}"
       end
     end
+
+    test "thanks the Nerves Project and links the configured sponsor page", %{conn: conn} do
+      html = conn |> get(~p"/precompiled") |> html_response(200)
+      sponsor_url = Application.fetch_env!(:portal, :sponsor_url)
+
+      assert html =~ ~s(href="https://nerves-project.org")
+      assert html =~ "Sponsored by"
+      assert html =~ ~s(href="#{sponsor_url}")
+    end
+
+    test "leaves the sponsor ask out when no sponsor page is configured", %{conn: conn} do
+      previous = Application.get_env(:portal, :sponsor_url)
+      on_exit(fn -> Application.put_env(:portal, :sponsor_url, previous) end)
+      Application.put_env(:portal, :sponsor_url, nil)
+
+      html = conn |> get(~p"/precompiled") |> html_response(200)
+
+      assert html =~ "Sponsored by"
+      refute html =~ "Sponsor on GitHub"
+      refute html =~ ">Sponsor</a>"
+    end
   end
 
   describe "GET /api/precompiled" do

@@ -350,6 +350,11 @@ config :portal, :issues_url, "https://github.com/TomHoenderdos/nerves_compatibil
 # the same reason as the tracker above.
 config :portal, :precompiled_client_url, "https://github.com/TomHoenderdos/elixir_precompiled"
 
+# Where `/precompiled` asks visitors to sponsor the client's development; nil
+# leaves the ask out. In config so a fork does not ask on this maintainer's
+# behalf.
+config :portal, :sponsor_url, "https://github.com/sponsors/TomHoenderdos"
+
 # Content-addressed artifact blob store (firmware, precompiled BEAM, etc).
 # The Build worker moves the worker's files_dir outputs here.
 config :portal, :artifact_store, path: Path.expand("~/.ncc-artifacts")
