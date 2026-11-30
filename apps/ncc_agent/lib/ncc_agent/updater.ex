@@ -228,7 +228,9 @@ defmodule NccAgent.Updater do
     if actual == sha, do: :ok, else: {:error, {:sha256_mismatch, actual}}
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
+  # `update/5` extracts only a release whose sha256 the portal named over
+  # mTLS (`verify/2`), and the agent then runs that release as itself.
+  # sobelow_skip ["Traversal.FileModule", "DOS.Tar"]
   defp extract(tarball, dir) do
     File.rm_rf(dir)
 
