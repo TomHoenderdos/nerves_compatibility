@@ -734,12 +734,15 @@ defmodule NccWorker.BuildCache do
   defp optional?(opts), do: Keyword.get(opts, :optional) == true
 
   # Whether any text file of the package names a parse or core transform,
-  # which runs Erlang code while the package compiles. A grep that fails
-  # counts as one.
+  # which runs Erlang code while the package compiles, or includes a header
+  # of another application (`-include_lib`), whose `-compile` attribute can
+  # name a transform the package's own text never does (fix round 1, M1). A
+  # grep that fails counts as one.
   defp transforms?(dir) do
     excludes = Enum.map(~w(.git _build node_modules), &"--exclude-dir=#{&1}")
     args = ["-r", "-l", "-I", "-F", "--exclude=*.beam"] ++ excludes
-    args = args ++ ["-e", "parse_transform", "-e", "core_transform", "--", dir]
+    args = args ++ ["-e", "parse_transform", "-e", "core_transform", "-e", "include_lib"]
+    args = args ++ ["--", dir]
 
     case System.cmd("grep", args, stderr_to_stdout: true) do
       {_, 1} -> false
@@ -902,7 +905,7 @@ defmodule NccWorker.BuildCache do
   # too large) counts as a match so the dependency stays target-scoped.
   # `scan` is what of each file is matched (`scanned/3`); `opts` the
   # rule-2 options, of which the bounded scan reads `scan_timeout_ms:`,
-  # `scan_budget_ms:` and `scan_hook:` (tests).
+  # `scan_budget_ms:`, `scan_heap_bytes:` and `scan_hook:` (tests).
   # `needles` (case-sensitive) replace grep's case-folded `target`/`mix`.
   defp reads_target?(
          dir,
@@ -942,6 +945,7 @@ defmodule NccWorker.BuildCache do
       cap: if(scan == :whole, do: @target_scan_max_bytes, else: @own_scan_max_bytes),
       timeout_ms: Keyword.get(opts, :scan_timeout_ms, @big_scan_timeout_ms),
       deadline: now_ms() + Keyword.get(opts, :scan_budget_ms, @big_scan_budget_ms),
+      heap_bytes: Keyword.get(opts, :scan_heap_bytes, @big_scan_heap_bytes),
       hook: Keyword.get(opts, :scan_hook)
     }
   end
@@ -985,7 +989,7 @@ defmodule NccWorker.BuildCache do
     else
       {pid, ref} =
         spawn_monitor(fn ->
-          cap_heap()
+          cap_heap(limits.heap_bytes)
           if limits.hook, do: limits.hook.()
           exit({:scanned, read_match?(file, pattern, scan)})
         end)
@@ -1006,8 +1010,8 @@ defmodule NccWorker.BuildCache do
 
   # The file's bytes and the regex's copies are binaries off the heap, so
   # they count too.
-  defp cap_heap do
-    words = div(@big_scan_heap_bytes, :erlang.system_info(:wordsize))
+  defp cap_heap(bytes) do
+    words = div(bytes, :erlang.system_info(:wordsize))
 
     Process.flag(:max_heap_size, %{
       size: words,

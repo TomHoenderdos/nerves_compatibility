@@ -624,7 +624,10 @@ defmodule NccWorker.BuildCacheTest do
     test "with a parse transform in the package, its Erlang files are read whole", ctx do
       for extra <- [
             {"src/other.erl", "-module(other).\n-compile({parse_transform, mix_x}).\n"},
-            {"rebar.config", "{erl_opts, [{core_transform, mix_x}]}."}
+            {"rebar.config", "{erl_opts, [{core_transform, mix_x}]}."},
+            # Fix round 1 (M1): a header of another application can name a
+            # transform the package's own text does not.
+            {"src/other.erl", "-module(other).\n-include_lib(\"dep/include/t.hrl\").\n"}
           ] do
         files = [{"rebar.config", "{deps, []}."}, {"src/mix_x.erl", @erl_mix}, extra]
         name = side_pkg(ctx.deps, files)
@@ -887,6 +890,12 @@ defmodule NccWorker.BuildCacheTest do
       assert own(ctx.deps, "docs")
       # Never sized or read: no time for a bounded scan is needed.
       assert own(ctx.deps, "docs", scan_budget_ms: 0)
+
+      assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, "docs", "mix",
+               docs: false,
+               scan_budget_ms: 0
+             )
+
       assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, "docs", "mix", docs: false)
       # As a dependency, the file is still over its cap.
       refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, "docs", "mix")
@@ -929,6 +938,9 @@ defmodule NccWorker.BuildCacheTest do
              )
 
       refute own(ctx.deps, "slow", scan_budget_ms: 0)
+      # Fix round 1 (F3): a scan past its heap cap is killed (the file's own
+      # bytes count: shared binaries are included).
+      refute own(ctx.deps, "slow", scan_heap_bytes: @mib)
       # The kill leaves no scan running.
       assert own(ctx.deps, "slow")
     end

@@ -20,8 +20,9 @@ defmodule NccWorker.TargetScan do
     * A file that does not parse, is over the bounds, or cannot be printed
       back is looked at whole.
     * With `erlang: :runtime` (`native_side: true`, the caller having found
-      no parse or core transform in the package), an `.erl` or `.hrl` file
-      is skipped (`nil`): nothing in it runs at compile time.
+      no parse or core transform in the package and no `-include_lib` of
+      another application's header, which can name one), an `.erl` or
+      `.hrl` file is skipped (`nil`): nothing in it runs at compile time.
 
   `skipped?/2` is the path-only part of that (doc files, and Erlang
   sources under `erlang: :runtime`), which the caller asks before it sizes
