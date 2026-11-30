@@ -13,7 +13,11 @@ defmodule NccWorker.Portability.Events do
   dependence: `, compile options that may differ between patches), unless
   its line holds only direct literal comparisons
   (`MixExsSlice.direct_version_line?/3`), which `ElixirVersion` then judges
-  over the build's whole minor; any other is ignored. Everything else is allowed by a narrow rule or refused:
+  over the build's whole minor; any other is ignored. A `System.version/0`
+  read a closure dependency's module body makes itself, from a source file
+  its verified tree still holds, carries `"invariant"` when its line keeps
+  only the major and minor (`PatchInvariant.site/2`, judge revision 37),
+  which `ElixirVersion` checks against every read at that site. Everything else is allowed by a narrow rule or refused:
 
     * OS identity: `system_info(otp_release)` is allowed, and `os:type/0`,
       `os:version/0` or `system_info(os_type)` when the first frame after
