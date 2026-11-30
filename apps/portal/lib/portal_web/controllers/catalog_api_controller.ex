@@ -511,6 +511,10 @@ defmodule PortalWeb.CatalogApiController do
   # An SVG for READMEs, outside `/api`.
   operation :badge, false
 
+  # Sobelow reports every SVG body. `svg/3` HTML-escapes the one request
+  # value, the name; status and colour are module constants, and `:browser`
+  # sets `PortalWeb.Plugs.ContentSecurityPolicy` on this route.
+  # sobelow_skip ["XSS.SendResp"]
   def badge(conn, %{"name" => raw_name}) do
     name = String.replace_suffix(raw_name, ".svg", "")
 

@@ -61,14 +61,15 @@ defmodule PortalWeb.Router do
   # `/precompiled`, the page about the precompiled client. No session and a
   # policy that loads nothing: the page has no script of its own, only inline
   # styles and a `data:` favicon. `PrecompiledHomeController` adds the
-  # analytics origin when the Umami tag renders.
+  # analytics origin when the Umami tag renders. One literal string:
+  # Sobelow's Config.CSP reads a concatenated policy as dynamic and reports
+  # it missing.
   pipeline :precompiled_home do
     plug :accepts, ["html"]
 
     plug :put_secure_browser_headers, %{
       "content-security-policy" =>
-        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; " <>
-          "base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+        "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
     }
   end
 

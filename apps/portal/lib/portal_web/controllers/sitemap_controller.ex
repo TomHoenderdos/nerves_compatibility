@@ -26,6 +26,10 @@ defmodule PortalWeb.SitemapController do
   # anything new.
   @max_age 3600
 
+  # Sobelow reports an XML body it cannot trace. The body is the endpoint's
+  # own URL, constant paths, `escape/1`d package names from the catalog and
+  # ISO 8601 timestamps; nothing comes from the request.
+  # sobelow_skip ["XSS.SendResp"]
   def index(conn, _params) do
     base = PortalWeb.Endpoint.url()
 
