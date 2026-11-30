@@ -90,10 +90,11 @@ defmodule NccWorker.Portability do
   `trace_stats["native_clean"]` says how it was judged: `true` only when
   the package under test is natively built in the trace and nothing in the
   trace leaves room for a native step of its own (`native_clean_problem/4`:
-  rule 2 on, its manager mix or rebar3 as its verified tarball gives, no
-  reviewed rebar3 hook of its own, no `native_build` observation, mapped
-  library or `mix_project_paths` observation of its own, every beam from
-  its own sources, its tree its tarball's before (`Context`'s
+  rule 2 and `native_side` on, its manager mix or rebar3 as its verified
+  tarball gives, no reviewed rebar3 hook of its own, no `native_build`
+  observation or mapped library of its own, no `mix_project_paths`
+  observation of its own or made in its own window (fix round 1), every
+  beam from its own sources, its tree its tarball's before (`Context`'s
   `native_trees`) and after the compile). `NccWorker.BuildSelection`
   then leaves its native heuristics to the trace. A verdict that is no
   pass once every hold settled loses it (`settle_native_clean/1`).

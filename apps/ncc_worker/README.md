@@ -568,15 +568,25 @@ With both flags on, a trace that shows no native step ran for the package under 
 (S24 A2): `compile_observations.trace_stats.native_clean` is `"yes"` when the package is on the trace's native list
 and the verdict passes with rule 2 on, Mix built it with the manager its verified tarball gives (`mix` or `rebar3`), it
 is not a reviewed rebar3 hook's app (quic), no `native_build` observation or mapped library is its own, no
-`mix_project_paths` observation is its own (a build path names the target, `_build/rpi4_prod`), every beam in its
-ebin compiled from a regular file of its own tree, and that tree was exactly its verified tarball's right after
-`deps.get` (the tree snapshot keeps it, `Trees.snapshot/5`'s `keep:`) and still is after the compile; `"n/a"` when it
-is not on the native list, and `"no: <the first condition that failed>"` otherwise. Then the static rule
-(`BuildSelection.static_rules/4`, `native_clean: true`, `BuildCache.dep_target_agnostic_rule2?/4` with `native:
-:trace`) leaves out its native source dirs, native build files, native tool names in `mix.exs` and rebar
-`port_specs`/`port_env`; the `nerves*` name, the target read, the beam scan and the priv rule stay. `port_specs`/
-`port_env` are inert only while `Rebar` refuses every plugin outside its reviewed six (none compiles ports) and every
-compile provider hook; a test pins that list.
+`mix_project_paths` observation (a build path or the config holding one names the target, `_build/rpi4_prod`) is its
+own or was made in its own window by anyone's frame (a closure dependency's `mix.exs` helper called from its alias is
+that dependency's by its frame, but ran for the package), every beam in its ebin compiled from a regular file of its
+own tree, and that tree was exactly its verified tarball's right after `deps.get` (the tree snapshot keeps it,
+`Trees.snapshot/5`'s `keep:`) and still is after the compile; `"n/a"` when it is not on the native list, and `"no:
+<the first condition that failed>"` otherwise (`"makefile_rule2 off"` and `"native_side off"` among them). Then the
+static rule (`BuildSelection.static_rules/4`, `native_clean: true`, `BuildCache.dep_target_agnostic_rule2?/4` with
+`native: :trace`) leaves out its native source dirs, native build files, native tool names in `mix.exs` and rebar
+`port_specs`/`port_env`, unless its text (any file but a doc file, a function body included) names Mix's project or
+dependency state: a `Mix.Project` function (`use Mix.Project` aside), `Mix.ProjectStack`, `Mix.Dep`, `Mix.State`, an
+`alias` or `import` of `Mix.Project`, their Erlang atoms, or a build-path key (`deps_app_path`, `deps_build_path`,
+`consolidation_path`, `build_path`, `app_path`, `compile_path`, `manifest_path`, `deps_config`, `deps_path(s)`): the
+trace sees `config/0`, `deps_config/0` and the path functions, not `Mix.ProjectStack.peek/0` or `Mix.Dep.cached/0`.
+The `nerves*` name, the target read, the beam scan and the priv rule stay. `port_specs`/`port_env` are inert only
+while `Rebar` refuses every plugin outside its reviewed six (none compiles ports) and every compile provider hook; a
+test pins that list. Residuals: a build path read by a closure dependency in its own window and handed to the package
+at compile time (a pure dependency baking `@rpi Mix.Project.build_path() =~ "rpi"` is itself the pure-package class
+the trace already carries), and a name of Mix's state built at run time (`Module.concat(["Mix", "ProjectStack"])`)
+for a function the trace does not pattern, the class of the `Mix.State` table reads named below.
 
 `"judge": {"relocate": true}` turns on relocatable builds (S4, `NccWorker.Portability.Relocate`) for the toolchain
 compile; any other value leaves them off. A verdict refused only by R2's baked path (the package's own, or a closure
@@ -988,9 +998,9 @@ of these skips the build:
   work count as Mix's; a package fun that Mix runs (`Mix.ProjectStack.recur/1`, `Mix.Project.in_project/4`, a
   package task) is the package's. Reading `Mix.State`'s table other ways (`:ets.match_object`, `select`, `match`,
   `tab2list`, `first`/`next`) is a known gap. `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`
-  and `consolidation_path` (the last two reach the others from a Mix frame, which the tracer takes for Mix's own) are
-  recorded as `mix_project_paths` observations and refuse nothing, but the package's own make its `native_clean`
-  false;
+  `consolidation_path`, `deps_config` and `config` (the last four reach the build paths from a Mix frame, which the
+  tracer takes for Mix's own, or hold them) are recorded as `mix_project_paths` observations and refuse nothing, but
+  one of the package's own, or one made in its window, makes its `native_clean` false;
 - a build path baked into the beams outside diagnostic metadata;
 - a call into a natively built dependency while the package compiles, or while a closure dependency compiles (that
   dependency's taint);
@@ -1496,11 +1506,16 @@ host read, beside the `inet:gethostname/0` refusal itself.
 A second review holds only in a dependent's build (S24 A7): file_system 0.1.5, 0.2.10, 1.0.0, 1.0.1, 1.1.0 and 1.1.1
 (by outer checksum) compile with a `compile.file_system` alias whose `case :os.type()` builds `priv/mac_listener` on
 darwin and does nothing elsewhere; file_system's beams are the same on every OS. In file_system's own window of the Mix
-VM, when the package under test is not file_system, the trace holds file_system natively built (its `priv` unreadable
-to the package, a compile-time call into it a refusal or a taint), and its tree was its verified tarball's before the
-compile (kept by the tree snapshot) and after it, both events of that read are dropped: `os:type/0` from
-`file_system/1` at the release's `case :os.type()` line of its own `mix.exs`, and the `erlang:system_info(os_type)` it
-makes. The dependent then records no `os_type` item. file_system's own build keeps the item with the name, so a macOS
+VM (the window, not only the owner: any module body can call file_system's alias fun, whose frame is in its
+`mix.exs`), when the package under test is not file_system, the trace holds file_system natively built (its `priv`
+unreadable to the package, a compile-time call into it a refusal or a taint), its tree was its verified tarball's
+before the compile (kept by the tree snapshot) and after it, and the tracer's load history (the end line's
+`project_modules`) shows exactly one version of its `mix.exs` module, prepared before every window (Mix compiling the
+file while it loads the dependencies; a module loaded again under that name is another version), both events of that
+read are dropped: `os:type/0` from `file_system/1` at the release's `case :os.type()` line of its own `mix.exs`, and the
+`erlang:system_info(os_type)` it makes. The dependent then records no `os_type` item. Residual: package code that
+writes Mix's own project cache before Mix loads file_system, so the only version is a forged one Mix never compiled
+(the class of untraced writes to Mix's internal state). file_system's own build keeps the item with the name, so a macOS
 or Windows client compiles file_system itself. `compile_observations.trace_stats.reviewed_host_reads` lists the apps
 whose reviewed reads were dropped.
 
