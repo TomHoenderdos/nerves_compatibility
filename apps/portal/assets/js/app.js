@@ -23,6 +23,8 @@ import "phoenix_html"
 import {Socket} from "phoenix"
 import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/portal"
+// Cinder 0.18's filters mount its colocated `.PartialInputs` hook.
+import {hooks as cinderHooks} from "phoenix-colocated/cinder"
 import topbar from "../vendor/topbar"
 import {initWebAuthn} from "./webauthn"
 import {initPackagePicker} from "./package_picker"
@@ -70,7 +72,7 @@ const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 5000,
   disconnectedTimeout: 2000,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks},
+  hooks: {...cinderHooks, ...colocatedHooks},
   // A <details> the user opened stays open when a patch re-renders it: the
   // server never renders `open`, so without this saving a field inside one
   // (the triage note) would fold it shut mid-typing.
