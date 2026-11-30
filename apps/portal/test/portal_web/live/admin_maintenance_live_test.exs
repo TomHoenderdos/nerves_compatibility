@@ -868,6 +868,65 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
       assert Portal.Catalog.Coverage.latest() == nil
     end
 
+    defmodule CountingRegistry do
+      def snapshot(opts) do
+        send(self(), {:registry_snapshot, opts})
+        Portal.Test.FakeHexRegistry.snapshot(opts)
+      end
+    end
+
+    # The whole registry is one large download: the refresh reads it once,
+    # and the top packages report counts each package at its version.
+    test "reads the registry once and counts the top packages at its versions" do
+      ranked!("cov_newer", 9_000)
+      toolchain_pass!("cov_newer")
+      previous = Application.get_env(:portal, :coverage_registry_source)
+      Application.put_env(:portal, :coverage_registry_source, CountingRegistry)
+      on_exit(fn -> Application.put_env(:portal, :coverage_registry_source, previous) end)
+
+      Process.put(
+        {Portal.Test.FakeHexRegistry, :answer},
+        {:ok,
+         [
+           %{
+             name: "cov_newer",
+             latest_version: "1.1.0",
+             updated_at: ~U[2026-11-20 00:00:00Z],
+             versions: ["1.0.0", "1.1.0"],
+             retired: []
+           }
+         ]}
+      )
+
+      assert :ok = perform_job(Portal.Workers.CoverageRefresh, %{})
+
+      assert_received {:registry_snapshot, [all_versions: true]}
+      refute_received {:registry_snapshot, _opts}
+
+      assert %{report: %{toolchains: [row]}} = Portal.Catalog.Coverage.latest()
+
+      assert [%{package: "cov_newer", version: "1.1.0", reason: :no_build_for_version}] =
+               row.gaps
+
+      assert %{metrics: %{toolchains: [%{packages: 1, served: 0}]}} =
+               Portal.Catalog.CoverageMetrics.latest()
+    end
+
+    # One that fails leaves the other stored: without a registry the report
+    # counts each package at its runs' version.
+    test "a registry that cannot be read still stores the report, at the runs' versions" do
+      ranked!("cov_built", 3_000)
+      toolchain_pass!("cov_built")
+      Process.put({Portal.Test.FakeHexRegistry, :answer}, {:error, :timeout})
+
+      assert {:error, _} = perform_job(Portal.Workers.CoverageRefresh, %{})
+
+      assert %{report: %{toolchains: [%{covered: 1, gaps: []}]}} =
+               Portal.Catalog.Coverage.latest()
+
+      assert Portal.Catalog.CoverageMetrics.latest() == nil
+    end
+
     test "before any metrics the page says so", %{conn: conn} do
       {view, _html} = live_maintenance(conn)
       assert has_element?(view, "#coverage-metrics-none")

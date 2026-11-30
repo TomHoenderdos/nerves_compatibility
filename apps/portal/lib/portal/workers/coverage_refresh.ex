@@ -5,12 +5,15 @@ defmodule Portal.Workers.CoverageRefresh do
   metrics (`Portal.Catalog.CoverageMetrics`) and stores both for the page
   to show.
 
-  The report asks the Hex registry (`Portal.HexDeps`, cached for an hour)
-  about every ranked package's optional dependencies, and the metrics read
-  the whole registry (`Portal.HexRegistry`) and the whole catalog, so they
-  are computed here, on the web host's HTTP queue, and never on a page load
-  or click. Unique while one is waiting or running, so repeated clicks queue
-  one refresh. One that fails leaves the other stored.
+  Both count each package at the version a fresh `mix deps.get` resolves,
+  from one read of the whole registry (`Portal.HexRegistry`). The report
+  also asks the Hex registry (`Portal.HexDeps`, cached for an hour) about
+  every ranked package's optional dependencies, and the metrics read the
+  whole catalog, so they are computed here, on the web host's HTTP queue,
+  and never on a page load or click. Unique while one is waiting or running,
+  so repeated clicks queue one refresh. One that fails leaves the other
+  stored; a registry that cannot be read fails the metrics and leaves the
+  report counting each package at its runs' version.
   """
 
   use Oban.Worker,
@@ -22,8 +25,9 @@ defmodule Portal.Workers.CoverageRefresh do
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
-    report = safely(fn -> Coverage.store(Coverage.report()) end)
-    metrics = safely(&refresh_metrics/0)
+    registry = safely(fn -> registry_source().snapshot(all_versions: true) end)
+    report = safely(fn -> refresh_report(registry) end)
+    metrics = safely(fn -> refresh_metrics(registry) end)
 
     case {report, metrics} do
       {{:ok, _stored}, {:ok, _metrics}} -> :ok
@@ -32,11 +36,13 @@ defmodule Portal.Workers.CoverageRefresh do
     end
   end
 
-  defp refresh_metrics do
-    with {:ok, registry} <- registry_source().snapshot(all_versions: true) do
-      registry |> CoverageMetrics.compute() |> CoverageMetrics.store()
-    end
-  end
+  defp refresh_report({:ok, registry}), do: Coverage.store(Coverage.report(registry: registry))
+  defp refresh_report(_error), do: Coverage.store(Coverage.report())
+
+  defp refresh_metrics({:ok, registry}),
+    do: registry |> CoverageMetrics.compute() |> CoverageMetrics.store()
+
+  defp refresh_metrics(error), do: error
 
   # A step that raises is an error like any other, so the other step still
   # runs and stores; the job then fails and Oban retries both.
