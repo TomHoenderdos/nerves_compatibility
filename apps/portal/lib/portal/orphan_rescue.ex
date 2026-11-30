@@ -44,6 +44,8 @@ defmodule Portal.OrphanRescue do
       finds nothing left to move.
     * `Portal.Workers.LogRetention` deletes against a budget it recomputes
       from the table each run.
+    * `Portal.Workers.BatchRetention` deletes by age and keeps the newest
+      batch, which each of its statements reads again.
     * `Portal.Workers.UpdateCheck` is stateless; every build it offers is
       unique.
 
@@ -63,6 +65,7 @@ defmodule Portal.OrphanRescue do
     Portal.Workers.PrecompiledBatch,
     Portal.Workers.LeaseReaper,
     Portal.Workers.LogRetention,
+    Portal.Workers.BatchRetention,
     Portal.Workers.UpdateCheck
   ]
 

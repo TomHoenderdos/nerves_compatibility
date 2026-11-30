@@ -93,6 +93,22 @@ defmodule Portal.OrphanRescueTest do
     assert reload(job).state == "discarded"
   end
 
+  # Daily and unique: an orphan would hold the next run off until Lifeline.
+  # One attempt, so it is discarded; the next cron insert runs it from the start.
+  test "a batch retention orphan is discarded, so the next day's run is inserted" do
+    job =
+      executing("Portal.Workers.BatchRetention", "maintenance", @this_node,
+        attempt: 1,
+        max_attempts: 1
+      )
+
+    assert %{rescued: [], discarded: [id]} =
+             OrphanRescue.rescue_orphans(@this_node, [:maintenance])
+
+    assert id == job.id
+    assert reload(job).state == "discarded"
+  end
+
   test "a row on a queue this node does not run is left alone, whatever its worker" do
     job = executing("Portal.Workers.PrecompiledBatch", "elsewhere", @this_node)
 
