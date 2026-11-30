@@ -396,6 +396,15 @@ defmodule NccWorker.Portability.Context do
   @spec deps_path(t()) :: String.t() | nil
   def deps_path(%__MODULE__{deps_path: deps}), do: deps
 
+  @doc "A closure dependency's `_build/<env>/lib/<d>`, real path, `nil` for none."
+  @spec build_dir(t(), term()) :: String.t() | nil
+  def build_dir(ctx, app) do
+    case dep?(ctx, app) && ctx.deps[app].build do
+      build when is_binary(build) -> realpath(build)
+      _ -> nil
+    end
+  end
+
   @doc "A closure dependency's `_build/<env>/lib/<d>/ebin`, real path."
   @spec ebin(t(), term()) :: String.t() | nil
   def ebin(ctx, app) do

@@ -156,6 +156,99 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     """
   }
 
+  # S23 review round 1 (B1, F4): a file the dependency ships and Mix never
+  # compiles, with passing lines 4 and 8. Each fixture below compiles a
+  # module body that bakes the patch under that file's name; the frame then
+  # names a passing line whose own read never ran.
+  @forged_file """
+  defmodule FxForged.Cover do
+    @moduledoc false
+
+    @new System.version() >= "1.11"
+
+    def new, do: @new
+
+    @also System.version() >= "1.12"
+  end
+  """
+
+  # Fable's B1: `:elixir_module.compile/6` under an Env whose file is it.
+  @forged %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_forged.ex" => """
+    defmodule FxForged do
+      env = %{__ENV__ | file: "priv/forged.ex", line: 1}
+      read = {{:., [line: 4], [{:__aliases__, [line: 4], [:System]}, :version]}, [line: 4], []}
+
+      body =
+        quote line: 4 do
+          @patch Version.parse!(unquote(read)).patch
+          def patch, do: @patch
+        end
+
+      :elixir_module.compile([line: 4], FxForged.Baked, body, [], false, env)
+
+      def ok, do: :ok
+    end
+    """
+  }
+
+  # The same compile as the body's last statement: a tail call, which leaves
+  # no frame of the module body that made it.
+  @forged_tail %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_forged_tail.ex" => """
+    defmodule FxForgedTail do
+      def ok, do: :ok
+
+      env = %{__ENV__ | file: "priv/forged.ex", line: 1}
+      read = {{:., [line: 4], [{:__aliases__, [line: 4], [:System]}, :version]}, [line: 4], []}
+      body = quote(line: 4, do: (@patch Version.parse!(unquote(read)).patch; def patch, do: @patch))
+      :elixir_module.compile([line: 4], FxForgedTail.Baked, body, [], false, env)
+    end
+    """
+  }
+
+  # Fable's second variant: `@file` names the file for a function whose
+  # `defmodule` runs after the compile, its body at line 8.
+  @innocent %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_innocent.ex" => """
+    defmodule FxInnocent do
+      @after_compile __MODULE__
+
+      @file "priv/forged.ex"
+      def __after_compile__(_env, _bytecode) do
+        defmodule Baked do
+          @moduledoc false
+          @patch Version.parse!(System.version()).patch
+          def patch, do: @patch
+        end
+      end
+    end
+    """
+  }
+
+  # Opus' F4: `Module.eval_quoted/4` with `file:` and `line:` options.
+  @eval %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_eval.ex" => """
+    defmodule FxEval do
+      inner =
+        quote do
+          defmodule Inner do
+            @patch Version.parse!(System.version()).patch
+            def patch, do: @patch
+          end
+        end
+
+      Module.eval_quoted(__MODULE__, inner, [], file: "priv/forged.ex", line: 4)
+
+      def ok, do: :ok
+    end
+    """
+  }
+
   @deps %{
     "fx_dialyxir" => @dialyxir,
     "fx_mimic" => @mimic,
@@ -163,7 +256,11 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     "fx_spandex" => @spandex,
     "fx_version_tasks" => @version_tasks,
     "fx_serum" => @serum,
-    "fx_hidden" => @hidden
+    "fx_hidden" => @hidden,
+    "fx_forged" => @forged,
+    "fx_forged_tail" => @forged_tail,
+    "fx_innocent" => @innocent,
+    "fx_eval" => @eval
   }
 
   setup_all do
@@ -249,5 +346,31 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
           do: user["line"]
 
     assert events == [4, 4]
+  end
+
+  defp refusals(v), do: for(%{"reason" => r} <- v.observations["refusals"] || [], do: r)
+
+  # The forged module bodies name priv/forged.ex, a member of the verified
+  # tree Mix never compiled: no read there is marked, and the revision 37
+  # refusal stays (fx_innocent's beam also holds the absolute @file path,
+  # which R2 refuses first).
+  for {name, line} <- [
+        {"fx_forged", 4},
+        {"fx_forged_tail", 4},
+        {"fx_innocent", 8},
+        {"fx_eval", 4}
+      ] do
+    test "#{name}: a module body compiled under a file Mix never compiled refuses", ctx do
+      assert %{status: :skip} = v = verdict(ctx, unquote(name))
+
+      forged =
+        for %{"file" => "priv/forged.ex"} = item <- reads(v), do: item
+
+      assert [%{"line" => unquote(line), "module" => "elixir_compiler_" <> _} = item] = forged,
+             inspect(reads(v))
+
+      refute Map.has_key?(item, "invariant")
+      assert Enum.any?(refusals(v), &String.starts_with?(&1, @refusal)), inspect(refusals(v))
+    end
   end
 end

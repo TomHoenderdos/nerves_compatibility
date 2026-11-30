@@ -189,7 +189,15 @@ defmodule NccWorker.Portability.Events do
   """
 
   alias Compatibility.Portability, as: Reasons
-  alias NccWorker.Portability.{Context, ForeignPriv, MixExsSlice, PatchInvariant, Probes}
+
+  alias NccWorker.Portability.{
+    CompiledSources,
+    Context,
+    ForeignPriv,
+    MixExsSlice,
+    PatchInvariant,
+    Probes
+  }
 
   # Shared with the tracer, which counts these path-handling reads rather
   # than writing them (`:ncc_tracer_channels.path_os_read/3`): the rule
@@ -319,13 +327,23 @@ defmodule NccWorker.Portability.Events do
       |> Enum.uniq()
       |> Map.new(&{&1, analyse(&1)})
 
-    sources =
-      owned_events
-      |> Enum.flat_map(fn {owner, event} -> List.wrap(version_source(event, ctx, owner)) end)
-      |> Enum.uniq()
-      |> Map.new(fn {real, sha} -> {{:patch_invariant, real}, invariant_analysis(real, sha)} end)
+    candidates =
+      for {owner, event} <- owned_events,
+          {real, sha} <- List.wrap(version_source(event, ctx, owner)),
+          uniq: true,
+          do: {owner, real, sha}
 
-    Map.merge(mix_exs, sources)
+    sources =
+      Map.new(candidates, fn {_owner, real, sha} ->
+        {{:patch_invariant, real}, invariant_analysis(real, sha)}
+      end)
+
+    compiled =
+      for {owner, _real, _sha} <- candidates,
+          into: %{},
+          do: {{:compiled_sources, owner}, compiled_sources(ctx, owner)}
+
+    mix_exs |> Map.merge(sources) |> Map.merge(compiled)
   end
 
   defp shape(%{"channel" => channel, "mfa" => mfa, "arg" => arg, "extent" => extent})
@@ -1159,6 +1177,11 @@ defmodule NccWorker.Portability.Events do
   # checks against every read the window has at that site.
   defp invariant(summary, event, ctx, owner, slices) do
     with {real, sha} <- version_source(event, ctx, owner),
+         {:ok, compiled} <-
+           Map.get_lazy(slices, {:compiled_sources, owner}, fn ->
+             compiled_sources(ctx, owner)
+           end),
+         true <- MapSet.member?(compiled, event["user"]["file"]),
          {:ok, analysis} <-
            Map.get_lazy(slices, {:patch_invariant, real}, fn -> invariant_analysis(real, sha) end),
          {:ok, site} <- PatchInvariant.site(analysis, event["user"]["line"]) do
@@ -1190,6 +1213,17 @@ defmodule NccWorker.Portability.Events do
   end
 
   defp version_source(_event, _ctx, _owner), do: nil
+
+  # The files the owner's Elixir compile compiled in its window (review
+  # round 1, B1): a module body under any other `file` came from a compile
+  # that named it (`:elixir_module.compile/6` with an `Env` of that file,
+  # `@file` and a `defmodule` at run time), whose own line never ran.
+  defp compiled_sources(ctx, owner) do
+    case Context.build_dir(ctx, owner) do
+      build when is_binary(build) -> CompiledSources.read(build)
+      _ -> :error
+    end
+  end
 
   # The file still a regular file at its real path (no link on the way, no
   # `.` or `..`: a member name has none), with the verified member's bytes.

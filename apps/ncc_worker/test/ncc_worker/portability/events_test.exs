@@ -1419,12 +1419,23 @@ defmodule NccWorker.Portability.EventsTest do
 
     defp sha(path), do: :sha256 |> :crypto.hash(File.read!(path)) |> Base.encode16(case: :lower)
 
-    # pkg's tree verified before the compile, holding lib/pkg.ex as it is now.
-    defp verified(ctx, source \\ @source) do
+    # pkg's tree verified before the compile, holding lib/pkg.ex as it is now,
+    # and the Elixir compiler's manifest of pkg's build naming `compiled`.
+    defp verified(ctx, source \\ @source, compiled \\ ["lib/pkg.ex"]) do
       file = Path.join(ctx.pkg, "lib/pkg.ex")
       File.write!(file, source)
+      manifest(ctx, compiled)
       trees = %{"pkg" => {:ok, %{"lib/pkg.ex" => sha(file), "mix.exs" => "x"}}}
       %{ctx.ctx | trees: trees}
+    end
+
+    defp manifest(ctx, compiled) do
+      path = Path.join([ctx.proj, "_build/host/lib/pkg/.mix/compile.elixir"])
+      source = {:source, 1, 0, "d", [], [], [], [], [], [], [], []}
+      sources = Map.new(compiled, &{&1, source})
+      term = {35, %{}, sources, %{}, [], nil, "/x", %{}, 0, 0, %{}}
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, :erlang.term_to_binary(term, [:compressed]))
     end
 
     defp mark(decision) do
@@ -1446,8 +1457,23 @@ defmodule NccWorker.Portability.EventsTest do
       context = verified(ctx)
       slices = Events.mix_exs_slices(context, [{"pkg", body_read(3)}, {"pkg", body_read(7)}])
       real = Path.join(Context.dest(context, "pkg"), "lib/pkg.ex")
-      assert [{{:patch_invariant, ^real}, {:ok, _}}] = Map.to_list(slices)
+
+      assert [{{:compiled_sources, "pkg"}, {:ok, _}}, {{:patch_invariant, ^real}, {:ok, _}}] =
+               slices |> Map.to_list() |> Enum.sort()
+
       assert %{"reads" => 1} = mark(Events.decide(body_read(3), context, "pkg", slices))
+    end
+
+    # Review round 1 (B1): a module body compiled under another file name
+    # (`:elixir_module.compile/6` with `Env.file`, `@file` and a defmodule at
+    # run time) names a file Mix never compiled, whose own read is then not
+    # in the trace.
+    test "a file Mix did not compile in the window, or no manifest", ctx do
+      context = verified(ctx, @source, ["lib/other.ex"])
+      assert mark(Events.decide(body_read(3), context, "pkg")) == nil
+
+      File.rm!(Path.join([ctx.proj, "_build/host/lib/pkg/.mix/compile.elixir"]))
+      assert mark(Events.decide(body_read(3), context, "pkg")) == nil
     end
 
     test "only the module body's own read, by the user frame", ctx do
