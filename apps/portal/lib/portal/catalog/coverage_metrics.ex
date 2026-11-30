@@ -197,7 +197,7 @@ defmodule Portal.Catalog.CoverageMetrics do
       registry
       |> Enum.reject(&ToolingSkip.tooling?(&1.name))
       |> Enum.flat_map(fn entry ->
-        case resolved(entry) do
+        case resolved_version(entry) do
           nil -> []
           version -> [{entry.name, version}]
         end
@@ -248,9 +248,16 @@ defmodule Portal.Catalog.CoverageMetrics do
     }
   end
 
-  # The newest stable release a fresh resolve takes, else the newest
-  # prerelease; nil for an entry with no version that parses.
-  defp resolved(entry) do
+  @doc """
+  The version a fresh `mix deps.get` resolves for a registry `entry`
+  (`Portal.HexRegistry.snapshot/1` with `all_versions: true`): its newest
+  stable release by version order, a retired one included, else its newest
+  prerelease; nil when no version parses. An entry without `versions` is
+  read at its `latest_version`. `Portal.Catalog.Coverage` counts the top
+  packages at it too.
+  """
+  @spec resolved_version(map()) :: String.t() | nil
+  def resolved_version(entry) do
     parsed =
       for version <- Map.get(entry, :versions) || [entry.latest_version],
           {:ok, parsed} <- [Version.parse(version || "")],

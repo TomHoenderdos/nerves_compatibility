@@ -302,6 +302,31 @@ defmodule Portal.Catalog.CoverageMetricsTest do
         inputs
       ])
 
+  # The one rule for which version a fresh resolve takes, which
+  # `Portal.Catalog.Coverage` counts the top packages at too.
+  describe "resolved_version/1" do
+    test "is the newest stable release, by version order, not the newest published" do
+      assert CoverageMetrics.resolved_version(entry("p", ["1.9.0", "1.10.0", "2.0.0-rc.1"])) ==
+               "1.10.0"
+    end
+
+    # `mix hex.retire`: a retired release "is still resolvable and usable".
+    test "counts a retired release like any other" do
+      entry = %{entry("p", ["1.0.0", "1.0.1"]) | retired: ["1.0.1"]}
+      assert CoverageMetrics.resolved_version(entry) == "1.0.1"
+    end
+
+    test "is the newest prerelease when there is no stable release" do
+      assert CoverageMetrics.resolved_version(entry("p", ["2.0.0-rc.1", "2.0.0-rc.2"])) ==
+               "2.0.0-rc.2"
+    end
+
+    test "is the entry's latest version without a version list, else nil" do
+      assert CoverageMetrics.resolved_version(%{name: "p", latest_version: "1.2.3"}) == "1.2.3"
+      assert CoverageMetrics.resolved_version(entry("p", ["not-a-version"])) == nil
+    end
+  end
+
   test "an empty registry is all zeros, not an error" do
     assert %{toolchains: [%{packages: 0, download_percent: +0.0, compile_percent: +0.0}]} =
              CoverageMetrics.compute([])

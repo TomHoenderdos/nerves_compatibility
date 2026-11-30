@@ -5,7 +5,7 @@ defmodule Portal.Catalog.CoverageTest do
   require Ash.Query
 
   alias Portal.Catalog
-  alias Portal.Catalog.{Coverage, Ingestion, Package}
+  alias Portal.Catalog.{Coverage, CoverageMetrics, Ingestion, Package}
 
   @pure %{"nif_language" => nil, "port_languages" => [], "compatibility_basis" => "pure_elixir"}
 
@@ -112,9 +112,10 @@ defmodule Portal.Catalog.CoverageTest do
                report().toolchains
     end
 
-    # The newest stable release is what `mix deps.get` resolves to; neither the
-    # last version the catalog happened to run nor a release candidate is.
-    test "the latest version is the highest stable one seen, by version order" do
+    # Without a registry the report falls back to the runs: neither the last
+    # version the catalog happened to run nor a release candidate is what
+    # `mix deps.get` resolves to.
+    test "without a registry, the version is the highest stable one any run has seen" do
       package!("jason", 1_000, ["1.10.0", "2.0.0-rc.1", "1.9.0"])
       build!("jason", "1.9.0", :pass)
       build!("jason", "2.0.0-rc.1", :pass)
@@ -159,6 +160,84 @@ defmodule Portal.Catalog.CoverageTest do
       build!("jason", "1.4.5", :fail, builder_version: 1)
 
       assert %{reason: :failed} = report() |> toolchain("1.19/28") |> gap("jason")
+    end
+  end
+
+  describe "with a registry" do
+    # `Portal.HexRegistry.snapshot(all_versions: true)`, as the refresh reads it.
+    defp entry(name, versions, retired \\ []) do
+      %{
+        name: name,
+        latest_version: List.last(versions),
+        updated_at: ~U[2026-11-20 00:00:00Z],
+        versions: versions,
+        retired: retired
+      }
+    end
+
+    # A patch release of a passing pure package earns no full run, only
+    # toolchain builds, so the runs lag what a fresh resolve takes.
+    test "a package is counted at the registry's version, not its newest run" do
+      package!("dialyxir", 1_000, ["1.4.8"])
+      build!("dialyxir", "1.4.8", :pass)
+      registry = [entry("dialyxir", ["1.4.7", "1.4.8", "1.4.9"])]
+
+      row = report(registry: registry) |> toolchain("1.19/28")
+      assert row.covered == 0
+      assert %{version: "1.4.9", reason: :no_build_for_version} = gap(row, "dialyxir")
+
+      build!("dialyxir", "1.4.9", :pass)
+      assert %{covered: 1, gaps: []} = report(registry: registry) |> toolchain("1.19/28")
+    end
+
+    # The rule is `CoverageMetrics.resolved_version/1`'s: the newest stable
+    # release, a retired one included, else the newest prerelease.
+    test "prereleases and retired releases count as in CoverageMetrics" do
+      package!("rc_above", 3_000, ["1.0.0"])
+      build!("rc_above", "1.0.1", :pass)
+      package!("rc_only", 2_000, ["2.0.0-rc.1"])
+      build!("rc_only", "2.0.0-rc.1", :pass)
+      package!("retired", 1_000, ["1.0.0"])
+      build!("retired", "1.0.0", :pass)
+
+      registry = [
+        entry("rc_above", ["1.0.0", "1.0.1", "1.1.0-rc.1"]),
+        entry("rc_only", ["2.0.0-rc.1", "2.0.0-rc.2"]),
+        entry("retired", ["1.0.0", "1.0.1"], ["1.0.1"])
+      ]
+
+      row = report(registry: registry) |> toolchain("1.19/28")
+
+      # rc_above is covered at 1.0.1: neither its run's 1.0.0 nor the
+      # release candidate has a build.
+      assert %{total: 3, covered: 1} = row
+      refute gap(row, "rc_above")
+      assert %{version: "2.0.0-rc.2", reason: :no_build_for_version} = gap(row, "rc_only")
+      assert %{version: "1.0.1", reason: :no_build_for_version} = gap(row, "retired")
+
+      for %{package: name, version: version} <- row.gaps do
+        entry = Enum.find(registry, &(&1.name == name))
+        assert version == CoverageMetrics.resolved_version(entry)
+      end
+    end
+
+    # One the registry does not list, or lists with no version that parses,
+    # has no resolve to count it at: its runs are all there is.
+    test "a package the registry does not list falls back to its newest run" do
+      package!("private", 2_000, ["1.0.0", "1.1.0"])
+      package!("unparsable", 1_000, ["1.0.0"])
+      package!("listed", 500, ["1.0.0"])
+
+      registry = [entry("unparsable", ["not-a-version"]), entry("listed", ["1.0.0", "1.2.0"])]
+      row = report(registry: registry) |> toolchain("1.19/28")
+
+      assert %{version: "1.1.0"} = gap(row, "private")
+      assert %{version: "1.0.0"} = gap(row, "unparsable")
+      assert %{version: "1.2.0"} = gap(row, "listed")
+
+      build!("private", "1.1.0", :pass)
+      build!("unparsable", "1.0.0", :pass)
+      assert %{covered: 2} = report(registry: registry) |> toolchain("1.19/28")
     end
   end
 
@@ -416,6 +495,19 @@ defmodule Portal.Catalog.CoverageTest do
 
       row = Coverage.report(hex_releases: hex_releases()) |> toolchain("1.19/28")
       assert %{covered_with_optional: 1, gaps: []} = row
+    end
+
+    # The declarations checked are the counted version's: the registry's,
+    # not the newest run's (1.4.4, which `hex_releases/0` does not list).
+    test "reads the declarations of the version the registry resolves" do
+      package!("json_newer", 400, ["1.4.4"])
+      build!("json_newer", "1.4.5", :pass, deps_lock: lock(decimal: "2.3.0", telemetry: "1.3.0"))
+      registry = [entry("json_newer", ["1.4.4", "1.4.5"])]
+
+      row =
+        Coverage.report(registry: registry, hex_releases: hex_releases()) |> toolchain("1.19/28")
+
+      assert %{covered: 1, covered_with_optional: 1, gaps: []} = row
     end
   end
 end
