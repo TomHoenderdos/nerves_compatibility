@@ -19,8 +19,9 @@ defmodule NccWorker.Portability.PatchInvariant do
       `major.minor` a version has a `.`, so the float is `major.minor` on
       every patch, pre-release and build, and `elem(_, 0)` drops the rest,
       which holds the patch (mimic 2.5.0's `@elixir_version`);
-    * `field`: `Version.parse!(R).major` or `.minor` (wallaby 0.31.0's
-      `@binread_arg`);
+    * `field`: `Version.parse!(R).major` or `.minor` (the shape of wallaby
+      0.31.0's `@binread_arg`, whose line follows `use Supervisor` and so
+      stays on its reviewed entry);
     * `capture`: `(&(B)).(Version.parse!(R))` with `B` a safe expression of
       `&1` (dialyxir 1.4.8's and 1.4.9's `&(&1.major >= 1 and &1.minor >=
       15)`);
@@ -63,23 +64,39 @@ defmodule NccWorker.Portability.PatchInvariant do
       trace's count at the site must be exactly `k`;
     * the names a form uses are Elixir's: in the whole file, no `import
       Kernel` (in any form), no `alias` naming `System`, `Version`, `Float`,
-      `Code` or `Mix`, no `require ..., as:` naming one, no `defmodule`
-      whose name has one;
+      `Code`, `Mix` or `Kernel`, as target or as `as:` (so no `alias Kernel,
+      as: K` to import over it as `K`), no `require ..., as:` naming one, no
+      `defmodule` whose name has one;
     * every module-level node on a line up to and including the read's is
-      one of: `defmodule`; a `def`, `defp`, `defmacro`, `defmacrop`,
-      `defguard`, `defguardp` or `defdelegate` (its head and body are not
-      module-level code, but its unquote fragments outside a nested quote
-      are, and are walked as such); `alias`, `import`, `require`; an
-      attribute read, or put with a value of these nodes (a typespec's value
-      is not evaluated: only its fragments are walked); `if` and `unless`
-      with `do`/`else`; `defstruct` and `defexception`; the operators above;
-      a form; data (numbers, atoms, plain strings, lists, tuples, maps,
-      aliases, `__MODULE__`, `~S`, `~s`, `~W`, `~w` without interpolation);
-      `Code.ensure_loaded?/1` of an alias and `Mix.env/0`. A macro expanded
-      before the read (`use`, an imported or required macro, any other call)
-      could alias `Version` or import over Kernel's operators and `elem/2`;
-      expansion is lexical and in source order, so what follows the read's
-      line cannot.
+      one of: `defmodule` with a literal name (an alias or an atom); a
+      `def`, `defp`, `defmacro`, `defmacrop`, `defguard` or `defguardp` (its
+      head and body are not module-level code, but its unquote fragments
+      outside a nested quote are, and are walked as such); `defdelegate`
+      with a literal `to:` and an atom `as:` (its head walked as a def's);
+      `alias`, `import` and `require` with a literal target (an alias,
+      `__MODULE__`, an atom, `Foo.{A, B}`) and data options (`as:` an
+      alias, `warn:` a boolean, `only:`/`except:` a name-arity list or
+      `:functions`, `:macros`, `:sigils`); an attribute read, or put with a
+      value of these nodes (a typespec's value is not evaluated: only its
+      fragments are walked); `if` and `unless` with `do`/`else`; `defstruct`
+      and `defexception`; the operators above; a form; data (numbers, atoms,
+      plain strings, lists, tuples, maps, aliases, `__MODULE__`, `~S`, `~s`,
+      `~W`, `~w` without interpolation); `Code.ensure_loaded?/1` of an alias
+      and `Mix.env/0` (the dependency's own Mix env, which a build records as
+      `dep_env` and the client compares). A macro expanded before the read
+      (`use`, an imported or required macro, a macro call as a target, an
+      option or a module's name, any other call) could alias `Version` or
+      import over Kernel's operators and `elem/2`; expansion is lexical and
+      in source order, so what follows the read's line cannot.
+
+  What the line does not show, `NccWorker.Portability.Events` and
+  `NccWorker.Portability.ElixirVersion` check from the trace: the file is
+  one Mix compiled in the window (`CompiledSources`; a module body's frame
+  takes its file from the Env it is compiled under, which a dependency can
+  set, never from quote metadata), no module was compiled there under an
+  Env no module body of its file made (`Context.module_compiles`), no code
+  but the install's was loaded under `Version`, `Float`, `String` or
+  `Kernel` (`Context.forms_kept`), and the count.
 
   Never raises.
   """

@@ -378,16 +378,20 @@ defmodule NccWorker.Portability do
   # `{:unix, :darwin}`) keeps it (bumped by two while `makefile_rule2`
   # exists). 37: a `System.version/0` read a closure dependency's module
   # body makes itself (its `elixir_compiler_N` frame is the read's caller),
-  # in a window where package code compiled nothing itself, from a file of
-  # a tree that matched its verified tarball and still has the member's
-  # bytes, is marked `"invariant"` (`Events`) when every read on its line is
+  # in the Mix VM of a trace that loaded no foreign code under `Version`,
+  # `Float`, `String` or `Kernel`, in a window where package code compiled
+  # nothing itself and no module under a foreign Env, from a file Mix
+  # compiled in that window (its `.mix/compile.elixir`) and a tree that
+  # matched its verified tarball and still has the member's bytes, is
+  # marked `"invariant"` (`Events`) when every read on its line is
   # the whole subject of a form that keeps the major and minor alone
   # (`PatchInvariant.site/2`: `elem(Float.parse(v), 0)`,
   # `Version.parse!(v).major`/`.minor`, a capture or a `case` on
   # `Version.parse/1` that reads only those fields, a compare against a
   # plain `"A.B"` literal), each run once per module body, with nothing
   # that could rename `Version`, `Float` or Kernel's operators on the lines
-  # up to it; `ElixirVersion` then needs no comparison for it when the
+  # up to it (literal names in `alias`, `import`, `require`, `defmodule`
+  # and `defdelegate`); `ElixirVersion` then needs no comparison for it when the
   # window has exactly as many reads at that file and line as the line
   # holds, all with the same mark, and each form gives one value over the
   # built minor: dialyxir 1.4.8's and 1.4.9's `project.ex:467`, mimic
