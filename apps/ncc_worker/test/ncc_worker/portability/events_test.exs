@@ -1377,6 +1377,186 @@ defmodule NccWorker.Portability.EventsTest do
     end
   end
 
+  describe "an OS-family read in a dependency's mix.exs (judge revision 35)" do
+    @fixtures Path.expand("../../fixtures/mix_exs", __DIR__)
+    @circuits_uart File.read!(Path.join(@fixtures, "circuits_uart-1.7.0.mix_exs"))
+    @file_system File.read!(Path.join(@fixtures, "file_system-1.1.1.mix_exs"))
+
+    # `:os.type/0` called by the mix.exs function itself: the user frame is
+    # the caller, as the tracer writes it for circuits_uart 1.7.0's reads.
+    defp mix_os_read(file, line, function \\ "make_executable") do
+      frame = %{
+        "module" => "Elixir.Circuits.UART.MixProject",
+        "function" => function,
+        "arity" => 0,
+        "file" => file,
+        "line" => line
+      }
+
+      %{
+        "ts" => 50,
+        "channel" => "os_identity",
+        "mfa" => "os:type/0",
+        "arg" => %{},
+        "extent" => "frame",
+        "first" => frame,
+        "first_kind" => "user",
+        "user" => frame,
+        "caller" => frame,
+        "caller_kind" => "user"
+      }
+    end
+
+    # OTP's os:type/0 reading system_info(os_type) under that read.
+    defp covered_read(file, line) do
+      %{
+        mix_os_read(file, line)
+        | "mfa" => "erlang:system_info/1",
+          "arg" => %{"key" => "os_type"},
+          "first" => %{"module" => "os", "function" => "type", "arity" => 0},
+          "first_kind" => "toolchain",
+          "caller" => %{"module" => "os", "function" => "type", "arity" => 0, "file" => "os.erl"},
+          "caller_kind" => "toolchain"
+      }
+    end
+
+    test "circuits_uart 1.7.0's case on {:win32, _} and _ reaches the family", ctx do
+      file = Path.join(ctx.pkg, "mix.exs")
+      File.write!(file, @circuits_uart)
+
+      for {line, function} <- [{88, "make_executable"}, {109, "make_error_message"}] do
+        event = mix_os_read(file, line, function)
+
+        assert {:observe, "os_type_reads", %{"scope" => "family", "line" => ^line}} =
+                 Events.decide(event, ctx.ctx, "pkg")
+
+        slices = Events.mix_exs_slices(ctx.ctx, [{"pkg", event}])
+        assert %{^file => {:ok, _}} = slices
+
+        assert {:observe, "os_type_reads", %{"scope" => "family"}} =
+                 Events.decide(event, ctx.ctx, "pkg", slices)
+
+        # The system_info read under it stays covered.
+        assert {:observe, "os_type_reads", %{"scope" => "covered"}} =
+                 Events.decide(covered_read(file, line), ctx.ctx, "pkg")
+      end
+    end
+
+    test "a read matched on the name, or on a line the case is not on, keeps it", ctx do
+      file = Path.join(ctx.pkg, "mix.exs")
+      File.write!(file, @file_system)
+
+      assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+               Events.decide(mix_os_read(file, 47, "file_system"), ctx.ctx, "pkg")
+
+      # A read the trace puts on project/0's `make_executable: make_executable()`.
+      File.write!(file, @circuits_uart)
+
+      for line <- [18, 89, 999] do
+        assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+                 Events.decide(mix_os_read(file, line, "project"), ctx.ctx, "pkg"),
+               "line #{line}"
+      end
+    end
+
+    test "a read not made by the mix.exs function itself keeps the name", ctx do
+      file = Path.join(ctx.pkg, "mix.exs")
+      File.write!(file, @circuits_uart)
+      event = mix_os_read(file, 88)
+      other = %{event["user"] | "function" => "project"}
+
+      for changed <- [
+            %{event | "caller" => other},
+            %{event | "caller" => %{event["caller"] | "line" => 87}},
+            %{event | "caller" => nil},
+            Map.delete(event, "caller"),
+            %{event | "caller_kind" => "toolchain"},
+            %{event | "caller_kind" => "none"},
+            Map.delete(event, "caller_kind"),
+            %{event | "user" => %{event["user"] | "line" => nil}},
+            # The system_info BIF called from the mix.exs itself.
+            %{event | "mfa" => "erlang:system_info/1", "arg" => %{"key" => "os_type"}}
+          ] do
+        assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+                 Events.decide(changed, ctx.ctx, "pkg"),
+               inspect(Map.take(changed, ~w(mfa caller caller_kind)))
+      end
+    end
+
+    test "a read outside a closure dependency's mix.exs keeps the name", ctx do
+      File.write!(Path.join(ctx.pkg, "mix.exs"), @circuits_uart)
+      elsewhere = Path.join([ctx.dir, "other", "mix.exs"])
+      File.mkdir_p!(Path.dirname(elsewhere))
+      File.write!(elsewhere, @circuits_uart)
+      lib = Path.join([ctx.pkg, "lib", "pkg.ex"])
+      File.write!(lib, @circuits_uart)
+
+      for file <- [elsewhere, lib, Path.join(ctx.proj, "mix.exs")] do
+        assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+                 Events.decide(mix_os_read(file, 88), ctx.ctx, "pkg"),
+               file
+      end
+
+      # The wrapper project's own mix.exs is ignored, as before.
+      assert :ignore =
+               Events.decide(mix_os_read(Path.join(ctx.proj, "mix.exs"), 88), ctx.ctx, :wrapper)
+    end
+
+    test "a mix.exs the slice refuses or cannot read keeps the name", ctx do
+      file = Path.join(ctx.pkg, "mix.exs")
+
+      File.write!(
+        file,
+        String.replace(
+          @circuits_uart,
+          "  use Mix.Project\n",
+          "  use Mix.Project\n  Code.eval_string(\"1\")\n"
+        )
+      )
+
+      assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+               Events.decide(mix_os_read(file, 89), ctx.ctx, "pkg")
+
+      File.rm!(file)
+
+      assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+               Events.decide(mix_os_read(file, 88), ctx.ctx, "pkg")
+    end
+
+    test "under a firmware target's layout, deps_<target>, and by a relative frame", ctx do
+      proj = Path.join(ctx.dir, "fw")
+      pkg = Path.join([proj, "deps_rpi4", "pkg"])
+      File.mkdir_p!(Path.join(pkg, "lib"))
+      File.mkdir_p!(Path.join(proj, "_build/rpi4/lib/pkg/ebin"))
+      File.write!(Path.join(pkg, "mix.exs"), @circuits_uart)
+      File.write!(Path.join(proj, "mix.exs"), "")
+
+      report = %{
+        report(ctx.dir, proj, pkg, [])
+        | closure: %{
+            "packages" => ["pkg"],
+            "deps" => [
+              %{
+                "app" => "pkg",
+                "dest" => pkg,
+                "build" => Path.join(proj, "_build/rpi4/lib/pkg"),
+                "manager" => "mix",
+                "children" => []
+              }
+            ]
+          }
+      }
+
+      fw = build(ctx.dir, proj, report, deps_path: Path.join(proj, "deps_rpi4"))
+
+      for file <- [Path.join(pkg, "mix.exs"), "mix.exs"] do
+        assert {:observe, "os_type_reads", %{"scope" => "family"}} =
+                 Events.decide(mix_os_read(file, 88), fw, "pkg"),
+               file
+      end
+    end
+  end
+
   describe "the type checker sizing its pool (schedulers_online)" do
     # A fresh `Module.ParallelChecker` (started by `get/0` for a module a
     # dependency's `mix.exs` or a nested compile defines) reads

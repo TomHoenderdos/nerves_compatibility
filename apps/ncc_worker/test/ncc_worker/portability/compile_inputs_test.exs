@@ -296,6 +296,21 @@ defmodule NccWorker.Portability.CompileInputsTest do
       end
     end
 
+    # Judge revision 35: circuits_uart 1.7.0's `make_executable/0` and
+    # `make_error_message/0` reads (mix.exs:88 and :109), each with OTP's
+    # system_info read under it, in a dependent's closure; next to
+    # file_system's `{:unix, :darwin}` read the name stays.
+    test "a mix.exs's two family reads with their covered reads record the family" do
+      decided = Enum.map(~w(family covered family covered), &os_read(&1, "circuits_uart"))
+
+      assert CompileInputs.build(decided, [], nil, @linux) == [
+               %{"kind" => "os_type", "family" => "unix"}
+             ]
+
+      assert CompileInputs.build(decided ++ [os_read("full", "file_system")], [], nil, @linux) ==
+               [%{"kind" => "os_type", "family" => "unix", "name" => "linux"}]
+    end
+
     # Fail closed: one read that may reach the name, or a scope this build
     # does not know, keeps the name.
     test "any other read keeps the name" do

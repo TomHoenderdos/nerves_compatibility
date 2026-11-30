@@ -37,7 +37,11 @@ defmodule NccWorker.Portability.Events do
       `os:type/0` and `system_info(os_type)` outside
       those path internals are observed as `os_type_reads`, a compile input
       `CompileInputs` records with the builder's OS type (judge revision
-      17); every other key refuses, and the
+      17), without the name when every read keeps only the family: the
+      toolchain's `File.rm_rf/1`, and a closure dependency's `mix.exs`
+      calling `:os.type()` itself on a line `MixExsSlice.os_family_line?/2`
+      passes (judge revision 35, circuits_uart's `{:win32, _} -> ...; _ ->
+      ...`); every other key refuses, and the
       reason names the key and, when another function than the package's
       made the call, that function (`via`). The tracer
       writes no line for those path-handling reads (it counts them as
@@ -347,8 +351,53 @@ defmodule NccWorker.Portability.Events do
       other ->
         other
     end
+    |> os_family(event, ctx, owner, slices)
     |> varied(event, ctx, owner)
   end
+
+  # Judge revision 35: an `os:type/0` read made by a closure dependency's
+  # `mix.exs` function itself (the user frame is the read's caller), on a
+  # line whose every read reaches the family alone
+  # (`MixExsSlice.os_family_line?/2`: circuits_uart's `case :os.type() do
+  # {:win32, _} -> ...; _ -> ... end`), is scope "family". Anything short of
+  # that keeps "full": another caller, a read outside `mix.exs`, a file the
+  # slice refuses or cannot read.
+  defp os_family(
+         {:observe, "os_type_reads", %{"scope" => "full"} = read},
+         %{"mfa" => "os:type/0"} = event,
+         ctx,
+         owner,
+         slices
+       ) do
+    if mix_exs_family?(event, ctx, owner, slices),
+      do: {:observe, "os_type_reads", %{read | "scope" => "family"}},
+      else: {:observe, "os_type_reads", read}
+  end
+
+  defp os_family(decision, _event, _ctx, _owner, _slices), do: decision
+
+  defp mix_exs_family?(%{"user" => user, "caller" => caller} = event, ctx, owner, slices) do
+    with true <- own_frame?(user, caller, event["caller_kind"]),
+         path when is_binary(path) <- Context.mix_exs(ctx, event, owner),
+         {:ok, analysis} <- Map.get_lazy(slices, path, fn -> analyse(path) end) do
+      MixExsSlice.os_family_line?(analysis, user["line"])
+    else
+      _ -> false
+    end
+  end
+
+  defp mix_exs_family?(_event, _ctx, _owner, _slices), do: false
+
+  # The read's caller is the user frame itself: the `mix.exs` code that made
+  # the call, not a function it called, on the line the frame names.
+  defp own_frame?(%{"line" => line} = user, %{} = caller, "user")
+       when is_integer(line) and line > 0 do
+    keys = ~w(module function arity file line)
+    frame = Map.take(user, keys)
+    map_size(frame) == 5 and frame == Map.take(caller, keys)
+  end
+
+  defp own_frame?(_user, _caller, _kind), do: false
 
   # Differential builds (the job's `differential` flag,
   # `NccWorker.Portability.Differential`): a host read refusal of a value a
@@ -581,7 +630,10 @@ defmodule NccWorker.Portability.Events do
   # it keeps only the family (`{major, _} = :os.type()`, Elixir 1.17 to
   # 1.20), to pick how it lists and deletes. `covered`: OTP's `os:type/0`
   # reading `system_info(os_type)`, whose own `os:type/0` event (always
-  # traced) says who got the value. Anything else can reach the whole tuple.
+  # traced) says who got the value. Anything else can reach the whole tuple
+  # here; `owned/4` then narrows a "full" `os:type/0` read made by a closure
+  # dependency's `mix.exs` itself on a line that keeps only the family to
+  # "family" too (`os_family/5`, judge revision 35).
   # The caller is the frame right below the read, before any wrapper is
   # stripped, and `caller_kind` the tracer's verdict on its module's loaded
   # code: a package's own `File` is never the toolchain's.

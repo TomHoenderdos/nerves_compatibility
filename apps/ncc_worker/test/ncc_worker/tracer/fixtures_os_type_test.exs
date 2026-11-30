@@ -14,6 +14,45 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
 
   @moduletag timeout: 600_000
 
+  # A dependency's mix.exs whose `make_executable/0` and
+  # `make_error_message/0` match `:os.type()` on `pattern`, else `_`.
+  mix_exs_os = fn app, pattern ->
+    """
+    defmodule #{Macro.camelize(app)}.MixProject do
+      use Mix.Project
+
+      def project do
+        [
+          app: :#{app},
+          version: "0.1.0",
+          deps: [],
+          make_executable: make_executable(),
+          make_error_message: make_error_message()
+        ]
+      end
+
+      def application, do: [extra_applications: [:logger]]
+
+      defp make_executable do
+        case :os.type() do
+          #{pattern} ->
+            "mingw32-make"
+
+          _ ->
+            :default
+        end
+      end
+
+      defp make_error_message do
+        case :os.type() do
+          #{pattern} -> "install mingw-w64"
+          _ -> :default
+        end
+      end
+    end
+    """
+  end
+
   @deps %{
     # kino's lib/kino/js.ex: a before_compile hook that clears a dir under
     # the build with File.rm_rf!/1 (`{major, _} = :os.type()` inside).
@@ -61,6 +100,23 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
         def os, do: @os
       end
       """),
+    # Judge revision 35: circuits_uart 1.7.0's mix.exs, which picks two
+    # project keys on the family alone (`{:win32, _} -> ...; _ -> ...`).
+    "fx_os_mixfam" => %{
+      files: %{"lib/fx_os_mixfam.ex" => "defmodule FxOsMixfam do\n  def x, do: 1\nend\n"},
+      mix_exs: mix_exs_os.("fx_os_mixfam", "{:win32, _}")
+    },
+    "fx_os_mixfam_user" =>
+      lib(
+        "fx_os_mixfam_user",
+        "defmodule FxOsMixfamUser do\n  def x, do: FxOsMixfam.x()\nend\n",
+        %{deps: ["fx_os_mixfam"]}
+      ),
+    # file_system 1.1.1's shape: a pattern on the name keeps it.
+    "fx_os_mixname" => %{
+      files: %{"lib/fx_os_mixname.ex" => "defmodule FxOsMixname do\n  def x, do: 1\nend\n"},
+      mix_exs: mix_exs_os.("fx_os_mixname", "{:unix, :darwin}")
+    },
     # The OS type next to another host read: still refused.
     "fx_os_version" =>
       lib("fx_os_version", """
@@ -124,6 +180,28 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
 
   test "a package's own module named like the toolchain's is never the family", ctx do
     assert passes(ctx, "fx_os_fake").compile_inputs == [@full]
+  end
+
+  test "a dependency's mix.exs matching on the family alone publishes with the family", ctx do
+    for app <- ["fx_os_mixfam", "fx_os_mixfam_user"] do
+      v = passes(ctx, app)
+      assert v.compile_inputs == [@family_only], app
+
+      reads = v.observations["os_type_reads"]
+      assert Enum.any?(reads, &(&1["scope"] == "family")), inspect(reads)
+
+      for read <- reads do
+        assert read["owner"] == "fx_os_mixfam", inspect(read)
+        assert Path.basename(read["file"]) == "mix.exs", inspect(read)
+        assert read["scope"] in ["family", "covered"], inspect(read)
+      end
+    end
+  end
+
+  test "a dependency's mix.exs matching on the name publishes with the whole OS type", ctx do
+    v = passes(ctx, "fx_os_mixname")
+    assert v.compile_inputs == [@full]
+    assert Enum.any?(v.observations["os_type_reads"], &(&1["scope"] == "full"))
   end
 
   test "another host read next to it still refuses", ctx do

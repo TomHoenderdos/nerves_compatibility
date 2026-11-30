@@ -57,9 +57,11 @@ defmodule NccWorker.Portability.CompileInputs do
   `os_type` item, valued with the `[family, name]` `build/5` is given (the
   traced compile's, from the tracer's start line). It carries `name` unless
   every read is one whose caller keeps only the family (`"scope"`
-  `"family"`, Elixir's `File.rm_rf/1`, or `"covered"`, OTP's `os:type/0`
-  reading `system_info(os_type)` for a caller its own read names) and at
-  least one is `"family"`. Without a known OS type it is
+  `"family"`: Elixir's `File.rm_rf/1`, or since judge revision 35 a closure
+  dependency's `mix.exs` matching `:os.type()` on the family alone,
+  circuits_uart's `{:win32, _} -> ...; _ -> ...`; or `"covered"`, OTP's
+  `os:type/0` reading `system_info(os_type)` for a caller its own read
+  names) and at least one is `"family"`. Without a known OS type it is
   `config_unrecorded`.
 
   A probe the builder answered "absent" (`probe_inputs`, S10:

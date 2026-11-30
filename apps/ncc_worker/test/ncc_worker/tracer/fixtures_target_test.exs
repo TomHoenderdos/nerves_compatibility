@@ -410,6 +410,110 @@ defmodule NccWorker.Tracer.FixturesTargetTest do
     end
   end
 
+  # Judge revision 35: circuits_uart 1.7.0's own mix.exs reads, built for a
+  # target, in a trace of their own. `{:win32, _} -> ...; _ -> ...` reaches
+  # the family alone; file_system's `{:unix, :darwin}` reaches the name.
+  describe "the package's mix.exs matching :os.type() for make_executable" do
+    setup do
+      root =
+        Path.join(
+          System.tmp_dir!(),
+          "ncc-fixtures-target-os-#{System.pid()}-#{System.unique_integer([:positive])}"
+        )
+
+      on_exit(fn -> File.rm_rf(root) end)
+      apps = ["elixir_make", "fx_board_osfam", "fx_board_osname"]
+
+      deps = %{
+        "elixir_make" => @tool,
+        "fx_board_osfam" => os_board("fx_board_osfam", "{:win32, _}"),
+        "fx_board_osname" => os_board("fx_board_osname", "{:unix, :darwin}")
+      }
+
+      proj = TracerFixtures.project(Path.join(root, "p"), apps, deps)
+      home = Path.join(root, "hex")
+      releases = Map.new(apps, &release(home, proj, &1))
+
+      traced =
+        TracerFixtures.trace(proj, apps,
+          native: apps,
+          extra_env: [
+            {"MIX_TARGET", "rpi4"},
+            {"CROSSCOMPILE", @toolchain <> "/bin/aarch64-nerves-linux-gnu"},
+            {"NERVES_TOOLCHAIN", @toolchain}
+          ]
+        )
+
+      %{proj: proj, traced: traced, apps: apps, hex: [releases: releases, hex_home: home]}
+    end
+
+    defp os_verdict(ctx, app) do
+      TracerFixtures.judge(
+        ctx.proj,
+        app,
+        ctx.traced,
+        ctx.apps,
+        [target: "rpi4", roots: [{"NERVES_TOOLCHAIN", @toolchain}]] ++ ctx.hex
+      )
+    end
+
+    defp os_items(v), do: Enum.filter(v.compile_inputs, &(&1["kind"] == "os_type"))
+
+    test "a case on {:win32, _} and _ records the family alone", ctx do
+      v = os_verdict(ctx, "fx_board_osfam")
+      assert %{status: :pass} = v, inspect(v.observations, pretty: true)
+      {family, _name} = :os.type()
+      assert os_items(v) == [%{"kind" => "os_type", "family" => Atom.to_string(family)}]
+      assert %{"kind" => "mix_target", "value" => "rpi4"} in v.compile_inputs
+      assert Compatibility.CompileInputs.validate(v.compile_inputs) == {:ok, v.compile_inputs}
+
+      for read <- v.observations["os_type_reads"] do
+        assert read["owner"] == "fx_board_osfam", inspect(read)
+        assert Path.basename(read["file"]) == "mix.exs", inspect(read)
+        assert read["scope"] in ["family", "covered"], inspect(read)
+      end
+    end
+
+    test "a case on {:unix, :darwin} records the whole OS type", ctx do
+      v = os_verdict(ctx, "fx_board_osname")
+      assert %{status: :pass} = v, inspect(v.observations, pretty: true)
+      {family, name} = :os.type()
+
+      assert os_items(v) == [
+               %{
+                 "kind" => "os_type",
+                 "family" => Atom.to_string(family),
+                 "name" => Atom.to_string(name)
+               }
+             ]
+    end
+  end
+
+  # A board whose project/0 sets `make_executable` from `:os.type()`, as
+  # circuits_uart 1.7.0 does: `pattern -> "mingw32-make"; _ -> :default`.
+  defp os_board(app, pattern) do
+    %{files: files, mix_exs: mix_exs} = board(app)
+
+    mix_exs =
+      mix_exs
+      |> String.replace(
+        "compilers: [",
+        "make_executable: make_executable(),\n          compilers: ["
+      )
+      |> String.replace("  defp set_make_env(_args) do", """
+        defp make_executable do
+          case :os.type() do
+            #{pattern} -> "mingw32-make"
+            _ -> :default
+          end
+        end
+
+        defp set_make_env(_args) do\
+      """)
+
+    %{files: files, mix_exs: mix_exs, deps: ["elixir_make"]}
+  end
+
   test "a tool the tracer did not pattern sets nothing apart", ctx do
     natives = @apps -- ["elixir_make"]
 
