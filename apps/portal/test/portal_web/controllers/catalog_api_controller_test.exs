@@ -1170,6 +1170,81 @@ defmodule PortalWeb.CatalogApiControllerTest do
       assert sha_of(response(resp, 200)) == old
     end
 
+    # `Portal.Workers.BatchRetention` deletes batches older than seven days.
+    # A deleted sequence answers exactly as one never signed, and every sha
+    # the deleted batch named stays servable by sha: the refs and the stored
+    # bytes are not the batch's rows.
+    test "a batch retention deleted is a 404 like an unknown one; what it named stays by sha",
+         %{conn: conn, key: key} do
+      first = ingest_with_artifact()
+      name = first["package"]["name"]
+      tc_name = "tc_retention_#{System.unique_integer([:positive])}"
+      ingest_toolchain_build(tc_name, "0.3.0")
+      {:ok, b1} = Portal.Precompiled.Batches.build_and_sign()
+      old = Portal.Precompiled.Batches.manifests(b1)[name]
+      old_v2 = Portal.Precompiled.Batches.manifests_v2(b1)[tc_name]
+      assert is_binary(old) and is_binary(old_v2)
+
+      ingest_with_artifact(
+        first
+        |> Map.put("run_id", "run-2")
+        |> Map.put("finished_at", "2026-10-21T12:00:00Z")
+      )
+
+      {:ok, b2} = Portal.Precompiled.Batches.build_and_sign()
+      new = Portal.Precompiled.Batches.manifests(b2)[name]
+      refute new == old
+
+      Portal.Repo.query!(
+        "UPDATE precompiled_batches SET inserted_at = inserted_at - interval '8 days' " <>
+          "WHERE sequence = $1",
+        [b1.sequence]
+      )
+
+      assert %{deleted: 1} = Portal.Workers.BatchRetention.run(pause_ms: 0)
+      assert Portal.Precompiled.Batches.get(b1.sequence) == nil
+
+      gone = get(conn, "/api/precompiled/batches/#{b1.sequence}.json")
+      unknown = build_conn() |> get("/api/precompiled/batches/999.json")
+      assert json_response(gone, 404) == json_response(unknown, 404)
+      assert get_resp_header(gone, "cache-control") == ["no-store"]
+      assert get_resp_header(gone, "etag") == []
+      assert_documented_response(gone, "getBatch")
+
+      kept = build_conn() |> get("/api/precompiled/batches/#{b2.sequence}.json")
+
+      assert {:ok, p2} =
+               Portal.Precompiled.Envelope.verify(
+                 json_response(kept, 200),
+                 %{key.keyid => key.public},
+                 1
+               )
+
+      assert JSON.decode!(p2)["sequence"] == b2.sequence
+
+      latest = build_conn() |> get("/api/precompiled/batch.json")
+
+      assert {:ok, pl} =
+               Portal.Precompiled.Envelope.verify(
+                 json_response(latest, 200),
+                 %{key.keyid => key.public},
+                 1
+               )
+
+      assert JSON.decode!(pl)["sequence"] == b2.sequence
+
+      for sha <- [old, new] do
+        resp = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
+        assert sha_of(response(resp, 200)) == sha
+      end
+
+      resp = build_conn() |> get("/api/precompiled/v2/manifests/by-sha/#{old_v2}.json")
+      assert sha_of(response(resp, 200)) == old_v2
+
+      per_name = build_conn() |> get("/api/precompiled/manifests/#{name}.json")
+      assert get_resp_header(per_name, "etag") == [~s("#{new}")]
+    end
+
     test "the systems table a batch names, by sha" do
       ingest_toolchain_build("tc_systems_#{System.unique_integer([:positive])}", "0.3.0")
 
