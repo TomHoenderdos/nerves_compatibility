@@ -118,6 +118,9 @@ defmodule Compatibility.NifOrigin do
   end
 
   defp extract(_tar, []), do: {:ok, []}
+
+  # `tar` is `StaticPriv.contents/1`'s: an 8 MiB tarball inflated under 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   defp extract(tar, names), do: :erl_tar.extract({:binary, tar}, [:memory, {:files, names}])
 
   defp parse_all([], acc), do: {:ok, acc}
@@ -139,6 +142,8 @@ defmodule Compatibility.NifOrigin do
   memory with at most 128 MiB compressed and 256 MiB inflated.
   """
   @spec members(term()) :: {:ok, %{String.t() => String.t()}} | :error
+  # `tar` is `StaticPriv.inflate/2`'s, capped at 256 MiB; the guard caps `archive`.
+  # sobelow_skip ["DOS.Tar"]
   def members(archive) when is_binary(archive) and byte_size(archive) <= @max_archive_bytes do
     with {:ok, tar} <- StaticPriv.inflate(archive, @max_archive_inflated),
          {:ok, files} <- :erl_tar.extract({:binary, tar}, [:memory]) do

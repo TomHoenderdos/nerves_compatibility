@@ -296,7 +296,9 @@ defmodule Compatibility.StaticPriv do
 
   # A Hex tarball is an outer tar of `VERSION`, `CHECKSUM`, `metadata.config`
   # and `contents.tar.gz`, the package's files. The outer tar is not
-  # compressed, so it is no larger than the tarball.
+  # compressed, so it is no larger than the tarball, which both callers
+  # cap at 8 MiB first.
+  # sobelow_skip ["DOS.Tar"]
   defp contents_tar(tarball) do
     case :erl_tar.extract({:binary, tarball}, [:memory, {:files, [~c"contents.tar.gz"]}]) do
       {:ok, [{_name, contents}]} -> {:ok, contents}
@@ -384,6 +386,8 @@ defmodule Compatibility.StaticPriv do
 
   defp extract(_tar, []), do: {:ok, []}
 
+  # `tar` is `inflate_contents/1`'s, capped at 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   defp extract(tar, names) do
     case :erl_tar.extract({:binary, tar}, [:memory, {:files, names}]) do
       {:ok, extracted} -> {:ok, extracted}

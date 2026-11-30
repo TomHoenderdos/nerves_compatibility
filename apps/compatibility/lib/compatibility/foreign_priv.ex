@@ -82,6 +82,8 @@ defmodule Compatibility.ForeignPriv do
   `StaticPriv.contents/1`'s bounds.
   """
   @spec reviewed_tarball(String.t() | nil, binary() | nil) :: rule() | nil
+  # `tar` is `StaticPriv.contents/1`'s: an 8 MiB tarball inflated under 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   def reviewed_tarball(version, tarball) when is_binary(tarball) do
     with {:ok, tar} <- StaticPriv.contents(tarball),
          {:ok, [{_name, js}]} <-

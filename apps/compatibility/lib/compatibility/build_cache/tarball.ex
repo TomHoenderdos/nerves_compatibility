@@ -352,6 +352,9 @@ defmodule Compatibility.BuildCache.Tarball do
     if total > max, do: {:error, :too_large}, else: :ok
   end
 
+  # Runs only from `extract_checked/4`: `prescan/2` capped the inflated
+  # bytes, `screen/1` and `extracted_size/2` the table, `Bounded` heap and time.
+  # sobelow_skip ["DOS.Tar"]
   defp extract(tar_path, staging_dir) do
     case :erl_tar.extract(String.to_charlist(tar_path), [
            :compressed,

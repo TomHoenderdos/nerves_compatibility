@@ -1349,7 +1349,9 @@ defmodule Compatibility.Relocation do
   end
 
   # `beam_asm:module_md5/1`: the essentials' data in their order, with
-  # every fun's `old_uniq` zeroed.
+  # every fun's `old_uniq` zeroed. MD5 because the compiler's own module
+  # hash is MD5; it is recomputed to match, not used to authenticate.
+  # sobelow_skip ["Crypto.WeakHash"]
   defp md5(chunks) do
     @essentials
     |> Enum.flat_map(fn id ->
