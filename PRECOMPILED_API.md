@@ -688,7 +688,10 @@ What it lists:
     and later): the closure read the OS type at compile time (`:os.type/0`), such as kino's
     `Kino.JS` hook clearing its asset dir with `File.rm_rf!/1`. `family` and `name` are the
     build's `:os.type/0`. `name` is left out when every read was one only the family can reach
-    (Elixir's own `File.rm_rf/1`). Listed once, however many reads there were.
+    (Elixir's own `File.rm_rf/1`; from judge revision 35 also a closure dependency's `mix.exs`
+    matching the read on the family alone, such as circuits_uart's `case :os.type() do {:win32, _}
+    -> ...; _ -> ... end`, while a pattern on the name, such as file_system's `{:unix, :darwin}`,
+    keeps it). Listed once, however many reads there were.
   - `{"kind": "env", "name", "set_by": "nerves", "value": [segments]}` (judge revision 19 and
     later, firmware builds only): the compile read a variable whose value holds where the Nerves
     toolchain or system sits on the builder, such as circuits_i2c's `mix.exs` reading
