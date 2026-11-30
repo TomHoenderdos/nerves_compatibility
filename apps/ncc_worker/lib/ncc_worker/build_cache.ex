@@ -585,6 +585,15 @@ defmodule NccWorker.BuildCache do
   # other check stays whole: the package's own name in the native-tool grep
   # (zigler), its optional-only tools and a target read anywhere in its code.
   #
+  # `native: :trace` (design S24 A2), for the package under test only
+  # (`own: true`), leaves out every native heuristic (`native_rule2?/3`:
+  # native source dirs, native build files, native tool names in
+  # `mix.exs`, rebar `port_specs`/`port_env`), because the passing trace
+  # shows no native step ran (`native_clean`). The `nerves*` name and the
+  # target read stay. `port_specs`/`port_env` are inert only while
+  # `NccWorker.Portability.Rebar` refuses every port-compiling plugin and
+  # every compile provider hook (`Rebar.reviewed_plugins/0`).
+  #
   # `native_side: true` (S3, `NCC_INPUT.judge.native_side`) reads three
   # mentions finer. For every dependency: asking whether a Mix function
   # other than `target` exists (`erlang:function_exported('Elixir.Mix',
@@ -611,9 +620,17 @@ defmodule NccWorker.BuildCache do
     pattern = if side?, do: :side, else: target_read_pattern_rule2()
 
     File.dir?(dir) and not String.starts_with?(name, "nerves") and
-      not native_rule2?(dir, manager, rule2_tools(dir, name, own?, side?)) and
+      not (native_heuristics?(own?, opts) and
+             native_rule2?(dir, manager, rule2_tools(dir, name, own?, side?))) and
       not reads_target?(dir, pattern, rule2_scan(dir, opts, own?, side?), opts)
   end
+
+  # Design S24 A2: `native: :trace` (the passing trace's `native_clean`,
+  # `NccWorker.BuildSelection.static_rules/4`), for the package under test
+  # only, leaves its native heuristics to the trace. Exactly `:trace` and
+  # `own: true`; anything else keeps them.
+  defp native_heuristics?(true, opts), do: Keyword.get(opts, :native) != :trace
+  defp native_heuristics?(_own?, _opts), do: true
 
   defp rule2_tools(dir, name, true, true),
     do: (@native_deps -- [name]) -- dependency_only_tools(Path.join(dir, "mix.exs"))

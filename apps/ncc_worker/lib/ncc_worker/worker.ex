@@ -3112,6 +3112,8 @@ defmodule NccWorker.Worker do
         tarball: tarball,
         makefile_rule2: Keyword.get(opts, :makefile_rule2) == true,
         native_side: Keyword.get(opts, :native_side) == true,
+        # Design S24 A2: only a passing trace speaks for the build.
+        native_clean: portability.status == :pass and portability[:native_clean] == true,
         manager: portability[:manager],
         built_priv: built_priv,
         build_path: build_path

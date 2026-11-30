@@ -146,7 +146,12 @@ defmodule NccWorker.Portability.Rebar do
 
   @hook_keys ~w(pre_hooks post_hooks provider_hooks plugins)
   # The plugins let through by name; the releases that may run are
-  # `NccWorker.Portability.RebarPlugins.pins/0`.
+  # `NccWorker.Portability.RebarPlugins.pins/0`. None of them compiles
+  # ports, and design S24 A2's clearance of a package's `port_specs` and
+  # `port_env` (`BuildCache.dep_target_agnostic_rule2?/4`, `native:
+  # :trace`) depends on that: a port compiler (`pc`) here would make them
+  # live under Mix. Review that clearance before adding one; the guard test
+  # in `build_cache_test.exs` pins this list.
   @reviewed_plugins ~w(rebar3_hex rebar3_ex_doc rebar3_lint rebar3_proper coveralls covertool)
   # The commands `rebar3 bare compile` runs hooks for (`rebar_prv_compile`).
   # And `escriptize`, the one other provider whose hooks `bare compile` can
@@ -536,6 +541,13 @@ defmodule NccWorker.Portability.Rebar do
   defp inputs(:ok), do: {:ok, []}
   defp inputs({:inputs, items}), do: {:ok, items}
   defp inputs(other), do: other
+
+  @doc """
+  The plugins a rebar3 config may name (`@reviewed_plugins`); every other
+  `plugins` entry refuses. None compiles ports (design S24 1.5).
+  """
+  @spec reviewed_plugins() :: [String.t()]
+  def reviewed_plugins, do: @reviewed_plugins
 
   @doc """
   The reviewed hook files: `%{app => {script path, variable}}`, the script

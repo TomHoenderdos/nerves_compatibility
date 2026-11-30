@@ -436,6 +436,101 @@ defmodule NccWorker.BuildSelectionTest do
       assert BuildSelection.static_rules(root, "unlocked", scan(), opts) == native
     end
 
+    # Design S24 A2: a trace that shows no native step ran for the package
+    # (`native_clean: true`) clears its native heuristics: native dirs,
+    # build files, tool names in mix.exs, rebar port_specs/port_env. Never
+    # the nerves* name, a target read, the beam scan or the priv rule.
+    test "native_clean clears a c_src package's native heuristics, only on the rule-2 path",
+         %{root: root} do
+      native = {:skip, "reads the target or ships native code"}
+      source = package(root, "fsys")
+      File.mkdir_p!(Path.join(source, "c_src/mac"))
+      File.write!(Path.join(source, "c_src/mac/main.c"), "int main(void) { return 0; }\n")
+      File.write!(Path.join(source, "Makefile"), "all:\n")
+
+      File.write!(
+        Path.join(source, "mix.exs"),
+        "def project, do: [compilers: [:elixir_make | Mix.compilers()]]\n" <>
+          "defp deps, do: [{:elixir_make, \"~> 0.9\"}, {:rustler, \"~> 0.30\"}]\n"
+      )
+
+      tarball = lock_managers(root, "fsys", [:mix])
+      on = [makefile_rule2: true, manager: "mix", tarball: tarball]
+
+      assert BuildSelection.static_rules(root, "fsys", scan(), on ++ [native_clean: true]) == :ok
+
+      assert BuildSelection.static_rules(root, "fsys", scan(), on ++ [native_clean: false]) ==
+               native
+
+      assert BuildSelection.static_rules(root, "fsys", scan(), on) == native
+
+      # Only exactly `true`, only with item 1 and a manager the tarball gives.
+      assert BuildSelection.static_rules(root, "fsys", scan(), on ++ [native_clean: "true"]) ==
+               native
+
+      off = Keyword.put(on, :makefile_rule2, false) ++ [native_clean: true]
+      assert BuildSelection.static_rules(root, "fsys", scan(), off) == native
+
+      for trace <- ["make", "rebar3", nil] do
+        opts = Keyword.put(on, :manager, trace) ++ [native_clean: true]
+        assert BuildSelection.static_rules(root, "fsys", scan(), opts) == native, inspect(trace)
+      end
+
+      # rebar3's port_specs and port_env too.
+      port = package(root, "port")
+      File.write!(Path.join(port, "rebar.config"), "{port_specs, []}.\n{port_env, []}.\n")
+      File.rm!(Path.join(port, "mix.exs"))
+
+      opts = [
+        makefile_rule2: true,
+        manager: "rebar3",
+        tarball: lock_managers(root, "port", [:rebar3])
+      ]
+
+      assert BuildSelection.static_rules(root, "port", scan(), opts) == native
+
+      assert BuildSelection.static_rules(root, "port", scan(), opts ++ [native_clean: true]) ==
+               :ok
+    end
+
+    test "native_clean keeps the target read, the nerves* name, the beam scan and the priv rule",
+         %{root: root} do
+      native = {:skip, "reads the target or ships native code"}
+
+      csrc = fn name ->
+        source = package(root, name)
+        File.mkdir_p!(Path.join(source, "c_src"))
+        File.write!(Path.join(source, "c_src/x.c"), "")
+        tarball = lock_managers(root, name, [:mix])
+        {source, [makefile_rule2: true, manager: "mix", tarball: tarball, native_clean: true]}
+      end
+
+      {source, opts} = csrc.("modlevel")
+      File.write!(Path.join(source, "lib/example.ex"), "defmodule E do\n  @t Mix.target()\nend\n")
+      assert BuildSelection.static_rules(root, "modlevel", scan(), opts) == native
+
+      {_source, opts} = csrc.("nerves_thing")
+      assert BuildSelection.static_rules(root, "nerves_thing", scan(), opts) == native
+
+      {_source, opts} = csrc.("nif")
+      nif = scan(%{nif_calls?: true, nif_evidence: evidence({:erlang, :load_nif, 2})})
+
+      assert BuildSelection.static_rules(root, "nif", nif, opts) ==
+               {:skip, "calls erlang:load_nif/2"}
+
+      # A priv file the tarball does not carry (a native step's output).
+      {_source, opts} = csrc.("privso")
+      priv = Path.join([root, "_build", "host", "lib", "privso", "priv"])
+      File.mkdir_p!(priv)
+      File.write!(Path.join(priv, "x.so"), "ELF")
+      with_priv = scan(%{footprint: %{priv: %{file_count: 1, total_bytes: 3}}})
+      assert {:skip, _why} = BuildSelection.static_rules(root, "privso", with_priv, opts)
+
+      # The control: the same c_src package with nothing else passes.
+      {_source, opts} = csrc.("control")
+      assert BuildSelection.static_rules(root, "control", scan(), opts) == :ok
+    end
+
     test "runtime program calls and the OS grep do not refuse", %{root: root} do
       source = package(root, "sample")
       File.write!(Path.join(source, "lib/example.ex"), "def os, do: :os.type()\n")

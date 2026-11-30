@@ -280,6 +280,48 @@ defmodule NccWorker.ToolchainModeTest do
       assert %{status: "pass", manager: "rebar3"} = build.(true)
     end
 
+    # Design S24 A2: the worker hands the static rule the trace's
+    # `native_clean` only on a pass, so a package that ships native sources
+    # is published when the trace shows no native step ran.
+    test "a passing trace's native_clean clears a c_src package's native heuristics",
+         %{tmp_dir: work_dir} do
+      {project, _built} = project(work_dir, "circular_buffer-1.0.0")
+      File.mkdir_p!(Path.join([project, "deps", "sample", "c_src"]))
+      File.write!(Path.join([project, "deps", "sample", "c_src", "x.c"]), "int x;\n")
+
+      home = Path.join(work_dir, "hex")
+      File.mkdir_p!(Path.join(home, "packages/hexpm"))
+      tar = Path.join(home, "packages/hexpm/sample-1.0.0.tar")
+      meta = ~s({<<"name">>,<<"sample">>}.\n{<<"build_tools">>,[<<"mix">>]}.\n)
+      :ok = :erl_tar.create(String.to_charlist(tar), [{~c"metadata.config", meta}])
+
+      File.write!(
+        Path.join(project, "mix.lock"),
+        ~s(%{"sample": {:hex, :sample, "1.0.0", "i", [:mix], [], "hexpm", "#{sha256(tar)}"}}\n)
+      )
+
+      build = fn verdict ->
+        Worker.toolchain_build(project, "sample", passing_host(), @toolchain, verdict,
+          makefile_rule2: true,
+          hex_home: home
+        )
+      end
+
+      pass = Map.put(@traced_pass, :manager, "mix")
+      native = "reads the target or ships native code"
+
+      assert %{status: "pass"} = build.(Map.put(pass, :native_clean, true))
+      assert %{status: "skipped", reason: ^native} = build.(Map.put(pass, :native_clean, false))
+      assert %{status: "skipped", reason: ^native} = build.(pass)
+
+      # Only a pass speaks for the build: a held or refused verdict that kept
+      # the key clears nothing (its own reason wins anyway).
+      held =
+        %{@not_judged | observations: @not_judged.observations} |> Map.put(:native_clean, true)
+
+      assert %{status: "skipped"} = build.(Map.put(held, :manager, "mix"))
+    end
+
     test "makefile_rule2 records one more; the build carries the trace's manager",
          %{tmp_dir: work_dir} do
       {project, _built} = project(work_dir, "circular_buffer-1.0.0")

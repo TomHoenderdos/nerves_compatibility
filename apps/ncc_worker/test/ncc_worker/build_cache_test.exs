@@ -704,6 +704,106 @@ defmodule NccWorker.BuildCacheTest do
     end
   end
 
+  # Design S24 A2: `native: :trace` (the trace's `native_clean`) leaves
+  # out the package's native heuristics, each on its own, and only for the
+  # package under test (`own: true`).
+  describe "dep_target_agnostic_rule2?/4 with native: :trace" do
+    setup do
+      deps = Path.join(System.tmp_dir!(), "ncc-deps-trace-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(deps) end)
+      {:ok, deps: deps}
+    end
+
+    defp heuristic(deps, name, files) do
+      Enum.each(files, fn {path, contents} ->
+        full = Path.join([deps, name, path])
+        File.mkdir_p!(Path.dirname(full))
+        File.write!(full, contents)
+      end)
+    end
+
+    test "each native heuristic is left out, never for a dependency", ctx do
+      plain = {"lib/x.ex", "defmodule X do end\n"}
+
+      cases = [
+        {"c_src", "mix", [{"mix.exs", "defmodule X do end"}, {"c_src/x.c", ""}]},
+        {"native", "mix", [{"mix.exs", "defmodule X do end"}, {"native/x/Cargo.toml", ""}]},
+        {"zig_src", "mix", [{"mix.exs", "defmodule X do end"}, {"zig_src/x.zig", ""}]},
+        {"go_src", "mix", [{"mix.exs", "defmodule X do end"}, {"go_src/x.go", ""}]},
+        {"tool", "mix", [{"mix.exs", "compilers: [:elixir_make | Mix.compilers()]"}]},
+        {"rsx", "mix", [{"mix.exs", "use Rustler, otp_app: :x\n# rustler"}]},
+        {"port_specs", "rebar3", [{"rebar.config", "{port_specs, [{\"priv/x.so\", []}]}.\n"}]},
+        {"port_env", "rebar3", [{"rebar.config", "{port_env, [{\"CFLAGS\", \"-O2\"}]}.\n"}]}
+      ]
+
+      for {name, manager, files} <- cases do
+        heuristic(ctx.deps, name, [plain | files])
+        trace = [own: true, native: :trace]
+
+        assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, name, manager, trace), name
+        refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, name, manager, own: true), name
+
+        refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, name, manager, native: :trace),
+               name
+
+        refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, name, manager,
+                 own: true,
+                 native: true
+               ),
+               name
+      end
+    end
+
+    # Design S24 1.5 (I3): rebar3's `port_specs`/`port_env` are inert under
+    # Mix only because `rebar3 bare compile` has no port compiler and
+    # `Rebar` refuses every plugin outside this list and every compile
+    # provider hook. A port compiler (`pc`) added here would make them live
+    # while `native: :trace` still ignores them.
+    test "the reviewed rebar3 plugins are exactly these six (port_specs coupling)" do
+      assert NccWorker.Portability.Rebar.reviewed_plugins() ==
+               ~w(rebar3_hex rebar3_ex_doc rebar3_lint rebar3_proper coveralls covertool),
+             "the reviewed rebar3 plugins changed: S24 A2 ignores port_specs/port_env " <>
+               "under native: :trace only because no plugin here compiles ports; review " <>
+               "that clearance (BuildCache.dep_target_agnostic_rule2?/4) before changing the list"
+    end
+
+    test "a rebar3 package with pc as a plugin or a provider hook is refused by Rebar", ctx do
+      port = ~s({port_specs, [{"priv/x.so", ["c_src/*.c"]}]}.\n)
+
+      for {name, config} <- [
+            {"pc_plugin", "{plugins, [pc]}.\n" <> port},
+            {"pc_plugin_vsn", ~s({plugins, [{pc, "~> 1.15"}]}.\n) <> port},
+            {"pc_hook", "{provider_hooks, [{post, [{compile, {pc, compile}}]}]}.\n" <> port}
+          ] do
+        heuristic(ctx.deps, name, [{"rebar.config", config}, {"c_src/x.c", ""}])
+        dest = Path.join(ctx.deps, name)
+        assert {:refuse, _} = NccWorker.Portability.Rebar.check(dest), name
+      end
+
+      # The same port_specs with no plugin: nothing in Mix's rebar3 build
+      # reads them.
+      heuristic(ctx.deps, "no_pc", [{"rebar.config", port}, {"c_src/x.c", ""}])
+      assert :ok = NccWorker.Portability.Rebar.check(Path.join(ctx.deps, "no_pc"))
+    end
+
+    test "the target read and the nerves* name still refuse", ctx do
+      heuristic(ctx.deps, "tread", [
+        {"c_src/x.c", ""},
+        {"lib/x.ex", "defmodule X do\n  @t Mix.target()\nend\n"}
+      ])
+
+      heuristic(ctx.deps, "nerves_x", [{"c_src/x.c", ""}, {"lib/x.ex", ""}])
+
+      for name <- ["tread", "nerves_x"] do
+        refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, name, "mix",
+                 own: true,
+                 native: :trace
+               ),
+               name
+      end
+    end
+  end
+
   # Design S24 A5: a file nothing compiles is skipped by its path before
   # its size is looked at, and the package under test's own files are
   # scanned up to 64 MiB (a bounded scan past 4 MiB) instead of counting

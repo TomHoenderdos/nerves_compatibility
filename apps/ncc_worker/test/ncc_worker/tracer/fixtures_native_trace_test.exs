@@ -8,7 +8,7 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
   use ExUnit.Case, async: true, group: :real_vm
 
   alias NccWorker.Portability.Trees
-  alias NccWorker.TracerFixtures
+  alias NccWorker.{BuildSelection, TracerFixtures}
 
   @moduletag timeout: 900_000
 
@@ -282,5 +282,27 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
     assert %{status: :skip, native_clean: false} = v
     # `System.cmd/2` looks the program up first: a `programs` refusal.
     assert v.reason =~ ~r/^compile-time host read.*os:find_executable/, v.reason
+  end
+
+  test "the static rule passes a native_clean package only with the trace's word", ctx do
+    v = verdict(ctx, "fx_nc_clean")
+    scan = BeamScanner.analyze(Path.join(ctx.proj, "_build/host/lib/fx_nc_clean"))
+
+    opts = [
+      tarball: {:binary, ctx.tarballs["fx_nc_clean"]},
+      makefile_rule2: true,
+      manager: v.manager
+    ]
+
+    assert BuildSelection.static_rules(ctx.proj, "fx_nc_clean", scan, opts) ==
+             {:skip, "reads the target or ships native code"}
+
+    assert BuildSelection.static_rules(
+             ctx.proj,
+             "fx_nc_clean",
+             scan,
+             opts ++ [native_clean: true]
+           ) ==
+             :ok
   end
 end

@@ -110,7 +110,13 @@ defmodule NccWorker.BuildSelection do
   Mix never runs pass (item 1, `NccWorker.NativeBuild`), judged by the
   `build_tools` in `tarball:`, never by `mix.lock`; with them,
   `native_side: true` reads the target and native-tool grep finer
-  (`BuildCache.dep_target_agnostic_rule2?/4`). `built_priv:` (default
+  (`BuildCache.dep_target_agnostic_rule2?/4`), and `native_clean: true`
+  (design S24 A2, exactly `true`: the passing trace's word that no native
+  step ran for the package, `NccWorker.Portability`) leaves out the
+  package's native heuristics: native source dirs, native build files,
+  native tool names in its `mix.exs` and rebar `port_specs`/`port_env`.
+  The `nerves*` name, the target read, the beam scan and the priv rule
+  stay. `built_priv:` (default
   `[]`) lists the paths below `priv` that a passing trace says the package's
   own compile wrote and a second traced build wrote the same (byte for byte,
   or a tar archive but for its times, `NccWorker.Portability.TarTimes`)
@@ -144,7 +150,9 @@ defmodule NccWorker.BuildSelection do
   defp static_scan(_scan), do: {:skip, "beam scan incomplete"}
 
   # Item 1 (rule 2 only, behind `makefile_rule2: true`): a native build file
-  # Mix never runs does not count, when the trace's manager for the package
+  # Mix never runs does not count, and with `native_clean: true` (design S24
+  # A2: the trace shows no native step ran for the package,
+  # `NccWorker.Portability`) no native heuristic does, when the trace's manager for the package
   # (`manager:`, from its closure line) is "mix" or "rebar3" and is the one
   # its `tarball:`'s `build_tools` and its files give
   # (`NativeBuild.manager/2`; no tarball, no declassification). Anything else is
@@ -157,7 +165,8 @@ defmodule NccWorker.BuildSelection do
          NativeBuild.manager(Keyword.get(opts, :tarball), Path.join(deps, package)) == trace do
       BuildCache.dep_target_agnostic_rule2?(deps, package, trace,
         own: true,
-        native_side: Keyword.get(opts, :native_side) == true
+        native_side: Keyword.get(opts, :native_side) == true,
+        native: if(Keyword.get(opts, :native_clean) == true, do: :trace, else: :sources)
       )
     else
       BuildCache.dep_target_agnostic?(deps, package)
