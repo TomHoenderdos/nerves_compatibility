@@ -166,6 +166,27 @@ defmodule Portal.ObanConfigTest do
     assert Portal.Workers.ClosureDrift.__opts__()[:queue] == :intake
   end
 
+  # Deletes up to 100 rows of ~1.4 MB each per statement on the one
+  # `:maintenance` slot that also signs the batches: once a day, on a minute
+  # no 15-minute batch slot uses, and well inside Lifeline's rescue.
+  test "batch retention runs once a day on maintenance, off the batch slots" do
+    {_mod, opts} = plugin(Oban.Plugins.Cron)
+
+    assert {expr, Portal.Workers.BatchRetention} =
+             Enum.find(opts[:crontab], &match?({_e, Portal.Workers.BatchRetention}, &1))
+
+    assert [minute, hour, "*", "*", "*"] = String.split(expr)
+    assert {minute, ""} = Integer.parse(minute)
+    assert {_, ""} = Integer.parse(hour)
+    refute rem(minute, 15) == 0
+    assert Portal.Workers.BatchRetention.__opts__()[:queue] == :maintenance
+
+    {_mod, lifeline} = plugin(Oban.Plugins.Lifeline)
+
+    assert lifeline[:rescue_after] >
+             Portal.Workers.BatchRetention.budget_ms() + :timer.minutes(5)
+  end
+
   test "the toolchain sweep runs every 15 minutes, on the maintenance queue" do
     {_mod, opts} = plugin(Oban.Plugins.Cron)
 

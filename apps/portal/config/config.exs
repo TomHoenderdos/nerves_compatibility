@@ -102,6 +102,12 @@ config :portal, Oban,
        # Every 15 minutes: render and sign a precompiled batch. Only the web
        # host has the signing key and rsynced artifact files. Carries `:maintenance`.
        {"*/15 * * * *", Portal.Workers.PrecompiledBatch},
+       # Daily at 04:08 UTC, a minute no other entry here uses: delete the
+       # signed batches older than seven days, never the newest
+       # (`Portal.Workers.BatchRetention`). Rows only; carries `:maintenance`,
+       # the slot the batch above signs on, so it runs off the 15-minute
+       # marks and stops after a five-minute budget.
+       {"8 4 * * *", Portal.Workers.BatchRetention},
        # Every 15 minutes, at :02/:17/:32/:47, minutes no other entry here uses:
        # enqueue the pure-BEAM package versions still missing a build on each
        # configured toolchain (`Portal.Toolchains`), up to `max_per_run`. The
