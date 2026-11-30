@@ -560,8 +560,23 @@ call into it and a read of its `priv` refuse as before. The same flag, together 
 and native-tool grep finer (`NccWorker.BuildCache.dep_target_agnostic_rule2?/4`): `erlang:function_exported('Elixir.Mix', F, A)` for an `F`
 other than `target` and a bare `alias Mix` are no target reads, and for the package under test an Erlang `.erl`/`.hrl`
 file runs nothing at compile time unless the package names a parse or core transform, and a native tool its `mix.exs`
-names only as dependency tuples is not its native build. It bumps no judge revision:
-`compile_observations.trace_stats.native_side` records `"on"` or `"off"` on every toolchain verdict.
+names only as dependency tuples is not its native build. It adds two to the judge revision every toolchain build
+of the run records (`NccWorker.Portability.judge_revision/1`, never with a target: a host-native or firmware build
+records none), and `compile_observations.trace_stats.native_side` records `"on"` or `"off"` on every toolchain verdict.
+
+With both flags on, a trace that shows no native step ran for the package under test clears its native heuristics
+(S24 A2): `compile_observations.trace_stats.native_clean` is `"yes"` when the package is on the trace's native list
+and the verdict passes with rule 2 on, Mix built it with the manager its verified tarball gives (`mix` or `rebar3`), it
+is not a reviewed rebar3 hook's app (quic), no `native_build` observation or mapped library is its own, no
+`mix_project_paths` observation is its own (a build path names the target, `_build/rpi4_prod`), every beam in its
+ebin compiled from a regular file of its own tree, and that tree was exactly its verified tarball's right after
+`deps.get` (the tree snapshot keeps it, `Trees.snapshot/5`'s `keep:`) and still is after the compile; `"n/a"` when it
+is not on the native list, and `"no: <the first condition that failed>"` otherwise. Then the static rule
+(`BuildSelection.static_rules/4`, `native_clean: true`, `BuildCache.dep_target_agnostic_rule2?/4` with `native:
+:trace`) leaves out its native source dirs, native build files, native tool names in `mix.exs` and rebar
+`port_specs`/`port_env`; the `nerves*` name, the target read, the beam scan and the priv rule stay. `port_specs`/
+`port_env` are inert only while `Rebar` refuses every plugin outside its reviewed six (none compiles ports) and every
+compile provider hook; a test pins that list.
 
 `"judge": {"relocate": true}` turns on relocatable builds (S4, `NccWorker.Portability.Relocate`) for the toolchain
 compile; any other value leaves them off. A verdict refused only by R2's baked path (the package's own, or a closure
@@ -931,7 +946,8 @@ native-tool grep, so zigler stays native, and a target read anywhere in its code
 package keeps its doc files.
 
 Fleet hazard: every node running the `:toolchain` queue must run the same worker image and the same
-`NCC_JUDGE_MAKEFILE_RULE2` value. A node at a lower judge revision than the fleet's newest leaves its toolchain rows
+`NCC_JUDGE_MAKEFILE_RULE2` and `NCC_JUDGE_NATIVE_SIDE` values (each part of the judge revision). A node at a lower
+judge revision than the fleet's newest leaves its toolchain rows
 at that lower revision, and the portal's judge-revision reopen requeues their `skipped` rows against the fleet's
 newest revision on every sweep instead of once.
 
@@ -971,8 +987,10 @@ of these skips the build:
   name or id), anywhere, a dependency's `mix.exs` included. Only the Mix functions that read the target for Mix's own
   work count as Mix's; a package fun that Mix runs (`Mix.ProjectStack.recur/1`, `Mix.Project.in_project/4`, a
   package task) is the package's. Reading `Mix.State`'s table other ways (`:ets.match_object`, `select`, `match`,
-  `tab2list`, `first`/`next`) is a known gap. `Mix.Project.build_path`, `app_path` and `compile_path` are recorded as
-  `mix_project_paths` observations and refuse nothing;
+  `tab2list`, `first`/`next`) is a known gap. `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`
+  and `consolidation_path` (the last two reach the others from a Mix frame, which the tracer takes for Mix's own) are
+  recorded as `mix_project_paths` observations and refuse nothing, but the package's own make its `native_clean`
+  false;
 - a build path baked into the beams outside diagnostic metadata;
 - a call into a natively built dependency while the package compiles, or while a closure dependency compiles (that
   dependency's taint);
@@ -1373,7 +1391,12 @@ mode does not run it through `NccWorker.DepsGetClassifier`; only a full, targets
 Erlang, no NIF or driver load, static priv only, no native sources, native
 build dependencies, target reads or `nerves*` name; for the package itself its own name is not a native build
 dependency, and a target read counts only where it can run while it compiles, not in a `def`/`defp` body, a literal
-doc, a comment or a doc file: `NccWorker.TargetScan`) AND the compile-time trace. A mention of Nerves in the
+doc, a comment or a doc file: `NccWorker.TargetScan`, whose doc files, and with `native_side` and no transform its
+`.erl`/`.hrl` files, are skipped by their path before any size cap; the package's own files are scanned up to 64 MiB,
+past 4 MiB in a bounded process (1 GiB heap, 10 s a file, 60 s a package; a timeout or a crash counts as a target read),
+while a dependency's keep 4 MiB; a tarball with no `build_tools` is held to the manager its own root files give, as
+`Mix.Dep.Loader.infer_manager/1` infers it, and with `native_clean` the package's native heuristics are left out, above)
+AND the compile-time trace. A mention of Nerves in the
 sources no longer refuses under rule 2 (revision 9); rule 1 keeps its "nerves-specific source" grep. A program call, an executable lookup
 or an `:os.type()` in the sources no longer refuses a build; the trace refuses one made at compile time, and a
 module that holds a source path and itself runs programs. `rule1_reason` is what rule 1 (`portable?/4`, the
@@ -1469,6 +1492,17 @@ argument, first frame and caller, with the first user frame at the release's own
 other read of the window, the same reads in another window, 2.16.0 (whose `@conf_keys` is a literal list), any release
 not listed and a tree that differs keep their refusal. Anywhere else the `inet_default_udp_options` read refuses as a
 host read, beside the `inet:gethostname/0` refusal itself.
+
+A second review holds only in a dependent's build (S24 A7): file_system 0.1.5, 0.2.10, 1.0.0, 1.0.1, 1.1.0 and 1.1.1
+(by outer checksum) compile with a `compile.file_system` alias whose `case :os.type()` builds `priv/mac_listener` on
+darwin and does nothing elsewhere; file_system's beams are the same on every OS. In file_system's own window of the Mix
+VM, when the package under test is not file_system, the trace holds file_system natively built (its `priv` unreadable
+to the package, a compile-time call into it a refusal or a taint), and its tree was its verified tarball's before the
+compile (kept by the tree snapshot) and after it, both events of that read are dropped: `os:type/0` from
+`file_system/1` at the release's `case :os.type()` line of its own `mix.exs`, and the `erlang:system_info(os_type)` it
+makes. The dependent then records no `os_type` item. file_system's own build keeps the item with the name, so a macOS
+or Windows client compiles file_system itself. `compile_observations.trace_stats.reviewed_host_reads` lists the apps
+whose reviewed reads were dropped.
 
 `compile_inputs` (on `pass`, `null` otherwise; also on a published `pure_elixir` system result) lists the compile-time
 environment reads of the package's closure, which no longer refuse a build (`NccWorker.Portability.CompileInputs`):

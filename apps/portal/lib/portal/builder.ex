@@ -235,7 +235,9 @@ defmodule Portal.Builder do
   `"native_side" => true` while `NCC_JUDGE_NATIVE_SIDE=1`
   (`:judge_native_side`: a natively built dependency's native side set
   apart from its beams, and rule 2's finer target and native-tool
-  reading, `NccWorker.Portability`), `"differential" => true` while
+  reading, `NccWorker.Portability`; part of the judge revision, so a
+  `:toolchain` node without it writes a lower one, which the portal's
+  reopen loops on), `"differential" => true` while
   `NCC_JUDGE_DIFFERENTIAL=1` (`:judge_differential`, differential builds:
   `NccWorker.Portability.Differential`), and `"relocate" => true` while the
   `relocate_builds_enabled` setting is on (relocatable builds,

@@ -23,6 +23,10 @@ defmodule NccWorker.TargetScan do
       no parse or core transform in the package), an `.erl` or `.hrl` file
       is skipped (`nil`): nothing in it runs at compile time.
 
+  `skipped?/2` is the path-only part of that (doc files, and Erlang
+  sources under `erlang: :runtime`), which the caller asks before it sizes
+  or reads a file (design S24 A5).
+
   Erring towards the whole file only costs a precompiled build.
   """
 

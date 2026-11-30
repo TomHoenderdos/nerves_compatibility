@@ -86,6 +86,18 @@ defmodule NccWorker.Portability do
   `"native_side"`, `"on"` or `"off"`, on the toolchain judge, and the flag
   adds two to the judge revision the build records (`judge_revision/1`).
 
+  A pass also carries `native_clean` (design S24 A2), and
+  `trace_stats["native_clean"]` says how it was judged: `true` only when
+  the package under test is natively built in the trace and nothing in the
+  trace leaves room for a native step of its own (`native_clean_problem/4`:
+  rule 2 on, its manager mix or rebar3 as its verified tarball gives, no
+  reviewed rebar3 hook of its own, no `native_build` observation, mapped
+  library or `mix_project_paths` observation of its own, every beam from
+  its own sources, its tree its tarball's before (`Context`'s
+  `native_trees`) and after the compile). `NccWorker.BuildSelection`
+  then leaves its native heuristics to the trace. A verdict that is no
+  pass once every hold settled loses it (`settle_native_clean/1`).
+
   Likewise `trace_stats["relocate"]` on every toolchain verdict: `"off"`
   without `relocate: true` (`NCC_INPUT.judge.relocate`), `"on"` with it
   when nothing was held, and otherwise what `NccWorker.Portability.Relocate`

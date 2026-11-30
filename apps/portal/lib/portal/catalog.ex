@@ -1767,7 +1767,9 @@ defmodule Portal.Catalog do
   # A reopened row whose rebuild errors or fails keeps its old revision and
   # recurs on the existing weekly rules (`@reopen_due`), as `@rule1_reopen`'s
   # do. Every node running the `:toolchain` queue must run the same worker
-  # image and the same `NCC_JUDGE_MAKEFILE_RULE2`: a node at a lower revision
+  # image and the same `NCC_JUDGE_MAKEFILE_RULE2` and `NCC_JUDGE_NATIVE_SIDE`
+  # (each is part of the revision: `NccWorker.Portability.judge_revision/1`
+  # adds one for the first and two for the second): a node at a lower revision
   # rebuilds a reopened row at that revision, which the next sweep reopens
   # again, a loop of one rebuild per row a week for as long as the fleet is
   # mixed. A reopen ranks after every new build (`reopen` in
