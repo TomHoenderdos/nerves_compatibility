@@ -132,11 +132,32 @@
           <.mark size={34} /> precompiled
         </a>
         <nav aria-label="Main">
-          <a href={external(:docs)}>Docs ↗</a>
-          <a href={~p"/packages"}>Packages</a>
-          <a href={external(:discord)}>Discord ↗</a>
-          <a href={external(:github)}>GitHub ↗</a>
-          <a class="btn btn-primary" href={external(:setup)}>Get started</a>
+          <a
+            data-umami-event="precompiled-docs"
+            data-umami-event-position="header"
+            href={external(:docs)}
+          >Docs ↗</a>
+          <a
+            data-umami-event="precompiled-packages"
+            data-umami-event-position="header"
+            href={~p"/packages"}
+          >Packages</a>
+          <a
+            data-umami-event="discord-join"
+            data-umami-event-position="header"
+            href={external(:discord)}
+          >Discord ↗</a>
+          <a
+            data-umami-event="precompiled-github"
+            data-umami-event-position="header"
+            href={external(:github)}
+          >GitHub ↗</a>
+          <a
+            data-umami-event="precompiled-get-started"
+            data-umami-event-position="header"
+            class="btn btn-primary"
+            href={external(:setup)}
+          >Get started</a>
         </nav>
       </div>
     </header>
@@ -148,8 +169,18 @@
           precompiled installs signed, verified builds of your Hex dependencies before Mix compiles the rest. A dependency without a matching build compiles as before.
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href={external(:setup)}>Get started</a>
-          <a class="btn btn-ghost" href={external(:github)}>Visit GitHub</a>
+          <a
+            data-umami-event="precompiled-get-started"
+            data-umami-event-position="hero"
+            class="btn btn-primary"
+            href={external(:setup)}
+          >Get started</a>
+          <a
+            data-umami-event="precompiled-github"
+            data-umami-event-position="hero"
+            class="btn btn-ghost"
+            href={external(:github)}
+          >Visit GitHub</a>
         </div>
         <ul class="stats">
           <li :if={@packages}>
@@ -331,10 +362,20 @@
             </p>
           </div>
           <div class="nudge-links">
-            <a class="plain" href={external(:discord_channel)}>
+            <a
+              data-umami-event="discord-channel"
+              data-umami-event-position="hosts"
+              class="plain"
+              href={external(:discord_channel)}
+            >
               Already a member? Open the channel ↗
             </a>
-            <a class="btn btn-light" href={external(:discord)}>Join the Nerves Discord</a>
+            <a
+              data-umami-event="discord-join"
+              data-umami-event-position="hosts"
+              class="btn btn-light"
+              href={external(:discord)}
+            >Join the Nerves Discord</a>
           </div>
         </div>
       </section>
@@ -345,7 +386,13 @@
         <div class="sponsors">
           <div class="panel sponsor-card">
             <p class="sponsor-label">Sponsored by</p>
-            <p class="sponsor-name"><a href={external(:nerves)}>The Nerves Project ↗</a></p>
+            <p class="sponsor-name">
+              <a
+                data-umami-event="nerves-project"
+                data-umami-event-position="sponsors"
+                href={external(:nerves)}
+              >The Nerves Project ↗</a>
+            </p>
             <p>Thank you to the Nerves Project for sponsoring the work on precompiled.</p>
           </div>
           <div :if={external(:sponsor)} class="panel sponsor-card">
@@ -353,7 +400,12 @@
             <p>
               precompiled is free and open source. Every build, signed batch and download runs on build servers and a CDN that cost money each month. If precompiled saves you or your team time, you can sponsor its development.
             </p>
-            <a class="btn btn-ghost" href={external(:sponsor)}>
+            <a
+              data-umami-event="sponsor-click"
+              data-umami-event-position="sponsors"
+              class="btn btn-ghost"
+              href={external(:sponsor)}
+            >
               <svg
                 class="heart"
                 width="18"
@@ -378,10 +430,27 @@
           <span>Built by the <a href={~p"/"}>Nerves compatibility portal</a>.</span>
         </span>
         <span class="foot-links">
-          <a href={external(:docs)}>HexDocs</a>
-          <a href={external(:github)}>GitHub</a>
-          <a href={external(:discord)}>Discord</a>
-          <a :if={external(:sponsor)} href={external(:sponsor)}>Sponsor</a>
+          <a
+            data-umami-event="precompiled-docs"
+            data-umami-event-position="footer"
+            href={external(:docs)}
+          >HexDocs</a>
+          <a
+            data-umami-event="precompiled-github"
+            data-umami-event-position="footer"
+            href={external(:github)}
+          >GitHub</a>
+          <a
+            data-umami-event="discord-join"
+            data-umami-event-position="footer"
+            href={external(:discord)}
+          >Discord</a>
+          <a
+            :if={external(:sponsor)}
+            data-umami-event="sponsor-click"
+            data-umami-event-position="footer"
+            href={external(:sponsor)}
+          >Sponsor</a>
         </span>
       </div>
     </footer>

@@ -35,6 +35,13 @@ defmodule PortalWeb.AnalyticsTagTest do
     assert analytics_tag(get(conn, "/")) == nil
   end
 
+  test "the request-scan button reports scan-request-start", %{conn: conn} do
+    html = conn |> get(~p"/request-scan") |> html_response(200)
+
+    assert html =~
+             ~r/<button[^>]*data-verification-submit[^>]*data-umami-event="scan-request-start"/s
+  end
+
   describe "/precompiled, which has no layout" do
     test "renders the same tag and lets its policy load and report to it", %{conn: conn} do
       Application.put_env(:portal, :umami_website_id, "site-id-123")

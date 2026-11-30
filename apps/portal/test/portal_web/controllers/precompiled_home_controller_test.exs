@@ -77,6 +77,23 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
       refute html =~ "Sponsor on GitHub"
       refute html =~ ">Sponsor</a>"
     end
+
+    test "every link that leaves the page reports an Umami event and where it sits",
+         %{conn: conn} do
+      html = conn |> get(~p"/precompiled") |> html_response(200)
+      outbound = for [tag] <- Regex.scan(~r/<a\s[^>]*href="https?:[^>]*>/, html), do: tag
+
+      assert outbound != []
+
+      for tag <- outbound do
+        assert tag =~ ~r/data-umami-event="[a-z-]+"/, "no Umami event on #{tag}"
+        assert tag =~ ~r/data-umami-event-position="[a-z]+"/, "no position on #{tag}"
+      end
+
+      for event <- ~w(precompiled-get-started precompiled-github discord-join sponsor-click) do
+        assert html =~ ~s(data-umami-event="#{event}")
+      end
+    end
   end
 
   describe "GET /api/precompiled" do
