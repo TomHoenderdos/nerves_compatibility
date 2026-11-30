@@ -25,7 +25,15 @@ defmodule NccWorker.Portability.ElixirVersion do
     * there must be at least as many such calls as `System.version/0` reads,
       so a read used any other way (a string compare, `String.split/2`, a
       comparison against a `Version` struct the tracer cannot render)
-      refuses.
+      refuses, except a patch-invariant site (judge revision 37): reads
+      `NccWorker.Portability.Events` marked `"invariant"` from their line
+      (`NccWorker.Portability.PatchInvariant.site/2`, `%{"reads" => k,
+      "forms" => forms}`: a module-body line whose every read keeps only
+      the major and minor, each run once per module body) need no
+      comparison when every read of the window at that file and line has
+      the same mark, there are exactly `k` of them, and each form gives one
+      value over the built version and every patch of its minor with its
+      `-dev` and `-rc.N` pre-releases (`PatchInvariant.evaluate/2`).
 
   A comparison made on a line of a dependency's `mix.exs` that
   `NccWorker.Portability.MixExsSlice.direct_version_line?/3` accepts (the
@@ -52,6 +60,8 @@ defmodule NccWorker.Portability.ElixirVersion do
   in the trace's start line are a problem ("could not be judged"), never a
   pass.
   """
+
+  alias NccWorker.Portability.PatchInvariant
 
   @prefix "compile-time Elixir patch dependence: "
   @judged ["Version.match?/2", "Version.compare/2"]
@@ -322,8 +332,14 @@ defmodule NccWorker.Portability.ElixirVersion do
 
   # The reviewed comparison gives one answer over the built version and
   # every patch of its minor, with `-rc.N` and `-dev` pre-releases.
-  defp invariant_compare?(compare, versions) do
-    [built | _] = versions
+  defp invariant_compare?(compare, [built | _]) do
+    results = for v <- minor(built), uniq: true, do: reviewed_compare(compare, v)
+    match?([{:ok, _}], results)
+  end
+
+  # The built version and every patch of its minor, with `-rc.N` and `-dev`
+  # pre-releases.
+  defp minor(built) do
     {:ok, %Version{major: major, minor: minor}} = Version.parse(built)
 
     candidates =
@@ -331,8 +347,7 @@ defmodule NccWorker.Portability.ElixirVersion do
           suffix <- ["", "-dev" | Enum.map(0..9, &"-rc.#{&1}")],
           do: "#{major}.#{minor}.#{p}#{suffix}"
 
-    results = for v <- [built | candidates], uniq: true, do: reviewed_compare(compare, v)
-    match?([{:ok, _}], results)
+    [built | candidates]
   end
 
   # What the reviewed code computes from the version `v`: a term comparison
@@ -359,7 +374,8 @@ defmodule NccWorker.Portability.ElixirVersion do
   defp compared(_items, _built, :error), do: :unjudged
 
   defp compared(items, built, {:ok, versions}) do
-    reads = Enum.filter(items, &(&1["mfa"] == "System.version/0"))
+    all_reads = Enum.filter(items, &(&1["mfa"] == "System.version/0"))
+    reads = Enum.reject(all_reads, &invariant_site?(&1, all_reads, built))
     calls = Enum.filter(items, &compares_built?(&1, built))
 
     cond do
@@ -378,6 +394,30 @@ defmodule NccWorker.Portability.ElixirVersion do
   end
 
   defp compares_built?(item, built), do: built in [arg(item, "left"), arg(item, "right")]
+
+  # Judge revision 37: a read `Events` marked `"invariant"` from its line
+  # (`PatchInvariant.site/2`: `k` reads there, each the whole subject of a
+  # form that keeps the major and minor alone, run once per module body).
+  # It needs no comparison when every read of the window at its file and
+  # line carries the same mark, there are exactly `k` of them (a callee's
+  # tail call or code a macro emitted with that line would be one more),
+  # and each form gives one value over the built minor.
+  defp invariant_site?(%{"invariant" => mark} = read, reads, built) do
+    with %{"reads" => k, "forms" => [_ | _] = forms} <- mark,
+         site = Enum.filter(reads, &(site_key(&1) == site_key(read))),
+         true <- length(site) == k and Enum.all?(site, &(&1["invariant"] == mark)) do
+      Enum.all?(forms, &invariant_form?(&1, built))
+    else
+      _ -> false
+    end
+  end
+
+  defp invariant_site?(_read, _reads, _built), do: false
+
+  defp invariant_form?(form, built) do
+    results = for v <- minor(built), uniq: true, do: PatchInvariant.evaluate(form, v)
+    match?([{:ok, _}], results)
+  end
 
   defp invariant?(%{"mfa" => mfa} = item, built, versions) when mfa in @judged do
     left = arg(item, "left")

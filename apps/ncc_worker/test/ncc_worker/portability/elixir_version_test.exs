@@ -193,6 +193,93 @@ defmodule NccWorker.Portability.ElixirVersionTest do
     end
   end
 
+  describe "patch-invariant module-body reads (judge revision 37)" do
+    @float %{"form" => "float"}
+    @compare %{"form" => "compare", "op" => ">=", "literal" => "1.11", "side" => "right"}
+
+    # A read `Events` marked from its line (`PatchInvariant.site/2`): `k`
+    # reads on the line, each one of `forms`.
+    defp marked(line, k, forms) do
+      %{read() | "module" => "elixir_compiler_3", "line" => line}
+      |> Map.put("invariant", %{"reads" => k, "forms" => forms})
+    end
+
+    test "a marked read needs no Version comparison" do
+      assert %{refusals: [], problems: []} = judge([obs("pkg", marked(4, 1, [@float]))])
+
+      two = marked(9, 2, [@compare, @float])
+      assert %{refusals: []} = judge([obs("pkg", two), obs("pkg", two)])
+    end
+
+    test "the site's reads must number exactly the reads on the line" do
+      one = marked(4, 1, [@float])
+      assert %{refusals: [{"pkg", {:refuse, reason}}]} = judge([obs("pkg", one), obs("pkg", one)])
+      assert reason =~ "System.version/0 read without a patch-invariant Version comparison"
+
+      two = marked(9, 2, [@compare, @float])
+      assert %{refusals: [{"pkg", _}]} = judge([obs("pkg", two)])
+    end
+
+    test "every read at the site must carry the same mark" do
+      plain = %{read() | "module" => "elixir_compiler_3"}
+
+      for other <- [plain, marked(4, 2, [@float, @float]), marked(4, 1, [@compare])] do
+        assert %{refusals: [{"pkg", _}]} =
+                 judge([obs("pkg", marked(4, 1, [@float])), obs("pkg", other)]),
+               inspect(other)
+      end
+
+      # Two marks that each hold, but disagree: the line was not read once.
+      assert %{refusals: [{"pkg", _}]} =
+               judge([
+                 obs("pkg", marked(4, 2, [@float, @float])),
+                 obs("pkg", marked(4, 2, [@compare, @compare]))
+               ])
+
+      # A read on another line of the same file is another site.
+      assert %{refusals: []} =
+               judge([obs("pkg", marked(4, 1, [@float])), obs("pkg", marked(5, 1, [@float]))])
+    end
+
+    test "each form is evaluated again over the built minor" do
+      for form <- [
+            %{"form" => "compare", "op" => ">=", "literal" => "1.19.6", "side" => "right"},
+            %{"form" => "compare", "op" => "<", "literal" => "1.19.10", "side" => "right"},
+            %{"form" => "field", "field" => "patch"},
+            %{"form" => "unknown"},
+            %{}
+          ] do
+        assert %{refusals: [{"pkg", _}]} = judge([obs("pkg", marked(4, 1, [form]))]),
+               inspect(form)
+      end
+
+      for {built, form} <- [
+            {"1.20.3",
+             %{"form" => "compare", "op" => "<", "literal" => "1.2", "side" => "right"}},
+            {"1.20.0-rc.1", @compare},
+            {"1.19.5", %{"form" => "field", "field" => "minor"}}
+          ] do
+        assert %{refusals: []} = judge([obs("pkg", marked(4, 1, [form]))], built), built
+      end
+    end
+
+    test "a malformed mark is no mark" do
+      for mark <- [%{"reads" => 0, "forms" => [@float]}, %{"reads" => 1, "forms" => []}, "yes"] do
+        item = Map.put(marked(4, 1, [@float]), "invariant", mark)
+        assert %{refusals: [{"pkg", _}]} = judge([obs("pkg", item)]), inspect(mark)
+      end
+    end
+
+    test "an unmarked read elsewhere in the window still refuses, named by its site" do
+      other = %{read() | "file" => "lib/other.ex", "line" => 12}
+
+      assert %{refusals: [{"pkg", {:refuse, reason}}]} =
+               judge([obs("pkg", marked(4, 1, [@float])), obs("pkg", other)])
+
+      assert reason =~ "(lib/other.ex:12)"
+    end
+  end
+
   describe "the reviewed toolshed 0.5.0 read" do
     @toolshed_sum "44a39f384d813d1991c4637eca23f62e9f91135e496c868c400b42ed01eb51d2"
 
