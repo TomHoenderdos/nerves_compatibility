@@ -358,6 +358,65 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
+  # S24 fix round 1 (I2): the load history of mix.exs project modules the
+  # end line carries (`project_modules`), each version oldest first.
+  describe "project_modules/0" do
+    defp project_bin(module, tag) do
+      forms = [
+        {:attribute, 1, :module, module},
+        {:attribute, 1, :export, [tag: 0]},
+        {:function, 1, :tag, 0, [{:clause, 1, [], [], [{:integer, 1, tag}]}]}
+      ]
+
+      {:ok, ^module, bin} = :compile.forms(forms, [:binary])
+      bin
+    end
+
+    test "names every version of a MixProject or Mixfile module, and nothing else" do
+      task =
+        Task.async(fn ->
+          :ncc_tracer.code_prepared(
+            :"Elixir.Fx.MixProject",
+            project_bin(:"Elixir.Fx.MixProject", 1),
+            5
+          )
+
+          :ncc_tracer.code_prepared(
+            :"Elixir.Fx.MixProject",
+            project_bin(:"Elixir.Fx.MixProject", 1),
+            7
+          )
+
+          :ncc_tracer.code_prepared(:"Elixir.Fy.Mixfile", project_bin(:"Elixir.Fy.Mixfile", 1), 6)
+
+          :ncc_tracer.code_prepared(
+            :"Elixir.Fy.Mixfile",
+            project_bin(:"Elixir.Fy.Mixfile", 2),
+            30
+          )
+
+          :ncc_tracer.code_prepared(:"Elixir.Fz", project_bin(:"Elixir.Fz", 1), 8)
+
+          :ncc_tracer.code_prepared(
+            :"Elixir.MyMixProject",
+            project_bin(:"Elixir.MyMixProject", 1),
+            9
+          )
+
+          :ncc_tracer.project_modules()
+        end)
+
+      assert Task.await(task) ==
+               {[
+                  %{module: "Elixir.Fx.MixProject", versions: [%{first: 5, last: 7}]},
+                  %{
+                    module: "Elixir.Fy.Mixfile",
+                    versions: [%{first: 6, last: 6}, %{first: 30, last: 30}]
+                  }
+                ], false}
+    end
+  end
+
   describe "code swaps" do
     # The toolchain's code for :lists, and other code under that name.
     defp real, do: File.read!(:code.which(:lists))

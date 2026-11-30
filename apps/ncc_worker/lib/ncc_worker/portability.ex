@@ -1564,7 +1564,7 @@ defmodule NccWorker.Portability do
     vms = [{"main", main} | children]
     owned = Enum.flat_map(vms, &elem(&1, 1))
     slices = Events.mix_exs_slices(ctx, Enum.reject(owned, &match?({:quiet, _}, &1)))
-    reviewed = reviewed_apps(ctx, table)
+    reviewed = reviewed_apps(ctx, report, table)
 
     decided =
       for {vm_name, vm} <- vms,
@@ -1622,7 +1622,7 @@ defmodule NccWorker.Portability do
   # the trace, its tree its tarball's before (`native_trees`) and after
   # (`clean_tree/2`) the compile. `table` replaces the reviews (`judge/5`'s
   # `reviewed_host_reads:`, tests).
-  defp reviewed_apps(%Context{hex: {_home, releases}} = ctx, table) do
+  defp reviewed_apps(%Context{hex: {_home, releases}} = ctx, report, table) do
     ReviewedHostReads.reviewed_apps(
       releases,
       ctx.trees,
@@ -1630,10 +1630,38 @@ defmodule NccWorker.Portability do
         package: ctx.package,
         native_trees: ctx.native_trees,
         clean_tree: &clean_tree(ctx, &1),
-        native?: &(Context.dep?(ctx, &1) and ctx.deps[&1].native?)
+        native?: &(Context.dep?(ctx, &1) and ctx.deps[&1].native?),
+        project_modules: project_modules(report),
+        first_window: first_window(report)
       ] ++ if(table, do: [table: table], else: [])
     )
   end
+
+  # The tracer's load history of the mix.exs project modules (its end
+  # line's `project_modules`), `%{module => versions | :overflow}`; nil when
+  # the line has none or the tracer cut the list.
+  defp project_modules(%Report{
+         ending: %{"project_modules" => list, "project_modules_over" => false}
+       })
+       when is_list(list) do
+    for %{"module" => module} = entry <- list, is_binary(module), into: %{} do
+      case entry do
+        %{"versions" => versions} when is_list(versions) -> {module, versions}
+        _ -> {module, :overflow}
+      end
+    end
+  end
+
+  defp project_modules(_report), do: nil
+
+  defp first_window(%Report{windows: [_ | _] = windows}) do
+    case windows |> Enum.map(& &1[:open]) |> Enum.filter(&is_integer/1) do
+      [] -> nil
+      opens -> Enum.min(opens)
+    end
+  end
+
+  defp first_window(_report), do: nil
 
   defp tag_reason({:refuse, reason}), do: reason
   defp tag_reason({:observe, "probe_inputs", %{"refusal" => reason}}), do: reason

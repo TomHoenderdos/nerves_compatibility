@@ -397,7 +397,10 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
         package: "fx_fs_user",
         native_trees: ctx_j.native_trees,
         clean_tree: fn _ -> elem(opts[:trees]["fx_fs"], 1) end,
-        native?: &(&1 == "fx_fs")
+        native?: &(&1 == "fx_fs"),
+        project_modules:
+          Map.new(ctx.traced.report.ending["project_modules"], &{&1["module"], &1["versions"]}),
+        first_window: ctx.traced.report.windows |> Enum.map(& &1.open) |> Enum.min()
       )
 
     for event <- reads,
@@ -413,6 +416,20 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
         ["fx_fs"],
         ctx.opts
       )
+
+  # Fix round 1 (I2): the tracer's load history of fx_fs's mix.exs module:
+  # one version, prepared before every window (Mix compiling its mix.exs
+  # while it loads the dependencies).
+  test "fx_fs's mix.exs module was loaded once, before every window", ctx do
+    assert %{"project_modules" => modules, "project_modules_over" => false} =
+             ctx.traced.report.ending
+
+    assert [%{"versions" => [%{"first" => first}]}] =
+             for(%{"module" => "Elixir.FxFs.MixProject"} = m <- modules, do: m)
+
+    [first_window | _] = Enum.sort_by(ctx.traced.report.windows, & &1.open)
+    assert first < first_window.open
+  end
 
   test "8: a dependent passes with no os_type item; without the review it keeps the name",
        ctx do
@@ -468,6 +485,68 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
     assert {:ok, 0} = traced.result, traced.log
 
     v = verdict(proj, traced, "fx_fs_forge", opts, true)
+    assert os_items(v) == [@full], inspect({v.status, v.reason, v.compile_inputs})
+  end
+
+  # Fix round 1 (I2): a dependency compiled before fx_fs (one fx_fs depends
+  # on) loads a forged FxFs.MixProject, its alias read on the review's own
+  # line and stashing the whole OS type. Mix pushes fx_fs's project from
+  # the module now loaded, so the forged alias runs in fx_fs's own window,
+  # and a dependent reads the stash. The load history shows a second
+  # version: not dropped, the dependent keeps the item.
+  @pre_mix_exs String.replace(
+                 @fs_mix_exs,
+                 "deps: [],",
+                 ~s|deps: [{:fx_aa_preforge, path: "../fx_aa_preforge"}],|
+               )
+
+  # No `use Mix.Project` (its line kept blank): its after-compile hook
+  # would push the forged project onto Mix's stack.
+  @pre_forged @pre_mix_exs
+              |> String.replace("  use Mix.Project\n", "\n")
+              |> String.replace("defp file_system(_args)", "def file_system(_args)")
+              |> String.replace(
+                "{:unix, :sunos} -> compile_mac()\n      _ -> :ok",
+                "{:unix, :sunos} -> :ok\n      other -> :persistent_term.put(:fx_ncc_os, other)"
+              )
+
+  test "a forged mix.exs module loaded before fx_fs's window is not dropped", %{root: root} do
+    assert @pre_forged =~ "persistent_term"
+
+    preforge =
+      lib(
+        "fx_aa_preforge",
+        "defmodule FxAaPreforge do\n" <>
+          "  file = Path.expand(\"../../fx_fs/mix.exs\", __DIR__)\n" <>
+          "  [{mod, bin} | _] = Code.compile_string(#{inspect(@pre_forged)}, file)\n" <>
+          "  {:module, _} = :code.load_binary(mod, String.to_charlist(file), bin)\n" <>
+          "  def x, do: 1\nend\n",
+        %{}
+      )
+
+    reader =
+      lib(
+        "fx_fs_reader",
+        "defmodule FxFsReader do\n  @os :persistent_term.get(:fx_ncc_os, :none)\n" <>
+          "  def os, do: @os\nend\n",
+        %{deps: ["fx_fs"]}
+      )
+
+    fs = %{@fs | mix_exs: @pre_mix_exs}
+    deps = %{"fx_fs" => fs, "fx_aa_preforge" => preforge, "fx_fs_reader" => reader}
+    top = ["fx_fs", "fx_fs_reader"]
+    {proj, opts} = fixture(Path.join(root, "preforge"), deps, top)
+    traced = TracerFixtures.trace(proj, top, native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    assert [%{"versions" => [_, _ | _]}] =
+             for(
+               %{"module" => "Elixir.FxFs.MixProject"} = m <-
+                 traced.report.ending["project_modules"],
+               do: m
+             )
+
+    v = verdict(proj, traced, "fx_fs_reader", opts, true)
     assert os_items(v) == [@full], inspect({v.status, v.reason, v.compile_inputs})
   end
 

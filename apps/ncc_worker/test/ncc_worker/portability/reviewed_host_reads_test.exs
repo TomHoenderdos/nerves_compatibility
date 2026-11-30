@@ -477,13 +477,22 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
     defp fs_locked(version \\ "1.1.1", sum \\ @fs_sum),
       do: %{"file_system" => %{name: "file_system", version: version, checksum: sum}}
 
+    # The tracer's load history of file_system's mix.exs modules
+    # (`project_modules` on its end line): one version, before every window.
+    @loads %{
+      "Elixir.FileSystem.MixProject" => [%{"first" => 3, "last" => 3}],
+      "Elixir.FileSystem.Mixfile" => [%{"first" => 3, "last" => 3}]
+    }
+
     defp fs_opts(overrides) do
       Keyword.merge(
         [
           package: "pkg",
           native_trees: %{"file_system" => {:ok, @members}},
           clean_tree: fn "file_system" -> @members end,
-          native?: fn app -> app == "file_system" end
+          native?: fn app -> app == "file_system" end,
+          project_modules: @loads,
+          first_window: 10
         ],
         overrides
       )
@@ -574,7 +583,37 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
             {fs_locked(), [clean_tree: fn _ -> nil end]},
             {fs_locked(), [clean_tree: fn _ -> %{"mix.exs" => "other"} end]},
             # Not natively built in the trace: its priv and calls would not refuse.
-            {fs_locked(), [native?: fn _ -> false end]}
+            {fs_locked(), [native?: fn _ -> false end]},
+            # Fix round 1 (I2): the mix.exs module that ran must be the one
+            # Mix compiled from the file: one version, loaded before every
+            # window. Another version, a load in or after a window, a
+            # history past its cap or none at all is not.
+            {fs_locked(),
+             [
+               project_modules: %{
+                 "Elixir.FileSystem.MixProject" => [
+                   %{"first" => 3, "last" => 3},
+                   %{"first" => 12, "last" => 12}
+                 ]
+               }
+             ]},
+            {fs_locked(),
+             [
+               project_modules: %{
+                 "Elixir.FileSystem.MixProject" => [%{"first" => 12, "last" => 12}]
+               }
+             ]},
+            {fs_locked(),
+             [
+               project_modules: %{
+                 "Elixir.FileSystem.MixProject" => [%{"first" => 10, "last" => 10}]
+               }
+             ]},
+            {fs_locked(), [project_modules: %{"Elixir.FileSystem.MixProject" => :overflow}]},
+            {fs_locked(), [project_modules: %{"Elixir.FileSystem.Mixfile" => [%{"first" => 3}]}]},
+            {fs_locked(), [project_modules: %{}]},
+            {fs_locked(), [project_modules: nil]},
+            {fs_locked(), [first_window: nil]}
           ] do
         assert fs_reviewed(releases, overrides) == %{}, inspect({releases, overrides})
       end
@@ -756,15 +795,20 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       }
     end
 
-    defp fs_judge(proj, package, events, opts, children \\ %{}),
-      do:
-        Portability.judge(
-          proj,
-          package,
-          fs_report(proj, package, events, children),
-          ["file_system"],
-          opts
-        )
+    # file_system's mix.exs module, loaded once while Mix loaded the
+    # dependencies, before every window (10 is the first).
+    @fs_loads [
+      %{"module" => "Elixir.FileSystem.MixProject", "versions" => [%{"first" => 5, "last" => 5}]}
+    ]
+
+    defp fs_judge(proj, package, events, opts, children \\ %{}, loads \\ @fs_loads) do
+      report = fs_report(proj, package, events, children)
+
+      ending =
+        Map.merge(report.ending, %{"project_modules" => loads, "project_modules_over" => false})
+
+      Portability.judge(proj, package, %{report | ending: ending}, ["file_system"], opts)
+    end
 
     defp fs_events(proj, ts) do
       mix_exs = Path.join([proj, "deps", "file_system", "mix.exs"])
@@ -774,6 +818,30 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
     defp fs_reads_for(file), do: NccWorker.Portability.ReviewedHostReadsTest.fs_reads(file)
 
     @linux %{"kind" => "os_type", "family" => "unix", "name" => "linux"}
+
+    # Fix round 1 (I2): the end line's load history decides whose code ran.
+    test "a second version of file_system's mix.exs module, or none, keeps the item", ctx do
+      second = %{"first" => 25, "last" => 25}
+      [loaded] = @fs_loads
+
+      for loads <- [
+            [%{loaded | "versions" => loaded["versions"] ++ [second]}],
+            [%{loaded | "versions" => [second]}],
+            [%{"module" => "Elixir.FileSystem.MixProject", "overflow" => true}],
+            []
+          ] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), ctx.opts, %{}, loads)
+        assert %{status: :pass, compile_inputs: [@linux]} = v, inspect({loads, v.reason})
+      end
+
+      report = fs_report(ctx.proj, "pkg", fs_events(ctx.proj, 15), %{})
+
+      cut =
+        Map.merge(report.ending, %{"project_modules" => @fs_loads, "project_modules_over" => true})
+
+      v = Portability.judge(ctx.proj, "pkg", %{report | ending: cut}, ["file_system"], ctx.opts)
+      assert %{status: :pass, compile_inputs: [@linux]} = v
+    end
 
     test "a dependent's build records no os_type item; trace_stats names the app", ctx do
       v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), ctx.opts)

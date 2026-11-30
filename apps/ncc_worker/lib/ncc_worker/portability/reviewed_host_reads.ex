@@ -307,6 +307,16 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       before the compile, and `clean_tree:` (a fun giving the tree's
       members now, or nil) gives the same members after it.
 
+  A review of a `mix.exs` read (`file: :mix_exs`) also needs the module
+  that ran to be the one Mix compiled from that file (fix round 1, I2):
+  `project_modules:` (the tracer's end line, `%{module => versions}`) holds
+  exactly one version of the release's module, first prepared before every
+  window (`first_window:`, the first window's open time). Mix compiles a
+  dependency's `mix.exs` while it loads the dependencies, before any
+  window; any other code loaded under that name (`:code.load_binary/3`, a
+  `defmodule` in a module body) is a second version. A history past its
+  cap, a list the tracer cut or no version at all is not one version.
+
   `table:` replaces the reviews (tests). Anything else, none.
   """
   @spec reviewed_apps(map(), map(), keyword()) :: %{String.t() => map()}
@@ -317,6 +327,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
         %{version: version, checksum: sum} = release <- reviewed,
         match?(%{name: ^app, version: ^version, checksum: ^sum}, releases[app]),
         in_scope?(Map.get(entry, :scope, :any), app, trees, opts),
+        compiled_once?(Map.get(entry, :file), release, opts),
         into: %{},
         do: {app, Map.put(release, :entry, Map.delete(entry, :releases))}
   end
@@ -336,6 +347,19 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   end
 
   defp in_scope?(_scope, _app, _trees, _opts), do: false
+
+  defp compiled_once?(:mix_exs, %{module: module}, opts) when is_binary(module) do
+    with %{} = loads <- Keyword.get(opts, :project_modules),
+         [%{"first" => first}] when is_integer(first) <- Map.get(loads, module),
+         open when is_integer(open) <- Keyword.get(opts, :first_window) do
+      first < open
+    else
+      _ -> false
+    end
+  end
+
+  defp compiled_once?(:mix_exs, _release, _opts), do: false
+  defp compiled_once?(_file, _release, _opts), do: true
 
   defp call(opts, key, app) do
     case Keyword.get(opts, key) do

@@ -11,7 +11,8 @@
 -export([safe_extent/4, maps_libs/1, built_fields/2, loaded_by_mix/0, object_verdict/4,
          installed_app/3, cache_hit/2, canary_patterns/0, code_prepared/3, code_finished/2,
          foreign_loads/2, body_loaded_by_compiler/2,
-         prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2]).
+         prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2,
+         project_modules/0]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -1908,12 +1909,14 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
                 pending_returns => lists:sum([length(Fs) || Fs <- maps:values(St#st.returns)])}),
     Late = [atom_to_binary(M) || M <- St#st.unloaded, erlang:module_loaded(M)],
     {InMemory, InMemoryOver} = in_memory(),
+    {Projects, ProjectsOver} = project_modules(),
     write(St, (maps:merge(Checks, libs_fields(mapped_libs())))#{kind => 'end', ts => Ts,
                                                                 status => Status,
                       final_sentinel => St#st.final, overflow => St#st.overflow,
                       late_loaded => Late, in_memory => InMemory,
                       in_memory_over => InMemoryOver,
-                      foreign_loads => foreign_loads(St#st.consolidated, St#st.closed)}),
+                      foreign_loads => foreign_loads(St#st.consolidated, St#st.closed),
+                      project_modules => Projects, project_modules_over => ProjectsOver}),
     ok = write_out(Fd),
     _ = file:close(Fd),
     _ = quietly(fun() -> trace:session_destroy(Session) end),
@@ -2343,6 +2346,38 @@ install_protocol(Beam) ->
         {ok, {_M, [{exports, Exports}]}} -> lists:member({'__protocol__', 1}, Exports);
         _ -> false
     end.
+
+%% S24 fix round 1 (I2): the load history of every mix.exs project module
+%% (a name ending in `.MixProject` or `.Mixfile`) whose code was prepared
+%% during the trace, from what code_prepared/3 keeps: each distinct
+%% version's first and last prepare or finish time, oldest first, or
+%% `overflow` past ?MAX_PREPARED versions. A reviewed mix.exs read is
+%% dropped only when its module had exactly one version, prepared before
+%% every window (NccWorker.Portability.ReviewedHostReads): a module loaded
+%% again under that name with other code, by `:code.load_binary/3` or
+%% anything else, is not the one Mix compiled from the dependency's
+%% mix.exs. At most ?MAX_PROJECT_MODULES, sorted; `true` when cut. Called
+%% in the collector, whose dictionary holds the history.
+-define(MAX_PROJECT_MODULES, 1000).
+
+project_modules() ->
+    Found = lists:sort([project_module(M, Prepared) || {{prepared, M}, Prepared} <- get(),
+                                                         is_atom(M), project_name(M)]),
+    {lists:sublist(Found, ?MAX_PROJECT_MODULES), length(Found) > ?MAX_PROJECT_MODULES}.
+
+project_module(M, Prepared) when is_list(Prepared) ->
+    #{module => atom_to_binary(M),
+      versions => [#{first => First, last => Last}
+                   || {_Md5, First, Last} <- lists:keysort(2, Prepared)]};
+project_module(M, _Overflow) -> #{module => atom_to_binary(M), overflow => true}.
+
+project_name(M) ->
+    Name = atom_to_binary(M),
+    lists:any(fun(Suffix) ->
+                      Size = byte_size(Suffix),
+                      byte_size(Name) > Size andalso
+                          binary:part(Name, byte_size(Name) - Size, Size) =:= Suffix
+              end, [<<".MixProject">>, <<".Mixfile">>]).
 
 toolchain_code(M, Md5) ->
     case get({toolchain_code, M}) of
