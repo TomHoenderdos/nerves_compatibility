@@ -823,8 +823,12 @@ raised, and what the code computes from it, it computes from the family. That co
 trace knows a read only by its frame, and a call on the same line to anything that tail-calls `:os.type()` (a `defp
 host, do: :os.type()` helper, `Keyword.get_lazy/3` with `&:os.type/0`) leaves the same frame on top. So the line may
 call nothing else: any remote, local or anonymous call, capture, `fn`, `try`, `with`, `cond`, sigil, interpolation or
-operator outside data, variables, attribute reads, blocks, a one-line `def`'s head and `do:`, `case`, `if`, `unless`,
-`and`, `or`, `not` and the comparisons fails it. A file with any `require`, `import` or `use` but `use Mix.Project`
+operator outside data, variables, attribute reads, blocks, a one-line `def`'s `do:`, `case`, `if`, `unless`,
+`and`, `or`, `not` and the comparisons fails it. A def's head runs code too: a default argument (`\\`) runs in the
+clause Elixir generates for it, at the default's own line (the def's on one line) with the `mix.exs` frame on top, so
+in `defp host(os \\ :os.type()), do: (case :os.type() do ... end)` the default's whole-tuple read carries the
+body's line. A head that is not plain (variables, `_`, literals and data patterns; no default, guard, pin, `=`,
+struct, binary, `<>` or attribute) fails every line it spans and the def's own. A file with any `require`, `import` or `use` but `use Mix.Project`
 passes no line, since a macro could expand to a read the line cannot show (Kernel's macros read no OS type). Such a
 read is scope `family` (`Events`), the `system_info(os_type)` read under it stays `covered`, and the build's `os_type`
 item is `{"family": "unix"}`, a shape every client since revision 17 reads. This is circuits_uart 1.7.0's
@@ -841,7 +845,8 @@ variable, an argument or a pipe (`elem/2`), a `case` without a last catch-all, `
 line, a `mix.exs` the slice refuses (dynamic code), a frame whose line holds no `:os.type()` call, and every read
 outside a `mix.exs`. The reviewer's
 four attack fixtures (`FixturesOsTypeTest`, `fx_atk_*`: the tail-calling helper, the lazy fun, the rescued
-`CaseClauseError` and `MatchError`) build beams holding the whole OS type and keep the name. The residual is R4's:
+`CaseClauseError` and `MatchError`) and the re-review's two (`fx_r1_dflt*`: a default argument that reads, and one
+that tail-calls) build beams holding the whole OS type and keep the name. The residual is R4's:
 the rule trusts the tracer's user-frame line in a `mix.exs`, which a dependency could forge only with a module
 compiled under `@file` naming that path and the `mix.exs` module's own name. Older device clients still miss on any
 `os_type` item; client 0.10.4 takes a family-only `unix` one on a device whose os-release names a Nerves system

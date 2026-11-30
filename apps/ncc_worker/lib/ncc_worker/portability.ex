@@ -368,13 +368,15 @@ defmodule NccWorker.Portability do
   # `_`, `{atom, _}` or `{_, _}` ending in a catch-all, a `match?/2` on such
   # a tuple, a dropped `{var, _} =` or `{_, _} =`, so the tuple is never
   # bound, returned, passed on or raised; no other call on the line, since
-  # a callee's tail call to `:os.type()` leaves the same frame; no require,
-  # import or other use in the file), is scope "family" (`Events`), so its
-  # build records the `os_type` item without the name: circuits_uart
-  # 1.7.0's `make_executable/0` and `make_error_message/0` (`{:win32, _} ->
-  # ...; _ -> ...`), on its firmware targets and in every dependent's host
-  # build; a pattern on the name (file_system 1.1.1's `{:unix, :darwin}`)
-  # keeps it (bumped by two while `makefile_rule2` exists).
+  # a callee's tail call to `:os.type()` leaves the same frame, and no def
+  # head on it but a plain one, since a default argument runs at its own
+  # line; no require, import or other use in the file), is scope "family"
+  # (`Events`), so its build records the `os_type` item without the name:
+  # circuits_uart 1.7.0's `make_executable/0` and `make_error_message/0`
+  # (`{:win32, _} -> ...; _ -> ...`), on its firmware targets and in every
+  # dependent's host build; a pattern on the name (file_system 1.1.1's
+  # `{:unix, :darwin}`) keeps it (bumped by two while `makefile_rule2`
+  # exists).
   @judge_revision 35
 
   @doc "The judge revision a toolchain build made with `opts` records."
