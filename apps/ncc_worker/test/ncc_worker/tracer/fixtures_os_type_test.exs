@@ -198,6 +198,26 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
           end
         end
       """),
+    # Re-review R1-B1: a default argument is a read the body's line never
+    # shows; Elixir runs it in the clause it generates at the def's line.
+    "fx_r1_dflt" =>
+      atk.("fx_r1_dflt", "FxR1Dflt", ~S"""
+        def project do
+          [app: :fx_r1_dflt, version: "0.1.0", deps: [], erlc_options: [{:d, :HOST, to_charlist(inspect(host()))}]]
+        end
+
+        defp host(os \\ :os.type()), do: (case :os.type() do {:win32, _} -> os; _ -> os end)
+      """),
+    # The same with the B1 tail call moved into the default.
+    "fx_r1_dflt_tail" =>
+      atk.("fx_r1_dflt_tail", "FxR1DfltTail", ~S"""
+        def project do
+          [app: :fx_r1_dflt_tail, version: "0.1.0", deps: [], erlc_options: [{:d, :HOST, to_charlist(inspect(host()))}]]
+        end
+
+        defp host(a \\ helper()), do: (case :os.type() do {:win32, _} -> a; _ -> a end)
+        defp helper, do: :os.type()
+      """),
     # The OS type next to another host read: still refused.
     "fx_os_version" =>
       lib("fx_os_version", """
@@ -285,9 +305,10 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
     assert Enum.any?(v.observations["os_type_reads"], &(&1["scope"] == "full"))
   end
 
-  # Review B1/B2: each beam holds the builder's whole OS type, so each build
-  # keeps the name.
-  for app <- ["fx_atk_tail", "fx_atk_lazy", "fx_atk_rescue", "fx_atk_match"] do
+  # Review B1/B2 and re-review R1-B1: each beam holds the builder's whole OS
+  # type, so each build keeps the name.
+  for app <-
+        ~w(fx_atk_tail fx_atk_lazy fx_atk_rescue fx_atk_match fx_r1_dflt fx_r1_dflt_tail) do
     test "#{app}: a mix.exs whose line lets the whole OS type out keeps the name", ctx do
       app = unquote(app)
       v = passes(ctx, app)

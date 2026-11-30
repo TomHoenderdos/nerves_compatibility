@@ -726,7 +726,7 @@ defmodule NccWorker.Portability.MixExsSliceTest do
         refute family_line?(os_line(body), 5), body
       end
 
-      # Data, a one-line def's own head and its `do:` call nothing; a def
+      # Data, a one-line def's plain head and its `do:` call nothing; a def
       # with an implicit try (`rescue:`) is no plain body.
       assert family_line?(os_line("{#{safe}, [a: 1, b: %{c: {2, 3}}], :ok, nil, Foo.Bar}"), 5)
       refute family_line?(os_line("#{safe}), rescue: (_ -> 1"), 5)
@@ -783,6 +783,60 @@ defmodule NccWorker.Portability.MixExsSliceTest do
 
       # With nothing else, the same line passes.
       assert family_line?(os_line("{#{safe}, 3}"), 5)
+    end
+
+    # Re-review R1-B1: a default argument runs in the clause Elixir generates
+    # for it, at the default's line (the def's own on one line), so a read or a
+    # call there leaves the mix.exs frame on top at that line. Any head that is
+    # not plain (variables, `_`, literals, data patterns) fails the lines it
+    # spans.
+    test "a def head with a default, a guard or a non-plain pattern fails its lines" do
+      def_line = fn line5, header ->
+        """
+        defmodule O.MixProject do
+          use Mix.Project
+          #{header}
+          def project, do: [app: :o, version: "1.0.0", deps: [], make_executable: x()]
+          #{line5}
+          defp host, do: :os.type()
+        end
+        """
+      end
+
+      safe = ~S|(case :os.type() do {:win32, _} -> os; _ -> os end)|
+
+      for line5 <- [
+            "defp x(os \\\\ :os.type()), do: #{safe}",
+            "defp x(os \\\\ host()), do: #{safe}",
+            "defp x(os \\\\ Keyword.get_lazy([], :k, @f)), do: #{safe}",
+            "defp x(os \\\\ 1), do: #{safe}",
+            "defp x(a, os \\\\ nil), do: #{safe}",
+            "defp x(os \\\\ :os.type()) do #{safe} end",
+            "defp x(os) when os == 1, do: #{safe}",
+            "defp x(os) when is_atom(os), do: #{safe}",
+            "defp x(%{} = os), do: #{safe}",
+            "defp x(\"a\" <> os), do: #{safe}",
+            "defp x(<<os::8>>), do: #{safe}",
+            "defp x(%URI{} = os), do: #{safe}",
+            "defp x(@f), do: #{safe}",
+            "defp x(^os), do: #{safe}"
+          ] do
+        refute family_line?(def_line.(line5, "@f &:os.type/0"), 5), line5
+      end
+
+      # A head that spans lines: every line of it fails.
+      multi = def_line.("defp x(\n    os \\\\ :os.type()), do: #{safe}", "")
+      refute family_line?(multi, 6)
+
+      # A plain head calls nothing: variables, `_`, literals, data patterns.
+      for line5 <- [
+            "defp x, do: #{safe}",
+            "defp x(), do: #{safe}",
+            "defp x(os, _, :lit, 1, \"s\", {a, [b | c]}, %{k: d}, [e: f], {:{}, g, h}, Foo), do: #{safe}",
+            "defp x(os) do #{safe} end"
+          ] do
+        assert family_line?(def_line.(line5, ""), 5), line5
+      end
     end
 
     test "a line with no read, a file that can expand a macro, a match?/2 of its own" do

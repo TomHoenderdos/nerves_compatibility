@@ -322,9 +322,14 @@ defmodule NccWorker.Portability.MixExsSlice do
   capture, `fn`, `try`, `with`, `cond`, sigil, interpolation and operator
   outside a fixed set fails it. What may share the line: data (literals,
   tuples, lists, maps, aliases), variables, attribute reads, blocks, a
-  one-line `def`'s head and `do:`, `case`, `if`, `unless`, `and`, `or`,
-  `not` and the comparisons (`==`, `!=`, `===`, `!==`), which compile to
-  branches and BIFs. Nor may the file expand a macro the line cannot show:
+  one-line `def`'s `do:`, `case`, `if`, `unless`, `and`, `or`, `not` and
+  the comparisons (`==`, `!=`, `===`, `!==`), which compile to branches and
+  BIFs. A def's head runs code too: a default argument (`\\\\`) runs in the
+  clause Elixir generates for it, at the default's own line (the def's on
+  one line), with the `mix.exs` frame on top. So a head that is not plain
+  (variables, `_`, literals and data patterns; no default, guard, pin,
+  `=`, struct, binary, `<>` or attribute) fails every line it spans and the
+  def's own. Nor may the file expand a macro the line cannot show:
   any `require`, `import` or `use` but `use Mix.Project` makes every line
   `false` (without them only Kernel's macros can run, and none of those
   reads the OS type). Anything else is `false`: a bound value, a pattern on
@@ -398,8 +403,20 @@ defmodule NccWorker.Portability.MixExsSlice do
   # or form outside `@inert_forms` (`:other`, never ok). `at` is the line of
   # the nearest enclosing node that has one, for the atoms, which carry
   # none; `m?` whether `match?` is Kernel's.
-  defp os_nodes({kind, meta, [_head, [do: body]]}, at, m?, acc) when kind in [:def, :defp],
-    do: os_nodes(body, line_of(meta, at), m?, acc)
+  # A one-line def: its body is walked, its head only judged. A head that is
+  # not plain fails every line it spans and the def's own: a default
+  # argument runs in the clause Elixir generates for it, at the default's
+  # line (the def's own on one line), with the mix.exs frame on top.
+  defp os_nodes({kind, meta, [head, [do: body]]}, at, m?, acc) when kind in [:def, :defp] do
+    at = line_of(meta, at)
+
+    acc =
+      if plain_head?(head),
+        do: acc,
+        else: Enum.reduce([at | node_lines(head)], acc, &[{:other, &1, false} | &2])
+
+    os_nodes(body, at, m?, acc)
+  end
 
   defp os_nodes({:case, meta, [subject, [do: clauses]]}, at, m?, acc) when is_list(clauses) do
     at = line_of(meta, at)
@@ -479,6 +496,48 @@ defmodule NccWorker.Portability.MixExsSlice do
   end
 
   defp statement_nodes(stmt, at, m?, acc), do: os_nodes(stmt, at, m?, acc)
+
+  # A def head that runs nothing: a name and plain patterns, no guard.
+  defp plain_head?({:when, _, _}), do: false
+
+  defp plain_head?({name, _, args}) when is_atom(name) and is_list(args),
+    do: Enum.all?(args, &plain_pattern?/1)
+
+  defp plain_head?({name, _, ctx}) when is_atom(name) and is_atom(ctx), do: true
+  defp plain_head?(_head), do: false
+
+  # Variables, `_`, literals and data: no default (`\\`), pin, `=`, struct,
+  # binary, `<>`, attribute or macro.
+  defp plain_pattern?({name, meta, ctx}) when is_atom(name) and is_list(meta) and is_atom(ctx),
+    do: true
+
+  defp plain_pattern?({form, _, args}) when form in [:{}, :%{}, :|] and is_list(args),
+    do: Enum.all?(args, &plain_pattern?/1)
+
+  defp plain_pattern?({:__aliases__, _, parts}) when is_list(parts),
+    do: Enum.all?(parts, &is_atom/1)
+
+  defp plain_pattern?({a, b}), do: plain_pattern?(a) and plain_pattern?(b)
+  defp plain_pattern?(list) when is_list(list), do: Enum.all?(list, &plain_pattern?/1)
+
+  defp plain_pattern?(leaf) when is_atom(leaf) or is_number(leaf) or is_binary(leaf),
+    do: true
+
+  defp plain_pattern?(_node), do: false
+
+  # Every line a node of `ast` carries.
+  defp node_lines(ast) do
+    {_ast, lines} =
+      Macro.prewalk(ast, [], fn
+        {_, meta, _} = node, lines when is_list(meta) ->
+          {node, if(line = meta[:line], do: [line | lines], else: lines)}
+
+        node, lines ->
+          {node, lines}
+      end)
+
+    lines
+  end
 
   defp os_read?({{:., _, [:os, :type]}, meta, []}) when is_list(meta), do: true
   defp os_read?(_node), do: false
