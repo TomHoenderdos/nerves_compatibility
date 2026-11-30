@@ -87,6 +87,7 @@ defmodule NccWorker.Portability.PatchInvariant do
   alias NccWorker.Portability.MixExsSlice
 
   @names [:System, :Version, :Float, :Code, :Mix]
+  @name_modules [System, Version, Float, Code, Mix]
   @comparisons [:<, :>, :<=, :>=, :==, :!=, :===, :!==]
   @short_circuit [:&&, :||, :and, :or]
   @unary [:not, :!]
@@ -463,7 +464,7 @@ defmodule NccWorker.Portability.PatchInvariant do
   end
 
   defp names?({:__aliases__, _, parts}) when is_list(parts), do: Enum.any?(parts, &(&1 in @names))
-  defp names?(atom) when is_atom(atom), do: atom in Enum.map(@names, &Module.concat([&1]))
+  defp names?(atom) when is_atom(atom), do: atom in @name_modules
   defp names?(_node), do: false
 
   ## Pipes

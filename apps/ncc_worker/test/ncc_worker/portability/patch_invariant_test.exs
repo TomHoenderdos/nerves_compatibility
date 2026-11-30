@@ -369,6 +369,7 @@ defmodule NccWorker.Portability.PatchInvariantTest do
             "alias Foo.Version",
             "alias Foo, as: Float",
             "alias Foo.{Bar, System}",
+            "alias :\"Elixir.Version\", as: V",
             "require Foo, as: Version",
             "defmodule Code do\nend",
             "defmodule Foo.Mix do\nend"
