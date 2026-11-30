@@ -32,6 +32,20 @@ defmodule NccWorker.Portability.CompiledSourcesTest do
     assert {:ok, %MapSet{}} = CompiledSources.read(build)
   end
 
+  # Elixir 1.19.0 and 1.19.1 write manifest 28 without `cwd`: 10 elements.
+  test "the 10-element manifest 28 of Elixir 1.19.0 and 1.19.1 is not read", %{tmp_dir: dir} do
+    term = manifest(28, %{"lib/a.ex" => source()}) |> Tuple.delete_at(6)
+    assert tuple_size(term) == 10
+    assert CompiledSources.read(write(dir, term)) == :error
+  end
+
+  test "a build path through a link is not read; its real path is", %{tmp_dir: dir} do
+    real = write(Path.join(dir, "real"), manifest(35, %{"lib/a.ex" => source()}))
+    File.ln_s!(Path.join(dir, "real"), Path.join(dir, "via"))
+    assert CompiledSources.read(Path.join(dir, "via")) == :error
+    assert {:ok, _} = CompiledSources.read(real)
+  end
+
   test "no manifest, another shape, a key or value that is not a source", %{tmp_dir: dir} do
     assert CompiledSources.read(Path.join(dir, "none")) == :error
 

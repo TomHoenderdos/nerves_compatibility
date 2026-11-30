@@ -459,6 +459,30 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     Map.get(built.module_compiles, name, [])
   end
 
+  # A manifest exactly as Mix writes it (round 2, M5): read from the real
+  # build dir, it names the files the window compiled, which the trace's
+  # own `elixir_compile` line names too.
+  test "the manifest Mix wrote and the trace's compiled files agree", ctx do
+    run = ctx.runs["fx_dialyxir"]
+
+    built =
+      NccWorker.Portability.Context.build(
+        run.proj,
+        "fx_dialyxir",
+        run.traced.report,
+        [],
+        run.opts
+      )
+
+    files = MapSet.new(["lib/fx_dialyxir/output.ex", "lib/fx_dialyxir/project.ex"])
+
+    assert NccWorker.Portability.CompiledSources.read(
+             NccWorker.Portability.Context.build_dir(built, "fx_dialyxir")
+           ) == {:ok, files}
+
+    assert built.elixir_compiled["fx_dialyxir"] == files
+  end
+
   test "a module nested in a module body is no nested compile", ctx do
     assert nested(ctx, "fx_dialyxir") == []
 
