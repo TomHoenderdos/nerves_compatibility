@@ -1185,15 +1185,22 @@ defmodule PortalWeb.CatalogApiControllerTest do
       old_v2 = Portal.Precompiled.Batches.manifests_v2(b1)[tc_name]
       assert is_binary(old) and is_binary(old_v2)
 
+      # A newer build of each, so that b2 names neither of b1's shas and
+      # only the deleted batch ever named them.
       ingest_with_artifact(
         first
         |> Map.put("run_id", "run-2")
         |> Map.put("finished_at", "2026-10-21T12:00:00Z")
       )
 
+      ingest_toolchain_build(tc_name, "0.3.0", finished_at: "2026-10-25T10:00:00Z")
+
       {:ok, b2} = Portal.Precompiled.Batches.build_and_sign()
       new = Portal.Precompiled.Batches.manifests(b2)[name]
+      new_v2 = Portal.Precompiled.Batches.manifests_v2(b2)[tc_name]
       refute new == old
+      assert is_binary(new_v2)
+      refute new_v2 == old_v2
 
       Portal.Repo.query!(
         "UPDATE precompiled_batches SET inserted_at = inserted_at - interval '8 days' " <>
