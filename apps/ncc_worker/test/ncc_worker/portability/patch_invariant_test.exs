@@ -364,6 +364,95 @@ defmodule NccWorker.Portability.PatchInvariantTest do
   describe "the names in a form must be Elixir's" do
     @site "@a System.version() >= \"1.11\""
 
+    # Review round 1 (F1): Kernel renamed, then imported over by its new name.
+    test "an alias or a require as: of Kernel, then an import of the new name" do
+      for header <- [
+            "alias Kernel, as: K\n  import K, except: [elem: 2]\n  import Evil",
+            "require Kernel, as: K\n  import K, except: [elem: 2]\n  import Evil",
+            "alias Kernel, as: K\n  import K, except: [>=: 2]\n  import Evil",
+            "alias Kernel.SpecialForms, as: K",
+            "defmodule Kernel.Evil do\nend"
+          ] do
+        refused(mod(header <> "\n" <> @site), "System.version()")
+
+        refused(
+          mod(header <> "\n  @v System.version() |> Float.parse() |> elem(0)"),
+          "System.version()"
+        )
+      end
+    end
+
+    # Review round 1 (F2): a macro call where the walk took a literal.
+    test "a macro call as the target of alias, import or require, or in their options" do
+      for header <- [
+            "require Evil2\n  alias Evil2.v()",
+            "require Evil\n  import Evil.k(), except: [elem: 2]\n  import Evil",
+            "require Evil\n  alias Foo, as: Evil.v()",
+            "require Evil\n  import Foo, only: Evil.names()",
+            "require Evil\n  require Evil.target()",
+            "require Evil\n  alias Foo.{A, Evil.x()}",
+            "require Evil\n  import Foo, evil: Evil.k()",
+            "require Evil\n  alias Foo, warn: Evil.k()",
+            "alias unquote(x)"
+          ] do
+        refused(
+          mod(header <> "\n  @v System.version() |> Float.parse() |> elem(0)"),
+          "System.version()"
+        )
+      end
+    end
+
+    test "a macro call as a module's name, top level or nested" do
+      top = """
+      require EvilName
+
+      defmodule EvilName.wrap(N1) do
+        @v System.version() |> Float.parse() |> elem(0)
+        def v, do: @v
+      end
+      """
+
+      refused(top, "System.version()")
+
+      nested = mod("defmodule EvilName.wrap(N1) do\n  @v System.version() >= \"1.11\"\n  end")
+      refused(nested, "System.version()")
+    end
+
+    test "a macro call in defdelegate's options" do
+      header = "require EvilTo\n  defdelegate count(x), to: EvilTo.target()"
+
+      refused(
+        mod(header <> "\n  @v System.version() |> Float.parse() |> elem(0)"),
+        "System.version()"
+      )
+
+      refused(
+        mod("defdelegate count(x), to: Enum, as: EvilTo.name()\n" <> @site),
+        "System.version()"
+      )
+    end
+
+    test "literal targets and data options still pass" do
+      header = """
+        alias __MODULE__
+        alias __MODULE__.Inner
+        alias Foo.{A, B}
+        alias Foo, as: Bar, warn: false
+        import :lists, only: [reverse: 1]
+        import Foo, only: :macros
+        import Foo, except: [a: 1], warn: false
+        require Logger
+        require Foo, as: Baz
+        defdelegate count(x), to: Enum, as: :count
+        defdelegate first(x), to: __MODULE__.Inner
+        defmodule Inner do
+          def x, do: 1
+        end
+      """
+
+      assert [_] = forms(mod(header <> @site), "@a System.version()")
+    end
+
     test "an alias, a require as: or a module naming System, Version, Float, Code or Mix" do
       for header <- [
             "alias Foo.Version",

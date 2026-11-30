@@ -86,12 +86,12 @@ defmodule NccWorker.Portability.PatchInvariant do
 
   alias NccWorker.Portability.MixExsSlice
 
-  @names [:System, :Version, :Float, :Code, :Mix]
-  @name_modules [System, Version, Float, Code, Mix]
+  @names [:System, :Version, :Float, :Code, :Mix, :Kernel]
+  @name_modules [System, Version, Float, Code, Mix, Kernel]
   @comparisons [:<, :>, :<=, :>=, :==, :!=, :===, :!==]
   @short_circuit [:&&, :||, :and, :or]
   @unary [:not, :!]
-  @defs [:def, :defp, :defmacro, :defmacrop, :defguard, :defguardp, :defdelegate]
+  @defs [:def, :defp, :defmacro, :defmacrop, :defguard, :defguardp]
   @typespecs [:spec, :type, :typep, :opaque, :callback, :macrocallback]
   @sigils [:sigil_S, :sigil_s, :sigil_W, :sigil_w]
   @fields %{"major" => :major, "minor" => :minor}
@@ -174,7 +174,10 @@ defmodule NccWorker.Portability.PatchInvariant do
 
   defp top(stmt, st), do: top_stmt(stmt, st)
 
-  defp top_stmt({:defmodule, _meta, [_name, [do: body]]}, st), do: mlc(body, true, st)
+  defp top_stmt({:defmodule, _meta, [name, [do: body]]} = stmt, st) do
+    if is_atom(name) or alias?(name), do: mlc(body, true, st), else: mlc(stmt, false, st)
+  end
+
   defp top_stmt(stmt, st), do: mlc(stmt, false, st)
 
   # `path?`: the node runs exactly once whenever its module body does. A
@@ -192,7 +195,16 @@ defmodule NccWorker.Portability.PatchInvariant do
     end
   end
 
-  defp construct({:defmodule, _meta, [_name, [do: body]]}, path?, st), do: mlc(body, path?, st)
+  # A module's name is expanded in the enclosing scope before its body: only
+  # a literal one cannot be a macro that imports or aliases into it.
+  defp construct({:defmodule, meta, [name, [do: body]]} = node, path?, st) do
+    if is_atom(name) or alias?(name), do: mlc(body, path?, st), else: unsafe_walk(node, st, meta)
+  end
+
+  # `defdelegate/2`'s options are expanded at module level: only data.
+  defp construct({:defdelegate, meta, [head, opts]} = node, _path?, st) do
+    if delegate_opts?(opts), do: fragments(head, st), else: unsafe_walk(node, st, meta)
+  end
 
   defp construct({kind, _meta, args}, _path?, st) when kind in @defs and is_list(args),
     do: fragments(args, st)
@@ -225,9 +237,12 @@ defmodule NccWorker.Portability.PatchInvariant do
 
   defp construct({op, _meta, [operand]}, path?, st) when op in @unary, do: mlc(operand, path?, st)
 
-  defp construct({env, _meta, args}, _path?, st)
-       when env in [:alias, :import, :require] and is_list(args),
-       do: st
+  # Only a literal target and data options: a macro call there runs in the
+  # module's scope and can alias `Version` or import over Kernel.
+  defp construct({env, meta, args} = node, _path?, st)
+       when env in [:alias, :import, :require] and is_list(args) do
+    if env_args?(args), do: st, else: unsafe_walk(node, st, meta)
+  end
 
   defp construct({struct, _meta, args}, _path?, st)
        when struct in [:defstruct, :defexception] and is_list(args),
@@ -280,6 +295,41 @@ defmodule NccWorker.Portability.PatchInvariant do
     do: Enum.all?(parts, &(is_atom(&1) or match?({:__MODULE__, _, ctx} when is_atom(ctx), &1)))
 
   defp alias?(_node), do: false
+
+  defp env_args?([target]), do: target?(target)
+  defp env_args?([target, opts]), do: target?(target) and env_opts?(opts)
+  defp env_args?(_args), do: false
+
+  # `Foo.Bar`, `__MODULE__.Bar`, `__MODULE__`, `:lists`, `Foo.{A, B}`.
+  defp target?({{:., _, [base, :{}]}, _, parts}) when is_list(parts),
+    do: alias?(base) and Enum.all?(parts, &alias?/1)
+
+  defp target?({:__MODULE__, _, ctx}) when is_atom(ctx), do: true
+  defp target?(target), do: is_atom(target) or alias?(target)
+
+  defp env_opts?(opts) do
+    Keyword.keyword?(opts) and
+      Enum.all?(opts, fn
+        {:as, value} -> alias?(value)
+        {:warn, value} -> is_boolean(value)
+        {key, value} when key in [:only, :except] -> imports?(value)
+        _other -> false
+      end)
+  end
+
+  defp imports?(kind) when kind in [:functions, :macros, :sigils], do: true
+
+  defp imports?(list),
+    do: Keyword.keyword?(list) and Enum.all?(list, fn {_name, arity} -> is_integer(arity) end)
+
+  defp delegate_opts?(opts) do
+    Keyword.keyword?(opts) and
+      Enum.all?(opts, fn
+        {:to, value} -> target?(value)
+        {:as, value} -> is_atom(value)
+        _other -> false
+      end)
+  end
 
   # A node outside the safe set: refuses the line when it is on or before
   # the read's line (or has no line); its children are walked as
@@ -446,8 +496,8 @@ defmodule NccWorker.Portability.PatchInvariant do
   defp renames?({:import, _, [first | _]}), do: kernel?(first)
   defp renames?({:alias, _, args}) when is_list(args), do: names_any?(args)
 
-  defp renames?({:require, _, [_mod, opts]}) when is_list(opts),
-    do: Keyword.keyword?(opts) and names_any?(Keyword.get(opts, :as))
+  defp renames?({:require, _, [mod, opts]}) when is_list(opts),
+    do: Keyword.keyword?(opts) and Keyword.has_key?(opts, :as) and names_any?([mod, opts])
 
   defp renames?({:defmodule, _, [name | _]}), do: names_any?(name)
   defp renames?(_node), do: false
