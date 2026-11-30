@@ -580,6 +580,8 @@ defmodule NccWorker.Portability.Rebar do
 
   def allowed_app_src_scripts(_tarball, _tree), do: []
 
+  # `tar` is `contents_tar/1`'s, inflated under 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   defp tarball_file(bytes, path) when is_binary(bytes) do
     with {:ok, tar} <- contents_tar(bytes),
          {:ok, [{_name, body}]} <-
@@ -650,6 +652,8 @@ defmodule NccWorker.Portability.Rebar do
   @spec tarball_sources(binary() | nil) :: {:ok, sources()} | {:unjudged, String.t()}
   def tarball_sources(nil), do: {:unjudged, "rebar3 app has no verified Hex tarball"}
 
+  # `tar` is `contents_tar/1`'s, inflated under 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   def tarball_sources(bytes) when is_binary(bytes) do
     with {:ok, tar} <- contents_tar(bytes),
          {:ok, names} <- :erl_tar.table({:binary, tar}),
@@ -675,6 +679,8 @@ defmodule NccWorker.Portability.Rebar do
     with {:ok, gz} <- outer_contents(bytes), do: inflate(gz)
   end
 
+  # The outer Hex tar is not compressed: a member is no larger than `bytes`.
+  # sobelow_skip ["DOS.Tar"]
   defp outer_contents(bytes) do
     case :erl_tar.extract({:binary, bytes}, [:memory, {:files, [~c"contents.tar.gz"]}]) do
       {:ok, [{_name, gz}]} -> {:ok, gz}
@@ -903,6 +909,9 @@ defmodule NccWorker.Portability.Rebar do
   # rebar3's own test (`rebar_utils:is_arch/1`): `re:run(get_arch(), Regex,
   # [{capture, none}])`. Only ASCII, so the string rebar3 passes (a
   # charlist from `rebar.config`) and this binary are the same pattern.
+  # The package's own pattern, which rebar3 runs in the same container,
+  # capped by `Compatibility.CompileInputs.regex?/1`, matched against `arch/0`.
+  # sobelow_skip ["DOS.Regex"]
   defp arch_input(text) do
     with true <- ascii?(text),
          true <- Compatibility.CompileInputs.regex?(text),
@@ -973,6 +982,9 @@ defmodule NccWorker.Portability.Rebar do
   # always matches, never matches, or may depend on the host. A regex any
   # of whose branches always matches, or all of whose branches never
   # match, decides the same on every host and patch of the build's major.
+  # The package's own pattern, which rebar3 runs in the same container; it
+  # is only compiled here, and `probe/3` matches it against a few bytes.
+  # sobelow_skip ["DOS.Regex"]
   defp major_regex?(text) do
     with {:ok, _compiled} <- Regex.compile(text),
          {:ok, branches} <- top_branches(text) do
@@ -1006,6 +1018,9 @@ defmodule NccWorker.Portability.Rebar do
 
   defp branch(_text, _major), do: :unknown
 
+  # A prefix of the package's own pattern, matched only against the OTP
+  # major and one byte, in the disposable container.
+  # sobelow_skip ["DOS.Regex"]
   defp probe(text, major, verdict) do
     case Regex.compile(text) do
       {:ok, compiled} ->

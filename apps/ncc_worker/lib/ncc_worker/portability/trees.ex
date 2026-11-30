@@ -140,6 +140,9 @@ defmodule NccWorker.Portability.Trees do
 
   @doc "The regular-file members of a Hex tarball's `contents.tar.gz`, by sha256."
   @spec members(binary()) :: {:ok, members()} | {:unverified, String.t()}
+  # `tar` is `Rebar.contents_tar/1`'s, inflated under 64 MiB, and
+  # `plain_table/1` caps its members first.
+  # sobelow_skip ["DOS.Tar"]
   def members(tarball) when is_binary(tarball) do
     with {:ok, tar} <- Rebar.contents_tar(tarball),
          {:ok, table} <- :erl_tar.table({:binary, tar}, [:verbose]),

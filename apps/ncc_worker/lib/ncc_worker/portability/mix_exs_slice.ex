@@ -691,6 +691,9 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   defp dynamic?(_node), do: false
 
+  # At most one atom per alias of a mix.exs `Code.string_to_quoted/2` already
+  # read under 256 KiB, in the disposable container.
+  # sobelow_skip ["DOS.ModuleConcat"]
   defp module_of({:__aliases__, _, parts}) when is_list(parts) do
     if Enum.all?(parts, &is_atom/1), do: Module.concat(parts), else: :unknown
   end

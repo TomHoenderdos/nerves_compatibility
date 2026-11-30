@@ -634,7 +634,9 @@ defmodule NccWorker.Portability.Context do
 
   @doc "The modules `app`'s built `.app` lists, as strings; none when it cannot be read."
   @spec app_modules(t(), term()) :: MapSet.t(String.t())
-  # sobelow_skip ["Traversal.FileModule"]
+  # A `.app` this run's compile wrote, read in its disposable container:
+  # its atoms can only fail the package's own run.
+  # sobelow_skip ["Traversal.FileModule", "DOS.Consult"]
   def app_modules(ctx, app) do
     with ebin when is_binary(ebin) <- ebin(ctx, app),
          {:ok, [{:application, _name, props}]} <-

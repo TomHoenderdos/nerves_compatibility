@@ -554,7 +554,9 @@ defmodule NccWorker.BuildCache do
 
   # A `@native_deps` name with no word character on either side, so
   # `:rustler`, `{:elixir_make, ...}` and a `# uses rustler` comment count and
-  # `rustler_crates` does not.
+  # `rustler_crates` does not. Every name is `Regex.escape/1`d, so the
+  # pattern is an alternation of literals with no quantifier.
+  # sobelow_skip ["DOS.Regex"]
   defp native_deps_word(tools) do
     names = Enum.map_join(tools, "|", &Regex.escape/1)
     Regex.compile!("(?<!\\w)(?:" <> names <> ")(?!\\w)")

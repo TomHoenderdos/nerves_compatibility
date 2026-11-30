@@ -72,6 +72,8 @@ defmodule NccWorker.NativeBuild do
   to the files, rule 2 keeps the dependency native).
   """
   @spec build_tools(binary() | nil) :: [String.t()] | nil
+  # The outer Hex tar is not compressed: a member is no larger than `bytes`.
+  # sobelow_skip ["DOS.Tar"]
   def build_tools(bytes) when is_binary(bytes) do
     with {:ok, [{_name, meta}]} <-
            :erl_tar.extract({:binary, bytes}, [:memory, {:files, [~c"metadata.config"]}]),

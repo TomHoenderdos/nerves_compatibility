@@ -450,6 +450,9 @@ defmodule NccWorker.Portability.RebarPlugins do
     end)
   end
 
+  # The outer Hex tar is not compressed (no larger than `tarball`), and
+  # `Rebar.contents_tar/1` inflates `contents.tar.gz` under 64 MiB.
+  # sobelow_skip ["DOS.Tar"]
   defp tarball_files(tarball) do
     with {:ok, [{_, metadata}]} <-
            :erl_tar.extract({:binary, tarball}, [:memory, {:files, [~c"metadata.config"]}]),

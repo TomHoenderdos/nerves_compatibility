@@ -32,6 +32,9 @@ defmodule NccWorker.AppFile do
   application.
   """
   @spec read_listed_applications(String.t()) :: {:ok, [String.t()]} | :error
+  # A `.app` this run's compile wrote, read in its disposable container:
+  # its atoms can only fail the package's own run.
+  # sobelow_skip ["DOS.Consult"]
   def read_listed_applications(app_path) do
     case :file.consult(String.to_charlist(app_path)) do
       {:ok, [{:application, _app, props}]} when is_list(props) ->
@@ -141,6 +144,9 @@ defmodule NccWorker.AppFile do
   """
   @spec read_compile_env(Path.t()) ::
           [%{app: String.t(), path: [String.t()], value: String.t()}] | nil
+  # A `.app` this run's compile wrote, read in its disposable container:
+  # its atoms can only fail the package's own run.
+  # sobelow_skip ["DOS.Consult"]
   def read_compile_env(app_path) do
     case :file.consult(String.to_charlist(app_path)) do
       {:ok, [{:application, _app, props}]} ->
