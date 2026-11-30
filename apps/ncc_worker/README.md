@@ -809,32 +809,43 @@ on every Elixir patch release, and when `compile_entries/6`'s use of `Task.async
 revision or refuse.
 
 Revision 35 (S21): an `os:type/0` read in a closure dependency's `mix.exs` that can reach only the OS family records
-the family alone. The read must be the `mix.exs` code's own call (the event's `caller` is its user frame, frame for
-frame, and `caller_kind` is `user`), in a closure dependency's `mix.exs` (`Context.mix_exs/3`: the package's own too,
-under a firmware target's `deps_<target>` as well), and every `:os.type()` on that line must be one of
-(`MixExsSlice.os_family_line?/2`): the subject of a `case` whose every clause is an unguarded `_`, `{atom, _}` or
-`{_, _}`, with the bare `_` (no variable is bound, so only which clause runs depends on the value, and only on its first
-element); the second argument of Kernel's `match?/2` on such a tuple; or the right side of `{variable_or_atom, _} =`
-as a block statement that is not the block's last, whose value, the whole tuple, is dropped. Nothing else on the line
-may call a `type` function or a fun (a `type` call on another module, a local `type` call, an anonymous call, an `:os`
-or `:type` atom of a capture or an MFA), and a file with any `require`, `import` or `use` but `use Mix.Project` passes
-no line, since a macro could expand to a read the line cannot show (Kernel's macros read no OS type). Such a read is
-scope `family` (`Events`), the `system_info(os_type)` read under it stays `covered`, and the build's `os_type` item is
-`{"family": "unix"}`, a shape every client since revision 17 reads. This is circuits_uart 1.7.0's `make_executable/0`
-and `make_error_message/0` (`mix.exs:88` and `:109`, `{:win32, _} -> ...; _ -> :default`), which hand elixir_make the
-same config on every unix machine (`:default`: `make`, and the default failure text); the item reaches its own firmware
-targets (the rpi, rpi2, rpi3 and rpi3a 2.2.4 builds carried only that item) and every host build of a dependent
-(blue_heron, numato_gpio, mh_z19, circuits_uart_framing_pms7003 record exactly that pair), where a macOS client takes
-it at once (client 0.10.3 compares the family alone for an item without a name). A pattern on the name keeps it:
-file_system 1.1.1's `{:unix, :darwin} -> compile_mac()` (`mix.exs:47`, which builds `priv/mac_listener` on darwin, so
-weld and every package with credo in its closure keep `unix:linux`) and circuits_i2c 2.1.1's `{:unix, :linux} -> ...`
-(`mix.exs:93`, the default backend); so do a guard (elixir_make's `{:unix, type} when type in [...]`, which is not a
-`mix.exs` anyway), a pin, a bound variable, an argument or a pipe (`elem/2`), a `mix.exs` the slice refuses (dynamic
-code), a read the trace puts on another line (a tail call is attributed to its caller's), a read by a function the
-`mix.exs` called, and every read outside a `mix.exs`. Whatever such a read decides, it decides on the family, which
-the item still carries and the client compares. The residual is R4's: the rule trusts the tracer's user-frame
-line in a `mix.exs`, which a dependency could forge only with a module compiled under `@file` naming that path; and a
-device still misses on any `os_type` item until a client takes a family-only `unix` one there.
+the family alone. The read's top frame must be that file's own code: the event's `caller` is its user frame, frame for
+frame, `caller_kind` is `user`, the frame's module is one the file defines (`MixExsSlice.defined_module?/2`), and the
+file is a closure dependency's `mix.exs` (`Context.mix_exs/3`: the package's own too, under a firmware target's
+`deps_<target>` as well). Every `:os.type()` on the frame's line must be one of (`MixExsSlice.os_family_line?/2`): the
+subject of a `case` whose every clause is an unguarded `_`, `{atom, _}` or `{_, _}` (the bare `_`) and whose last
+clause is `_` or `{_, _}`; the second argument of Kernel's `match?/2` on `{atom, _}` or `{_, _}`; or the right side of
+`{variable, _} =` or `{_, _} =` as a block statement that is not the block's last. In each form the value meets only
+patterns that test its first element and bind nothing but the family, and no pattern can fail on a 2-tuple (a
+`case` without a catch-all would raise `CaseClauseError`, `{:win32, _} =` a `MatchError`, each carrying the whole
+tuple to a `rescue`); the `=`'s own value, the tuple, is dropped. So the tuple is never bound, returned, passed on or
+raised, and what the code computes from it, it computes from the family. That covers the reads the line shows, but the
+trace knows a read only by its frame, and a call on the same line to anything that tail-calls `:os.type()` (a `defp
+host, do: :os.type()` helper, `Keyword.get_lazy/3` with `&:os.type/0`) leaves the same frame on top. So the line may
+call nothing else: any remote, local or anonymous call, capture, `fn`, `try`, `with`, `cond`, sigil, interpolation or
+operator outside data, variables, attribute reads, blocks, a one-line `def`'s head and `do:`, `case`, `if`, `unless`,
+`and`, `or`, `not` and the comparisons fails it. A file with any `require`, `import` or `use` but `use Mix.Project`
+passes no line, since a macro could expand to a read the line cannot show (Kernel's macros read no OS type). Such a
+read is scope `family` (`Events`), the `system_info(os_type)` read under it stays `covered`, and the build's `os_type`
+item is `{"family": "unix"}`, a shape every client since revision 17 reads. This is circuits_uart 1.7.0's
+`make_executable/0` and `make_error_message/0` (`mix.exs:88` and `:109`, each line nothing but `case :os.type() do`,
+`{:win32, _} -> ...; _ -> :default`), which hand elixir_make the same config on every unix machine (`:default`: `make`,
+and the default failure text); the item reaches its own firmware targets (the rpi, rpi2, rpi3 and rpi3a 2.2.4 builds
+carried only that item) and every host build of a dependent (blue_heron, numato_gpio, mh_z19,
+circuits_uart_framing_pms7003 record exactly that pair), where a macOS client takes it at once (client 0.10.3 compares
+the family alone for an item without a name). A pattern on the name keeps it: file_system 1.1.1's `{:unix, :darwin}
+-> compile_mac()` (`mix.exs:47`, which builds `priv/mac_listener` on darwin, so weld and every package with credo in
+its closure keep `unix:linux`) and circuits_i2c 2.1.1's `{:unix, :linux} -> ...` (`mix.exs:93`, the default backend);
+so do a guard (elixir_make's `{:unix, type} when type in [...]`, which is not a `mix.exs` anyway), a pin, a bound
+variable, an argument or a pipe (`elem/2`), a `case` without a last catch-all, `{atom, _} =`, any other call on the
+line, a `mix.exs` the slice refuses (dynamic code), a frame whose line holds no `:os.type()` call, and every read
+outside a `mix.exs`. The reviewer's
+four attack fixtures (`FixturesOsTypeTest`, `fx_atk_*`: the tail-calling helper, the lazy fun, the rescued
+`CaseClauseError` and `MatchError`) build beams holding the whole OS type and keep the name. The residual is R4's:
+the rule trusts the tracer's user-frame line in a `mix.exs`, which a dependency could forge only with a module
+compiled under `@file` naming that path and the `mix.exs` module's own name. Older device clients still miss on any
+`os_type` item; client 0.10.4 takes a family-only `unix` one on a device whose os-release names a Nerves system
+(`PRECOMPILED_API.md`).
 
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
