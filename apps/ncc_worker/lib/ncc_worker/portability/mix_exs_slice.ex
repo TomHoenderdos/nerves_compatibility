@@ -346,6 +346,47 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   def os_family_line?(_analysis, _line), do: false
 
+  @doc """
+  Whether `module`, a frame's module as the tracer writes it
+  (`"Elixir.Circuits.UART.MixProject"`, or an Erlang name), is one the
+  analysed file defines with `defmodule`, a nested one by its full name. A
+  name the file builds at run time (`__MODULE__.X`) is none. Never raises.
+  """
+  @spec defined_module?(t(), term()) :: boolean()
+  def defined_module?(%__MODULE__{ast: ast}, module) when is_binary(module) and ast != nil,
+    do: guarded(fn -> module in defined_modules(ast, nil, []) end) == true
+
+  def defined_module?(_analysis, _module), do: false
+
+  defp defined_modules({:defmodule, _, [name, [do: body]]}, parent, acc) do
+    case module_name(name, parent) do
+      nil -> acc
+      full -> defined_modules(body, full, [full | acc])
+    end
+  end
+
+  defp defined_modules({a, _meta, b}, parent, acc),
+    do: defined_modules(b, parent, defined_modules(a, parent, acc))
+
+  defp defined_modules({a, b}, parent, acc),
+    do: defined_modules(b, parent, defined_modules(a, parent, acc))
+
+  defp defined_modules(list, parent, acc) when is_list(list),
+    do: Enum.reduce(list, acc, &defined_modules(&1, parent, &2))
+
+  defp defined_modules(_leaf, _parent, acc), do: acc
+
+  # As text, so no atom is made from the file.
+  defp module_name({:__aliases__, _, [_ | _] = parts}, parent) do
+    if Enum.all?(parts, &is_atom/1),
+      do: Enum.join([parent || "Elixir" | Enum.map(parts, &Atom.to_string/1)], ".")
+  end
+
+  defp module_name(atom, _parent) when is_atom(atom) and atom not in [nil, true, false],
+    do: Atom.to_string(atom)
+
+  defp module_name(_name, _parent), do: nil
+
   # Forms that call nothing at run time and hand their parts on: data, a
   # block, a clause, Kernel's branches, and the operators the compiler turns
   # into branches or BIF calls, none of which can call `os:type/0`.

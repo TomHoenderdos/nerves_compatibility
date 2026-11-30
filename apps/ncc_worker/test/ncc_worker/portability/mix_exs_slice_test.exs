@@ -811,6 +811,48 @@ defmodule NccWorker.Portability.MixExsSliceTest do
       assert family_line?(os_line(~S|case :os.type() do _ -> 1 end|, header), 5)
     end
 
+    # Review N2: the frame's module must be one the analysed file defines.
+    test "defined_module?/2 names the file's own modules, nested ones by their full name" do
+      source = """
+      defmodule Outer.MixProject do
+        use Mix.Project
+        def project, do: [app: :o, version: "1.0.0", deps: []]
+
+        defmodule Inner do
+          def x, do: 1
+        end
+      end
+
+      defmodule :plain_erl_name do
+      end
+      """
+
+      assert {:ok, analysis} = MixExsSlice.analyse(source)
+
+      for module <- ["Elixir.Outer.MixProject", "Elixir.Outer.MixProject.Inner", "plain_erl_name"] do
+        assert MixExsSlice.defined_module?(analysis, module), module
+      end
+
+      for module <- [
+            "Elixir.Outer",
+            "Elixir.Inner",
+            "Elixir.Pkg.MixProject",
+            "Outer.MixProject",
+            nil,
+            1
+          ] do
+        refute MixExsSlice.defined_module?(analysis, module), inspect(module)
+      end
+
+      {:ok, cu} = MixExsSlice.analyse(@circuits_uart)
+      assert MixExsSlice.defined_module?(cu, "Elixir.Circuits.UART.MixProject")
+
+      refute MixExsSlice.defined_module?(
+               %MixExsSlice{index: %{}},
+               "Elixir.Circuits.UART.MixProject"
+             )
+    end
+
     test "a mix.exs the slice refuses is false" do
       source = os_line(~S|case :os.type() do _ -> 1 end|, ~S|Code.eval_string("1")|)
       assert {:refuse, _} = analysis = MixExsSlice.analyse(source)

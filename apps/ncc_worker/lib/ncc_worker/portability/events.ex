@@ -355,13 +355,16 @@ defmodule NccWorker.Portability.Events do
     |> varied(event, ctx, owner)
   end
 
-  # Judge revision 35: an `os:type/0` read made by a closure dependency's
-  # `mix.exs` function itself (the user frame is the read's caller), on a
-  # line whose every read reaches the family alone
+  # Judge revision 35: an `os:type/0` read whose top frame is a closure
+  # dependency's `mix.exs` code (the user frame is the read's caller, its
+  # module one that file defines), on a line whose every read reaches the
+  # family alone and that calls nothing else
   # (`MixExsSlice.os_family_line?/2`: circuits_uart's `case :os.type() do
-  # {:win32, _} -> ...; _ -> ... end`), is scope "family". Anything short of
-  # that keeps "full": another caller, a read outside `mix.exs`, a file the
-  # slice refuses or cannot read.
+  # {:win32, _} -> ...; _ -> ... end`), is scope "family". The frame alone
+  # cannot tell a read on the line from a callee's tail call to
+  # `:os.type()` made from it, which is why the line may hold no other
+  # call. Anything short of that keeps "full": another caller, a read
+  # outside `mix.exs`, a file the slice refuses or cannot read.
   defp os_family(
          {:observe, "os_type_reads", %{"scope" => "full"} = read},
          %{"mfa" => "os:type/0"} = event,
@@ -379,7 +382,8 @@ defmodule NccWorker.Portability.Events do
   defp mix_exs_family?(%{"user" => user, "caller" => caller} = event, ctx, owner, slices) do
     with true <- own_frame?(user, caller, event["caller_kind"]),
          path when is_binary(path) <- Context.mix_exs(ctx, event, owner),
-         {:ok, analysis} <- Map.get_lazy(slices, path, fn -> analyse(path) end) do
+         {:ok, analysis} <- Map.get_lazy(slices, path, fn -> analyse(path) end),
+         true <- MixExsSlice.defined_module?(analysis, user["module"]) do
       MixExsSlice.os_family_line?(analysis, user["line"])
     else
       _ -> false

@@ -1384,9 +1384,14 @@ defmodule NccWorker.Portability.EventsTest do
 
     # `:os.type/0` called by the mix.exs function itself: the user frame is
     # the caller, as the tracer writes it for circuits_uart 1.7.0's reads.
-    defp mix_os_read(file, line, function \\ "make_executable") do
+    defp mix_os_read(
+           file,
+           line,
+           function \\ "make_executable",
+           module \\ "Elixir.Circuits.UART.MixProject"
+         ) do
       frame = %{
-        "module" => "Elixir.Circuits.UART.MixProject",
+        "module" => module,
         "function" => function,
         "arity" => 0,
         "file" => file,
@@ -1447,7 +1452,11 @@ defmodule NccWorker.Portability.EventsTest do
       File.write!(file, @file_system)
 
       assert {:observe, "os_type_reads", %{"scope" => "full"}} =
-               Events.decide(mix_os_read(file, 47, "file_system"), ctx.ctx, "pkg")
+               Events.decide(
+                 mix_os_read(file, 47, "file_system", "Elixir.FileSystem.MixProject"),
+                 ctx.ctx,
+                 "pkg"
+               )
 
       # A read the trace puts on project/0's `make_executable: make_executable()`.
       File.write!(file, @circuits_uart)
@@ -1481,6 +1490,27 @@ defmodule NccWorker.Portability.EventsTest do
                  Events.decide(changed, ctx.ctx, "pkg"),
                inspect(Map.take(changed, ~w(mfa caller caller_kind)))
       end
+    end
+
+    # Review N2: a module the analysed mix.exs does not define (one compiled
+    # under `@file "mix.exs"`) is not that file's code, whatever its frame says.
+    test "a frame whose module the mix.exs does not define keeps the name", ctx do
+      file = Path.join(ctx.pkg, "mix.exs")
+      File.write!(file, @circuits_uart)
+
+      for module <- ["Elixir.Pkg", "Elixir.Circuits.UART", "Elixir.Circuits.UART.MixProject.X"],
+          frame_file <- [file, "mix.exs"] do
+        assert {:observe, "os_type_reads", %{"scope" => "full"}} =
+                 Events.decide(
+                   mix_os_read(frame_file, 88, "make_executable", module),
+                   ctx.ctx,
+                   "pkg"
+                 ),
+               "#{module} #{frame_file}"
+      end
+
+      assert {:observe, "os_type_reads", %{"scope" => "family"}} =
+               Events.decide(mix_os_read("mix.exs", 88), ctx.ctx, "pkg")
     end
 
     test "a read outside a closure dependency's mix.exs keeps the name", ctx do
