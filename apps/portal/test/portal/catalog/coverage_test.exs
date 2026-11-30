@@ -239,6 +239,21 @@ defmodule Portal.Catalog.CoverageTest do
       build!("unparsable", "1.0.0", :pass)
       assert %{covered: 2} = report(registry: registry) |> toolchain("1.19/28")
     end
+
+    # A refresh that cannot read the registry stores a report counted at the
+    # runs, so the admin page says which rule made the one it shows.
+    test "the report says which rule counted its versions" do
+      assert %{version_source: "registry"} = report(registry: [])
+      assert %{version_source: "runs"} = report()
+    end
+
+    test "the rule reads back from the stored report, and is nil on an older row" do
+      assert {:ok, _} = report(registry: []) |> Coverage.store()
+      assert %{report: %{version_source: "registry"}} = Coverage.latest()
+
+      assert {:ok, _} = Coverage.store(%{top_n: 100, toolchains: []})
+      assert %{report: %{version_source: nil, top_n: 100, toolchains: []}} = Coverage.latest()
+    end
   end
 
   describe "gap reasons" do

@@ -102,11 +102,17 @@ defmodule Portal.Catalog.Coverage do
           percent_with_optional: float(),
           gaps: [gap()]
         }
-  @type t :: %{top_n: pos_integer(), toolchains: [row()]}
+  @typedoc """
+  Which rule counted the versions: `"registry"` with `:registry`, else
+  `"runs"`; nil on a report stored before it was recorded.
+  """
+  @type version_source :: String.t() | nil
+  @type t :: %{top_n: pos_integer(), version_source: version_source(), toolchains: [row()]}
 
   @doc """
   The report, toolchains in configured order and each row's gaps most
-  downloaded first.
+  downloaded first, with the rule that counted its versions
+  (`version_source`).
 
   Options:
 
@@ -148,7 +154,8 @@ defmodule Portal.Catalog.Coverage do
         row(toolchain, packages, latest, Map.get(builds, toolchain, %{}), complete?)
       end
 
-    %{top_n: top_n, toolchains: toolchains}
+    version_source = if Keyword.get(opts, :registry), do: "registry", else: "runs"
+    %{top_n: top_n, version_source: version_source, toolchains: toolchains}
   end
 
   @doc """
@@ -183,10 +190,13 @@ defmodule Portal.Catalog.Coverage do
   end
 
   # The row holds the report as JSON: string keys, and a gap's reason as its
-  # name. Only the names `report/1` writes are read back.
+  # name. Only the names `report/1` writes are read back; a row stored before
+  # `version_source` has none.
   defp from_stored(stored) do
     %{
       top_n: stored["top_n"],
+      version_source:
+        if(stored["version_source"] in ~w(registry runs), do: stored["version_source"]),
       toolchains: Enum.map(stored["toolchains"] || [], &row_from_stored/1)
     }
   end

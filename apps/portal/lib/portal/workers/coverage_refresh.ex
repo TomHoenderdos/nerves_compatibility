@@ -13,13 +13,16 @@ defmodule Portal.Workers.CoverageRefresh do
   and never on a page load or click. Unique while one is waiting or running,
   so repeated clicks queue one refresh. One that fails leaves the other
   stored; a registry that cannot be read fails the metrics and leaves the
-  report counting each package at its runs' version.
+  report counting each package at its runs' version, logged and stored as
+  its `version_source`, which the page shows.
   """
 
   use Oban.Worker,
     queue: :intake,
     max_attempts: 3,
     unique: [period: :infinity, states: :incomplete]
+
+  require Logger
 
   alias Portal.Catalog.{Coverage, CoverageMetrics}
 
@@ -37,7 +40,15 @@ defmodule Portal.Workers.CoverageRefresh do
   end
 
   defp refresh_report({:ok, registry}), do: Coverage.store(Coverage.report(registry: registry))
-  defp refresh_report(_error), do: Coverage.store(Coverage.report())
+
+  defp refresh_report({:error, reason}) do
+    Logger.warning(
+      "Coverage report counted at the runs' versions: the Hex registry could not be read: " <>
+        inspect(reason)
+    )
+
+    Coverage.store(Coverage.report())
+  end
 
   defp refresh_metrics({:ok, registry}),
     do: registry |> CoverageMetrics.compute() |> CoverageMetrics.store()

@@ -384,6 +384,12 @@ defmodule PortalWeb.Admin.MaintenanceLive do
 
   defp format_percent(percent), do: :erlang.float_to_binary(percent, decimals: 1) <> "%"
 
+  defp version_source("registry"),
+    do: "Each package is counted at the version a fresh mix deps.get resolves on Hex."
+
+  defp version_source("runs"),
+    do: "Each package is counted at its newest run's version: the Hex registry could not be read."
+
   defp gap_reason(:no_host_build), do: "No build of any version"
   defp gap_reason(:no_build_for_version), do: "No build of this version"
   defp gap_reason(:relocated), do: "Relocated build only (client 0.9+)"
@@ -1217,6 +1223,15 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             <time datetime={DateTime.to_iso8601(@coverage.computed_at)}>
               {Calendar.strftime(@coverage.computed_at, "%Y-%m-%d %H:%M UTC")}
             </time>
+          </p>
+
+          <p
+            :if={@coverage && @coverage.report.version_source}
+            id="coverage-version-source"
+            data-source={@coverage.report.version_source}
+            class="mt-1 text-xs text-base-content/60"
+          >
+            {version_source(@coverage.report.version_source)}
           </p>
 
           <div :if={@coverage} class="mt-5 overflow-x-auto">

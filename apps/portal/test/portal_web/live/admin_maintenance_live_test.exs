@@ -903,7 +903,8 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
       assert_received {:registry_snapshot, [all_versions: true]}
       refute_received {:registry_snapshot, _opts}
 
-      assert %{report: %{toolchains: [row]}} = Portal.Catalog.Coverage.latest()
+      assert %{report: %{version_source: "registry", toolchains: [row]}} =
+               Portal.Catalog.Coverage.latest()
 
       assert [%{package: "cov_newer", version: "1.1.0", reason: :no_build_for_version}] =
                row.gaps
@@ -913,18 +914,50 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
     end
 
     # One that fails leaves the other stored: without a registry the report
-    # counts each package at its runs' version.
+    # counts each package at its runs' version, and says so.
     test "a registry that cannot be read still stores the report, at the runs' versions" do
       ranked!("cov_built", 3_000)
       toolchain_pass!("cov_built")
       Process.put({Portal.Test.FakeHexRegistry, :answer}, {:error, :timeout})
 
-      assert {:error, _} = perform_job(Portal.Workers.CoverageRefresh, %{})
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, _} = perform_job(Portal.Workers.CoverageRefresh, %{})
+        end)
 
-      assert %{report: %{toolchains: [%{covered: 1, gaps: []}]}} =
+      assert log =~ "counted at the runs' versions"
+      assert log =~ ":timeout"
+
+      assert %{report: %{version_source: "runs", toolchains: [%{covered: 1, gaps: []}]}} =
                Portal.Catalog.Coverage.latest()
 
       assert Portal.Catalog.CoverageMetrics.latest() == nil
+    end
+
+    test "says which rule counted the report's versions, and nothing for an older row",
+         %{conn: conn} do
+      assert :ok = perform_job(Portal.Workers.CoverageRefresh, %{})
+      {view, _html} = live_maintenance(conn)
+      assert has_element?(view, ~s(#coverage-version-source[data-source="registry"]))
+
+      Process.put({Portal.Test.FakeHexRegistry, :answer}, {:error, :timeout})
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, _} = perform_job(Portal.Workers.CoverageRefresh, %{})
+      end)
+
+      {view, _html} = live_maintenance(conn)
+
+      assert has_element?(
+               view,
+               ~s(#coverage-version-source[data-source="runs"]),
+               "registry could not be read"
+             )
+
+      assert {:ok, _} = Portal.Catalog.Coverage.store(%{top_n: 100, toolchains: []})
+      {view, _html} = live_maintenance(conn)
+      assert has_element?(view, "#coverage-computed-at")
+      refute has_element?(view, "#coverage-version-source")
     end
 
     test "before any metrics the page says so", %{conn: conn} do
