@@ -142,7 +142,8 @@ defmodule NccWorker.FirmwareDeterministicTest do
 
     assert %{status: "pass", reason: nil, erl_compiler_options: ["deterministic"]} = sibling
     assert %{status: "pass"} = sibling.build_root
-    assert is_integer(sibling.judge_revision)
+    # The base revision: a firmware target's trace takes no judge flags.
+    assert sibling.judge_revision == 37
 
     [beam] = sibling.file_manifest["ebin"] |> Enum.filter(&(&1["path"] =~ ".beam"))
     assert beam["sha256"] == :crypto.hash(:sha256, c.det) |> Base.encode16(case: :lower)

@@ -2240,8 +2240,7 @@ defmodule NccWorker.Worker do
   defp toolchain_project(project_dir, input, paths, toolchain, opts, package_name, config_variant) do
     log_tail_bytes = get_in(input, [:limits, :log_tail_bytes]) || @default_log_tail_bytes
 
-    rule2 = makefile_rule2?(input)
-    side = native_side?(input)
+    flags = judge_flags(input)
     # Right after `deps.get` and before any compile: an untraced build step
     # could rewrite the lock and a tarball together later, and a compile
     # writes into the trees (item 5e).
@@ -2251,21 +2250,17 @@ defmodule NccWorker.Worker do
       [
         releases: releases,
         trees:
-          Portability.tree_snapshot(project_dir,
-            releases: releases,
-            hex_home: System.get_env("HEX_HOME"),
-            makefile_rule2: rule2,
-            native_side: side,
-            package: package_name
+          Portability.tree_snapshot(
+            project_dir,
+            [releases: releases, hex_home: System.get_env("HEX_HOME"), package: package_name] ++
+              flags
           ),
         run_started_at: input[:started_at],
         log_tail_bytes: log_tail_bytes,
-        makefile_rule2: rule2,
         foreign_priv: foreign_priv?(input),
-        native_side: side,
         relocate: relocate?(input),
         differential: differential?(input)
-      ] ++ opts
+      ] ++ flags ++ opts
 
     with {:ok, compiled} <-
            toolchain_compile(
@@ -2277,10 +2272,7 @@ defmodule NccWorker.Worker do
            ),
          build =
            compiled
-           |> compiled_build(project_dir, package_name, toolchain,
-             makefile_rule2: rule2,
-             native_side: side
-           )
+           |> compiled_build(project_dir, package_name, toolchain, flags)
            |> Map.put(:config_variant, config_variant),
          {:ok, sibling} <-
            deterministic(input, compiled, build, project_dir, paths, toolchain, compile_opts) do
@@ -2514,6 +2506,16 @@ defmodule NccWorker.Worker do
       foreign_priv_rule: nil
     }
   end
+
+  @doc false
+  # The judge flags of a toolchain run, the one keyword its trace
+  # (`toolchain_compile/5`), its deterministic sibling and every build it
+  # writes (`compiled_build/5`, so `Portability.judge_revision/1`) take, so
+  # a build never records other flags than its trace was judged with
+  # (design S24, I6). Public for tests.
+  @spec judge_flags(map()) :: [makefile_rule2: boolean(), native_side: boolean()]
+  def judge_flags(input),
+    do: [makefile_rule2: makefile_rule2?(input), native_side: native_side?(input)]
 
   # NCC_INPUT.judge.makefile_rule2 (precompiled judge refinements, item 1):
   # off unless the portal sends exactly `true` (`Portal.Builder.judge_input/1`).

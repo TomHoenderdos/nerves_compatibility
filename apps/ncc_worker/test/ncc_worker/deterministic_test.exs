@@ -200,6 +200,32 @@ defmodule NccWorker.DeterministicTest do
            } = result.deterministic_build
   end
 
+  # Design S24 I6: the sibling, passed or skipped, records the flags the
+  # build was judged with, as the build does.
+  test "a sibling, passed or skipped, records the build's judge flags in its revision",
+       %{tmp_dir: dir} do
+    judge = %{makefile_rule2: true, native_side: true}
+    {proj, input, paths} = toolchain_run(Path.join(dir, "pass"))
+    input = Map.put(input, :judge, judge)
+    opts = [host_trace: host_trace(self()), deterministic_trace: sibling_trace(self())]
+
+    assert {:ok, result} = run(proj, input, paths, opts)
+    assert_received {:sibling, "sample", sibling_opts}
+    assert sibling_opts[:makefile_rule2] == true and sibling_opts[:native_side] == true
+    assert result.toolchain_build.judge_revision == 40
+    assert %{status: "pass", judge_revision: 40} = result.deterministic_build
+
+    {proj, input, paths} = toolchain_run(Path.join(dir, "skip"))
+    input = Map.put(input, :judge, judge)
+    refused = %{@pass | status: :skip, reason: "compile-time host read: os:type/0"}
+    never = fn _, _, _ -> flunk("compiled a sibling") end
+    opts = [host_trace: host_trace(self(), refused), deterministic_trace: never]
+
+    assert {:ok, result} = run(proj, input, paths, opts)
+    assert result.toolchain_build.judge_revision == 40
+    assert %{status: "skipped", judge_revision: 40} = result.deterministic_build
+  end
+
   test "a build whose own compile reads or sets the variable gets no sibling" do
     pass = %{status: "pass", compile_inputs: [], compile_observations: %{}}
     reads = "the build's compile reads or sets ERL_COMPILER_OPTIONS"

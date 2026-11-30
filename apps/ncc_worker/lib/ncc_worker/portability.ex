@@ -83,8 +83,8 @@ defmodule NccWorker.Portability do
   a library of OTP's own (a download's `crypto`) mapped in its window
   allowed, and a read of any other file in its ebin refuses. Every call
   into it and every read of its `priv` still refuse. `trace_stats` records
-  `"native_side"`, `"on"` or `"off"`, on the toolchain judge. No judge
-  revision: the flag is the record.
+  `"native_side"`, `"on"` or `"off"`, on the toolchain judge, and the flag
+  adds two to the judge revision the build records (`judge_revision/1`).
 
   Likewise `trace_stats["relocate"]` on every toolchain verdict: `"off"`
   without `relocate: true` (`NCC_INPUT.judge.relocate`), `"on"` with it
@@ -407,11 +407,17 @@ defmodule NccWorker.Portability do
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on
-  # re-judges every skipped row once without an image change. While that
-  # flag exists, the next refinement to ship bumps `@judge_revision` by two.
+  # re-judges every skipped row once without an image change, and
+  # `NCC_INPUT.judge.native_side` adds two as the trace applies it
+  # (`native_side?/1`: never with `target:`), so the four combinations are
+  # four revisions and a row judged without the side is never written at
+  # the revision of one judged with it. While both flags exist, the next
+  # refinement to ship bumps `@judge_revision` by four.
   @spec judge_revision(keyword()) :: pos_integer()
   def judge_revision(opts \\ []),
-    do: @judge_revision + if(makefile_rule2?(opts), do: 1, else: 0)
+    do:
+      @judge_revision + if(makefile_rule2?(opts), do: 1, else: 0) +
+        if(native_side?(opts), do: 2, else: 0)
 
   @doc """
   The project's Hex releases from its `mix.lock`, for `run/3`'s `releases:`.

@@ -1671,13 +1671,13 @@ defmodule NccWorker.ToolchainModeTest do
     end
   end
 
-  test "NCC_INPUT.judge.native_side reaches the compile only when true, with no revision bump",
+  test "NCC_INPUT.judge.native_side reaches the compile only when true, and adds two",
        %{tmp_dir: dir} do
-    for {judge, want} <- [
-          {%{native_side: true}, true},
-          {%{native_side: "yes"}, false},
-          {%{makefile_rule2: true}, false},
-          {nil, false}
+    for {judge, want, revision} <- [
+          {%{native_side: true}, true, 39},
+          {%{native_side: "yes"}, false, 37},
+          {%{makefile_rule2: true}, false, 38},
+          {nil, false, 37}
         ] do
       parent = self()
       sub = Path.join(dir, "case#{System.unique_integer([:positive])}")
@@ -1694,10 +1694,60 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-
-      assert result.toolchain_build.judge_revision ==
-               if(judge == %{makefile_rule2: true}, do: 38, else: 37)
+      assert result.toolchain_build.judge_revision == revision
     end
+  end
+
+  # Design S24 I6: every toolchain output records the flags its trace was
+  # judged with, so a row judged with `native_side` is never written at a
+  # revision a row judged without it has.
+  test "with both flags the judged build and an unbuilt one record the same revision",
+       %{tmp_dir: dir} do
+    judge = %{makefile_rule2: true, native_side: true}
+    {proj, input, paths} = toolchain_run(Path.join(dir, "judged"))
+    parent = self()
+
+    host_trace = fn _project_dir, _package, _paths, opts ->
+      send(parent, {:flags, Keyword.take(opts, [:makefile_rule2, :native_side])})
+      passing_host_trace()
+    end
+
+    assert {:ok, result} =
+             Worker.toolchain_project(proj, Map.put(input, :judge, judge), paths, @toolchain,
+               host_trace: host_trace
+             )
+
+    assert_received {:flags, [makefile_rule2: true, native_side: true]}
+    assert result.toolchain_build.judge_revision == 40
+
+    assert Portability.judge_revision(makefile_rule2: true, native_side: true) ==
+             result.toolchain_build.judge_revision
+
+    {proj, input, paths} = toolchain_run(Path.join(dir, "pins"))
+
+    refused = %{
+      "hash" => String.duplicate("a", 64),
+      "status" => "refused",
+      "reason" => "pins_closure_mismatch",
+      "extra" => [],
+      "missing" => [],
+      "differing" => []
+    }
+
+    input =
+      input
+      |> Map.merge(%{judge: judge, optional_deps: "pinned", pins_outcome: refused})
+
+    assert {:ok, result} =
+             Worker.toolchain_project(proj, input, paths, @toolchain,
+               host_trace: fn _, _, _, _ -> flunk("compiled a refused pin set") end
+             )
+
+    assert %{status: "skipped", reason: "pins not reproduced: " <> _} = result.toolchain_build
+    assert result.toolchain_build.judge_revision == 40
+
+    assert Worker.world_skipped_build(@toolchain, "x", makefile_rule2: true, native_side: true).judge_revision ==
+             40
   end
 
   test "NCC_INPUT.judge.differential reaches the compile only when true, with no revision bump",

@@ -160,7 +160,9 @@ defmodule NccWorker.HostNative do
         package_checksum: DepsLock.package_checksum(project_dir, package),
         declared: DepsLock.declared(project_dir, package),
         portability_rule: 2,
-        judge_revision: Portability.judge_revision(opts),
+        # The trace a host-native build is judged on is a target trace
+        # (`target: "host"`), which never sets the native side apart.
+        judge_revision: Portability.judge_revision(Keyword.put(opts, :target, "host")),
         manager: verdict[:manager],
         compile_observations: with_host_time(verdict[:observations], host_result)
     }

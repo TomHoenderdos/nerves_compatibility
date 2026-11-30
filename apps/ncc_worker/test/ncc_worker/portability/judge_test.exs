@@ -3899,9 +3899,21 @@ defmodule NccWorker.Portability.JudgeTest do
                judge(proj, traced(proj, [config_event(35, "fx", "k")], snap))
     end
 
-    test "the judge revision is 37, 38 with item 1 on" do
+    test "the judge revision is 37, 38 with item 1 on, two more with native_side on" do
       assert NccWorker.Portability.judge_revision() == 37
       assert NccWorker.Portability.judge_revision(makefile_rule2: true) == 38
+      assert NccWorker.Portability.judge_revision(native_side: true) == 39
+      assert NccWorker.Portability.judge_revision(makefile_rule2: true, native_side: true) == 40
+      # Only exactly `true` counts, as the trace reads the flags.
+      assert NccWorker.Portability.judge_revision(native_side: "true") == 37
+
+      # A target trace (firmware, host-native) never sets the native side
+      # apart (`native_side?/1`), so it never records it either.
+      assert NccWorker.Portability.judge_revision(
+               makefile_rule2: true,
+               native_side: true,
+               target: "rpi4"
+             ) == 38
 
       # The portal withdraws only on refusals of a judge at least this new.
       # Revision 5 only loosens what revision 3 refused, so a revision 3 or 4
