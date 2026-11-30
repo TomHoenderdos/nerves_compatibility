@@ -153,6 +153,29 @@ defmodule Portal.Accounts.UserTest do
     assert {:error, :password_required} = Portal.Accounts.seed_admin_user("missing_admin")
   end
 
+  # Made by argon2_elixir 4.1.3 with its defaults (`hash_pwd_salt/1`): every
+  # stored password hash predates argon2_elixir 5, so login must still
+  # accept one.
+  @argon2_4_hash "$argon2id$v=19$m=65536,t=3,p=4$8GefKL5VJcruNa37W/ZfbA$horSgwEPDxT+XDjcpytYCeGaNq9gXtLKC9b8uGv3O68"
+
+  test "a password hash argon2_elixir 4 wrote still signs in" do
+    user =
+      User
+      |> Ash.Changeset.for_create(:create, %{
+        username: "argon2_four",
+        password_hash: @argon2_4_hash
+      })
+      |> Ash.create!(domain: Portal.Accounts)
+
+    assert {:ok, %User{id: id}} =
+             Portal.Accounts.authenticate_user("argon2_four", "argon2 4.1.3 fixture")
+
+    assert id == user.id
+
+    assert {:error, :invalid_credentials} =
+             Portal.Accounts.authenticate_user("argon2_four", "argon2 4.1.3 fixturE")
+  end
+
   defp encode_profile(profile), do: Jason.encode!(profile)
 
   defp decode_profile(profile), do: Jason.decode!(profile)
