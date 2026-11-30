@@ -78,6 +78,7 @@ defmodule NccWorker.Portability.Context do
     ensured: %{},
     erlang_compiled: %{},
     trees: %{},
+    native_trees: %{},
     hook_scripts: %{},
     rebar_cache: nil,
     rebar_base: nil,
@@ -118,6 +119,7 @@ defmodule NccWorker.Portability.Context do
           ensured: %{{term(), String.t(), String.t()} => integer()},
           erlang_compiled: %{String.t() => [integer()]},
           trees: %{String.t() => Trees.tree()},
+          native_trees: %{String.t() => Trees.tree()},
           hook_scripts: %{String.t() => String.t()},
           rebar_cache: String.t() | nil,
           rebar_base: String.t() | nil,
@@ -142,7 +144,11 @@ defmodule NccWorker.Portability.Context do
       map, the locked Hex releases that verify them (default: the project's
       `mix.lock`, `NccWorker.DepsLock.hex_releases/1`);
     * `:trees`, the `NccWorker.Portability.Trees.snapshot/5` taken before
-      the compile (item 5e); without it no tree is checked;
+      the compile (item 5e); without it no tree is checked. A natively
+      built app's tree (in `native`) is kept apart as `native_trees` (the
+      snapshot's `keep:`, design S24), and `trees` holds it as
+      `{:unverified, "native build"}`: the read re-check (`tree_check/3`)
+      and the tree refusal never take a native app's tree;
     * `:hook_scripts`, `%{app => sha256}` of each reviewed rebar3 hook
       script on disk before the compile (`NccWorker.Portability.Rebar.reviewed_hooks/0`),
       taken only when the build env left its variable unset; without it no
@@ -183,7 +189,8 @@ defmodule NccWorker.Portability.Context do
       roots: build_roots(project_dir, start),
       hex: hex,
       preloaded: preloaded(start["preloaded"]),
-      trees: trees(Keyword.get(opts, :trees)),
+      trees: unless_native(trees(Keyword.get(opts, :trees)), native),
+      native_trees: Map.take(trees(Keyword.get(opts, :trees)), native),
       hook_scripts: trees(Keyword.get(opts, :hook_scripts)),
       rebar_cache: rebar_cache(Keyword.get(opts, :rebar_cache)),
       rebar_base: rebar_cache(Keyword.get(opts, :rebar_base)),
@@ -218,6 +225,21 @@ defmodule NccWorker.Portability.Context do
 
   defp trees(trees) when is_map(trees), do: trees
   defp trees(_trees), do: %{}
+
+  defp unless_native(trees, native),
+    do:
+      Map.new(trees, fn {app, tree} ->
+        if app in native, do: {app, {:unverified, "native build"}}, else: {app, tree}
+      end)
+
+  @doc """
+  The tree snapshot the context was built from (`trees` with the native
+  apps' own trees back from `native_trees`), for a second traced build of
+  the same closure judged on the same snapshot.
+  """
+  @spec snapshot_trees(t()) :: %{String.t() => Trees.tree()}
+  def snapshot_trees(%__MODULE__{trees: trees, native_trees: native}),
+    do: Map.merge(trees, native)
 
   # `%{app => MapSet of "<Module>.beam"}`.
   defp holders(holders) when is_list(holders) do

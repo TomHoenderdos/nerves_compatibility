@@ -132,6 +132,24 @@ defmodule NccWorker.Portability.JudgeTest do
 
   @snap %{entries: %{}, truncated: false}
 
+  # Design S24 I2: a native app's tree in `trees:` (kept by the snapshot's
+  # `keep:`) is set apart (`Context`'s `native_trees`): the judge's tree
+  # refusal and its summary still treat that app as unverified.
+  test "a natively built app's snapshot tree changes neither the tree refusal nor its summary",
+       %{proj: proj} do
+    r = report(proj)
+
+    for tree <- [{:differs, "extra file x"}, {:ok, %{"lib/dep.ex" => "sha"}}] do
+      v = Portability.judge(proj, "pkg", r, ["dep"], built_check: false, trees: %{"dep" => tree})
+      refute String.starts_with?(v.reason || "", Compatibility.Portability.tree_differs())
+      assert v.observations["tree_check"]["dep"] == "unverified: native build"
+    end
+
+    # As the same app not natively built is judged by its tree.
+    v = judge(proj, r, trees: %{"dep" => {:differs, "extra file x"}})
+    assert String.starts_with?(v.reason, Compatibility.Portability.tree_differs())
+  end
+
   # Judge revision 21: the package's own compile writing into its own build
   # priv. The judge alone never passes it: the pass waits for the second
   # build (`Portability.run/3`, `PrivRepro`), and a firmware target's

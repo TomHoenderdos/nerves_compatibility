@@ -218,6 +218,34 @@ defmodule NccWorker.Portability.ContextTest do
     refute Context.dep?(ctx, :outside)
   end
 
+  # Design S24 I2: the tree snapshot of a natively built app (one the
+  # caller kept, `Trees.snapshot/5`'s `keep:`) is kept apart, so the read
+  # re-check and the tree refusal of a native app do not change.
+  test "a native app's tree goes to native_trees; trees keeps it unverified",
+       %{proj: proj, report: report} do
+    members = %{"mix.exs" => "sha"}
+
+    trees = %{
+      "nat" => {:ok, members},
+      "pkg" => {:ok, %{"lib/sub/a.ex" => "sha"}},
+      "gone" => {:differs, "extra file x"}
+    }
+
+    ctx = Context.build(proj, "pkg", report, ["nat", "gone"], trees: trees)
+    assert ctx.native_trees == %{"nat" => {:ok, members}, "gone" => {:differs, "extra file x"}}
+
+    assert ctx.trees == %{
+             "nat" => {:unverified, "native build"},
+             "gone" => {:unverified, "native build"},
+             "pkg" => {:ok, %{"lib/sub/a.ex" => "sha"}}
+           }
+
+    # Re-split as it was given (a second build of the same closure).
+    assert Context.snapshot_trees(ctx) == trees
+
+    assert Context.build(proj, "pkg", report, ["nat"], []).native_trees == %{}
+  end
+
   # Every mark of a window, in trace order and each once: the Mix VM's by
   # owner, then a child VM's by its app. A mark that comes after the first
   # is kept too, so a judge that needs every mark of the window sees it.

@@ -34,7 +34,10 @@ defmodule NccWorker.Portability.Trees do
 
   Not checked, so today's verdict stands ("unverified"): a natively built
   dependency (its build writes into its own source dir, and its source
-  reads are restricted already), one without a verified tarball or source
+  reads are restricted already) the caller does not keep (`keep:`, design
+  S24: the package under test and a dependency-scoped host-read review's
+  app, whose before-tree `NccWorker.Portability.Context` keeps apart from
+  the read re-check as `native_trees`), one without a verified tarball or source
   dir, a tarball that is unreadable, has links or too many members, a tree
   with more than 64 MiB of regular files, and every dependency checked once
   the snapshot's time budget (default 60 s) is spent.
@@ -57,9 +60,10 @@ defmodule NccWorker.Portability.Trees do
   Each locked app's tree, checked against its verified tarball (see the
   moduledoc). `releases` is `%{app => %{name, version, checksum}}`, the
   lock snapshot; `hex_home` the run's Hex cache; `native` the apps that
-  build native code. `deps_path:` is the dir the compile reads them from
-  (default `<project_dir>/deps`; a firmware target's `deps_<target>`).
-  Options (tests): `budget_ms:`, `max_tree_bytes:`.
+  build native code, left unverified unless named in `keep:` too, which
+  are checked like any other. `deps_path:` is the dir the compile reads
+  them from (default `<project_dir>/deps`; a firmware target's
+  `deps_<target>`). Options (tests): `budget_ms:`, `max_tree_bytes:`.
   """
   @spec snapshot(String.t(), map(), String.t() | nil, [String.t()], keyword()) ::
           %{String.t() => tree()}
@@ -70,6 +74,7 @@ defmodule NccWorker.Portability.Trees do
     deadline = now() + Keyword.get(opts, :budget_ms, @budget_ms)
     limits = %{bytes: Keyword.get(opts, :max_tree_bytes, @max_tree_bytes), deadline: deadline}
     deps = Keyword.get(opts, :deps_path) || Path.join(project_dir, "deps")
+    unchecked = native -- Keyword.get(opts, :keep, [])
 
     releases
     |> Enum.sort()
@@ -78,7 +83,7 @@ defmodule NccWorker.Portability.Trees do
 
       tree =
         cond do
-          app in native -> {:unverified, "native build"}
+          app in unchecked -> {:unverified, "native build"}
           now() >= deadline -> {:unverified, "no time left"}
           true -> tree(dest, tarball(hex_home, release), limits)
         end

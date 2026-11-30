@@ -103,6 +103,41 @@ defmodule NccWorker.Portability.TreesTest do
     assert {:unverified, "no source dir"} = snap(f)
   end
 
+  # Design S24 I2: a native app the caller keeps (the package under test,
+  # a dependency-scoped host-read review's app) is checked like any other;
+  # every other native app stays unverified.
+  test "keep: checks a kept native app; another native app stays unverified",
+       %{tmp_dir: dir} do
+    f = fetched(dir)
+    {app, release} = TracerFixtures.hex_release(f.home, "y", ["lib/y.ex"], %{"lib/y.ex" => "y"})
+    File.mkdir_p!(Path.join(f.proj, "deps/y/lib"))
+    File.write!(Path.join(f.proj, "deps/y/lib/y.ex"), "y")
+    releases = Map.put(f.releases, app, release)
+
+    snap = Trees.snapshot(f.proj, releases, f.home, ["x", "y"], keep: ["x"])
+    assert {:ok, %{"mix.exs" => _}} = snap["x"]
+    assert snap["y"] == {:unverified, "native build"}
+
+    File.write!(Path.join(f.dest, "lib/x.ex"), "changed\n")
+    assert {:differs, "modified file lib/x.ex"} = snap(f, ["x"], keep: ["x"])
+    assert {:unverified, "native build"} = snap(f, ["x"], keep: ["y"])
+  end
+
+  test "tree_snapshot/2 keeps the natively built package under test, and only it",
+       %{tmp_dir: dir} do
+    contents = Map.put(@contents, "c_src/x.c", "int x;\n")
+    f = fetched(dir, contents)
+    opts = [releases: f.releases, hex_home: f.home, makefile_rule2: true]
+
+    assert {:ok, %{"c_src/x.c" => _}} =
+             NccWorker.Portability.tree_snapshot(f.proj, opts ++ [package: "x"])["x"]
+
+    assert {:unverified, "native build"} =
+             NccWorker.Portability.tree_snapshot(f.proj, opts ++ [package: "y"])["x"]
+
+    assert {:unverified, "native build"} = NccWorker.Portability.tree_snapshot(f.proj, opts)["x"]
+  end
+
   test "a tarball without contents, or with links, is unverified", %{tmp_dir: dir} do
     assert {:unverified, "tarball unreadable"} = Trees.members("not a tarball")
 

@@ -891,8 +891,11 @@ defmodule NccWorker.Portability do
   use for the same `opts` (`releases:`, `hex_home:` (default `HEX_HOME`),
   `makefile_rule2:`, `deps_path:`, the dependencies' dir, default
   `<project_dir>/deps`, and `package:`, the package `run/3` is given;
-  without it the package's tree may be left unchecked). Take it before the
-  first compile of the closure,
+  without it the package's tree may be left unchecked). The package under
+  test and every app of a dependency-scoped host-read review
+  (`ReviewedHostReads.dependency_apps/0`) are checked even when natively
+  built (`Trees.snapshot/5`'s `keep:`, design S24): `Context` keeps those
+  trees apart as `native_trees`. Take it before the first compile of the closure,
   right after the `deps.get` that fetched it: a compile writes into a
   dependency's own source dir (Mix's leex and yecc compilers put the `.erl`
   they generate in `src/`). Never raises; `%{}` (nothing checked) when it
@@ -905,7 +908,7 @@ defmodule NccWorker.Portability do
         home = Keyword.get_lazy(opts, :hex_home, fn -> System.get_env("HEX_HOME") end)
         deps = Keyword.get(opts, :deps_path) || Path.join(project_dir, "deps")
         {native, _declassified, _problem} = native_split(project_dir, deps, opts, releases, home)
-        Trees.snapshot(project_dir, releases, home, native, deps_path: deps)
+        Trees.snapshot(project_dir, releases, home, native, deps_path: deps, keep: keep(opts))
 
       _ ->
         %{}
@@ -948,11 +951,11 @@ defmodule NccWorker.Portability do
   # none of the closure's apps; otherwise nothing is checked and the verdict
   # is could-not-judge (a snapshot after a compile would refuse what the
   # compile itself wrote). An app native now is never checked, whatever the
-  # snapshot said.
+  # snapshot said: `Context.build/5` sets its tree apart (`native_trees`).
   defp trees(project_dir, deps, opts, env, releases, home, native) do
     case Keyword.get(opts, :trees) do
       trees when is_map(trees) ->
-        {Map.new(trees, fn {app, tree} -> {app, unless_native(app, tree, native)} end), nil}
+        {trees, nil}
 
       :off ->
         {%{}, nil}
@@ -960,7 +963,10 @@ defmodule NccWorker.Portability do
       _none ->
         case compiled_apps(project_dir, env, releases) do
           [] ->
-            {Trees.snapshot(project_dir, releases, home, native, deps_path: deps), nil}
+            {Trees.snapshot(project_dir, releases, home, native,
+               deps_path: deps,
+               keep: keep(opts)
+             ), nil}
 
           apps ->
             {%{},
@@ -970,8 +976,15 @@ defmodule NccWorker.Portability do
     end
   end
 
-  defp unless_native(app, tree, native),
-    do: if(app in native, do: {:unverified, "native build"}, else: tree)
+  # The natively built apps a tree snapshot still checks (design S24): the
+  # package under test (`native_clean`) and every app of a
+  # dependency-scoped host-read review (`ReviewedHostReads`).
+  defp keep(opts) do
+    case Keyword.get(opts, :package) do
+      package when is_binary(package) -> [package | ReviewedHostReads.dependency_apps()]
+      _ -> ReviewedHostReads.dependency_apps()
+    end
+  end
 
   # The dir the compile's env names for the dependencies (`MIX_DEPS_PATH`,
   # which a firmware target's build sets to `deps_<target>`), else the
@@ -3479,7 +3492,7 @@ defmodule NccWorker.Portability do
     %{
       reads: Enum.uniq(reads),
       build: build,
-      trees: ctx.trees,
+      trees: Context.snapshot_trees(ctx),
       scripts: if(plain?, do: script_releases(ctx), else: [])
     }
   end
@@ -3577,7 +3590,7 @@ defmodule NccWorker.Portability do
       build: Context.dep?(ctx, ctx.package) && ctx.deps[ctx.package].build,
       built: Enum.sort(built),
       roots: Context.roots(ctx),
-      trees: ctx.trees
+      trees: Context.snapshot_trees(ctx)
     }
   end
 

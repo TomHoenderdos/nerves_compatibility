@@ -141,7 +141,7 @@ defmodule NccWorker.Portability.Relocate do
         ebins: Map.new([facts.ctx.package | apps], &{&1, Context.ebin(facts.ctx, &1)}),
         dirs: closure_dirs(facts.ctx),
         slots: slots,
-        trees: facts.ctx.trees,
+        trees: Context.snapshot_trees(facts.ctx),
         build: package_build(facts.ctx)
       })
     else

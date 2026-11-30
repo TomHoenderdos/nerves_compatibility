@@ -167,6 +167,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
 
   @reviewed %{
     "oban" => %{
+      scope: :any,
       file: @oban_file,
       module: @oban_module,
       reads: @oban_reads,
@@ -182,6 +183,15 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   @doc "The reviewed apps, each with its file, module, reads and releases."
   @spec reviewed() :: %{String.t() => map()}
   def reviewed, do: @reviewed
+
+  @doc """
+  The apps whose review holds only in a dependent's compile (`scope:
+  :dependency`): their tree snapshot is taken before the compile even when
+  natively built (`NccWorker.Portability.tree_snapshot/2`'s `keep:`).
+  """
+  @spec dependency_apps() :: [String.t()]
+  def dependency_apps,
+    do: for({app, %{scope: :dependency}} <- @reviewed, do: app) |> Enum.sort()
 
   @doc "The reviewed releases of `app`, in version order."
   @spec releases(String.t()) :: [map()]
