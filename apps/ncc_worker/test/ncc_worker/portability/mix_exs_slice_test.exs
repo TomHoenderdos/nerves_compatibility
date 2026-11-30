@@ -656,11 +656,80 @@ defmodule NccWorker.Portability.MixExsSliceTest do
             ~S|match?({_, _}, :os.type()) and match?({:unix, _}, :os.type())|,
             ~S|if match?({:win32, _}, :os.type()), do: "a", else: "b"|,
             ~S|({family, _} = :os.type(); family)|,
-            ~S|({:unix, _} = :os.type(); :ok)|,
+            ~S|({_fam, _} = :os.type(); :ok)|,
             ~S|({_, _} = :os.type(); :ok)|
           ] do
         assert family_line?(os_line(body), 5), body
       end
+    end
+
+    # Review B2: a failed match carries the whole tuple (CaseClauseError,
+    # MatchError), which a rescue can read. Only a case that ends in a
+    # catch-all and a match that every 2-tuple meets pass.
+    test "a case or a match that can fail on a unix host, and so raise with the tuple" do
+      for body <- [
+            ~S|case :os.type() do {:win32, _} -> 1 end|,
+            ~S|case :os.type() do {:win32, _} -> 1; {:unix, _} -> 2 end|,
+            ~S|case :os.type() do _ -> 1; {:win32, _} -> 2 end|,
+            ~S|({:win32, _} = :os.type(); :ok)|,
+            ~S|({:unix, _} = :os.type(); :ok)|,
+            ~S|({__MODULE__, _} = :os.type(); :ok)|,
+            ~S|try do (case :os.type() do {:win32, _} -> 1 end) rescue e -> e end|,
+            ~S|try do (case :os.type() do {:win32, _} -> 1; _ -> 2 end) rescue e -> e end|,
+            ~S|try do ({:win32, _} = :os.type(); 1) rescue e -> e end|
+          ] do
+        refute family_line?(os_line(body), 5), body
+      end
+    end
+
+    # Review B1: a call on the read's line whose callee tail-calls
+    # `:os.type()` (or a fun of it) leaves the mix.exs frame on top at that
+    # line, so every call there but the reads fails the line.
+    test "any other call on the line fails it: a helper, a lazy fun, a capture, a macro" do
+      safe = ~S|(case :os.type() do {:win32, _} -> "mingw32-make"; _ -> :default end)|
+      header = "@f &:os.type/0"
+
+      for other <- [
+            "host()",
+            "to_charlist(inspect(host()))",
+            "Keyword.get_lazy([], :host, @f)",
+            "Map.get_lazy(%{}, :k, @f)",
+            "Enum.map([1], fn _ -> 1 end)",
+            "inspect(1)",
+            "to_string(1)",
+            ~S|"a#{1}"|,
+            ~S|~c"x"|,
+            "@f",
+            "self()",
+            "Kernel.node()",
+            "raise \"x\"",
+            "1 + 2",
+            "[1] ++ [2]",
+            "1 in [1]"
+          ] do
+        source =
+          "{#{safe}, #{other}}"
+          |> os_line(header)
+          |> String.replace("  defp x, do:", "  defp host, do: :os.type()\n  defp x, do:")
+
+        # An attribute read calls nothing; everything else here is a call.
+        assert family_line?(source, 6) == (other == "@f"), other
+      end
+
+      for body <- [
+            ~S|%{"HOST" => if(match?({:win32, _}, :os.type()), do: "win", else: inspect(host()))}|,
+            ~S|{case :os.type() do {:win32, _} -> 1; _ -> host() end, 1}|,
+            ~S|(with {:unix, _} <- :os.type(), do: 1)|,
+            ~S|(cond do match?({:win32, _}, :os.type()) -> 1; true -> 2 end)|,
+            ~S|(fn -> case :os.type() do _ -> 1 end end)|
+          ] do
+        refute family_line?(os_line(body), 5), body
+      end
+
+      # Data, a one-line def's own head and its `do:` call nothing; a def
+      # with an implicit try (`rescue:`) is no plain body.
+      assert family_line?(os_line("{#{safe}, [a: 1, b: %{c: {2, 3}}], :ok, nil, Foo.Bar}"), 5)
+      refute family_line?(os_line("#{safe}), rescue: (_ -> 1"), 5)
     end
 
     test "a bound value, a pattern on the name, a guard, a pin, an argument or a pipe" do
@@ -688,6 +757,7 @@ defmodule NccWorker.Portability.MixExsSliceTest do
             ~S|(x = {f, _} = :os.type(); {x, f})|,
             ~S|({^fam, _} = :os.type(); :ok)|,
             ~S|match?(_, :os.type())|,
+            ~S|({:unix, _} = :os.type(); :ok)|,
             ~S|match?({:win32, n} when n != :x, :os.type())|,
             ~S|match?({:unix, :darwin}, :os.type())|
           ] do

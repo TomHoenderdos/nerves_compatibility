@@ -53,6 +53,24 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
     """
   end
 
+  # Review B1/B2 (the reviewer's attack fixtures): a mix.exs whose
+  # `erlc_options` define `?HOST` for an Erlang module of the package, on a
+  # line that also holds a family-only read. The beam then holds the whole
+  # OS type, so the build must record it with the name.
+  atk_erl = fn mod -> "-module(#{mod}).\n-export([host/0]).\nhost() -> ?HOST.\n" end
+
+  atk = fn app, module, body ->
+    %{
+      files: %{"src/#{app}_erl.erl" => atk_erl.("#{app}_erl")},
+      mix_exs: """
+      defmodule #{module}.MixProject do
+        use Mix.Project
+      #{body}
+      end
+      """
+    }
+  end
+
   @deps %{
     # kino's lib/kino/js.ex: a before_compile hook that clears a dir under
     # the build with File.rm_rf!/1 (`{major, _} = :os.type()` inside).
@@ -117,6 +135,69 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
       files: %{"lib/fx_os_mixname.ex" => "defmodule FxOsMixname do\n  def x, do: 1\nend\n"},
       mix_exs: mix_exs_os.("fx_os_mixname", "{:unix, :darwin}")
     },
+    # B1: a local helper that tail-calls `:os.type()`, called on the line of
+    # a safe case: the tail call leaves the mix.exs frame on top at that line.
+    "fx_atk_tail" =>
+      atk.("fx_atk_tail", "FxAtkTail", ~S"""
+        def project do
+          [
+            app: :fx_atk_tail,
+            version: "0.1.0",
+            deps: [],
+            make_executable: (case :os.type() do {:win32, _} -> "mingw32-make"; _ -> :default end), erlc_options: [{:d, :HOST, to_charlist(inspect(host()))}]
+          ]
+        end
+
+        defp host, do: :os.type()
+      """),
+    # B1: Keyword.get_lazy/3 tail-calls its fun, an external fun of os:type/0.
+    "fx_atk_lazy" =>
+      atk.("fx_atk_lazy", "FxAtkLazy", ~S"""
+        @f &:os.type/0
+
+        def project do
+          [
+            app: :fx_atk_lazy,
+            version: "0.1.0",
+            deps: [],
+            make_executable: (case :os.type() do {:win32, _} -> "mingw32-make"; _ -> :default end), erlc_options: [{:d, :HOST, to_charlist(inspect(Keyword.get_lazy([], :host, @f)))}]
+          ]
+        end
+      """),
+    # B2: a case with no clause for the builder's family raises
+    # CaseClauseError with the whole tuple, and a rescue reads it.
+    "fx_atk_rescue" =>
+      atk.("fx_atk_rescue", "FxAtkRescue", ~S"""
+        def project do
+          [app: :fx_atk_rescue, version: "0.1.0", deps: [], erlc_options: [{:d, :HOST, to_charlist(host())}]]
+        end
+
+        defp host do
+          try do
+            case :os.type() do
+              {:win32, _} -> "win32"
+            end
+          rescue
+            e in CaseClauseError -> inspect(e.term)
+          end
+        end
+      """),
+    # B2: the same through the MatchError of a dropped `{:win32, _} =`.
+    "fx_atk_match" =>
+      atk.("fx_atk_match", "FxAtkMatch", ~S"""
+        def project do
+          [app: :fx_atk_match, version: "0.1.0", deps: [], erlc_options: [{:d, :HOST, to_charlist(host())}]]
+        end
+
+        defp host do
+          try do
+            {:win32, _} = :os.type()
+            "win32"
+          rescue
+            e in MatchError -> inspect(e.term)
+          end
+        end
+      """),
     # The OS type next to another host read: still refused.
     "fx_os_version" =>
       lib("fx_os_version", """
@@ -202,6 +283,32 @@ defmodule NccWorker.Tracer.FixturesOsTypeTest do
     v = passes(ctx, "fx_os_mixname")
     assert v.compile_inputs == [@full]
     assert Enum.any?(v.observations["os_type_reads"], &(&1["scope"] == "full"))
+  end
+
+  # Review B1/B2: each beam holds the builder's whole OS type, so each build
+  # keeps the name.
+  for app <- ["fx_atk_tail", "fx_atk_lazy", "fx_atk_rescue", "fx_atk_match"] do
+    test "#{app}: a mix.exs whose line lets the whole OS type out keeps the name", ctx do
+      app = unquote(app)
+      v = passes(ctx, app)
+      assert v.compile_inputs == [@full], app
+      assert beam_host(ctx, app) =~ Atom.to_string(elem(:os.type(), 1))
+    end
+  end
+
+  # What the package's Erlang module's `host/0` returns: the `?HOST` its
+  # mix.exs defined.
+  defp beam_host(ctx, app) do
+    [beam] = Path.wildcard(Path.join(ctx.proj, "_build/*/lib/#{app}/ebin/#{app}_erl.beam"))
+    module = String.to_atom("#{app}_erl")
+    {:module, ^module} = :code.load_binary(module, String.to_charlist(beam), File.read!(beam))
+
+    try do
+      to_string(module.host())
+    after
+      :code.purge(module)
+      :code.delete(module)
+    end
   end
 
   test "another host read next to it still refuses", ctx do

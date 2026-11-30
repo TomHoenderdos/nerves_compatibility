@@ -296,28 +296,42 @@ defmodule NccWorker.Portability.MixExsSlice do
   one `:os.type()` call and each one is
 
     * the subject of a `case` whose every clause is `pattern -> body` with
-      no guard, the pattern `_`, `{atom, _}` or `{_, _}` (circuits_uart
-      1.7.0's `make_executable/0`: `{:win32, _} -> "mingw32-make"; _ ->
-      :default`): no variable is bound, so only which clause runs depends on
-      the value, and that only on its first element;
+      no guard, the pattern `_`, `{atom, _}` or `{_, _}`, and whose last
+      clause is `_` or `{_, _}` (circuits_uart 1.7.0's `make_executable/0`:
+      `{:win32, _} -> "mingw32-make"; _ -> :default`);
     * the second argument of `match?/2` whose pattern is `{atom, _}` or
       `{_, _}`, in a file with no function named `match?` (so it is
-      Kernel's), which returns a boolean;
-    * the right side of `{variable_or_atom, _} =` that is a statement of a
-      block but not its last, so the match's own value, the whole tuple, is
-      dropped and only the family is bound;
+      Kernel's);
+    * the right side of `{variable, _} =` or `{_, _} =` that is a statement
+      of a block but not its last;
 
-  where `_` is the bare underscore (`_name` binds the name). Nothing else
-  on the line may call a `type` function or a fun: no `type` call on
-  another module (an alias of `:os`, a variable), no local `type` call (an
-  import), no anonymous call, and no `:os` or `:type` atom outside those
-  reads (a capture, an MFA). Nor may the file expand a macro the line
-  cannot show: any `require`, `import` or `use` but `use Mix.Project` makes
-  every line `false` (without them only Kernel's macros can run, and none
-  of those reads the OS type). Anything else is `false`: a bound value, a
-  pattern on the name (`{:unix, :darwin}`), a guard, a pin, an argument or
-  a pipe (`elem/2` included), a line with no read or one the file does not
-  have, and an analysis that refused. Never raises.
+  where `_` is the bare underscore (`_name` binds the name). The argument:
+  in each form the value meets only patterns that test its first element
+  and bind nothing but the family, no pattern can fail on a 2-tuple (the
+  `case` ends in a catch-all, the match meets every 2-tuple, `match?/2`
+  never raises), so no `CaseClauseError` or `MatchError` carries the tuple
+  to a `rescue`, and the `=`'s own value, the tuple, is dropped. So the
+  tuple is never bound, returned, passed on or raised, and what the code
+  computes from it, it computes from the family.
+
+  That holds for the reads the line shows. The trace names the read by its
+  frame, the `mix.exs` function and this line, and a call on the line to
+  anything that tail-calls `:os.type()` (a helper, `Keyword.get_lazy/3`
+  with `&:os.type/0`) leaves the same frame on top. So nothing else on the
+  line may call anything: every remote, local or anonymous call, every
+  capture, `fn`, `try`, `with`, `cond`, sigil, interpolation and operator
+  outside a fixed set fails it. What may share the line: data (literals,
+  tuples, lists, maps, aliases), variables, attribute reads, blocks, a
+  one-line `def`'s head and `do:`, `case`, `if`, `unless`, `and`, `or`,
+  `not` and the comparisons (`==`, `!=`, `===`, `!==`), which compile to
+  branches and BIFs. Nor may the file expand a macro the line cannot show:
+  any `require`, `import` or `use` but `use Mix.Project` makes every line
+  `false` (without them only Kernel's macros can run, and none of those
+  reads the OS type). Anything else is `false`: a bound value, a pattern on
+  the name (`{:unix, :darwin}`), a guard, a pin, an argument or a pipe
+  (`elem/2` included), a `case` without a last catch-all, `{atom, _} =`, a
+  line with no read or one the file does not have, and an analysis that
+  refused. Never raises.
   """
   @spec os_family_line?(t(), pos_integer()) :: boolean()
   def os_family_line?(%__MODULE__{ast: ast}, line) when is_integer(line) and ast != nil do
@@ -332,17 +346,26 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   def os_family_line?(_analysis, _line), do: false
 
+  # Forms that call nothing at run time and hand their parts on: data, a
+  # block, a clause, Kernel's branches, and the operators the compiler turns
+  # into branches or BIF calls, none of which can call `os:type/0`.
+  @inert_forms [:__block__, :{}, :%{}, :|, :->, :if, :unless, :=, :and, :or, :not] ++
+                 [:==, :!=, :===, :!==]
+
   # `{kind, line, ok?}` for every `:os.type()` read in `ast` (`:read`, ok
-  # only in one of the places `os_family_line?/2` names) and for everything
-  # else that could call `os:type/0` (`:other`, never ok). `at` is the line
-  # of the nearest enclosing node that has one, for the atoms, which carry
+  # only in one of the places `os_family_line?/2` names) and for every call
+  # or form outside `@inert_forms` (`:other`, never ok). `at` is the line of
+  # the nearest enclosing node that has one, for the atoms, which carry
   # none; `m?` whether `match?` is Kernel's.
+  defp os_nodes({kind, meta, [_head, [do: body]]}, at, m?, acc) when kind in [:def, :defp],
+    do: os_nodes(body, line_of(meta, at), m?, acc)
+
   defp os_nodes({:case, meta, [subject, [do: clauses]]}, at, m?, acc) when is_list(clauses) do
     at = line_of(meta, at)
 
     if os_read?(subject) do
-      ok? = Enum.all?(clauses, &family_clause?/1)
-      os_nodes(clauses, at, m?, [{:read, line_of(elem(subject, 1), at), ok?} | acc])
+      read = {:read, line_of(elem(subject, 1), at), family_clauses?(clauses)}
+      os_nodes(clauses, at, m?, [read | acc])
     else
       os_nodes(clauses, at, m?, os_nodes(subject, at, m?, acc))
     end
@@ -372,20 +395,26 @@ defmodule NccWorker.Portability.MixExsSlice do
     os_nodes(args, at, m?, [{kind, at, false} | acc])
   end
 
-  # A `type` call on any other module, and any anonymous call.
-  defp os_nodes({{:., _, [mod, :type]}, meta, args}, at, m?, acc) when is_list(args) do
+  # Every other remote call, and every anonymous call.
+  defp os_nodes({{:., _, dot}, meta, args}, at, m?, acc) when is_list(dot) and is_list(args) do
     at = line_of(meta, at)
-    os_nodes([mod | args], at, m?, [{:other, at, false} | acc])
+    os_nodes([dot | args], at, m?, [{:other, at, false} | acc])
   end
 
-  defp os_nodes({{:., _, [fun]}, meta, args}, at, m?, acc) when is_list(args) do
-    at = line_of(meta, at)
-    os_nodes([fun | args], at, m?, [{:other, at, false} | acc])
-  end
+  defp os_nodes({:@, _, [{name, _, ctx}]}, _at, _m?, acc) when is_atom(name) and is_atom(ctx),
+    do: acc
 
-  defp os_nodes({a, meta, b}, at, m?, acc) do
+  defp os_nodes({:__aliases__, _, parts}, _at, _m?, acc) when is_list(parts), do: acc
+  defp os_nodes({name, _, ctx}, _at, _m?, acc) when is_atom(name) and is_atom(ctx), do: acc
+
+  defp os_nodes({form, meta, args}, at, m?, acc) when form in @inert_forms and is_list(args),
+    do: os_nodes(args, line_of(meta, at), m?, acc)
+
+  # Every other local call or macro (a helper, `inspect`, `raise`, `try`,
+  # `fn`, `&`, a sigil, `<<>>`, `+`, `in`, `|>`, a `match?` of the file's).
+  defp os_nodes({head, meta, args}, at, m?, acc) do
     at = line_of(meta, at)
-    os_nodes(b, at, m?, os_nodes(a, at, m?, acc))
+    os_nodes([head, args], at, m?, [{:other, at, false} | acc])
   end
 
   defp os_nodes({a, b}, at, m?, acc), do: os_nodes(b, at, m?, os_nodes(a, at, m?, acc))
@@ -393,7 +422,7 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp os_nodes(list, at, m?, acc) when is_list(list),
     do: Enum.reduce(list, acc, &os_nodes(&1, at, m?, &2))
 
-  # A local `type` call's name, a capture's or an MFA's atoms.
+  # A capture's or an MFA's atoms.
   defp os_nodes(atom, at, _m?, acc) when atom in [:os, :type], do: [{:other, at, false} | acc]
   defp os_nodes(_leaf, _at, _m?, acc), do: acc
 
@@ -413,10 +442,20 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp os_read?({{:., _, [:os, :type]}, meta, []}) when is_list(meta), do: true
   defp os_read?(_node), do: false
 
+  # Every clause a family pattern, the last a catch-all: no clause binds
+  # anything, and none is missing for any 2-tuple (no CaseClauseError).
+  defp family_clauses?([_ | _] = clauses),
+    do: Enum.all?(clauses, &family_clause?/1) and catch_all?(List.last(clauses))
+
+  defp family_clauses?(_clauses), do: false
+
   defp family_clause?({:->, _, [[pattern], _body]}),
     do: underscore?(pattern) or family_tuple?(pattern)
 
   defp family_clause?(_clause), do: false
+
+  defp catch_all?({:->, _, [[pattern], _body]}), do: underscore?(pattern) or any_pair?(pattern)
+  defp catch_all?(_clause), do: false
 
   # `{atom, _}` or `{_, _}` (a two-element tuple is its own AST).
   defp family_tuple?({head, tail}),
@@ -424,12 +463,21 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   defp family_tuple?(_pattern), do: false
 
-  # `{variable_or_atom, _}`: binds the family at most.
-  defp family_binding?({{name, meta, ctx}, tail})
-       when is_atom(name) and is_list(meta) and is_atom(ctx),
-       do: underscore?(tail)
+  defp any_pair?({head, tail}), do: underscore?(head) and underscore?(tail)
+  defp any_pair?(_pattern), do: false
 
-  defp family_binding?(pattern), do: family_tuple?(pattern)
+  # `{variable, _}` or `{_, _}`: meets every 2-tuple and binds the family at
+  # most. An atom head would raise a MatchError carrying the tuple; a
+  # special form (`__MODULE__`) is an atom too.
+  defp family_binding?({head, tail}),
+    do: underscore?(tail) and (underscore?(head) or variable?(head))
+
+  defp family_binding?(_pattern), do: false
+
+  defp variable?({name, meta, ctx}) when is_atom(name) and is_list(meta) and is_atom(ctx),
+    do: not String.starts_with?(Atom.to_string(name), "__")
+
+  defp variable?(_node), do: false
 
   defp underscore?({:_, meta, ctx}) when is_list(meta) and is_atom(ctx), do: true
   defp underscore?(_node), do: false
