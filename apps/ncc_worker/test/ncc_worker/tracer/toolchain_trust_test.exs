@@ -187,13 +187,16 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
-  # S23 review round 1 (F3): the modules a patch-invariant version form
-  # calls untraced (Version.parse!/1, Version.parse/1, Float.parse/1,
-  # Kernel's elem/2 and operators, String) must run the Elixir install's
-  # code throughout: any other code ever prepared under one of their names
-  # is listed on the end line, in a collector's process as code_prepared/3
-  # keeps its history.
-  describe "foreign_loads/0" do
+  # S23 review rounds 1 (F3) and 2 (B2): the functions a patch-invariant
+  # version form calls untraced (Version.parse!/1 in Version.Parser,
+  # Float.parse/1 through :lists, Kernel's elem/2 and operators) must run the
+  # install's code throughout. Not a list of names: every module the Elixir
+  # install or OTP ships a beam for, prepared during the trace with any other
+  # code (a version put back later still counts), is listed on the end line,
+  # in a collector's process as code_prepared/3 keeps its history. Mix's
+  # consolidated protocols, loaded from the project's consolidated dir, are
+  # the one other code allowed.
+  describe "foreign_loads/1" do
     defp fake(module) do
       forms = [
         {:attribute, 1, :module, module},
@@ -207,33 +210,69 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
 
     defp install(module), do: File.read!(:code.which(module))
 
-    defp collector(steps) do
+    defp collector(steps, consolidated \\ :none) do
       Task.async(fn ->
         Enum.each(steps, & &1.())
-        :ncc_tracer.foreign_loads()
+        :ncc_tracer.foreign_loads(consolidated)
       end)
       |> Task.await()
     end
 
-    test "nothing, or only the install's code, prepared: none" do
+    defp prepared(module, bin, ts), do: fn -> :ncc_tracer.code_prepared(module, bin, ts) end
+
+    test "nothing, the install's code, or a module neither install ships: none" do
       assert collector([]) == []
 
       assert collector([
-               fn -> :ncc_tracer.code_prepared(Float, install(Float), 10) end,
-               fn -> :ncc_tracer.code_prepared(:lists, fake(:lists), 11) end
+               prepared(Float, install(Float), 10),
+               prepared(:lists, install(:lists), 11),
+               prepared(FxDep.Parser, fake(FxDep.Parser), 12)
              ]) == []
     end
 
-    test "other code under Version, Float, String or Kernel, even put back" do
-      for module <- [Version, Float, String, Kernel] do
-        assert collector([fn -> :ncc_tracer.code_prepared(module, fake(module), 10) end]) ==
-                 [Atom.to_string(module)]
+    test "other code under any Elixir or OTP module, even put back" do
+      for module <- [
+            Version,
+            Float,
+            String,
+            Kernel,
+            Version.Parser,
+            Kernel.Utils,
+            Enum,
+            :lists,
+            :erl_tar
+          ] do
+        assert collector([prepared(module, fake(module), 10)]) == [Atom.to_string(module)]
 
         assert collector([
-                 fn -> :ncc_tracer.code_prepared(module, fake(module), 10) end,
-                 fn -> :ncc_tracer.code_prepared(module, install(module), 20) end
-               ]) == [Atom.to_string(module)]
+                 prepared(module, fake(module), 10),
+                 prepared(module, install(module), 20)
+               ]) ==
+                 [Atom.to_string(module)]
       end
+
+      assert collector([
+               prepared(Version.Parser, fake(Version.Parser), 10),
+               prepared(:erl_tar, fake(:erl_tar), 11)
+             ]) ==
+               ["Elixir.Version.Parser", "erl_tar"]
+    end
+
+    test "a history past its cap counts as other code" do
+      assert collector([fn -> Process.put({:prepared, Version.Parser}, :overflow) end]) ==
+               ["Elixir.Version.Parser"]
+    end
+
+    @tag :tmp_dir
+    test "a consolidated protocol from the project's consolidated dir is allowed", %{tmp_dir: dir} do
+      bin = fake(Enumerable)
+      File.write!(Path.join(dir, "Elixir.Enumerable.beam"), bin)
+      assert collector([prepared(Enumerable, bin, 10)], String.to_charlist(dir)) == []
+      assert collector([prepared(Enumerable, bin, 10)]) == ["Elixir.Enumerable"]
+
+      assert collector([prepared(Enumerable, fake(Enumerable) <> "", 10)], ~c"/nonexistent") == [
+               "Elixir.Enumerable"
+             ]
     end
   end
 
