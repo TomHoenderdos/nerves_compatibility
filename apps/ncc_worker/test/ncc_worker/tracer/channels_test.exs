@@ -434,15 +434,29 @@ defmodule NccWorker.Tracer.ChannelsTest do
   end
 
   # Item 2's gap: Mix state read through a module name no grep sees.
-  test "Mix.target and Mix.Project's path functions are mix_state; config/0 is not traced" do
+  test "Mix.target and Mix.Project's path and config functions are mix_state" do
     mix = :ncc_tracer_channels.mix_patterns()
 
     for {f, a} <- [target: 0, target: 1],
         do: assert({Mix, f, a} in mix)
 
-    for f <- [:build_path, :app_path, :compile_path, :manifest_path, :consolidation_path],
+    for f <- [
+          :build_path,
+          :app_path,
+          :compile_path,
+          :manifest_path,
+          :consolidation_path,
+          :deps_config,
+          :config
+        ],
         a <- [0, 1],
         do: assert({Mix.Project, f, a} in mix)
+
+    # S24 fix round 1 (B2): the config a dependency compiles under holds its
+    # build paths (`deps_app_path`, `deps_build_path`, `consolidation_path`).
+    assert {:mix_state, %{fun: "deps_config"}} = classify(Mix.Project, :deps_config, [])
+    assert {:mix_state, %{fun: "config"}} = classify(Mix.Project, :config, [])
+    assert {:mix_state, %{fun: "config"}} = classify(Mix.Project, :config, [[]])
 
     # Design S24 I4: the two that reach the others from a Mix frame.
     assert {:mix_state, %{fun: "manifest_path"}} = classify(Mix.Project, :manifest_path, [])
@@ -450,10 +464,9 @@ defmodule NccWorker.Tracer.ChannelsTest do
     assert {:mix_state, %{fun: "consolidation_path"}} =
              classify(Mix.Project, :consolidation_path, [[]])
 
-    refute {Mix.Project, :config, 0} in mix
     assert {:mix_state, %{fun: "target"}} = classify(Mix, :target, [])
     assert {:mix_state, %{fun: "build_path"}} = classify(Mix.Project, :build_path, [[]])
-    assert :unknown = classify(Mix.Project, :config, [])
+    assert :unknown = classify(Mix.Project, :get, [])
   end
 
   test "Mix.State and its table are mix_state only for the target key" do

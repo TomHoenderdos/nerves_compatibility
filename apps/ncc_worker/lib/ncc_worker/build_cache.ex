@@ -620,7 +620,7 @@ defmodule NccWorker.BuildCache do
     pattern = if side?, do: :side, else: target_read_pattern_rule2()
 
     File.dir?(dir) and not String.starts_with?(name, "nerves") and
-      not (native_heuristics?(own?, opts) and
+      not (native_heuristics?(own?, dir, opts) and
              native_rule2?(dir, manager, rule2_tools(dir, name, own?, side?))) and
       not reads_target?(dir, pattern, rule2_scan(dir, opts, own?, side?), opts)
   end
@@ -628,9 +628,30 @@ defmodule NccWorker.BuildCache do
   # Design S24 A2: `native: :trace` (the passing trace's `native_clean`,
   # `NccWorker.BuildSelection.static_rules/4`), for the package under test
   # only, leaves its native heuristics to the trace. Exactly `:trace` and
-  # `own: true`; anything else keeps them.
-  defp native_heuristics?(true, opts), do: Keyword.get(opts, :native) != :trace
-  defp native_heuristics?(_own?, _opts), do: true
+  # `own: true`; anything else keeps them. So does (fix round 1, B2) a
+  # package whose sources name Mix's project or dependency state
+  # (`names_mix_state?/2`).
+  defp native_heuristics?(true, dir, opts),
+    do: Keyword.get(opts, :native) != :trace or names_mix_state?(dir, opts)
+
+  defp native_heuristics?(_own?, _dir, _opts), do: true
+
+  # Fix round 1 (B2): the config a dependency compiles under holds its build
+  # paths (`deps_app_path`, `deps_build_path`, `consolidation_path`, which
+  # name the target: `_build/rpi4_prod`), and Mix hands them out through
+  # functions the trace sees (`config/0`, `deps_config/0`, the path
+  # functions) and functions it does not (`Mix.ProjectStack.peek/0`,
+  # `Mix.Dep.cached/0`, `Mix.State`, `Mix.Project.deps_path/0`, ...). A
+  # native step gated on one is gated on the target, so a package whose
+  # text (any file but a doc file, a function body included) names one of
+  # them, or a build-path key, keeps its native heuristics. `use
+  # Mix.Project`, which every mix.exs has, is no such mention. A spelling
+  # no grep sees (`Module.concat/1` of the name) is the trace's or the
+  # residual the README names.
+  @mix_state_text ~r/\bMix\s*\.\s*(?:Project\s*\.|ProjectStack\b|Dep\b|State\b)|\b(?:import|alias)\s*\(?\s*:?["']?(?:Elixir\.)?Mix\s*\.\s*Project\b|["']Elixir\.Mix\.(?:Project|ProjectStack|Dep|State)\b|\b(?:deps_app_path|deps_build_path|consolidation_path|build_path|app_path|compile_path|manifest_path|deps_config|deps_paths?)\b/
+
+  defp names_mix_state?(dir, opts),
+    do: reads_target?(dir, @mix_state_text, :code, opts, ["Mix", "_path", "deps_config"])
 
   defp rule2_tools(dir, name, true, true),
     do: (@native_deps -- [name]) -- dependency_only_tools(Path.join(dir, "mix.exs"))
@@ -882,10 +903,19 @@ defmodule NccWorker.BuildCache do
   # `scan` is what of each file is matched (`scanned/3`); `opts` the
   # rule-2 options, of which the bounded scan reads `scan_timeout_ms:`,
   # `scan_budget_ms:` and `scan_hook:` (tests).
-  defp reads_target?(dir, pattern \\ target_read_pattern(), scan \\ :whole, opts \\ []) do
+  # `needles` (case-sensitive) replace grep's case-folded `target`/`mix`.
+  defp reads_target?(
+         dir,
+         pattern \\ target_read_pattern(),
+         scan \\ :whole,
+         opts \\ [],
+         needles \\ nil
+       ) do
     excludes = Enum.map(~w(.git _build node_modules), &"--exclude-dir=#{&1}")
-    args = ["-r", "-l", "-I", "-i", "-F", "--null", "--exclude=*.beam"] ++ excludes
-    args = args ++ ["-e", "target", "-e", "mix", "--", dir]
+    case_flag = if needles, do: [], else: ["-i"]
+    args = ["-r", "-l", "-I"] ++ case_flag ++ ["-F", "--null", "--exclude=*.beam"] ++ excludes
+    needle_args = Enum.flat_map(needles || ["target", "mix"], &["-e", &1])
+    args = args ++ needle_args ++ ["--", dir]
 
     case System.cmd("grep", args, stderr_to_stdout: true) do
       {_, 1} ->

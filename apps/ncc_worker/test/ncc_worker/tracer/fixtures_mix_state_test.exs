@@ -179,6 +179,7 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
         def p, do: @p
       end
       """),
+    "fx_plain_ms" => lib("fx_plain_ms", "defmodule FxPlainMs do\n  def x, do: 1\nend\n"),
     "fx_project_version" =>
       lib("fx_project_version", """
       defmodule FxProjectVersion do
@@ -234,8 +235,16 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
            inspect(obs["refusals"])
   end
 
-  test "Mix.Project.config/0 is not traced", ctx do
-    assert %{status: :pass} = verdict(ctx, "fx_project_version")
+  # S24 fix round 1 (B2): observed (the config a dependency compiles under
+  # holds its build paths), never refused.
+  test "a package's Mix.Project.config/0 read is observed and refuses nothing", ctx do
+    assert %{status: :pass, observations: obs} = verdict(ctx, "fx_project_version")
+
+    assert Enum.any?(
+             obs["mix_project_paths"],
+             &(&1["owner"] == "fx_project_version" and &1["mfa"] == "Mix.Project.config/0")
+           ),
+           inspect(obs["mix_project_paths"])
   end
 
   test "manifest_path/0 and consolidation_path/0 are observed as the package's", ctx do
@@ -253,7 +262,7 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
   # Mix's own calls to every path function, compiling any package, are
   # never written (`ncc_tracer_stack:made_by_mix_strict/2`).
   test "Mix's own compile of a plain package records no path read", ctx do
-    %{status: :pass, observations: obs} = verdict(ctx, "fx_project_version")
+    %{status: :pass, observations: obs} = verdict(ctx, "fx_plain_ms")
     assert obs["mix_project_paths"] == [], inspect(obs["mix_project_paths"])
   end
 

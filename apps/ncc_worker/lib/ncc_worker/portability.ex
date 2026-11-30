@@ -1241,7 +1241,7 @@ defmodule NccWorker.Portability do
 
     side = side_mode(opts, ctx, scope, native)
 
-    {decided, guarded_tags, reviewed_reads} =
+    {decided, guarded_tags, judged} =
       decide_all(
         report,
         ctx,
@@ -1359,8 +1359,12 @@ defmodule NccWorker.Portability do
       native_output: native_output,
       native_causes: native_causes,
       host_native: host_native,
-      rule2: makefile_rule2?(opts),
-      reviewed_reads: reviewed_reads,
+      clean_flags: [
+        rule2: makefile_rule2?(opts),
+        side: native_side?(opts),
+        window_paths: judged.window_paths?
+      ],
+      reviewed_reads: judged.reviewed,
       relocate: Relocate.enabled(opts),
       slots: Relocate.slots(ctx, opts),
       foreign: %{
@@ -1600,7 +1604,17 @@ defmodule NccWorker.Portability do
           uniq: true,
           do: owner
 
-    {Enum.map(decided, &elem(&1, 0)), tags, Enum.sort(dropped)}
+    # S24 fix round 1 (B2c): a Mix state read in the package's own window
+    # of the Mix VM, whoever's frame made it (`Context.owner/2` gives one
+    # made from a closure dependency's `mix.exs` helper to that dependency,
+    # or drops it out of the closure), counts for `native_clean`.
+    window_paths? =
+      Enum.any?(main, fn {_owner, event} ->
+        event["channel"] == "mix_state" and Context.window_of(ctx, event["ts"]) == ctx.package
+      end)
+
+    {Enum.map(decided, &elem(&1, 0)), tags,
+     %{reviewed: Enum.sort(dropped), window_paths?: window_paths?}}
   end
 
   # Judge revision 31: a reviewed release's own host reads
@@ -3533,7 +3547,7 @@ defmodule NccWorker.Portability do
       status != :pass ->
         {false, "no: not a pass"}
 
-      why = native_clean_problem(ctx, facts.decided, facts.libs.native, facts.rule2) ->
+      why = native_clean_problem(ctx, facts.decided, facts.libs.native, facts.clean_flags) ->
         {false, "no: " <> why}
 
       true ->
@@ -3548,20 +3562,27 @@ defmodule NccWorker.Portability do
   # Public for tests. The first of section 1.1's conditions (2 to 9) the
   # trace of the natively built package under test fails, `nil` when none:
   # `decided` the judged events by owner, `libs` every library mapped
-  # after the start (`MappedLibs`, the allowed ones), `rule2?` the
-  # `makefile_rule2` flag. Cheapest first; the tree after the compile last.
-  @spec native_clean_problem(Context.t(), list(), [String.t()], boolean()) :: String.t() | nil
-  def native_clean_problem(%Context{package: package} = ctx, decided, libs, rule2?) do
+  # after the start (`MappedLibs`, the allowed ones), `flags`: `rule2:` the
+  # `makefile_rule2` flag, `side:` the `native_side` flag (both needed, fix
+  # round 1, F5), `window_paths:` a Mix state read in the package's own
+  # window by anyone's frame (fix round 1, B2c). Cheapest first; the tree
+  # after the compile last.
+  @spec native_clean_problem(Context.t(), list(), [String.t()], keyword()) :: String.t() | nil
+  def native_clean_problem(%Context{package: package} = ctx, decided, libs, flags) do
     Enum.find_value(
       [
-        fn -> unless rule2?, do: "makefile_rule2 off" end,
+        fn -> unless flags[:rule2] == true, do: "makefile_rule2 off" end,
+        fn -> unless flags[:side] == true, do: "native_side off" end,
         # quic's reviewed hook runs its native build when `QUIC_BUILD_NIF=1`,
         # which no input records (`Rebar.reviewed_hooks/0`).
         fn -> if Map.has_key?(Rebar.reviewed_hooks(), package), do: "reviewed rebar3 hook" end,
         fn -> unless own_manager?(ctx), do: "manager" end,
         fn -> if owned?(decided, package, "native_build"), do: "native build" end,
         fn -> if package_lib?(ctx, libs), do: "native library mapped" end,
-        fn -> if owned?(decided, package, "mix_project_paths"), do: "build path read" end,
+        fn ->
+          if owned?(decided, package, "mix_project_paths") or flags[:window_paths] == true,
+            do: "build path read"
+        end,
         fn ->
           if foreign_beam(ctx) != nil, do: "beam not compiled from the package's own sources"
         end,

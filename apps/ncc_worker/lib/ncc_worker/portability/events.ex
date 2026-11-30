@@ -174,12 +174,13 @@ defmodule NccWorker.Portability.Events do
       already). Only the Mix functions that read the target for Mix's own
       work are Mix's (`ncc_tracer_stack:target_read_by_mix/2`); anything
       else, Mix's fun-calling helpers included, is the package's read.
-      `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`
-      and `consolidation_path` (the last two design S24: they reach the
-      others from a Mix frame) are observed as `mix_project_paths` and
-      refuse nothing; the package's own make its `native_clean` false
-      (`NccWorker.Portability`) (refusing them would refuse
-      legitimate Mix compilers; `config/0` is not traced at all). Reading
+      `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`,
+      `consolidation_path`, `deps_config` and `config` (the last four design
+      S24: they reach the build paths from a Mix frame, or hold them) are
+      observed as `mix_project_paths` and refuse nothing; one of the
+      package's own, or one made in its window, makes its `native_clean`
+      false (`NccWorker.Portability`) (refusing them would refuse
+      legitimate Mix compilers). Reading
       the table other ways (`:ets.match_object`, `select`, `tab2list`,
       `first`/`next`, `match`) is a known gap. Any other `mix_state`
       function could not be judged.
@@ -219,7 +220,8 @@ defmodule NccWorker.Portability.Events do
   @links ~w(file:make_symlink/2 file:make_link/2 prim_file:make_symlink/2 prim_file:make_link/2)
   @epp_server ~w(server init_server)
   @max_mix_exs_bytes 1024 * 1024
-  @mix_paths ~w(build_path app_path compile_path manifest_path consolidation_path)
+  @mix_paths ~w(build_path app_path compile_path manifest_path consolidation_path deps_config
+                config)
   # Judge revision 21: the calls `File.mkdir_p/1` makes above the package's
   # own `priv`, and the writes that set no file's bytes (a directory, a
   # removal, a file's metadata).

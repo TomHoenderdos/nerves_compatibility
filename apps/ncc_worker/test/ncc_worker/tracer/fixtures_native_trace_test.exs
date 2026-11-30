@@ -124,6 +124,53 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
                 else: :ok
           """)
         ),
+      # Fix round 1 (B2), review attacks: the build path reached without a
+      # build-path call of the package's own. (a) its own config
+      # (`deps_app_path`), (b) `deps_config/0` (`deps_build_path`), (c) a
+      # closure dependency's mix.exs helper, called from its own alias.
+      "fx_nc_config" =>
+        c_pkg(
+          "fx_nc_config",
+          mix_exs("fx_nc_config", """
+              if String.contains?(Mix.Project.config()[:deps_app_path] || "", "rpi4"),
+                do: System.cmd("true", []),
+                else: :ok
+          """)
+        ),
+      "fx_nc_depscfg" =>
+        c_pkg(
+          "fx_nc_depscfg",
+          mix_exs("fx_nc_depscfg", """
+              if String.contains?(Mix.Project.deps_config()[:deps_build_path] || "", "rpi4"),
+                do: System.cmd("true", []),
+                else: :ok
+          """)
+        ),
+      "fx_nc_viahelper" =>
+        c_pkg(
+          "fx_nc_viahelper",
+          "fx_nc_viahelper"
+          |> mix_exs("""
+              if String.contains?(FxNcHelperMx.MixProject.bp(), "rpi4"),
+                do: System.cmd("true", []),
+                else: :ok
+          """)
+          |> String.replace(
+            "deps: [],",
+            ~s|deps: [{:fx_nc_helper_mx, path: "../fx_nc_helper_mx"}],|
+          )
+        ),
+      "fx_nc_helper_mx" => %{
+        mix_exs: """
+        defmodule FxNcHelperMx.MixProject do
+          use Mix.Project
+          def project, do: [app: :fx_nc_helper_mx, version: "0.1.0", deps: []]
+          def application, do: [extra_applications: [:logger]]
+          def bp, do: String.trim(Mix.Project.build_path())
+        end
+        """,
+        files: %{"lib/fx_nc_helper_mx.ex" => "defmodule FxNcHelperMx do\n  def x, do: 1\nend\n"}
+      },
       # 6: a beam in its ebin compiled from a file outside its tree.
       "fx_nc_gen" =>
         c_pkg("fx_nc_gen", mix_exs("fx_nc_gen", "    :ok"), """
@@ -162,7 +209,14 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
     trees = Trees.snapshot(proj, releases, home, packages(), keep: packages())
     traced = TracerFixtures.trace(proj, packages(), native: packages())
 
-    opts = [releases: releases, hex_home: home, trees: trees, makefile_rule2: true]
+    opts = [
+      releases: releases,
+      hex_home: home,
+      trees: trees,
+      makefile_rule2: true,
+      native_side: true
+    ]
+
     %{proj: proj, root: root, traced: traced, opts: opts, tarballs: tarballs, home: home}
   end
 
@@ -255,6 +309,15 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
     end
   end
 
+  test "fix round 1 (B2): the build path through config, deps_config or a helper is not clean",
+       ctx do
+    for app <- ~w(fx_nc_config fx_nc_depscfg fx_nc_viahelper) do
+      v = verdict(ctx, app)
+      assert %{status: :pass, native_clean: false} = v, inspect({app, v.reason})
+      assert stat(v) == "no: build path read", inspect({app, stat(v)})
+    end
+  end
+
   test "6: a beam compiled from a file outside the package's tree", ctx do
     v = verdict(ctx, "fx_nc_gen")
     assert %{native_clean: false} = v, inspect({v.reason, v.observations["problems"]})
@@ -278,7 +341,12 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
         extra_env: [{"FIXTURE_BUILD", "1"}]
       )
 
-    v = TracerFixtures.judge(proj, "fx_nc_env", traced, ["fx_nc_env"], makefile_rule2: true)
+    v =
+      TracerFixtures.judge(proj, "fx_nc_env", traced, ["fx_nc_env"],
+        makefile_rule2: true,
+        native_side: true
+      )
+
     assert %{status: :skip, native_clean: false} = v
     # `System.cmd/2` looks the program up first: a `programs` refusal.
     assert v.reason =~ ~r/^compile-time host read.*os:find_executable/, v.reason

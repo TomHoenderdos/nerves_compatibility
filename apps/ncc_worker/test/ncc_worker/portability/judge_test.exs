@@ -3592,11 +3592,14 @@ defmodule NccWorker.Portability.JudgeTest do
       [
         built_check: false,
         makefile_rule2: true,
+        native_side: true,
         releases: releases,
         hex_home: home,
         trees: trees
       ]
     end
+
+    @flags [rule2: true, side: true, window_paths: false]
 
     defp clean(proj, r, opts, native \\ ["pkg"]),
       do: Portability.judge(proj, "pkg", r, native, opts)
@@ -3625,6 +3628,11 @@ defmodule NccWorker.Portability.JudgeTest do
       v = clean(proj, report(proj), Keyword.put(opts, :makefile_rule2, false))
       assert %{status: :pass, native_clean: false} = v
       assert clean_stat(v) == "no: makefile_rule2 off"
+
+      # Fix round 1 (F5): the README's word, both flags.
+      v = clean(proj, report(proj), Keyword.delete(opts, :native_side))
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: native_side off"
     end
 
     test "a manager the tarball does not give", %{proj: proj, dir: dir} do
@@ -3685,33 +3693,62 @@ defmodule NccWorker.Portability.JudgeTest do
 
       v = clean(proj, report(proj, %{events: [path_read.(15, "lib/dep.ex")]}), opts)
       assert %{status: :pass, native_clean: true} = v
+
+      # Fix round 1 (B2c): a closure dependency's mix.exs helper calling it
+      # from pkg's own window is dep's by its frame, but ran for pkg.
+      dep_mix_exs = Path.join([proj, "deps", "dep", "mix.exs"])
+      v = clean(proj, report(proj, %{events: [path_read.(35, dep_mix_exs)]}), opts)
+      assert %{status: :pass, native_clean: false} = v
+      assert clean_stat(v) == "no: build path read"
+
+      # And in dep's own window the same helper leaves it.
+      v = clean(proj, report(proj, %{events: [path_read.(15, dep_mix_exs)]}), opts)
+      assert %{status: :pass, native_clean: true} = v
+    end
+
+    # Fix round 1 (B2a, B2b): `Mix.Project.config/0` and `deps_config/0`
+    # hand the package its own build paths (`deps_app_path`,
+    # `deps_build_path`, `consolidation_path`).
+    test "the package's own config or deps_config read", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      for fun <- ["config", "deps_config"] do
+        read =
+          35
+          |> event("Mix.Project.#{fun}/0", "lib/pkg.ex", "mix_state")
+          |> Map.put("arg", %{"fun" => fun})
+
+        v = clean(proj, report(proj, %{events: [read]}), opts)
+        assert %{status: :pass, native_clean: false} = v, fun
+        assert clean_stat(v) == "no: build path read"
+      end
     end
 
     test "a natively built package whose rebar3 hook was reviewed is never native_clean",
          %{dir: dir} do
       ctx = Context.build(dir, "quic", %Report{closure: %{"packages" => ["quic"]}}, ["quic"])
-      assert Portability.native_clean_problem(ctx, [], [], true) == "reviewed rebar3 hook"
+      assert Portability.native_clean_problem(ctx, [], [], @flags) == "reviewed rebar3 hook"
     end
 
     test "a native build or a library under the package's dirs", %{proj: proj, dir: dir} do
       opts = clean_setup(proj, dir)
       ctx = Context.build(proj, "pkg", report(proj), ["pkg"], opts)
-      assert Portability.native_clean_problem(ctx, [], [], true) == nil
+      assert Portability.native_clean_problem(ctx, [], [], @flags) == nil
 
       decided = [{"pkg", {:observe, "native_build", %{}}}]
-      assert Portability.native_clean_problem(ctx, decided, [], true) == "native build"
+      assert Portability.native_clean_problem(ctx, decided, [], @flags) == "native build"
       dep_side = [{"dep", {:observe, "native_build", %{}}}]
-      assert Portability.native_clean_problem(ctx, dep_side, [], true) == nil
+      assert Portability.native_clean_problem(ctx, dep_side, [], @flags) == nil
 
       lib = Path.join([proj, "_build/host/lib/pkg/priv/x.so"])
 
-      assert Portability.native_clean_problem(ctx, [], [lib], true) ==
+      assert Portability.native_clean_problem(ctx, [], [lib], @flags) ==
                "native library mapped"
 
       src = Path.join([proj, "deps/pkg/priv/x.so"])
-      assert Portability.native_clean_problem(ctx, [], [src], true) == "native library mapped"
+      assert Portability.native_clean_problem(ctx, [], [src], @flags) == "native library mapped"
       other = Path.join([proj, "_build/host/lib/dep/priv/x.so"])
-      assert Portability.native_clean_problem(ctx, [], [other], true) == nil
+      assert Portability.native_clean_problem(ctx, [], [other], @flags) == nil
     end
 
     # Condition 1 after the holds: `run/3`'s last step.

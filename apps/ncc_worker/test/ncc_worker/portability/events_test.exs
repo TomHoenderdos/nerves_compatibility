@@ -1184,7 +1184,8 @@ defmodule NccWorker.Portability.EventsTest do
     end
 
     test "Mix.Project's path functions are observed, never refused", %{ctx: ctx} do
-      for fun <- ~w(build_path app_path compile_path manifest_path consolidation_path) do
+      for fun <-
+            ~w(build_path app_path compile_path manifest_path consolidation_path deps_config config) do
         event = ev("mix_state", "Mix.Project.#{fun}/0", %{"fun" => fun})
 
         assert {:observe, "mix_project_paths", %{"mfa" => "Mix.Project." <> _}} =

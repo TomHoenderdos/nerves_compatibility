@@ -786,6 +786,58 @@ defmodule NccWorker.BuildCacheTest do
       assert :ok = NccWorker.Portability.Rebar.check(Path.join(ctx.deps, "no_pc"))
     end
 
+    # Fix round 1 (B2): a package whose sources name Mix's project or
+    # dependency state (its build paths: `config()[:deps_app_path]`,
+    # `Mix.ProjectStack.peek()`, `Mix.Dep.cached()`, ...) keeps its native
+    # heuristics: a native step gated on one is gated on the target, and the
+    # trace sees only some of those functions. A mention anywhere but a doc
+    # file counts, a function body included; `use Mix.Project` does not.
+    test "a mention of Mix's project or dependency state keeps the heuristics", ctx do
+      trace = [own: true, native: :trace]
+      mix_exs = "defmodule X.MixProject do\n  use Mix.Project\n  def project, do: []\nend\n"
+
+      heuristic(ctx.deps, "uses_only", [{"mix.exs", mix_exs}, {"c_src/x.c", ""}])
+      assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, "uses_only", "mix", trace)
+
+      for {text, i} <-
+            Enum.with_index([
+              "Mix.Project.config()[:deps_app_path]",
+              "Mix.Project.deps_config()",
+              "Mix.ProjectStack.peek()",
+              "Mix.Dep.cached()",
+              "Mix.State.get(:x)",
+              "alias Mix.Project, as: P",
+              "import Mix.Project",
+              "'Elixir.Mix.Project':config()",
+              ~s|:"Elixir.Mix.ProjectStack".peek()|,
+              "opts[:deps_build_path]",
+              "x.consolidation_path",
+              "build_path()",
+              "app_path(x)",
+              "Mix . Project . config()"
+            ]) do
+        name = "mention#{i}"
+        file = if rem(i, 2) == 0, do: "mix.exs", else: "lib/x.ex"
+
+        files =
+          if file == "mix.exs",
+            do: [{"mix.exs", mix_exs <> "# " <> text <> "\n" <> text <> "\n"}],
+            else: [{"mix.exs", mix_exs}, {file, "defmodule Y do\n  def f(x), do: #{text}\nend\n"}]
+
+        heuristic(ctx.deps, name, [{"c_src/x.c", ""} | files])
+        refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, name, "mix", trace), text
+      end
+
+      # A doc file is never compiled.
+      heuristic(ctx.deps, "doc_mention", [
+        {"mix.exs", mix_exs},
+        {"c_src/x.c", ""},
+        {"README.md", "Mix.Project.config()[:deps_app_path]"}
+      ])
+
+      assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, "doc_mention", "mix", trace)
+    end
+
     test "the target read and the nerves* name still refuse", ctx do
       heuristic(ctx.deps, "tread", [
         {"c_src/x.c", ""},

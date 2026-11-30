@@ -197,15 +197,19 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
 %% top (ncc_tracer_stack:made_by_mix_strict/2), so Mix's own reads are never
 %% written. manifest_path and consolidation_path too (design S24, I4): a
 %% package's call to one reaches build_path or app_path from a Mix frame,
-%% which that check takes for Mix's own. Mix.Project.config/0 is not patterned: it is
-%% hot, and packages read its static keys (`:version`, `:app`) at compile
-%% time.
+%% which that check takes for Mix's own. And (S24 fix round 1, B2)
+%% deps_config and config: the config a dependency compiles under holds its
+%% build paths (`deps_app_path`, `deps_build_path`, `consolidation_path`)
+%% with no build_path call at all; observed like the others (a package
+%% reading `:version` from it only loses native_clean).
 -define(MIX_STATE, [{'Elixir.Mix', target, [0, 1]},
                     {'Elixir.Mix.Project', build_path, [0, 1]},
                     {'Elixir.Mix.Project', app_path, [0, 1]},
                     {'Elixir.Mix.Project', compile_path, [0, 1]},
                     {'Elixir.Mix.Project', manifest_path, [0, 1]},
                     {'Elixir.Mix.Project', consolidation_path, [0, 1]},
+                    {'Elixir.Mix.Project', deps_config, [0, 1]},
+                    {'Elixir.Mix.Project', config, [0, 1]},
                     {'Elixir.Mix.State', get, [1, 2]},
                     {'Elixir.Mix.State', fetch, [1]},
                     {ets, lookup, [2]},
@@ -509,7 +513,8 @@ specific(ets, lookup_element, ['Elixir.Mix.State', target | Rest]) when length(R
     mix_target();
 specific('Elixir.Mix.Project', F, Args)
   when (F =:= build_path orelse F =:= app_path orelse F =:= compile_path orelse
-        F =:= manifest_path orelse F =:= consolidation_path), length(Args) =< 1 ->
+        F =:= manifest_path orelse F =:= consolidation_path orelse F =:= deps_config orelse
+        F =:= config), length(Args) =< 1 ->
     {mix_state, #{'fun' => atom_to_binary(F)}};
 specific(os, putenv, [Name, Value]) -> {env_write, (env_value(Value))#{name => chars(Name)}};
 specific(os, unsetenv, [Name]) -> {env_write, (written(error))#{name => chars(Name)}};
