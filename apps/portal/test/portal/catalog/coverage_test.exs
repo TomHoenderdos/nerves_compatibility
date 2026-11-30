@@ -95,6 +95,17 @@ defmodule Portal.Catalog.CoverageTest do
 
   defp gap(row, package), do: Enum.find(row.gaps, &(&1.package == package))
 
+  # `Portal.HexRegistry.snapshot(all_versions: true)`, as the refresh reads it.
+  defp entry(name, versions, retired \\ []) do
+    %{
+      name: name,
+      latest_version: List.last(versions),
+      updated_at: ~U[2026-11-20 00:00:00Z],
+      versions: versions,
+      retired: retired
+    }
+  end
+
   describe "what counts as covered" do
     test "a passing build of the latest stable version" do
       package!("jason", 1_000, ["1.4.5"])
@@ -164,17 +175,6 @@ defmodule Portal.Catalog.CoverageTest do
   end
 
   describe "with a registry" do
-    # `Portal.HexRegistry.snapshot(all_versions: true)`, as the refresh reads it.
-    defp entry(name, versions, retired \\ []) do
-      %{
-        name: name,
-        latest_version: List.last(versions),
-        updated_at: ~U[2026-11-20 00:00:00Z],
-        versions: versions,
-        retired: retired
-      }
-    end
-
     # A patch release of a passing pure package earns no full run, only
     # toolchain builds, so the runs lag what a fresh resolve takes.
     test "a package is counted at the registry's version, not its newest run" do

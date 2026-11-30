@@ -10,11 +10,12 @@ defmodule Portal.Catalog.Coverage do
   resolves, read from the registry (`:registry`) by
   `Portal.Catalog.CoverageMetrics.resolved_version/1`, the rule the coverage
   metrics count by: the newest stable release, a retired one included, else
-  the newest prerelease. A patch release earns toolchain builds but no full
-  run (`Portal.Workers.UpdateCheck`), so the runs alone lag it. A package the
-  registry does not list, or a report without a registry, falls back to the
-  highest stable version any run of it has seen, by version order, or, seen
-  only at pre-releases, the highest of those.
+  the newest prerelease. A patch release of a passing pure package earns
+  toolchain builds but no full run (`Portal.Workers.UpdateCheck`), so the
+  runs alone lag it. A package the registry does not list, or lists with no
+  version that parses, and every package of a report without a registry,
+  falls back to the highest stable version any run of it has seen, by
+  version order, or, seen only at pre-releases, the highest of those.
 
   A version is covered on a toolchain by a passing, non-revoked
   `Portal.Catalog.ToolchainBuild`, whichever `builder_version` made it:
@@ -112,8 +113,9 @@ defmodule Portal.Catalog.Coverage do
     * `:top_n` - how many packages to rank (default `config :portal,
       :coverage_top_n`, else 100)
     * `:registry` - `Portal.HexRegistry.snapshot/1` with `all_versions:
-      true`, the version each ranked package is counted at (moduledoc);
-      without it every package falls back to its runs
+      true`, the version each ranked package is counted at (moduledoc); a
+      package it does not list, or lists with no version that parses, falls
+      back to its runs, as does every package without it
     * `:hex_releases` - `(String.t() -> {:ok, [Portal.HexDeps.release()]} |
       {:error, term()})`, a package's releases and their dependencies
       (default `releases/2` of `config :portal, :hex_deps`, else
