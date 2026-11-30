@@ -306,6 +306,23 @@ defmodule NccWorker.Portability.ContextTest do
     end
   end
 
+  # S23 review round 1 (F3): the forms' untraced modules ran the install's
+  # code only when the trace's end line says no other code was loaded
+  # under their names.
+  test "forms_kept only on an end line listing no foreign loads", %{dir: dir, proj: proj} do
+    base = report(dir, proj, ["pkg"])
+
+    for {ending, kept} <- [
+          {%{"foreign_loads" => []}, true},
+          {%{"foreign_loads" => ["Elixir.Float"]}, false},
+          {%{"foreign_loads" => nil}, false},
+          {%{}, false},
+          {nil, false}
+        ] do
+      assert build(dir, proj, "pkg", %{base | ending: ending}).forms_kept == kept, inspect(ending)
+    end
+  end
+
   # S19: the Mix VM's `erlang_compile` lines, the returns of Mix's
   # `Mix.Compilers.Erlang.compile_entries/6`, by the dependency whose window
   # both the call and its return fall in: only an `ok` one with a stale

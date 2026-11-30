@@ -73,6 +73,7 @@ defmodule NccWorker.Portability.Context do
     preloaded: %{},
     nested: %{},
     module_compiles: %{},
+    forms_kept: false,
     ensured: %{},
     erlang_compiled: %{},
     trees: %{},
@@ -111,6 +112,7 @@ defmodule NccWorker.Portability.Context do
           preloaded: %{String.t() => String.t()},
           nested: %{(String.t() | atom()) => [String.t()]},
           module_compiles: %{(String.t() | atom()) => [String.t()]},
+          forms_kept: boolean(),
           ensured: %{{term(), String.t(), String.t()} => integer()},
           erlang_compiled: %{String.t() => [integer()]},
           trees: %{String.t() => Trees.tree()},
@@ -194,6 +196,7 @@ defmodule NccWorker.Portability.Context do
       | cd: changed_dir(ctx, report),
         nested: nested(ctx, report),
         module_compiles: module_compiles(ctx, report),
+        forms_kept: forms_kept(report),
         erlang_compiled: erlang_compiled(ctx, report.erlang_compiles),
         moved_deps: moved_deps(Keyword.get(opts, :moved_deps), ctx.deps_path)
     }
@@ -326,6 +329,14 @@ defmodule NccWorker.Portability.Context do
     do: not own_module_compile?(ctx, e, owner)
 
   defp module_compile_mark?(_ctx, _event, _owner), do: false
+
+  # S23 review round 1 (F3): the trace's end line says Version, Float,
+  # String and Kernel ran the Elixir install's code throughout
+  # (`:ncc_tracer.foreign_loads/0`): the untraced functions the
+  # patch-invariant version forms call are Elixir's. Anything else, or no
+  # end line, is false.
+  defp forms_kept(%Report{ending: %{"foreign_loads" => []}}), do: true
+  defp forms_kept(_report), do: false
 
   # The module body itself made the call (its `elixir_compiler_N` frame is
   # the caller, frame for frame), under an Env whose file is that body's

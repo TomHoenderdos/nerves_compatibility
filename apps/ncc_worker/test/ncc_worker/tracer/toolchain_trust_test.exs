@@ -187,6 +187,56 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
+  # S23 review round 1 (F3): the modules a patch-invariant version form
+  # calls untraced (Version.parse!/1, Version.parse/1, Float.parse/1,
+  # Kernel's elem/2 and operators, String) must run the Elixir install's
+  # code throughout: any other code ever prepared under one of their names
+  # is listed on the end line, in a collector's process as code_prepared/3
+  # keeps its history.
+  describe "foreign_loads/0" do
+    defp fake(module) do
+      forms = [
+        {:attribute, 1, :module, module},
+        {:attribute, 1, :export, [parse: 1]},
+        {:function, 1, :parse, 1, [{:clause, 1, [{:var, 1, :S}], [], [{:var, 1, :S}]}]}
+      ]
+
+      {:ok, ^module, bin} = :compile.forms(forms, [:binary])
+      bin
+    end
+
+    defp install(module), do: File.read!(:code.which(module))
+
+    defp collector(steps) do
+      Task.async(fn ->
+        Enum.each(steps, & &1.())
+        :ncc_tracer.foreign_loads()
+      end)
+      |> Task.await()
+    end
+
+    test "nothing, or only the install's code, prepared: none" do
+      assert collector([]) == []
+
+      assert collector([
+               fn -> :ncc_tracer.code_prepared(Float, install(Float), 10) end,
+               fn -> :ncc_tracer.code_prepared(:lists, fake(:lists), 11) end
+             ]) == []
+    end
+
+    test "other code under Version, Float, String or Kernel, even put back" do
+      for module <- [Version, Float, String, Kernel] do
+        assert collector([fn -> :ncc_tracer.code_prepared(module, fake(module), 10) end]) ==
+                 [Atom.to_string(module)]
+
+        assert collector([
+                 fn -> :ncc_tracer.code_prepared(module, fake(module), 10) end,
+                 fn -> :ncc_tracer.code_prepared(module, install(module), 20) end
+               ]) == [Atom.to_string(module)]
+      end
+    end
+  end
+
   describe "code swaps" do
     # The toolchain's code for :lists, and other code under that name.
     defp real, do: File.read!(:code.which(:lists))

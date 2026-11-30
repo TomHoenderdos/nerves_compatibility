@@ -10,6 +10,7 @@
 %% Exported for the tests: stage-1 classification that never crashes.
 -export([safe_extent/4, maps_libs/1, built_fields/2, loaded_by_mix/0, object_verdict/4,
          installed_app/3, cache_hit/2, canary_patterns/0, code_prepared/3, code_finished/2,
+         foreign_loads/0,
          prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2]).
 
 -include_lib("kernel/include/file.hrl").
@@ -1841,7 +1842,7 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
                                                                 status => Status,
                       final_sentinel => St#st.final, overflow => St#st.overflow,
                       late_loaded => Late, in_memory => InMemory,
-                      in_memory_over => InMemoryOver}),
+                      in_memory_over => InMemoryOver, foreign_loads => foreign_loads()}),
     ok = write_out(Fd),
     _ = file:close(Fd),
     _ = quietly(fun() -> trace:session_destroy(Session) end),
@@ -2189,6 +2190,41 @@ prepared(Md5, Ts, Prepared) ->
     case lists:keyfind(Md5, 1, Prepared) of
         {Md5, First, Last} -> lists:keyreplace(Md5, 1, Prepared, {Md5, min(First, Ts), max(Last, Ts)});
         false -> [{Md5, Ts, Ts} | Prepared]
+    end.
+
+%% S23 review round 1 (F3): the modules whose functions a patch-invariant
+%% version form calls untraced (Version.parse!/1, Version.parse/1,
+%% Float.parse/1, Kernel's elem/2 and operators; String with them), named
+%% when any code but the Elixir install's beam of that name was prepared
+%% during the trace (every load passes PREPARE_LOADING, and code_prepared/3
+%% keeps every version, also one put back later), or when the install's
+%% beam cannot be read. The
+%% judge marks no read invariant when the list is not empty
+%% (NccWorker.Portability.Context, forms_kept). Called in the collector,
+%% whose dictionary holds the history.
+-define(FORM_MODULES, ['Elixir.Version', 'Elixir.Float', 'Elixir.String', 'Elixir.Kernel']).
+
+foreign_loads() ->
+    [atom_to_binary(M) || M <- ?FORM_MODULES, foreign_load(M)].
+
+foreign_load(M) ->
+    Seen = case get({prepared, M}) of
+               overflow -> [overflow];
+               undefined -> [];
+               Prepared -> [Md5 || {Md5, _First, _Last} <- Prepared]
+           end,
+    case install_md5(M) of
+        {ok, Md5} -> lists:any(fun(Other) -> Other =/= Md5 end, Seen);
+        error -> true
+    end.
+
+install_md5(M) ->
+    try
+        Beam = filename:join([code:lib_dir(elixir), "ebin", atom_to_list(M) ++ ".beam"]),
+        {ok, {M, Md5}} = beam_lib:md5(Beam),
+        {ok, Md5}
+    catch
+        _:_ -> error
     end.
 
 toolchain_code(M, Md5) ->

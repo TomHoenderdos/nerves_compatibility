@@ -136,6 +136,78 @@ defmodule NccWorker.Portability.JudgeTest do
   # priv. The judge alone never passes it: the pass waits for the second
   # build (`Portability.run/3`, `PrivRepro`), and a firmware target's
   # trace, which has none, refuses it as before.
+  # Judge revision 37: a module-body `System.version/0` read on a
+  # patch-invariant line of a verified, compiled source passes without a
+  # comparison, in the Mix VM only, and only when the trace's end line lists
+  # no foreign load of the forms' modules (S23 review round 1, F3).
+  describe "a patch-invariant module-body version read" do
+    defp version_site(proj) do
+      file = Path.join([proj, "deps/pkg/lib/pkg.ex"])
+
+      File.write!(
+        file,
+        "defmodule Pkg do\n  @moduledoc false\n  @v System.version() >= \"1.11\"\nend\n"
+      )
+
+      sha = :sha256 |> :crypto.hash(File.read!(file)) |> Base.encode16(case: :lower)
+      source = {:source, 1, 0, "d", [], [], [], [], [], [], [], []}
+      manifest = {35, %{}, %{"lib/pkg.ex" => source}, %{}, [], nil, "/x", %{}, 0, 0, %{}}
+      path = Path.join([proj, "_build/host/lib/pkg/.mix/compile.elixir"])
+      File.mkdir_p!(Path.dirname(path))
+      File.write!(path, :erlang.term_to_binary(manifest, [:compressed]))
+      %{"pkg" => {:ok, %{"lib/pkg.ex" => sha}}}
+    end
+
+    defp body_read(ts) do
+      frame = %{
+        "module" => "elixir_compiler_2",
+        "function" => "__MODULE__",
+        "arity" => 1,
+        "file" => "lib/pkg.ex",
+        "line" => 3
+      }
+
+      %{
+        "ts" => ts,
+        "channel" => "elixir_version",
+        "mfa" => "System.version/0",
+        "arg" => %{},
+        "extent" => "frame",
+        "first" => frame,
+        "first_kind" => "user",
+        "user" => frame,
+        "caller" => frame,
+        "caller_kind" => "user"
+      }
+    end
+
+    defp with_loads(report, loads),
+      do: %{report | ending: Map.put(report.ending, "foreign_loads", loads)}
+
+    test "passes in the Mix VM, with no foreign load", %{proj: proj} do
+      trees = version_site(proj)
+      r = proj |> traced([body_read(35)], @snap) |> with_loads([])
+      assert %{status: :pass, observations: obs} = judge(proj, r, trees: trees)
+      assert [%{"invariant" => %{"reads" => 1}}] = obs["elixir_version"]
+    end
+
+    test "refuses after a foreign load, and in a child VM", %{proj: proj} do
+      trees = version_site(proj)
+
+      r = proj |> traced([body_read(35)], @snap) |> with_loads(["Elixir.Float"])
+
+      assert %{status: :skip, reason: "compile-time Elixir patch dependence: " <> _} =
+               judge(proj, r, trees: trees)
+
+      kid = child([body_read(5)])
+      r = proj |> traced([], @snap) |> with_loads([]) |> Map.put(:children, %{"pkg" => kid})
+
+      assert %{status: :skip, observations: obs} = judge(proj, r, trees: trees)
+      assert [item] = obs["elixir_version"]
+      refute Map.has_key?(item, "invariant")
+    end
+  end
+
   describe "the package's own priv writes" do
     defp priv_write(proj, ts) do
       path = Path.join(proj, "_build/host/lib/pkg/priv/assets/a.txt")

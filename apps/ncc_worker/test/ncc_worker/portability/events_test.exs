@@ -44,7 +44,8 @@ defmodule NccWorker.Portability.EventsTest do
         ]
       },
       windows: [%{app: "pkg", open: 0, close: 100, depth_ok: true}],
-      events: events
+      events: events,
+      ending: %{"foreign_loads" => []}
     }
   end
 
@@ -1587,6 +1588,10 @@ defmodule NccWorker.Portability.EventsTest do
       # its file made, or Module.eval_quoted/2,3,4, in the window.
       compiled = %{context | module_compiles: %{"pkg" => ["elixir_module:compile/6"]}}
       assert mark(Events.decide(body_read(3), compiled, "pkg")) == nil
+
+      # Review round 1 (F3): other code than the install's under Version,
+      # Float, String or Kernel in the trace (a child VM's, always).
+      assert mark(Events.decide(body_read(3), %{context | forms_kept: false}, "pkg")) == nil
 
       assert mark(Events.decide(body_read(3), %{context | cd: MapSet.new(["pkg"])}, "pkg")) == nil
       assert mark(Events.decide(body_read(3), context, :outside)) == nil

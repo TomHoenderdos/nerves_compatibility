@@ -1490,6 +1490,11 @@ defmodule NccWorker.Portability do
     if read? and os_type == nil, do: ["OS type read but not recorded by the tracer"], else: []
   end
 
+  # A child VM keeps no Erlang compiler returns of the Mix VM's, and its
+  # module loads are not in the Mix VM's end line: no patch-invariant
+  # version mark there (`Context.forms_kept`, S23 review round 1, F3).
+  defp child_ctx(ctx), do: %{ctx | erlang_compiled: %{}, forms_kept: false}
+
   defp elixir_of(%Report{start: %{"elixir" => elixir}}) when is_binary(elixir), do: elixir
   defp elixir_of(_report), do: nil
 
@@ -1515,7 +1520,7 @@ defmodule NccWorker.Portability do
     decided =
       for {vm_name, vm} <- vms,
           vm_ctx = %{ctx | ensured: Probes.ensured(vm)},
-          vm_ctx = if(vm_name == "main", do: vm_ctx, else: %{vm_ctx | erlang_compiled: %{}}),
+          vm_ctx = if(vm_name == "main", do: vm_ctx, else: child_ctx(vm_ctx)),
           {owner, event} <- vm,
           decision =
             event

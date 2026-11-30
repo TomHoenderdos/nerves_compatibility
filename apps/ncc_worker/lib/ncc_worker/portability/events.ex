@@ -1203,7 +1203,8 @@ defmodule NccWorker.Portability.Events do
          ctx,
          owner
        ) do
-    with true <- own_frame?(user, caller, event["caller_kind"]),
+    with true <- ctx.forms_kept,
+         true <- own_frame?(user, caller, event["caller_kind"]),
          "user" <- event["first_kind"],
          %{"module" => "elixir_compiler_" <> n, "file" => file} when n != "" <- user,
          true <- String.match?(n, ~r/\A[0-9]+\z/),
