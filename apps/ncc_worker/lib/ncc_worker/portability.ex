@@ -376,8 +376,26 @@ defmodule NccWorker.Portability do
   # (`{:win32, _} -> ...; _ -> ...`), on its firmware targets and in every
   # dependent's host build; a pattern on the name (file_system 1.1.1's
   # `{:unix, :darwin}`) keeps it (bumped by two while `makefile_rule2`
+  # exists). 37: a `System.version/0` read a closure dependency's module
+  # body makes itself (its `elixir_compiler_N` frame is the read's caller),
+  # in a window where package code compiled nothing itself, from a file of
+  # a tree that matched its verified tarball and still has the member's
+  # bytes, is marked `"invariant"` (`Events`) when every read on its line is
+  # the whole subject of a form that keeps the major and minor alone
+  # (`PatchInvariant.site/2`: `elem(Float.parse(v), 0)`,
+  # `Version.parse!(v).major`/`.minor`, a capture or a `case` on
+  # `Version.parse/1` that reads only those fields, a compare against a
+  # plain `"A.B"` literal), each run once per module body, with nothing
+  # that could rename `Version`, `Float` or Kernel's operators on the lines
+  # up to it; `ElixirVersion` then needs no comparison for it when the
+  # window has exactly as many reads at that file and line as the line
+  # holds, all with the same mark, and each form gives one value over the
+  # built minor: dialyxir 1.4.8's and 1.4.9's `project.ex:467`, mimic
+  # 2.5.0's `@elixir_version`, path_glob 0.2.0's `System.version() >=
+  # "1.11"`; spandex_datadog 1.4.0, version_tasks 0.12.0, serum 1.5.1 and
+  # croma 0.13.0 keep their refusal (bumped by two while `makefile_rule2`
   # exists).
-  @judge_revision 35
+  @judge_revision 37
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on

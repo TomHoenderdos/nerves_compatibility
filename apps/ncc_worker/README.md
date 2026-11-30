@@ -852,6 +852,39 @@ compiled under `@file` naming that path and the `mix.exs` module's own name. Old
 `os_type` item; client 0.10.4 takes a family-only `unix` one on a device whose os-release names a Nerves system
 (`PRECOMPILED_API.md`).
 
+Revision 37 (S23): a module-body `System.version/0` read whose every use on its line keeps the major and minor alone
+needs no `Version.match?/2` or `Version.compare/2` comparison. `Events` marks the read (`"invariant"`, the line's read
+count and forms) when the module body made the call itself (an `elixir_compiler_N` user frame that is the read's
+caller, frame for frame, `first_kind` `user`), in a window where package code started no nested compile (such a
+compile can name any file and line), from a file of a closure dependency's tree that matched its verified tarball
+before the compile and still has that member's bytes, on a line `NccWorker.Portability.PatchInvariant.site/2` passes.
+Each read on the line must be the whole subject of one of five forms (pipes read as `Kernel.|>/2` expands them):
+`elem(Float.parse(v), 0)` (the float stops at the `.` before the patch: mimic 2.5.0's `@elixir_version`);
+`Version.parse!(v).major` or `.minor`; `(&(B)).(Version.parse!(v))` with `B` built only from `&1.major`, `&1.minor`,
+integers, booleans, comparisons, `and`/`or`/`&&`/`||`/`not`/`!`, tuples and lists (dialyxir 1.4.8's and 1.4.9's
+`project.ex:467`); `case Version.parse(v) do` with `{:ok, v}`, `{:ok, _}`, `:error` and `_` clauses whose bodies are
+such expressions; and a comparison (`< > <= >= == != === !==`) with a plain string `"A.B"`: every version of the
+minor starts with `"major.minor."`, so Erlang's byte order decides it against a literal of one dot and a last digit
+before the patch (path_glob 0.2.0's `System.version() >= "1.11"`). Each read must run exactly once per module body: a
+statement of a `defmodule` body, reached only through an `if`/`unless` condition, an attribute value, comparison
+operands, the left operand of `&&`, `||`, `and`, `or`, and `not`/`!`. The file may not `import Kernel` or alias
+`System`, `Version`, `Float`, `Code` or `Mix`, and every module-level line up to the read's holds only `defmodule`,
+def heads and bodies (their unquote fragments are module-level code), `alias`, `import`, `require`, attributes with
+data values, typespecs, `if`/`unless`, `defstruct`, the operators, the forms, `Code.ensure_loaded?/1` of an alias and
+`Mix.env/0`: a `use`, an imported macro or any other call there could rename what the forms call. `ElixirVersion`
+lets a marked read through only when every read of the window at that file and line has the same mark, there are
+exactly as many as the line holds (a callee's tail call, or code a later macro emits under the line, is one more:
+`FixturesVersionSitesTest`'s `fx_hidden`), and each form gives one value over the built version and every patch of
+its minor with its `-dev` and `-rc.N` pre-releases. What keeps refusing: a bound variable (croma 0.13.0), the struct
+or string kept whole (serum 1.5.1's `@elixir_version Version.parse!(System.version())`, spandex_datadog 1.4.0's
+`@headers`), a def's unquote fragment (version_tasks 0.12.0's `unquote(System.version())`), `.patch`, `.pre`,
+`.build`, `Float.parse/1`'s rest, a literal with a patch, a read in a branch or right operand, a function-body read
+run at compile time, any read in a `mix.exs` (R4's), and a line after a `use` (wallaby 0.31.0's `selenium.ex:382`
+follows `use Supervisor` and stays on its reviewed entry). The residual: the rule trusts the module-body frame's file
+and line. With no nested compile in the window, a dependency could forge them only with a macro emitting module-body
+code under a hand-made `keep:` location naming another of its own files; when that file's line is compiled too, its
+own read runs and the count refuses, so only a forged line in a file it ships but does not compile is left.
+
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
 natively built in the trace (`NccWorker.NativeBuild.split/4`), as it does not in the static rules. Elixir 1.20's
@@ -1359,7 +1392,8 @@ application, which a client compares as a whole map. `get_all_env` of any other 
 naming a non-atom key, and a compile-time Elixir version read that differs between patches of the minor (`compile-time Elixir patch dependence: ...`) are refusals, except the
 reviewed `System.version/0` reads of toolshed 0.5.0, toml 0.7.0, dialyxir 1.4.9, benchee 1.5.1, timex 3.1.25, moar
 5.0.1 and wallaby 0.31.0 (`NccWorker.Portability.ElixirVersion`, `@reviewed_reads`: each release by its outer
-checksum, its tree verified, every read at a reviewed site). A trace pass that does not name its config reads at all
+checksum, its tree verified, every read at a reviewed site), and from judge revision 37 a module-body read whose line
+keeps only the major and minor (`NccWorker.Portability.PatchInvariant`, revision 37 above). A trace pass that does not name its config reads at all
 is judged "portability could not be judged" and publishes nothing. A `pure_elixir` system result whose files are
 published carries the same list and `"compile_env_rule": 1`; one whose `.app` cannot be read (`compile_env` `null`,
 which no client matches) publishes nothing either, as "portability could not be judged".
