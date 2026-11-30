@@ -19,7 +19,9 @@ jobs:
   test:
     name: Test (umbrella)
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # The suite took 14 to 20 minutes on 2026-11-29/30; 20 cut one run off
+    # in its last step.
+    timeout-minutes: 30
     permissions:
       contents: read
     concurrency:
