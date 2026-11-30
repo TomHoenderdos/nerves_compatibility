@@ -934,6 +934,30 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
       assert Portal.Catalog.CoverageMetrics.latest() == nil
     end
 
+    defmodule RaisingRegistry do
+      def snapshot(_opts), do: raise("registry went away")
+    end
+
+    test "a registry read that raises still stores the report, at the runs' versions" do
+      ranked!("cov_built", 3_000)
+      toolchain_pass!("cov_built")
+      previous = Application.get_env(:portal, :coverage_registry_source)
+      Application.put_env(:portal, :coverage_registry_source, RaisingRegistry)
+      on_exit(fn -> Application.put_env(:portal, :coverage_registry_source, previous) end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert {:error, _} = perform_job(Portal.Workers.CoverageRefresh, %{})
+        end)
+
+      assert log =~ "registry went away"
+
+      assert %{report: %{version_source: "runs", toolchains: [%{covered: 1, gaps: []}]}} =
+               Portal.Catalog.Coverage.latest()
+
+      assert Portal.Catalog.CoverageMetrics.latest() == nil
+    end
+
     test "says which rule counted the report's versions, and nothing for an older row",
          %{conn: conn} do
       assert :ok = perform_job(Portal.Workers.CoverageRefresh, %{})
