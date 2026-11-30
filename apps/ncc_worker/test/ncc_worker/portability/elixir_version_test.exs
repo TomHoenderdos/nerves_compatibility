@@ -263,6 +263,11 @@ defmodule NccWorker.Portability.ElixirVersionTest do
       end
     end
 
+    test "a mark whose forms do not number its reads is no mark" do
+      short = marked(4, 2, [@float])
+      assert %{refusals: [{"pkg", _}]} = judge([obs("pkg", short), obs("pkg", short)])
+    end
+
     test "a malformed mark is no mark" do
       for mark <- [%{"reads" => 0, "forms" => [@float]}, %{"reads" => 1, "forms" => []}, "yes"] do
         item = Map.put(marked(4, 1, [@float]), "invariant", mark)

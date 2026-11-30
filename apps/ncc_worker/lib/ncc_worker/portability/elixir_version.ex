@@ -405,7 +405,8 @@ defmodule NccWorker.Portability.ElixirVersion do
   defp invariant_site?(%{"invariant" => mark} = read, reads, built) do
     with %{"reads" => k, "forms" => [_ | _] = forms} <- mark,
          site = Enum.filter(reads, &(site_key(&1) == site_key(read))),
-         true <- length(site) == k and Enum.all?(site, &(&1["invariant"] == mark)) do
+         true <- length(site) == k and length(forms) == k,
+         true <- Enum.all?(site, &(&1["invariant"] == mark)) do
       Enum.all?(forms, &invariant_form?(&1, built))
     else
       _ -> false
