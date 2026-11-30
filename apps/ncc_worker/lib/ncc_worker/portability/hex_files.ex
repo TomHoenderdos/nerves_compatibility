@@ -28,6 +28,8 @@ defmodule NccWorker.Portability.HexFiles do
 
   @doc "The release's declared files, or `nil` when the tarball or its list is unreadable."
   @spec from_tarball(binary() | nil) :: [entry()] | nil
+  # The outer Hex tar is not compressed: a member is no larger than `bytes`.
+  # sobelow_skip ["DOS.Tar"]
   def from_tarball(bytes) when is_binary(bytes) do
     case :erl_tar.extract({:binary, bytes}, [:memory, {:files, [~c"metadata.config"]}]) do
       {:ok, [{_name, meta}]} when byte_size(meta) <= @max_bytes -> files(meta)

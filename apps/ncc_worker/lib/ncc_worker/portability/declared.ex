@@ -313,6 +313,9 @@ defmodule NccWorker.Portability.Declared do
 
   defp env_only_opt?(_only), do: false
 
+  # The outer Hex tar is not compressed (no larger than `bytes`), and
+  # `contents.tar.gz` is inflated under 64 MiB before it is read.
+  # sobelow_skip ["DOS.Tar"]
   defp mix_exs(bytes) do
     with {:ok, files} <- :erl_tar.extract({:binary, bytes}, [:memory]),
          {_, gz} <- List.keyfind(files, ~c"contents.tar.gz", 0),
@@ -652,6 +655,8 @@ defmodule NccWorker.Portability.Declared do
   @spec requirements(binary() | nil) :: [
           %{name: String.t(), app: String.t(), optional: boolean()}
         ]
+  # The outer Hex tar is not compressed: a member is no larger than `bytes`.
+  # sobelow_skip ["DOS.Tar"]
   def requirements(bytes) when is_binary(bytes) do
     with {:ok, [{_, meta}]} <-
            :erl_tar.extract({:binary, bytes}, [:memory, {:files, [~c"metadata.config"]}]),

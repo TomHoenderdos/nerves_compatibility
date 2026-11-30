@@ -420,8 +420,10 @@ defmodule NccWorker.Portability.ConfigReads do
   end
 
   # `ebin` is a closure dependency's build dir in the traced build
-  # (`Context.ebin/2`) and `app` that dependency's name.
-  # sobelow_skip ["Traversal.FileModule"]
+  # (`Context.ebin/2`) and `app` that dependency's name. The `.app` is at
+  # most 1 MiB, read in the disposable container: its atoms can only fail
+  # the package's own run.
+  # sobelow_skip ["Traversal.FileModule", "DOS.Consult"]
   defp app_default(ebin, app, key) when is_binary(ebin) do
     path = Path.join(ebin, app <> ".app")
 

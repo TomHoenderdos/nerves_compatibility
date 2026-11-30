@@ -210,6 +210,9 @@ defmodule BeamScanner.Analyzer do
     end)
   end
 
+  # `.app` files this run's compile wrote, read in its disposable container:
+  # their atoms can only fail the package's own run.
+  # sobelow_skip ["DOS.Consult"]
   defp scan_app_files(ebin_dir) do
     app_files = Path.wildcard(Path.join(ebin_dir, "*.app"))
 
