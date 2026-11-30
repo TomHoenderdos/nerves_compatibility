@@ -112,4 +112,137 @@ defmodule Portal.BuilderDrainTest do
 
     assert out == "false\n"
   end
+
+  # Oban's pause is a pg_notify through the repo's pool, which answers :ok
+  # even when the pool had no connection to send it on. A queue the deploy
+  # paused that still runs is named, so the deploy can send the pause again.
+  test "a queue that still runs is named as unpaused" do
+    assert %{drained: false, unpaused: ["builds"]} =
+             BuilderDrain.status([:builds], check: check([], %{paused: false}))
+
+    out =
+      capture_io(fn ->
+        BuilderDrain.report([:builds], check: check([], %{paused: false}))
+      end)
+
+    assert out == "false\nunpaused builds\n"
+  end
+
+  test "a queue without a producer is not named as unpaused" do
+    assert %{drained: false, unpaused: []} =
+             BuilderDrain.status([:builds], check: fn _ -> nil end)
+  end
+
+  describe "a pool with no connection to spare" do
+    # On 2026-11-30 a builder's pool had no connection for the drain's job
+    # read for ten seconds: the read raised and the deploy failed. A pool
+    # error is retried with a growing backoff, inside one budget for the
+    # whole status call; past it, the pool's error is raised as before.
+    setup do
+      clock = :counters.new(1, [])
+      test = self()
+
+      sleep = fn ms ->
+        send(test, {:slept, ms})
+        :counters.add(clock, 1, ms)
+      end
+
+      %{clock: clock, sleep: sleep, now: fn -> :counters.get(clock, 1) end}
+    end
+
+    defp dropped do
+      DBConnection.ConnectionError.exception(
+        message:
+          "connection not available and request was dropped from queue after 9877ms. " <>
+            "This means requests are coming in and your connection pool cannot serve them fast enough.",
+        reason: :queue_timeout
+      )
+    end
+
+    # A job read whose calls go as `outcomes` says, `:fail` raising the
+    # pool's error and `:ok` reading; every call past the list reads.
+    defp scripted(outcomes) do
+      {:ok, script} = Agent.start_link(fn -> outcomes end)
+
+      fn ids ->
+        case Agent.get_and_update(script, fn
+               [next | rest] -> {next, rest}
+               [] -> {:ok, []}
+             end) do
+          :fail -> raise dropped()
+          :ok -> BuilderDrain.fetch_rows(ids)
+        end
+      end
+    end
+
+    @tag :capture_log
+    test "a dropped job read is retried with a growing backoff", ctx do
+      live = job("executing", [@node, @uuid])
+
+      assert %{drained: false, waiting: [id]} =
+               BuilderDrain.status([:builds],
+                 check: check([live.id]),
+                 fetch: scripted([:fail, :fail]),
+                 sleep: ctx.sleep,
+                 now: ctx.now
+               )
+
+      assert id == live.id
+      assert_received {:slept, 250}
+      assert_received {:slept, 500}
+      refute_received {:slept, _}
+    end
+
+    @tag :capture_log
+    test "a pool that stays exhausted past the budget raises the pool's error", ctx do
+      live = job("executing", [@node, @uuid])
+
+      assert_raise DBConnection.ConnectionError, ~r/dropped from queue/, fn ->
+        BuilderDrain.status([:builds],
+          check: check([live.id]),
+          fetch: fn _ids -> raise dropped() end,
+          retry_ms: 5_000,
+          sleep: ctx.sleep,
+          now: ctx.now
+        )
+      end
+
+      # 250 + 500 + 1000 + 2000; the next backoff, 4000, would end past 5000.
+      assert :counters.get(ctx.clock, 1) == 3_750
+    end
+
+    @tag :capture_log
+    test "one budget covers every queue of a status call", ctx do
+      live = job("executing", [@node, @uuid])
+
+      assert_raise DBConnection.ConnectionError, fn ->
+        BuilderDrain.status([:builds, :toolchain],
+          check: check([live.id]),
+          fetch: scripted([:fail, :fail, :ok, :fail, :fail]),
+          retry_ms: 1_000,
+          sleep: ctx.sleep,
+          now: ctx.now
+        )
+      end
+
+      # The first queue's read waited 250 + 500 ms; the second's gets the
+      # 250 ms left, not a budget of its own (which would see it through).
+      assert :counters.get(ctx.clock, 1) == 1_000
+    end
+
+    test "any other error is not retried", ctx do
+      live = job("executing", [@node, @uuid])
+
+      assert_raise RuntimeError, fn ->
+        BuilderDrain.status([:builds],
+          check: check([live.id]),
+          fetch: fn _ids -> raise "boom" end,
+          sleep: ctx.sleep,
+          now: ctx.now
+        )
+      end
+
+      refute_received {:slept, _}
+    end
+  end
 end
