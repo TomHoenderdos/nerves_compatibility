@@ -1187,12 +1187,26 @@ build fails as the reason it was not used:
 
     On a device, a `config_order` item holds only when `app` and `reader` are both present or both
     being installed, `default` is `:error`, and the device's value for the key equals `seen`.
-    On a device, an `env` item recorded unset holds, one recorded set or `set_by: "nerves"` is
-    `env_set_at_build`, an `endian` item is `endian_differs`, an `os_type` item
-    `os_type_differs` and a `mix_target` item `rule8_target` (the device cannot check the machine
-    its firmware was compiled on, nor its target), a `config_all` item `config_all_differs`, and a
-    `probe` item `probe_unknown` (a device cannot check the project its firmware was compiled in). A
-    client never prints the project's value. A build that carries `compile_inputs` is exempt
+    On a device, an `env` item recorded unset holds, one recorded set is `env_set_at_build`, an
+    `endian` item is `endian_differs` and an `os_type` item `os_type_differs` (the device cannot
+    check the machine its firmware was compiled on), a `config_all` item `config_all_differs`,
+    and a `probe` item `probe_unknown` (a device cannot check the project its firmware was
+    compiled in). A `set_by: "nerves"` item is `env_set_at_build`, except that clients 0.10.4 and
+    later accept one named `CROSSCOMPILE` whose `value` is exactly
+    `[{"root": "NERVES_TOOLCHAIN"}, "/bin/<tuple>"]` (the tuple 1 to 64 bytes of
+    `[A-Za-z0-9_.+-]`, not starting with `.`, `+` or `-`) on a build whose `target` and
+    `build.system_version` are the device's os-release `NERVES_SYSTEM_NAME` and
+    `NERVES_SYSTEM_VERSION`: the system release pins the toolchain whose gcc names the tuple. A
+    `mix_target` item is `rule8_target`, except that clients 0.10.4 and later accept it when its
+    `value` equals the target the firmware was built for, which the device reads from
+    `Nerves.Runtime.mix_target/0` (nerves_runtime 0.13.0 and later) only when that module was
+    loaded from the release's own `lib/<app>-<vsn>/ebin`. Another known target is `rule8_target`
+    with both names, an unknown one `rule8_target` with `unknown`. From client 0.10.4, on a
+    device whose os-release names a Nerves system, an `os_type` item with `family` `unix` and no
+    `name` holds (every Nerves firmware build machine is unix: official toolchains exist for
+    Linux and macOS hosts, Windows builds run in WSL2); one with a `name`, or family `win32`, is
+    `os_type_differs` as before. Older device clients miss on all three. A client never prints
+    the project's value. A build that carries `compile_inputs` is exempt
     from the source scan's environment-variable rule (`rule8_env`).
 
 Among the builds that pass, the client prefers an exact Elixir patch match,
