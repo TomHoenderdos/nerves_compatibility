@@ -339,7 +339,10 @@ defmodule PortalWeb.AdminQueueLiveTest do
   end
 
   describe "bulk actions" do
-    test "bulk reject reports the requests it could not reject and does the rest",
+    # Cinder (0.18 on) hands the action the table's own query narrowed to
+    # the selection, so a selected request that has left the pending list
+    # is not part of the run at all.
+    test "bulk reject leaves out a selected request someone else already reviewed",
          %{conn: conn, admin: admin} do
       a = pending("bulk_a")
       b = pending("bulk_b")
@@ -353,10 +356,56 @@ defmodule PortalWeb.AdminQueueLiveTest do
 
       bulk(view, "approvals-table", "Reject")
 
-      assert render(view) =~
-               "1 done, 1 refused: Request is no longer pending review."
-
+      assert render(view) =~ "1 done."
+      refute render(view) =~ "refused"
       assert {:ok, %{status: :rejected}} = Portal.ScanRequests.get_request(a.id)
+      assert {:ok, %{status: :rejected}} = Portal.ScanRequests.get_request(b.id)
+    end
+
+    # What that narrowing cannot close: a request someone else reviews while
+    # the run is already working on another row. Each row re-checks it is
+    # still pending, refuses, and the summary says so.
+    test "a request someone else reviews during a bulk approve is reported as refused",
+         %{conn: conn, admin: admin} do
+      Application.put_env(:portal, :bulk_block_test_pid, self())
+      Application.put_env(:portal, :package_version_resolver, BlockingVersions)
+
+      on_exit(fn ->
+        Application.delete_env(:portal, :bulk_block_test_pid)
+        Application.put_env(:portal, :package_version_resolver, StubVersions)
+      end)
+
+      a = pending("bulk_race_a")
+      b = pending("bulk_race_b")
+      {view, _html} = live_queue(conn)
+
+      select(view, "approvals-table", a)
+      select(view, "approvals-table", b)
+
+      view
+      |> element("#approvals-table span[phx-click]", "Approve")
+      |> render_click()
+
+      # The run holds inside its first row's hex.pm lookup; the other row is
+      # still pending, and someone else rejects it now.
+      assert_receive {:resolver_called, resolver_pid}, 1000
+
+      other =
+        Enum.find(
+          [a, b],
+          &match?({:ok, %{status: :pending}}, Portal.ScanRequests.get_request(&1.id))
+        )
+
+      first = if other == a, do: b, else: a
+      {:ok, _} = Portal.ScanRequests.reject_anonymous_request(other.id, admin)
+      send(resolver_pid, :continue)
+
+      assert eventually(fn ->
+               render(view) =~ "1 done, 1 refused: Request is no longer pending review."
+             end)
+
+      assert {:ok, %{status: :queued}} = Portal.ScanRequests.get_request(first.id)
+      assert {:ok, %{status: :rejected}} = Portal.ScanRequests.get_request(other.id)
     end
 
     test "bulk approve approves every selected request", %{conn: conn} do
