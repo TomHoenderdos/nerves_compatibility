@@ -59,8 +59,9 @@ defmodule PortalWeb.Router do
   end
 
   # `/precompiled`, the page about the precompiled client. No session and a
-  # policy that loads nothing: the page has no script, only inline styles and
-  # a `data:` favicon.
+  # policy that loads nothing: the page has no script of its own, only inline
+  # styles and a `data:` favicon. `PrecompiledHomeController` adds the
+  # analytics origin when the Umami tag renders.
   pipeline :precompiled_home do
     plug :accepts, ["html"]
 

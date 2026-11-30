@@ -34,4 +34,30 @@ defmodule PortalWeb.AnalyticsTagTest do
 
     assert analytics_tag(get(conn, "/")) == nil
   end
+
+  describe "/precompiled, which has no layout" do
+    test "renders the same tag and lets its policy load and report to it", %{conn: conn} do
+      Application.put_env(:portal, :umami_website_id, "site-id-123")
+      host = PortalWeb.Layouts.umami_script_host()
+
+      conn = get(conn, ~p"/precompiled")
+
+      assert analytics_tag(conn) =~ ~s(data-website-id="site-id-123")
+      assert [policy] = get_resp_header(conn, "content-security-policy")
+      assert policy =~ "default-src 'none'"
+      assert policy =~ "script-src #{host}"
+      assert policy =~ "connect-src #{host}"
+    end
+
+    test "keeps its load-nothing policy without a website id", %{conn: conn} do
+      Application.delete_env(:portal, :umami_website_id)
+
+      conn = get(conn, ~p"/precompiled")
+
+      assert analytics_tag(conn) == nil
+      assert [policy] = get_resp_header(conn, "content-security-policy")
+      refute policy =~ "script-src"
+      refute policy =~ "connect-src"
+    end
+  end
 end
