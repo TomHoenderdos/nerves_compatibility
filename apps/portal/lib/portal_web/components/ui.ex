@@ -69,8 +69,7 @@ defmodule PortalWeb.UI do
   def system_bar(assigns) do
     ~H"""
     <div class="flex gap-1">
-      <span :for={s <- @statuses} class={["h-2 w-6 rounded-full", status_segment_class(s)]} title={s}>
-      </span>
+      <span :for={s <- @statuses} class={["h-2 w-6 rounded-full", status_segment_class(s)]} title={s}></span>
     </div>
     """
   end

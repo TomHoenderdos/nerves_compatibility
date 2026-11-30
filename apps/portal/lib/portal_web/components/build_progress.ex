@@ -81,8 +81,7 @@ defmodule PortalWeb.BuildProgress do
             <span
               :if={stage_state(key, @progress.state) == :active}
               class="h-2 w-2 animate-pulse rounded-full bg-current"
-            >
-            </span>
+            ></span>
           </span>
           <div>
             <div class="font-medium text-base-content">{label}</div>
