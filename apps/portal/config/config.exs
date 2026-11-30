@@ -106,7 +106,7 @@ config :portal, Oban,
        # signed batches older than seven days, never the newest
        # (`Portal.Workers.BatchRetention`). Rows only; carries `:maintenance`,
        # the slot the batch above signs on, so it runs off the 15-minute
-       # marks and stops after a five-minute budget.
+       # marks and stops after 1,000 rows or five minutes a night.
        {"8 4 * * *", Portal.Workers.BatchRetention},
        # Every 15 minutes, at :02/:17/:32/:47, minutes no other entry here uses:
        # enqueue the pure-BEAM package versions still missing a build on each

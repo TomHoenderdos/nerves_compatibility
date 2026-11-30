@@ -23,33 +23,48 @@ defmodule Portal.Workers.BatchRetention do
       refuses. So the rule is by age and "not the newest", never a count.
     * **Every batch inserted in the last seven days.**
 
-  Nothing else reads an old row. `/api/precompiled/batches/<n>.json` answers a
-  deleted sequence with the same `404` as one never signed. The by-sha
-  manifest routes read `precompiled_manifest_refs`, whose `first_sequence` is
-  a plain number with no foreign key, and the stored manifest bytes, so every
-  sha a deleted batch named stays servable. A client's `batch_sequence`
-  provenance is an audit note only.
+  Nothing else in the portal reads an old row. `/api/precompiled/batches/<n>.json`
+  answers a deleted sequence with the same `404` as one never signed. The
+  by-sha manifest routes read `precompiled_manifest_refs`, whose
+  `first_sequence` is a plain number with no foreign key, and the stored
+  manifest bytes, so every sha a deleted batch named stays servable. A
+  client's `batch_sequence` provenance is an audit note only. The client's
+  chain conformance harness fetches batches by sequence from the last day or
+  two and takes a `404` as missing; deleting oldest first keeps its
+  "missing < old < new" order true.
 
   ## How
 
-  One `DELETE` per chunk of at most `@chunk_rows` rows, oldest sequence
-  first, each its own statement and so its own transaction, with a short
-  pause between chunks: each row is ~1.4 MB of TOAST, so a chunk is ~140 MB
-  of dead tuples and WAL, and no statement holds locks for long. A run stops
-  after `@max_chunks` statements or once `@budget_ms` has passed, and leaves
-  the rest for the next day: this shares the single `:maintenance` slot with
-  the 15-minute batch signer, so a long first run must not hold a batch back.
-  Steady state is about 96 rows a day, one statement.
+  One `DELETE` per chunk of at most `@chunk_rows` (100) rows, oldest
+  sequence first, each its own statement and so its own transaction, with a
+  short pause between chunks: each row is ~1.4 MB of TOAST, so a chunk is
+  ~140 MB of dead tuples and WAL, and no statement holds locks for long.
+
+  A run stops after `@max_chunks` (10) statements, 1,000 rows, or once
+  `@budget_ms` (5 minutes) has passed, and leaves the rest for the next
+  night. Steady state is about 96 rows a day, one statement, so 1,000 is ten
+  times the need. The bound is about load: the backlog when this shipped,
+  ~2,730 rows, is ~3.8 GB of TOAST reads and WAL, which the shared Postgres
+  takes as three nights of at most ~1.4 GB rather than one burst. The time
+  bound matters because this shares the single `:maintenance` slot with the
+  15-minute batch signer, which a long run would hold back.
+
+  Each statement runs under a client timeout of `@statement_timeout_ms`
+  (1 minute). When it fires, Postgrex cancels the statement and Postgres
+  rolls that whole chunk back; the job fails (one attempt), the chunks before
+  it stay deleted, and the next night tries again from the same oldest rows.
 
   ## A batch signed while this runs
 
   Each statement reads the newest sequence itself, in the same snapshot as
   the rows it deletes (`sequence < (SELECT max(sequence) ...)`), so the
   newest committed row is never one it deletes, and a row committed after
-  its snapshot is invisible to it. The signer reads the newest row before its
-  insert and commits the next sequence in one transaction; while that
-  transaction is open, the row it read is still the newest committed one, so
-  nothing here can remove it, and a batch's sequence never goes back. Two runs
+  its snapshot is invisible to it. The signer (`Portal.Precompiled.Batches`)
+  reads the newest row with `latest/0`, renders and signs, and then inserts
+  the next sequence in a transaction of its own. No other writer inserts
+  batches (one unique cron job), so until that insert commits, the row it
+  read stays the newest committed row, which nothing here deletes; the next
+  sequence is always that row's plus one, and never goes back. Two runs
   never overlap (`unique` over `:incomplete`), and both would keep the newest
   anyway.
 
@@ -72,11 +87,12 @@ defmodule Portal.Workers.BatchRetention do
   @keep_days 7
   @chunk_rows 100
   @pause_ms 500
-  @max_chunks 50
+  @max_chunks 10
   @budget_ms :timer.minutes(5)
 
   # One chunk is ~140 MB of TOAST to mark dead; give it more than the
-  # pool's default 15 s on a busy host.
+  # pool's default 15 s on a busy host. A client timeout: when it fires, the
+  # statement is cancelled and its chunk rolled back (see the moduledoc).
   @statement_timeout_ms :timer.minutes(1)
 
   # The newest row is read in the statement itself: see the moduledoc.

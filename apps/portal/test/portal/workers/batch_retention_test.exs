@@ -82,11 +82,13 @@ defmodule Portal.Workers.BatchRetentionTest do
     end
   end
 
+  # Five minutes either side of the cutoff: a cutoff read from local time
+  # instead of UTC would be off by the zone's offset and get one of them wrong.
   test "deletes the batches older than seven days and keeps the last seven days" do
     batch!(1, 30 * @day)
     batch!(2, 8 * @day)
-    batch!(3, 7 * @day + 3_600)
-    batch!(4, 7 * @day - 3_600)
+    batch!(3, 7 * @day + 300)
+    batch!(4, 7 * @day - 300)
     batch!(5, @day)
     batch!(6, 60)
 
@@ -131,6 +133,25 @@ defmodule Portal.Workers.BatchRetentionTest do
              deletes(fn -> run(chunk_rows: 2) end)
 
     assert sequences() == [8]
+  end
+
+  # Rows written newest sequence first, so their order on disk is the reverse
+  # of their sequences: a run cut short by its bound must still have taken
+  # the lowest sequences, which is what keeps the deleted ones a prefix.
+  test "a bounded run deletes the lowest sequences, whatever the rows' order on disk" do
+    batch!(6, 60)
+    for sequence <- 5..1//-1, do: batch!(sequence, (20 - sequence) * @day)
+
+    assert %{deleted: 2, more?: true} = run(chunk_rows: 2, max_chunks: 1)
+    assert sequences() == [3, 4, 5, 6]
+  end
+
+  test "by default a run stops after ten statements" do
+    for sequence <- 1..12, do: batch!(sequence, (20 - sequence) * @day)
+    batch!(13, 60)
+
+    assert %{deleted: 10, statements: 10, more?: true} = run(chunk_rows: 1)
+    assert sequences() == [11, 12, 13]
   end
 
   test "a full last chunk takes one more statement to see that nothing is left" do
