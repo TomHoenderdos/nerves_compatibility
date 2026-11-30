@@ -1229,8 +1229,15 @@ defmodule NccWorker.Portability do
 
     side = side_mode(opts, ctx, scope, native)
 
-    {decided, guarded_tags} =
-      decide_all(report, ctx, scope, target_mode(opts, ctx, scope, native), side)
+    {decided, guarded_tags, reviewed_reads} =
+      decide_all(
+        report,
+        ctx,
+        scope,
+        target_mode(opts, ctx, scope, native),
+        side,
+        Keyword.get(opts, :reviewed_host_reads)
+      )
 
     decided = tool_events(decided, ctx.package)
 
@@ -1341,6 +1348,7 @@ defmodule NccWorker.Portability do
       native_causes: native_causes,
       host_native: host_native,
       rule2: makefile_rule2?(opts),
+      reviewed_reads: reviewed_reads,
       relocate: Relocate.enabled(opts),
       slots: Relocate.slots(ctx, opts),
       foreign: %{
@@ -1533,7 +1541,7 @@ defmodule NccWorker.Portability do
   # Each VM's events are decided with that VM's own ensure_loaded probes
   # (`Context.ensured`): pids and times mean nothing in another VM. So only
   # the Mix VM's keep its Erlang compiler's returns (`Context.erlang_compiled`).
-  defp decide_all(report, ctx, scope, target_mode, side) do
+  defp decide_all(report, ctx, scope, target_mode, side, table) do
     main = for event <- report.events, do: {Context.owner(ctx, event), event}
 
     children =
@@ -1544,7 +1552,7 @@ defmodule NccWorker.Portability do
     vms = [{"main", main} | children]
     owned = Enum.flat_map(vms, &elem(&1, 1))
     slices = Events.mix_exs_slices(ctx, Enum.reject(owned, &match?({:quiet, _}, &1)))
-    reviewed = ReviewedHostReads.reviewed_apps(elem(ctx.hex, 1), ctx.trees)
+    reviewed = reviewed_apps(ctx, table)
 
     decided =
       for {vm_name, vm} <- vms,
@@ -1554,7 +1562,7 @@ defmodule NccWorker.Portability do
           decision =
             event
             |> Events.decide(vm_ctx, owner, slices)
-            |> reviewed_host_read(event, owner, vm_name, reviewed)
+            |> reviewed_host_read(event, owner, vm_name, {reviewed, ctx})
             |> in_vm(vm_name)
             |> targeted(event, vm_name, target_mode)
             |> probe_refusal(target_mode)
@@ -1573,21 +1581,47 @@ defmodule NccWorker.Portability do
           reason != nil,
           do: {owner, reason, site}
 
-    {Enum.map(decided, &elem(&1, 0)), tags}
+    # The apps whose reviewed reads were dropped (`trace_stats["reviewed_host_reads"]`).
+    dropped =
+      for {owner, event} <- main,
+          ReviewedHostReads.reviewed?(owner, event, reviewed, ctx),
+          uniq: true,
+          do: owner
+
+    {Enum.map(decided, &elem(&1, 0)), tags, Enum.sort(dropped)}
   end
 
   # Judge revision 31: a reviewed release's own host reads
   # (`ReviewedHostReads`), in its own window of the Mix VM, are dropped
-  # before any rule sees them: oban's compile-time `Config.new([])`. An
-  # event the tracer could not judge keeps that.
+  # before any rule sees them: oban's compile-time `Config.new([])`, and
+  # (design S24 A7) file_system's `mix.exs` `:os.type()` read in a
+  # dependent's build. An event the tracer could not judge keeps that.
   defp reviewed_host_read({:unjudged, _} = decision, _event, _owner, _vm, _reviewed),
     do: decision
 
-  defp reviewed_host_read(decision, event, owner, "main", reviewed) do
-    if ReviewedHostReads.reviewed?(owner, event, reviewed), do: :ignore, else: decision
+  defp reviewed_host_read(decision, event, owner, "main", {reviewed, ctx}) do
+    if ReviewedHostReads.reviewed?(owner, event, reviewed, ctx), do: :ignore, else: decision
   end
 
   defp reviewed_host_read(decision, _event, _owner, _vm, _reviewed), do: decision
+
+  # The reviewed releases of the closure (`ReviewedHostReads.reviewed_apps/3`):
+  # a dependency-scoped one only in a dependent's build, natively built in
+  # the trace, its tree its tarball's before (`native_trees`) and after
+  # (`clean_tree/2`) the compile. `table` replaces the reviews (`judge/5`'s
+  # `reviewed_host_reads:`, tests).
+  defp reviewed_apps(%Context{hex: {_home, releases}} = ctx, table) do
+    ReviewedHostReads.reviewed_apps(
+      releases,
+      ctx.trees,
+      [
+        package: ctx.package,
+        native_trees: ctx.native_trees,
+        clean_tree: &clean_tree(ctx, &1),
+        native?: &(Context.dep?(ctx, &1) and ctx.deps[&1].native?)
+      ] ++ if(table, do: [table: table], else: [])
+    )
+  end
 
   defp tag_reason({:refuse, reason}), do: reason
   defp tag_reason({:observe, "probe_inputs", %{"refusal" => reason}}), do: reason
@@ -4069,7 +4103,8 @@ defmodule NccWorker.Portability do
       "children" => map_size(report.children),
       "rebar3_untraced_last" => gaps,
       "config_items" => length(facts.config.items),
-      "config_dropped" => facts.config.dropped
+      "config_dropped" => facts.config.dropped,
+      "reviewed_host_reads" => facts.reviewed_reads
     })
     |> put_schedulers_stat(facts.ctx.differential, report.start)
     |> put_foreign_stat(facts)

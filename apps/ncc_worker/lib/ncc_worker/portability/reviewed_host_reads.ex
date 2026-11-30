@@ -3,21 +3,35 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   Reviewed compile-time host reads of a closure dependency's own compile
   (judge revision 31): reads that refuse, or record a compile input no
   client matches, everywhere else, and that a review of each listed release
-  showed decide nothing the compile writes.
+  showed decide nothing the package under test's compile can see.
 
-  `reviewed_apps/2` names the apps whose locked release is a reviewed
+  `reviewed_apps/3` names the apps whose locked release is a reviewed
   version with its reviewed outer checksum and whose source tree matched
   that verified tarball before the compile (`NccWorker.Portability.Trees`),
   as `NccWorker.Portability.ElixirVersion.reviewed_apps/2` does for the
-  Elixir-version reads. `reviewed?/3` holds for an event of such an app's
+  Elixir-version reads. `reviewed?/4` holds for an event of such an app's
   own window that is exactly one of its reviewed reads: the channel, the
   function and its argument, a whole stack (extent `frame`), the first
   frame and its kind, the caller, and the first user frame at the
-  release's reviewed file, function, arity and line. `NccWorker.Portability`
+  release's reviewed file, module, function, arity and line. `NccWorker.Portability`
   drops those events of the Mix VM before any rule sees them. Every other
   event of the window, and the same events in any other window, for an
   unlisted release or from a tree that differs, keep their decision.
+
+  Each review has a scope. oban's (`:any`) holds in every build with oban
+  in its closure, oban's own included: its reads decide nothing oban's own
+  files hold. file_system's (`:dependency`, design S24 A7) holds only in a
+  dependent's build: its `mix.exs` alias decides whether file_system's own
+  `priv/mac_listener` is built, which file_system's own build publishes,
+  so there the read keeps its `os_type` item with the name. A dependent
+  cannot see that `priv` (file_system is natively built, so its `priv` is
+  unreadable and a compile-time call into it refuses or taints), so the
+  review also needs file_system on the trace's native list and its tree
+  exactly its verified tarball's before the compile (the tree snapshot
+  keeps it, `dependency_apps/0`, as `native_trees`) and after it.
   """
+
+  alias NccWorker.Portability.Context
 
   # oban 2.15.4 and 2.16.1 to 2.22.1, every Hex release of that range but
   # 2.16.0, each tarball read whole: `Oban.Testing`'s body evaluates
@@ -165,6 +179,70 @@ defmodule NccWorker.Portability.ReviewedHostReads do
      ]}
   ]
 
+  # file_system 0.1.5, 0.2.10, 1.0.0, 1.0.1, 1.1.0 and 1.1.1, each tarball
+  # read whole (design S24 A7): `project/0` sets `compilers:
+  # [:file_system | Mix.compilers()]` and `aliases: ["compile.file_system":
+  # &file_system/1]`, which Mix runs first when it compiles file_system, in
+  # its own directory and in the Mix VM. `defp file_system/1` is `case
+  # :os.type() do {:unix, :darwin} -> compile_mac(); _ -> :ok end`.
+  # `compile_mac/0` (darwin only) runs `Mix.Utils.stale?/2` over
+  # `c_src/mac/*.c` and `priv/mac_listener`, reads `CFLAGS`/`LDFLAGS`
+  # (1.0.0 on), runs one `clang` and returns `:ok` or `:noop`, never
+  # raising. So the read decides one thing: whether
+  # `deps/file_system/priv/mac_listener` exists. Every OS read in `lib/` is
+  # inside a function body, so file_system's beams are the same on every
+  # OS. On a darwin builder the `clang` is a `programs` refusal in its
+  # window, which taints its dependents whatever this review says.
+  #
+  # The two events of the read, from the first user frame `file_system/1`
+  # at the `case :os.type()` line of the release's own `mix.exs`
+  # (`file: :mix_exs`, `Context.mix_exs/3`): `os:type/0` itself, and the
+  # `erlang:system_info(os_type)` it makes, whose first frame is the same
+  # user frame (the tracer passes over `os`, a wrapper) and whose caller is
+  # `os:type/0`. Both must go, or the second alone records the item.
+  @os_type {"os", "type", 0}
+
+  @file_system_reads [
+    %{
+      fields: %{
+        "channel" => "os_identity",
+        "mfa" => "os:type/0",
+        "arg" => %{},
+        "first_kind" => "user"
+      },
+      first: :user,
+      caller: :user,
+      user: {"file_system", 1, :read_line}
+    },
+    %{
+      fields: %{
+        "channel" => "os_identity",
+        "mfa" => "erlang:system_info/1",
+        "arg" => %{"key" => "os_type"},
+        "first_kind" => "user"
+      },
+      first: :user,
+      caller: @os_type,
+      user: {"file_system", 1, :read_line}
+    }
+  ]
+
+  # `{version, outer checksum, mix.exs module, def_line, read_line}`.
+  @file_system_releases [
+    {"0.1.5", "918a58459be8d26c4a12f0bb932b903b8b11ad8aa93933b2916bac1b49e956ea",
+     "Elixir.FileSystem.Mixfile", 33, 34},
+    {"0.2.10", "41195edbfb562a593726eda3b3e8b103a309b733ad25f3d642ba49696bf715dc",
+     "Elixir.FileSystem.Mixfile", 33, 34},
+    {"1.0.0", "6752092d66aec5a10e662aefeed8ddb9531d79db0bc145bb8c40325ca1d8536d",
+     "Elixir.FileSystem.MixProject", 46, 47},
+    {"1.0.1", "4414d1f38863ddf9120720cd976fce5bdde8e91d8283353f0e31850fa89feb9e",
+     "Elixir.FileSystem.MixProject", 46, 47},
+    {"1.1.0", "bfcf81244f416871f2a2e15c1b515287faa5db9c6bcf290222206d120b3d43f6",
+     "Elixir.FileSystem.MixProject", 46, 47},
+    {"1.1.1", "7a15ff97dfe526aeefb090a7a9d3d03aa907e100e262a0f8f7746b78f8f87a5d",
+     "Elixir.FileSystem.MixProject", 46, 47}
+  ]
+
   @reviewed %{
     "oban" => %{
       scope: :any,
@@ -177,10 +255,26 @@ defmodule NccWorker.Portability.ReviewedHostReads do
           {version, checksum} <- releases,
           do: %{version: version, checksum: checksum, def_line: def_line, read_line: read_line}
         )
+    },
+    "file_system" => %{
+      scope: :dependency,
+      file: :mix_exs,
+      reads: @file_system_reads,
+      releases:
+        for(
+          {version, checksum, module, def_line, read_line} <- @file_system_releases,
+          do: %{
+            version: version,
+            checksum: checksum,
+            module: module,
+            def_line: def_line,
+            read_line: read_line
+          }
+        )
     }
   }
 
-  @doc "The reviewed apps, each with its file, module, reads and releases."
+  @doc "The reviewed apps, each with its scope, file, module, reads and releases."
   @spec reviewed() :: %{String.t() => map()}
   def reviewed, do: @reviewed
 
@@ -199,58 +293,112 @@ defmodule NccWorker.Portability.ReviewedHostReads do
 
   @doc """
   The apps whose reviewed host reads may be dropped, each with its reviewed
-  release: the locked release in `releases` (`%{app => %{name, version,
-  checksum}}`) is a reviewed version with its reviewed outer checksum, and
-  the tree in `trees` (`NccWorker.Portability.Trees.snapshot/5`) matched
-  that verified tarball before the compile. Anything else, none.
+  release (and `:entry`, its review): the locked release in `releases`
+  (`%{app => %{name, version, checksum}}`) is a reviewed version with its
+  reviewed outer checksum, and
+
+    * scope `:any` (oban): the tree in `trees`
+      (`NccWorker.Portability.Trees.snapshot/5`) matched that verified
+      tarball before the compile;
+    * scope `:dependency` (file_system): the app is not `package:` (the
+      package under test), `native?:` (a fun) says the trace holds it
+      natively built, its tree in `native_trees:` (the snapshot's kept
+      native trees, `Context`'s `native_trees`) was `{:ok, members}`
+      before the compile, and `clean_tree:` (a fun giving the tree's
+      members now, or nil) gives the same members after it.
+
+  `table:` replaces the reviews (tests). Anything else, none.
   """
-  @spec reviewed_apps(map(), map()) :: %{String.t() => map()}
-  def reviewed_apps(releases, trees) when is_map(releases) and is_map(trees) do
-    for {app, %{releases: reviewed}} <- @reviewed,
+  @spec reviewed_apps(map(), map(), keyword()) :: %{String.t() => map()}
+  def reviewed_apps(releases, trees, opts \\ [])
+
+  def reviewed_apps(releases, trees, opts) when is_map(releases) and is_map(trees) do
+    for {app, %{releases: reviewed} = entry} <- Keyword.get(opts, :table, @reviewed),
         %{version: version, checksum: sum} = release <- reviewed,
         match?(%{name: ^app, version: ^version, checksum: ^sum}, releases[app]),
-        match?({:ok, %{}}, trees[app]),
+        in_scope?(Map.get(entry, :scope, :any), app, trees, opts),
         into: %{},
-        do: {app, release}
+        do: {app, Map.put(release, :entry, Map.delete(entry, :releases))}
   end
 
-  def reviewed_apps(_releases, _trees), do: %{}
+  def reviewed_apps(_releases, _trees, _opts), do: %{}
+
+  defp in_scope?(:any, app, trees, _opts), do: match?({:ok, %{}}, trees[app])
+
+  defp in_scope?(:dependency, app, _trees, opts) do
+    with false <- app == Keyword.get(opts, :package),
+         true <- call(opts, :native?, app) == true,
+         {:ok, %{} = members} <- Map.get(Keyword.get(opts, :native_trees, %{}), app) do
+      call(opts, :clean_tree, app) == members
+    else
+      _ -> false
+    end
+  end
+
+  defp in_scope?(_scope, _app, _trees, _opts), do: false
+
+  defp call(opts, key, app) do
+    case Keyword.get(opts, key) do
+      fun when is_function(fun, 1) -> fun.(app)
+      _ -> nil
+    end
+  end
 
   @doc """
   Whether `event`, in `owner`'s window, is one of the reviewed host reads of
-  `owner`'s release in `reviewed` (`reviewed_apps/2`).
+  `owner`'s release in `reviewed` (`reviewed_apps/3`). A review whose file
+  is `:mix_exs` needs `ctx`: the first user frame must be in `owner`'s own
+  `mix.exs` (`Context.mix_exs/3`).
   """
-  @spec reviewed?(term(), map(), %{String.t() => map()}) :: boolean()
-  def reviewed?(owner, %{"extent" => "frame"} = event, reviewed)
+  @spec reviewed?(term(), map(), %{String.t() => map()}, Context.t() | nil) :: boolean()
+  def reviewed?(owner, event, reviewed, ctx \\ nil)
+
+  def reviewed?(owner, %{"extent" => "frame"} = event, reviewed, ctx)
       when is_binary(owner) and is_map(reviewed) do
-    case {reviewed, @reviewed} do
-      {%{^owner => release}, %{^owner => app}} ->
-        Enum.any?(app.reads, &read?(event, &1, app, release))
+    case reviewed do
+      %{^owner => release} ->
+        case Map.get(release, :entry) || Map.get(@reviewed, owner) do
+          %{reads: reads} = app -> Enum.any?(reads, &read?(event, &1, app, release, {owner, ctx}))
+          _ -> false
+        end
 
       _ ->
         false
     end
   end
 
-  def reviewed?(_owner, _event, _reviewed), do: false
+  def reviewed?(_owner, _event, _reviewed, _ctx), do: false
 
-  defp read?(event, read, app, release) do
+  defp read?(event, read, app, release, where) do
     {function, arity, line_key} = read.user
-    user = %{module: app.module, file: app.file, function: function, arity: arity}
+    module = Map.get(release, :module) || app.module
+    user = %{module: module, file: app.file, function: function, arity: arity}
     user_frame = event["user"]
 
     Map.take(event, Map.keys(read.fields)) == read.fields and
-      user_frame?(user_frame, user, Map.fetch!(release, line_key)) and
+      user_frame?(user_frame, user, Map.fetch!(release, line_key), event, where) and
       frame?(event["first"], read.first, user_frame) and
       frame?(event["caller"], read.caller, user_frame)
   end
 
-  defp user_frame?(%{"line" => line} = frame, user, line),
+  defp user_frame?(%{"line" => line} = frame, user, line, event, where),
     do:
-      frame["module"] == user.module and frame["file"] == user.file and
+      frame["module"] == user.module and file?(frame["file"], user.file, event, where) and
         frame["function"] == user.function and frame["arity"] == user.arity
 
-  defp user_frame?(_frame, _user, _line), do: false
+  defp user_frame?(_frame, _user, _line, _event, _where), do: false
+
+  # `:mix_exs`: the app's own `mix.exs` in its source dir, as `Context`
+  # resolves the frame's file; never without a context.
+  defp file?(file, :mix_exs, event, {owner, %Context{} = ctx}) do
+    dest = Context.dest(ctx, owner)
+
+    is_binary(file) and is_binary(dest) and
+      Context.mix_exs(ctx, event, owner) == Path.join(dest, "mix.exs")
+  end
+
+  defp file?(_file, :mix_exs, _event, _where), do: false
+  defp file?(file, expected, _event, _where), do: file == expected
 
   # `:user`: the first user frame itself; otherwise a toolchain function,
   # by module, function and arity (its line moves between OTP releases).

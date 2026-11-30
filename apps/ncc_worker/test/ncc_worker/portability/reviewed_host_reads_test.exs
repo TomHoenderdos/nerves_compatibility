@@ -103,7 +103,7 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
       for %{checksum: sum} <- releases, do: assert(sum =~ ~r/\A[0-9a-f]{64}\z/)
       assert length(Enum.uniq_by(releases, & &1.checksum)) == length(@versions)
-      assert Map.keys(ReviewedHostReads.reviewed()) == ["oban"]
+      assert Map.keys(ReviewedHostReads.reviewed()) == ["file_system", "oban"]
     end
 
     test "names oban when its locked release is reviewed and its tree is the tarball's" do
@@ -370,6 +370,413 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
       assert %{status: :pass} = v = judge(proj, at([env], 15))
       refute %{"kind" => "env_all"} in v.compile_inputs
+    end
+  end
+
+  # Design S24 A7: file_system's `mix.exs` `compile.file_system` alias
+  # reads `:os.type()` and only on darwin builds its own `priv/mac_listener`.
+  # In a dependent's build (never file_system's own) the two events of that
+  # read are dropped, for a reviewed release whose tree was its tarball's
+  # before and after the compile and which the trace holds natively built.
+  describe "file_system (S24 A7)" do
+    @describetag :tmp_dir
+
+    @fs [
+      {"0.1.5", "918a58459be8d26c4a12f0bb932b903b8b11ad8aa93933b2916bac1b49e956ea",
+       "Elixir.FileSystem.Mixfile", 33, 34},
+      {"0.2.10", "41195edbfb562a593726eda3b3e8b103a309b733ad25f3d642ba49696bf715dc",
+       "Elixir.FileSystem.Mixfile", 33, 34},
+      {"1.0.0", "6752092d66aec5a10e662aefeed8ddb9531d79db0bc145bb8c40325ca1d8536d",
+       "Elixir.FileSystem.MixProject", 46, 47},
+      {"1.0.1", "4414d1f38863ddf9120720cd976fce5bdde8e91d8283353f0e31850fa89feb9e",
+       "Elixir.FileSystem.MixProject", 46, 47},
+      {"1.1.0", "bfcf81244f416871f2a2e15c1b515287faa5db9c6bcf290222206d120b3d43f6",
+       "Elixir.FileSystem.MixProject", 46, 47},
+      {"1.1.1", "7a15ff97dfe526aeefb090a7a9d3d03aa907e100e262a0f8f7746b78f8f87a5d",
+       "Elixir.FileSystem.MixProject", 46, 47}
+    ]
+    @fs_sum "7a15ff97dfe526aeefb090a7a9d3d03aa907e100e262a0f8f7746b78f8f87a5d"
+    @members %{"mix.exs" => "sha"}
+
+    setup %{tmp_dir: dir} do
+      on_exit(fn -> File.rm_rf(dir) end)
+      proj = Path.join(dir, "proj")
+
+      for app <- ["file_system", "pkg", "other"] do
+        File.mkdir_p!(Path.join([proj, "deps", app, "lib"]))
+        File.mkdir_p!(Path.join([proj, "_build/host/lib", app, "ebin"]))
+        File.write!(Path.join([proj, "deps", app, "mix.exs"]), "")
+      end
+
+      File.write!(Path.join(proj, "mix.exs"), "")
+
+      dep = fn app, children ->
+        %{
+          "app" => app,
+          "dest" => Path.join([proj, "deps", app]),
+          "build" => Path.join([proj, "_build/host/lib", app]),
+          "manager" => "mix",
+          "children" => children
+        }
+      end
+
+      report = %Report{
+        closure: %{
+          "packages" => ["pkg"],
+          "deps" => [dep.("file_system", []), dep.("other", []), dep.("pkg", ["file_system"])]
+        }
+      }
+
+      ctx = NccWorker.Portability.Context.build(proj, "pkg", report, ["file_system"])
+      %{proj: proj, ctx: ctx, mix_exs: Path.join([proj, "deps", "file_system", "mix.exs"])}
+    end
+
+    defp fs_locked(version \\ "1.1.1", sum \\ @fs_sum),
+      do: %{"file_system" => %{name: "file_system", version: version, checksum: sum}}
+
+    defp fs_opts(overrides) do
+      Keyword.merge(
+        [
+          package: "pkg",
+          native_trees: %{"file_system" => {:ok, @members}},
+          clean_tree: fn "file_system" -> @members end,
+          native?: fn app -> app == "file_system" end
+        ],
+        overrides
+      )
+    end
+
+    defp fs_reviewed(releases \\ fs_locked(), overrides \\ []),
+      do: ReviewedHostReads.reviewed_apps(releases, %{}, fs_opts(overrides))
+
+    # The two events the real tracer writes for file_system's
+    # `case :os.type() do` in its own `mix.exs` (the dependent fixture in
+    # `fixtures_reviewed_host_reads_test.exs` pins them).
+    def fs_reads(file, module \\ "Elixir.FileSystem.MixProject", line \\ 47) do
+      user = %{
+        "module" => module,
+        "function" => "file_system",
+        "arity" => 1,
+        "file" => file,
+        "line" => line
+      }
+
+      os_type = %{
+        "module" => "os",
+        "function" => "type",
+        "arity" => 0,
+        "file" => "os.erl",
+        "line" => 120
+      }
+
+      [
+        %{
+          "channel" => "os_identity",
+          "mfa" => "os:type/0",
+          "arg" => %{},
+          "extent" => "frame",
+          "first_kind" => "user",
+          "first" => user,
+          "user" => user,
+          "caller" => user
+        },
+        %{
+          "channel" => "os_identity",
+          "mfa" => "erlang:system_info/1",
+          "arg" => %{"key" => "os_type"},
+          "extent" => "frame",
+          "first_kind" => "user",
+          "first" => user,
+          "user" => user,
+          "caller" => os_type
+        }
+      ]
+    end
+
+    test "lists the six reviewed releases by outer checksum, for a dependent only" do
+      assert for(
+               %{version: v, checksum: s, module: m, def_line: d, read_line: r} <-
+                 ReviewedHostReads.releases("file_system"),
+               do: {v, s, m, d, r}
+             ) == @fs
+
+      assert ReviewedHostReads.dependency_apps() == ["file_system"]
+    end
+
+    test "each reviewed release's two reads are dropped in file_system's window", ctx do
+      for {version, sum, module, _def_line, line} <- @fs do
+        reviewed = fs_reviewed(fs_locked(version, sum))
+        assert %{"file_system" => %{version: ^version}} = reviewed
+
+        for event <- fs_reads(ctx.mix_exs, module, line),
+            do: assert(ReviewedHostReads.reviewed?("file_system", event, reviewed, ctx.ctx))
+      end
+    end
+
+    test "no release is reviewed for file_system's own build, another checksum, or trees that differ" do
+      zero = String.duplicate("0", 64)
+      differs = {:differs, "modified file mix.exs"}
+
+      for {releases, overrides} <- [
+            {fs_locked(), [package: "file_system"]},
+            {fs_locked("1.1.1", zero), []},
+            {fs_locked("1.1.0", @fs_sum), []},
+            # I2: the tree before the compile differs, the one after is clean.
+            {fs_locked(), [native_trees: %{"file_system" => differs}]},
+            {fs_locked(), [native_trees: %{"file_system" => {:unverified, "no time left"}}]},
+            {fs_locked(), [native_trees: %{}]},
+            # Clean before, not after (a darwin builder's mac_listener).
+            {fs_locked(), [clean_tree: fn _ -> nil end]},
+            {fs_locked(), [clean_tree: fn _ -> %{"mix.exs" => "other"} end]},
+            # Not natively built in the trace: its priv and calls would not refuse.
+            {fs_locked(), [native?: fn _ -> false end]}
+          ] do
+        assert fs_reviewed(releases, overrides) == %{}, inspect({releases, overrides})
+      end
+
+      # oban needs no dependent and no native tree.
+      assert %{"oban" => _} =
+               ReviewedHostReads.reviewed_apps(locked(), verified(), package: "oban")
+    end
+
+    test "holds for no other line, module, file, owner, extent or read", ctx do
+      reviewed = fs_reviewed()
+      [a, b] = fs_reads(ctx.mix_exs)
+      other_mix_exs = Path.join(Path.dirname(Path.dirname(ctx.mix_exs)), "other/mix.exs")
+
+      changed =
+        [
+          fs_reads(ctx.mix_exs, "Elixir.FileSystem.MixProject", 34),
+          fs_reads(ctx.mix_exs, "Elixir.FileSystem.Mixfile", 47),
+          fs_reads(other_mix_exs),
+          fs_reads(Path.join(Path.dirname(ctx.mix_exs), "lib/file_system.ex")),
+          fs_reads("mix.exs.bak")
+        ]
+        |> List.flatten()
+        |> Kernel.++([
+          %{a | "extent" => "truncated"},
+          %{b | "extent" => "lineage"},
+          %{a | "mfa" => "os:version/0"},
+          %{b | "arg" => %{"key" => "system_architecture"}},
+          put_in(a, ["user", "function"], "compile_mac"),
+          put_in(b, ["caller", "function"], "version"),
+          put_in(b, ["first", "line"], 48),
+          %{a | "first_kind" => "toolchain"}
+        ])
+
+      for event <- changed,
+          do:
+            refute(
+              ReviewedHostReads.reviewed?("file_system", event, reviewed, ctx.ctx),
+              inspect(event)
+            )
+
+      for event <- [a, b] do
+        refute ReviewedHostReads.reviewed?("pkg", event, reviewed, ctx.ctx)
+        refute ReviewedHostReads.reviewed?(:outside, event, reviewed, ctx.ctx)
+        # Without the context its mix.exs cannot be told apart: not reviewed.
+        refute ReviewedHostReads.reviewed?("file_system", event, reviewed)
+      end
+    end
+  end
+
+  # Design S24 A7 through the judge, with the real file_system 1.1.1
+  # release (`test/fixtures/hex`): its tree on disk is the tarball's.
+  describe "file_system through the judge" do
+    @describetag :tmp_dir
+
+    @libs2 %{"nif_check" => "ok", "mapped_libs" => ["/usr/lib/libc.so.6"]}
+    @tarball Path.expand("../../fixtures/hex/file_system-1.1.1.tar", __DIR__)
+
+    setup %{tmp_dir: dir} do
+      on_exit(fn -> File.rm_rf(dir) end)
+      proj = Path.join(dir, "proj")
+      home = Path.join(dir, "hex")
+      File.mkdir_p!(Path.join(home, "packages/hexpm"))
+      File.cp!(@tarball, Path.join(home, "packages/hexpm/file_system-1.1.1.tar"))
+
+      # deps/file_system as `deps.get` leaves it: the tarball's files.
+      {:ok, tar} = NccWorker.Portability.Rebar.contents_tar(File.read!(@tarball))
+
+      :ok =
+        :erl_tar.extract({:binary, tar},
+          cwd: String.to_charlist(Path.join(proj, "deps/file_system"))
+        )
+
+      for app <- ["pkg", "other"] do
+        File.mkdir_p!(Path.join([proj, "deps", app, "lib"]))
+        File.write!(Path.join([proj, "deps", app, "mix.exs"]), "")
+      end
+
+      for app <- ["file_system", "pkg", "other"],
+          do: File.mkdir_p!(Path.join([proj, "_build/host/lib", app, "ebin"]))
+
+      File.write!(Path.join(proj, "mix.exs"), "")
+      releases = %{"file_system" => %{name: "file_system", version: "1.1.1", checksum: @fs_sum}}
+
+      trees =
+        NccWorker.Portability.Trees.snapshot(proj, releases, home, ["file_system"],
+          keep: ["file_system"]
+        )
+
+      assert {:ok, _} = trees["file_system"]
+      %{proj: proj, opts: [built_check: false, releases: releases, hex_home: home, trees: trees]}
+    end
+
+    defp fs_dep(proj, app, children),
+      do: %{
+        "app" => app,
+        "dest" => Path.join([proj, "deps", app]),
+        "build" => Path.join([proj, "_build/host/lib", app]),
+        "manager" => "mix",
+        "children" => children
+      }
+
+    defp fs_window(app, open, close),
+      do: %{
+        app: app,
+        open: open,
+        close: close,
+        depth_ok: true,
+        integrity_ok: true,
+        delivered: true,
+        libs: @libs2
+      }
+
+    # file_system's window 10 to 20, other's 21 to 29, pkg's 30 to 40, made
+    # on Elixir 1.19.5 on Linux.
+    defp fs_report(proj, package, events, children) do
+      %Report{
+        start:
+          Map.merge(
+            %{
+              "otp_root" => "/nonexistent-otp",
+              "elixir" => "1.19.5",
+              "os_type" => ["unix", "linux"]
+            },
+            @libs2
+          ),
+        closure: %{
+          "packages" => [package],
+          "deps" => [
+            fs_dep(proj, "file_system", []),
+            fs_dep(proj, "other", []),
+            fs_dep(proj, "pkg", ["file_system", "other"])
+          ]
+        },
+        windows: [
+          fs_window("file_system", 10, 20),
+          fs_window("other", 21, 29),
+          fs_window("pkg", 30, 40)
+        ],
+        sentinels: [
+          %{app: "file_system", ts: 11, integrity_ok: true, pid: "<0.95.0>"},
+          %{app: "other", ts: 22, integrity_ok: true, pid: "<0.95.0>"},
+          %{app: "pkg", ts: 31, integrity_ok: true, pid: "<0.95.0>"}
+        ],
+        stats: %{"kind" => "stats", "calls" => 10, "unjudged" => 0},
+        config_env: %{entries: %{}, truncated: false},
+        events: events,
+        children: children,
+        ending:
+          Map.merge(
+            %{
+              "status" => "ok",
+              "depth_ok" => true,
+              "final_sentinel" => true,
+              "overflow" => false,
+              "integrity_ok" => true,
+              "delivered" => true
+            },
+            @libs2
+          )
+      }
+    end
+
+    defp fs_judge(proj, package, events, opts, children \\ %{}),
+      do:
+        Portability.judge(
+          proj,
+          package,
+          fs_report(proj, package, events, children),
+          ["file_system"],
+          opts
+        )
+
+    defp fs_events(proj, ts) do
+      mix_exs = Path.join([proj, "deps", "file_system", "mix.exs"])
+      Enum.map(fs_reads_for(mix_exs), &Map.put(&1, "ts", ts))
+    end
+
+    defp fs_reads_for(file), do: NccWorker.Portability.ReviewedHostReadsTest.fs_reads(file)
+
+    @linux %{"kind" => "os_type", "family" => "unix", "name" => "linux"}
+
+    test "a dependent's build records no os_type item; trace_stats names the app", ctx do
+      v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), ctx.opts)
+      assert %{status: :pass, compile_inputs: []} = v, inspect({v.reason, v.observations})
+      assert v.observations["trace_stats"]["reviewed_host_reads"] == ["file_system"]
+
+      # Without the review's conditions the same events keep the item.
+      zero = String.duplicate("0", 64)
+      locked = %{"file_system" => %{name: "file_system", version: "1.1.1", checksum: zero}}
+
+      for opts <- [
+            Keyword.put(ctx.opts, :trees, %{}),
+            Keyword.put(ctx.opts, :releases, locked)
+          ] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), opts)
+        assert %{status: :pass, compile_inputs: [@linux]} = v, inspect(v.reason)
+        assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+      end
+    end
+
+    test "file_system's own build keeps its item with the name", ctx do
+      v = fs_judge(ctx.proj, "file_system", fs_events(ctx.proj, 15), ctx.opts)
+      assert %{status: :pass, compile_inputs: [@linux]} = v, inspect({v.reason, v.observations})
+    end
+
+    test "the tree after the compile must still be the tarball's", ctx do
+      File.write!(Path.join([ctx.proj, "deps/file_system/priv/mac_listener"]), "Mach-O")
+      v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), ctx.opts)
+      assert %{compile_inputs: [@linux]} = v, inspect({v.reason, v.observations["problems"]})
+    end
+
+    test "read A without B keeps the item; another reader keeps it too", ctx do
+      [a, b] = fs_events(ctx.proj, 15)
+      moved_b = put_in(b, ["user", "line"], 48)
+      v = fs_judge(ctx.proj, "pkg", [a, moved_b], ctx.opts)
+      assert %{status: :pass, compile_inputs: [@linux]} = v, inspect(v.reason)
+
+      other = Path.join([ctx.proj, "deps", "other", "mix.exs"])
+
+      third =
+        for e <- fs_reads_for(other) do
+          e
+          |> Map.put("ts", 25)
+          |> put_in(["user", "module"], "Elixir.Other.MixProject")
+          |> put_in(["user", "function"], "project")
+          |> put_in(["user", "arity"], 0)
+        end
+
+      third = [%{hd(third) | "first" => hd(third)["user"], "caller" => hd(third)["user"]}]
+      v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ third, ctx.opts)
+      assert %{status: :pass, compile_inputs: [@linux]} = v, inspect(v.reason)
+    end
+
+    test "the same reads in a child VM are not dropped", ctx do
+      child = %{
+        start: Map.merge(@libs2, %{"app" => "file_system", "os_type" => ["unix", "linux"]}),
+        sentinel?: true,
+        compiles: [],
+        problems: [],
+        events: fs_events(ctx.proj, 15),
+        libs: [Map.put(@libs2, "kind", "libs")]
+      }
+
+      v = fs_judge(ctx.proj, "pkg", [], ctx.opts, %{"file_system" => child})
+      refute v.observations["trace_stats"]["reviewed_host_reads"] == ["file_system"]
+      refute match?(%{status: :pass, compile_inputs: []}, v)
     end
   end
 end

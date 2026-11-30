@@ -153,3 +153,268 @@ defmodule NccWorker.Tracer.FixturesReviewedHostReadsTest do
     assert [%{"all" => true, "mfa" => "os:env/0"} | _] = obs["env_reads"]
   end
 end
+
+defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
+  # Design S24 A7 on a real compile: a file_system-shaped path dependency
+  # (its `mix.exs` shaped like file_system 1.1.1's, the darwin pattern
+  # replaced by `{:unix, :sunos}`, natively built for `c_src`) and its
+  # dependents, compiled once under the real tracer. Pins the two events
+  # `ReviewedHostReads` names for file_system, and judges each dependent
+  # with a review of the fixture's own release injected (`judge/5`'s
+  # `reviewed_host_reads:`). Starts real `elixir` VMs: the :real_vm group.
+  use ExUnit.Case, async: true, group: :real_vm
+
+  alias NccWorker.Portability.{ReviewedHostReads, Trees}
+  alias NccWorker.TracerFixtures
+
+  import NccWorker.TracerFixtures, only: [lib: 3]
+
+  @moduletag timeout: 900_000
+
+  @fs_mix_exs """
+  defmodule FxFs.MixProject do
+    use Mix.Project
+
+    def project do
+      [
+        app: :fx_fs,
+        version: "0.1.0",
+        deps: [],
+        compilers: [:fx_fs | Mix.compilers()],
+        aliases: ["compile.fx_fs": &file_system/1]
+      ]
+    end
+
+    def application, do: [extra_applications: [:logger]]
+
+    defp file_system(_args) do
+      case :os.type() do
+        {:unix, :sunos} -> compile_mac()
+        _ -> :ok
+      end
+    end
+
+    defp compile_mac, do: :noop
+  end
+  """
+
+  @fs %{
+    mix_exs: @fs_mix_exs,
+    files: %{
+      "lib/fx_fs.ex" => "defmodule FxFs do\n  def x, do: 1\nend\n",
+      "c_src/mac/main.c" => "int main(void) { return 0; }\n",
+      "priv/data.txt" => "data\n"
+    }
+  }
+
+  @deps %{
+    "fx_fs" => @fs,
+    "fx_fs_user" =>
+      lib("fx_fs_user", "defmodule FxFsUser do\n  def x, do: FxFs.x()\nend\n", %{deps: ["fx_fs"]}),
+    # 11: lists fx_fs's priv in a module body.
+    "fx_fs_priv" =>
+      lib(
+        "fx_fs_priv",
+        "defmodule FxFsPriv do\n  @f File.ls!(Path.join(__DIR__, \"../../fx_fs/priv\"))\n" <>
+          "  def f, do: @f\nend\n",
+        %{deps: ["fx_fs"]}
+      ),
+    # 12: calls fx_fs at compile time.
+    "fx_fs_call" =>
+      lib("fx_fs_call", "defmodule FxFsCall do\n  @x FxFs.x()\n  def x, do: @x\nend\n", %{
+        deps: ["fx_fs"]
+      }),
+    # 13: a third closure dependency reads the OS type too.
+    "fx_os_other" =>
+      lib(
+        "fx_os_other",
+        "defmodule FxOsOther do\n  @os :os.type()\n  def os, do: @os\nend\n",
+        %{}
+      ),
+    "fx_fs_third" =>
+      lib(
+        "fx_fs_third",
+        "defmodule FxFsThird do\n  def x, do: {FxFs.x(), FxOsOther.os()}\nend\n",
+        %{
+          deps: ["fx_fs", "fx_os_other"]
+        }
+      )
+  }
+
+  @top ~w(fx_fs fx_fs_user fx_fs_priv fx_fs_call fx_fs_third)
+
+  setup_all do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "ncc-fixtures-hostreads-fs-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
+
+    on_exit(fn -> File.rm_rf(root) end)
+    {proj, opts} = fixture(Path.join(root, "main"), @deps, @top)
+    traced = TracerFixtures.trace(proj, @top, native: ["fx_fs"])
+    %{proj: proj, traced: traced, opts: opts, root: root}
+  end
+
+  # The project, every dependency's Hex release (its files as written) and
+  # the tree snapshot taken with fx_fs kept, before any compile.
+  defp fixture(root, deps, top, before_snapshot \\ fn _proj -> :ok end) do
+    home = Path.join(root, "hex")
+    proj = TracerFixtures.project(root, top, deps)
+
+    releases =
+      Map.new(Map.keys(deps), fn app ->
+        dir = Path.join([proj, "deps", app])
+
+        files =
+          for path <- Path.wildcard(Path.join(dir, "**")),
+              File.regular?(path),
+              rel = Path.relative_to(path, dir),
+              rel != "hex_metadata.config",
+              do: rel
+
+        contents = Map.new(files, &{&1, File.read!(Path.join(dir, &1))})
+        TracerFixtures.hex_release(home, app, files, contents, [{"build_tools", ["mix"]}])
+      end)
+
+    before_snapshot.(proj)
+    trees = Trees.snapshot(proj, releases, home, ["fx_fs"], keep: ["fx_fs"])
+    {proj, [releases: releases, hex_home: home, trees: trees]}
+  end
+
+  # The fixture's own release, as a review names one: its checksum, module
+  # and the line of its `case :os.type()`.
+  defp review(opts) do
+    lines = String.split(@fs_mix_exs, "\n")
+    line = fn text -> Enum.find_index(lines, &String.contains?(&1, text)) + 1 end
+
+    release = %{
+      version: "0.1.0",
+      checksum: opts[:releases]["fx_fs"].checksum,
+      module: "Elixir.FxFs.MixProject",
+      def_line: line.("defp file_system("),
+      read_line: line.("case :os.type()")
+    }
+
+    %{"fx_fs" => Map.put(ReviewedHostReads.reviewed()["file_system"], :releases, [release])}
+  end
+
+  defp verdict(proj, traced, app, opts, reviewed?),
+    do:
+      TracerFixtures.judge(
+        proj,
+        app,
+        traced,
+        ["fx_fs"],
+        if(reviewed?, do: opts ++ [reviewed_host_reads: review(opts)], else: opts)
+      )
+
+  {family, name} = :os.type()
+  @full %{"kind" => "os_type", "family" => Atom.to_string(family), "name" => Atom.to_string(name)}
+
+  defp os_items(v), do: Enum.filter(v.compile_inputs || [], &(&1["kind"] == "os_type"))
+
+  test "the traced compile completed", ctx do
+    assert {:ok, 0} = ctx.traced.result, ctx.traced.log
+  end
+
+  test "7: fx_fs's window holds exactly the two reviewed reads", ctx do
+    mix_exs = Path.join([ctx.proj, "deps", "fx_fs", "mix.exs"])
+
+    reads =
+      for %{"channel" => "os_identity", "user" => %{"file" => file}} = event <-
+            ctx.traced.report.events,
+          Path.basename(file) == "mix.exs",
+          NccWorker.Portability.Context.realpath(file) ==
+            NccWorker.Portability.Context.realpath(mix_exs),
+          do: event
+
+    assert Enum.map(reads, & &1["mfa"]) |> Enum.sort() == ["erlang:system_info/1", "os:type/0"],
+           inspect(reads)
+
+    opts = ctx.opts
+    ctx_j = judge_context(ctx)
+
+    reviewed =
+      ReviewedHostReads.reviewed_apps(opts[:releases], %{},
+        table: review(opts),
+        package: "fx_fs_user",
+        native_trees: ctx_j.native_trees,
+        clean_tree: fn _ -> elem(opts[:trees]["fx_fs"], 1) end,
+        native?: &(&1 == "fx_fs")
+      )
+
+    for event <- reads,
+        do: assert(ReviewedHostReads.reviewed?("fx_fs", event, reviewed, ctx_j), inspect(event))
+  end
+
+  defp judge_context(ctx),
+    do:
+      NccWorker.Portability.Context.build(
+        ctx.proj,
+        "fx_fs_user",
+        ctx.traced.report,
+        ["fx_fs"],
+        ctx.opts
+      )
+
+  test "8: a dependent passes with no os_type item; without the review it keeps the name",
+       ctx do
+    v = verdict(ctx.proj, ctx.traced, "fx_fs_user", ctx.opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == []
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == ["fx_fs"]
+
+    v = verdict(ctx.proj, ctx.traced, "fx_fs_user", ctx.opts, false)
+    assert %{status: :pass} = v
+    assert os_items(v) == [@full]
+  end
+
+  test "10: fx_fs as the package under test keeps its item with the name", ctx do
+    v = verdict(ctx.proj, ctx.traced, "fx_fs", ctx.opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full]
+  end
+
+  test "11, 12: a dependent reading fx_fs's priv or calling it at compile time refuses", ctx do
+    v = verdict(ctx.proj, ctx.traced, "fx_fs_priv", ctx.opts, true)
+    assert %{status: :skip, reason: "compile-time host read: " <> _} = v, inspect(v.reason)
+
+    v = verdict(ctx.proj, ctx.traced, "fx_fs_call", ctx.opts, true)
+    assert %{status: :skip, reason: "calls natively built dependency at compile time: " <> _} = v
+  end
+
+  test "13: another closure dependency's read keeps the item", ctx do
+    v = verdict(ctx.proj, ctx.traced, "fx_fs_third", ctx.opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full]
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == ["fx_fs"]
+  end
+
+  # 9 (I2): fx_fs's mix.exs is not its tarball's before the compile (a
+  # comment changed, the lines kept), and is put back after it: the tree
+  # after the compile is clean, the one before is not, so the read the
+  # compile evaluated is not the reviewed one.
+  test "9: a mix.exs that was not the tarball's before the compile is not dropped",
+       %{root: root} do
+    deps = Map.take(@deps, ["fx_fs", "fx_fs_user"])
+    path = fn proj -> Path.join([proj, "deps", "fx_fs", "mix.exs"]) end
+
+    change = fn proj ->
+      File.write!(
+        path.(proj),
+        String.replace(@fs_mix_exs, "use Mix.Project", "use Mix.Project # x")
+      )
+    end
+
+    {proj, opts} = fixture(Path.join(root, "i2"), deps, ["fx_fs_user"], change)
+    assert {:differs, "modified file mix.exs"} = opts[:trees]["fx_fs"]
+    traced = TracerFixtures.trace(proj, ["fx_fs_user"], native: ["fx_fs"])
+    File.write!(path.(proj), @fs_mix_exs)
+
+    v = verdict(proj, traced, "fx_fs_user", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full]
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+end
