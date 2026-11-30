@@ -205,6 +205,7 @@ defmodule NccWorker.TracerFixtures do
 
     case spec[:manager] do
       :rebar3 -> "{:#{name}, path: #{inspect(path)}, manager: :rebar3#{hex}}"
+      :make -> "{:#{name}, path: #{inspect(path)}, manager: :make#{hex}}"
       _ -> "{:#{name}, path: #{inspect(path)}#{hex}}"
     end
   end
@@ -227,6 +228,9 @@ defmodule NccWorker.TracerFixtures do
           ~s({applications, [kernel, stdlib]}]}.\n)
     }
   end
+
+  # A `make` dependency (design S24 A3): its own files only.
+  defp manifest_files(_name, %{manager: :make}, _deps), do: %{}
 
   defp manifest_files(name, spec, deps) do
     %{"mix.exs" => Map.get(spec, :mix_exs) || dep_mix_exs(name, spec, deps)}

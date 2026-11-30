@@ -23,6 +23,29 @@ defmodule NccWorker.NativeBuildTest do
     bytes
   end
 
+  # A Hex tarball with no `build_tools` whose `contents.tar.gz` holds
+  # `members` (path => body), as erlang.mk publishes (dbus, eministat).
+  defp contents_tarball(members) do
+    n = System.unique_integer([:positive])
+    gz = Path.join(System.tmp_dir!(), "ncc-members-#{n}.tar.gz")
+    entries = for {p, b} <- members, do: {String.to_charlist(p), b}
+    :ok = :erl_tar.create(String.to_charlist(gz), entries, [:compressed])
+    meta = ~s({<<"name">>,<<"x">>}.\n{<<"version">>,<<"1.0.0">>}.\n)
+    path = Path.join(System.tmp_dir!(), "ncc-members-#{n}.tar")
+
+    outer = [
+      {~c"VERSION", "3"},
+      {~c"metadata.config", meta},
+      {~c"contents.tar.gz", File.read!(gz)}
+    ]
+
+    :ok = :erl_tar.create(String.to_charlist(path), outer)
+    bytes = File.read!(path)
+    File.rm!(path)
+    File.rm!(gz)
+    bytes
+  end
+
   # The verified tarball of each dependency `dep/4` made, by name.
   defp tarball_of(root), do: &read_tarball(root, &1)
 
@@ -237,6 +260,55 @@ defmodule NccWorker.NativeBuildTest do
     refute BuildCache.dep_target_agnostic_rule2?(deps, "ranch", "make")
     refute BuildCache.dep_target_agnostic_rule2?(deps, "ranch", nil)
     assert BuildSelection.classify(root, "ranch", "", %{"root" => ["ranch"]}) == :firmware
+  end
+
+  # Design S24 A3 (I10): with no `build_tools`, the manager Mix infers
+  # (`Mix.Dep.Loader.infer_manager/1`'s order), read from the verified
+  # tarball's exact root member names, never from the disk.
+  describe "no build_tools: the manager from the tarball's root members" do
+    test "mix.exs, then a rebar file, then a Makefile, at the root only", %{tmp_dir: root} do
+      dest = Path.join(root, "deps/x")
+      File.mkdir_p!(dest)
+      manager = &NativeBuild.manager({:binary, contents_tarball(&1)}, dest)
+
+      assert manager.(%{"rebar.lock" => "", "src/x.erl" => ""}) == "rebar3"
+      assert manager.(%{"rebar" => ""}) == "rebar3"
+      assert manager.(%{"rebar.config.script" => ""}) == "rebar3"
+      assert manager.(%{"mix.exs" => "", "rebar.config" => "", "Makefile" => ""}) == "mix"
+      assert manager.(%{"Makefile" => "all:\n", "src/x.erl" => ""}) == "make"
+      assert manager.(%{"Makefile.win" => ""}) == "make"
+      assert manager.(%{"src/x.erl" => "", "README.md" => ""}) == nil
+
+      # An exact root name: a nested mix.exs or Makefile does not count.
+      assert manager.(%{"test/fixtures/mix.exs" => "", "rebar.config" => ""}) == "rebar3"
+      assert manager.(%{"test/fixtures/mix.exs" => "", "c_src/Makefile" => ""}) == nil
+      assert manager.(%{"lib/mix.exs.txt" => "", "xmix.exs" => ""}) == nil
+
+      # The disk is never read: a mix.exs the tarball lacks changes nothing.
+      File.write!(Path.join(dest, "mix.exs"), "")
+      assert manager.(%{"rebar.config" => ""}) == "rebar3"
+
+      # A tarball whose contents cannot be read says nothing.
+      assert NativeBuild.manager({:binary, tools_tarball(nil)}, dest) == nil
+      # With `build_tools`, they decide as before.
+      assert NativeBuild.manager({:binary, tools_tarball(["rebar3"])}, dest) == "rebar3"
+    end
+
+    test "split/4 declassifies an erlang.mk dependency by its rebar.config", %{tmp_dir: root} do
+      files = %{"Makefile" => "all:\n", "erlang.mk" => "", "rebar.config" => "{deps, []}.\n"}
+      files = Map.put(files, "src/dbus.erl", "-module(dbus).\n")
+      dep(root, "dbus", files, nil)
+      File.mkdir_p!(Path.join(root, "tarballs"))
+      File.write!(Path.join(root, "tarballs/dbus.tar"), contents_tarball(files))
+
+      assert NativeBuild.split(root, tarball_of(root)) == {[], %{"dbus" => "rebar3"}}
+
+      # Without a rebar file it is make's, and stays native.
+      dep(root, "mkonly", %{"Makefile" => "all:\n", "src/m.erl" => "-module(m).\n"}, nil)
+      mk = %{"Makefile" => "all:\n", "src/m.erl" => "-module(m).\n"}
+      File.write!(Path.join(root, "tarballs/mkonly.tar"), contents_tarball(mk))
+      assert NativeBuild.split(root, tarball_of(root)) == {["mkonly"], %{"dbus" => "rebar3"}}
+    end
   end
 
   describe "the build tools come from the verified tarball, never mix.lock" do

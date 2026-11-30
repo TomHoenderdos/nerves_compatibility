@@ -115,4 +115,89 @@ defmodule NccWorker.Tracer.FixturesNativeSplitTest do
            } = v,
            inspect({v.reason, v.observations["problems"]})
   end
+
+  # Design S24 A3: an erlang.mk-shaped dependency (a Makefile, a
+  # rebar.config) whose Hex tarball lists no `build_tools`. Its manager is
+  # the one its tarball's root files give, as `Mix.Dep.Loader` infers it:
+  # rebar3, so the Makefile Mix never runs does not make it native, and the
+  # trace must show Mix built it with rebar3. Built by make, it refuses.
+  @emk_files %{
+    "Makefile" =>
+      "all:\n\tmkdir -p ebin && erlc -o ebin src/fx_emk.erl && " <>
+        "cp src/fx_emk.app.src ebin/fx_emk.app\n",
+    "rebar.config" => "{erl_opts, []}.\n",
+    "src/fx_emk.erl" => "-module(fx_emk).\n-export([v/0]).\nv() -> 1.\n",
+    "src/fx_emk.app.src" =>
+      ~s({application, fx_emk, [{vsn, "0.1.0"}, {description, "fixture"}, ) <>
+        ~s({modules, [fx_emk]}, {applications, [kernel, stdlib]}]}.\n)
+  }
+
+  defp emk_run(manager) do
+    root =
+      Path.join(
+        System.tmp_dir!(),
+        "ncc-fixtures-emk-#{manager}-#{System.pid()}-#{System.unique_integer([:positive])}"
+      )
+
+    on_exit(fn -> File.rm_rf(root) end)
+    home = Path.join(root, "hex")
+    user_lib = "defmodule FxEmkUser do\n  def v, do: :fx_emk.v()\nend\n"
+
+    deps = %{
+      "fx_emk" => %{manager: manager, files: @emk_files},
+      "fx_emk_user" => TracerFixtures.lib("fx_emk_user", user_lib, %{deps: ["fx_emk"]})
+    }
+
+    proj = TracerFixtures.project(Path.join(root, "p"), ["fx_emk_user"], deps)
+    # The fixture writes rebar3's own files over ours for a rebar3 dep.
+    for {rel, body} <- @emk_files, do: File.write!(Path.join([proj, "deps", "fx_emk", rel]), body)
+
+    {_, emk} =
+      TracerFixtures.hex_release(home, "fx_emk", Map.keys(@emk_files), @emk_files)
+
+    user_files = ["mix.exs", "lib/fx_emk_user.ex"]
+    user = Map.new(user_files, &{&1, File.read!(Path.join([proj, "deps", "fx_emk_user", &1]))})
+
+    {_, user_release} =
+      TracerFixtures.hex_release(home, "fx_emk_user", user_files, user, [{"build_tools", ["mix"]}])
+
+    releases = %{"fx_emk" => emk, "fx_emk_user" => user_release}
+    tarball_of = &Context.release_tarball(home, releases, &1)
+
+    verdict =
+      Portability.run(proj, "fx_emk_user",
+        env: TracerFixtures.env(proj),
+        releases: {:ok, releases},
+        hex_home: home,
+        trees:
+          Portability.tree_snapshot(proj,
+            releases: {:ok, releases},
+            hex_home: home,
+            makefile_rule2: true,
+            package: "fx_emk_user"
+          ),
+        makefile_rule2: true,
+        mode: :judge,
+        trace_dir: Path.join(root, "trace"),
+        log_file: Path.join(root, "trace.log"),
+        timeout_ms: 240_000,
+        run_started_at: System.monotonic_time(:second)
+      )
+
+    %{split: NativeBuild.split(proj, tarball_of, nil, package: "fx_emk_user"), verdict: verdict}
+  end
+
+  test "an erlang.mk dependency with no build_tools is rebar3's and passes" do
+    %{split: split, verdict: v} = emk_run(:rebar3)
+    assert split == {[], %{"fx_emk" => "rebar3"}}
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+  end
+
+  test "the same dependency built by make refuses: manager mismatch" do
+    %{split: split, verdict: v} = emk_run(:make)
+    assert split == {[], %{"fx_emk" => "rebar3"}}
+
+    assert %{status: :skip, reason: "manager mismatch: fx_emk (trace make, tarball rebar3)"} = v,
+           inspect({v.reason, v.observations["problems"]})
+  end
 end

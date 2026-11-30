@@ -3551,6 +3551,22 @@ defmodule NccWorker.Portability.JudgeTest do
     end
   end
 
+  # Design S24 A3: a dependency declassified on its tarball's root files
+  # (no `build_tools`, erlang.mk's rebar.config) that Mix built with make
+  # refuses, as any declassified one does.
+  test "an inferred rebar3 dependency Mix built with make refuses", %{proj: proj} do
+    r = report(proj)
+
+    deps =
+      for d <- r.closure["deps"],
+          do: if(d["app"] == "dep", do: dep(proj, "dep", [], "make"), else: d)
+
+    r = %{r | closure: %{r.closure | "deps" => deps}}
+
+    assert %{status: :skip, reason: "manager mismatch: dep (trace make, tarball rebar3)"} =
+             judge(proj, r, declassified: %{"dep" => "rebar3"})
+  end
+
   describe "run/3" do
     test "without a pre-compile lock snapshot nothing runs", %{proj: proj, dir: dir} do
       trace_dir = Path.join(dir, "trace")

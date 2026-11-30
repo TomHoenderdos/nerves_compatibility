@@ -10,7 +10,12 @@ defmodule NccWorker.NativeBuild do
   manager, else the files (`infer_manager/1`). `computed/2` takes the
   `build_tools` and the files only, so a dependency whose `build_tools`
   name neither `mix` nor `rebar3` counts as `make` or unknown and stays
-  native.
+  native. A tarball that lists no `build_tools` at all (erlang.mk
+  publishes so: dbus, eministat, fuse, worker_pool) gets `infer_manager/1`'s
+  answer from its own root member names (`manager/2`, design S24 A3), never
+  from the disk: Mix reads the files there, which the tree check holds to
+  that tarball, and a manager Mix chose otherwise (a rebar3 parent's) is
+  the "manager mismatch" the judge refuses.
 
   The `build_tools` are read from the `metadata.config` of the
   dependency's checksum-verified Hex tarball (`build_tools/1`), never from
@@ -34,7 +39,7 @@ defmodule NccWorker.NativeBuild do
   """
 
   alias NccWorker.{BuildCache, StaticPriv}
-  alias NccWorker.Portability.HexFiles
+  alias NccWorker.Portability.{HexFiles, Trees}
 
   @rebar_files ~w(rebar rebar.config rebar.config.script rebar.lock)
   @make_files ~w(Makefile Makefile.win)
@@ -60,10 +65,31 @@ defmodule NccWorker.NativeBuild do
   `computed/2` for the dependency in `dest` from its Hex `tarball` (a path
   or `{:binary, bytes}`, as `NccWorker.StaticPriv.check/3` takes; `nil`
   gives `nil`). The caller vouches for the tarball (its outer checksum).
+  A tarball that lists no `build_tools` gives the manager its exact root
+  member names give, in `Mix.Dep.Loader.infer_manager/1`'s order:
+  `mix.exs`, then a rebar file, then a `Makefile`; `nil` for none or for
+  contents that cannot be read.
   """
   @spec manager(Path.t() | {:binary, binary()} | nil, String.t()) :: String.t() | nil
-  def manager(tarball, dest),
-    do: tarball |> StaticPriv.tarball_bytes() |> build_tools() |> computed(dest)
+  def manager(tarball, dest), do: tarball |> StaticPriv.tarball_bytes() |> bytes_manager(dest)
+
+  defp bytes_manager(bytes, dest) do
+    case build_tools(bytes) do
+      nil -> member_manager(bytes)
+      tools -> computed(tools, dest)
+    end
+  end
+
+  # `infer_manager/1` on the tarball's regular-file members, by exact root
+  # name: `test/fixtures/mix.exs` is no `mix.exs`.
+  defp member_manager(bytes) when is_binary(bytes) do
+    case Trees.members(bytes) do
+      {:ok, members} -> infer(&Map.has_key?(members, &1))
+      _ -> nil
+    end
+  end
+
+  defp member_manager(_bytes), do: nil
 
   @doc """
   The `build_tools` a Hex tarball's `metadata.config` lists (what Hex
@@ -136,7 +162,7 @@ defmodule NccWorker.NativeBuild do
   end
 
   defp split_one(deps, tarball_of, {package, side}, name, {native, declassified}) do
-    manager = computed(build_tools(tarball_of.(name)), Path.join(deps, name))
+    manager = bytes_manager(tarball_of.(name), Path.join(deps, name))
     rule2_opts = if is_binary(package) and name == package, do: [docs: false], else: []
     rule2_opts = if side, do: [native_side: true] ++ rule2_opts, else: rule2_opts
 
@@ -155,11 +181,14 @@ defmodule NccWorker.NativeBuild do
 
   # `Mix.Dep.Loader.infer_manager/1`, read only.
   # sobelow_skip ["Traversal.FileModule"]
-  defp from_files(dest) do
+  defp from_files(dest), do: infer(&File.regular?(Path.join(dest, &1)))
+
+  # `Mix.Dep.Loader.infer_manager/1`'s order over the root names `has?` holds.
+  defp infer(has?) do
     cond do
-      File.regular?(Path.join(dest, "mix.exs")) -> "mix"
-      Enum.any?(@rebar_files, &File.regular?(Path.join(dest, &1))) -> "rebar3"
-      Enum.any?(@make_files, &File.regular?(Path.join(dest, &1))) -> "make"
+      has?.("mix.exs") -> "mix"
+      Enum.any?(@rebar_files, has?) -> "rebar3"
+      Enum.any?(@make_files, has?) -> "make"
       true -> nil
     end
   end
