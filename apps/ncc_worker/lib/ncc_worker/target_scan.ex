@@ -41,13 +41,22 @@ defmodule NccWorker.TargetScan do
     base = Path.basename(path)
 
     cond do
-      doc_file?(path) -> nil
+      skipped?(path, opts) -> nil
       base == "mix.exs" -> contents
       Path.extname(base) in [".ex", ".exs"] -> compile_time_text(contents)
-      erlang_runtime?(base, opts) -> nil
       true -> contents
     end
   end
+
+  @doc """
+  Whether `scanned/3` skips `path` whatever its contents (`nil`): a doc file,
+  or with `erlang: :runtime` an `.erl` or `.hrl` file. The path alone
+  decides, so a caller asks it before reading or sizing the file (design
+  S24 A5: a 4.9 MB `dictionary.txt` is skipped, never over a cap).
+  """
+  @spec skipped?(String.t(), keyword()) :: boolean()
+  def skipped?(path, opts \\ []) when is_binary(path),
+    do: doc_file?(path) or erlang_runtime?(Path.basename(path), opts)
 
   # `erlang: :runtime` (`native_side: true`, for a package with no parse or
   # core transform, which the caller checks): an Erlang source or header

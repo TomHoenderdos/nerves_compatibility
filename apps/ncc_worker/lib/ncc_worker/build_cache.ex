@@ -612,7 +612,7 @@ defmodule NccWorker.BuildCache do
 
     File.dir?(dir) and not String.starts_with?(name, "nerves") and
       not native_rule2?(dir, manager, rule2_tools(dir, name, own?, side?)) and
-      not reads_target?(dir, pattern, rule2_scan(dir, opts, own?, side?))
+      not reads_target?(dir, pattern, rule2_scan(dir, opts, own?, side?), opts)
   end
 
   defp rule2_tools(dir, name, true, true),
@@ -843,6 +843,17 @@ defmodule NccWorker.BuildCache do
   # templates are far smaller; a larger text file is a bundled asset, which
   # `--exclude` keeps out of the listing in the usual layouts.
   @target_scan_max_bytes 4 * 1024 * 1024
+  # Design S24 A5(b): the package under test's own files (every scan but
+  # `:whole`) are scanned up to the `Trees` cap instead, each file over 4
+  # MiB in a process of its own with a heap cap, 10 s for the file and 60
+  # s for all such files of the package. A file over this cap, one the
+  # scan could not finish in time or that killed or crashed it counts as a
+  # target read. Scanned, never trusted: geas's 6.6 MB `geas_db.hrl` and
+  # phosphor_live_view's 5.5 MB manifest take a third of a second.
+  @own_scan_max_bytes 64 * 1024 * 1024
+  @big_scan_timeout_ms 10_000
+  @big_scan_budget_ms 60_000
+  @big_scan_heap_bytes 1024 * 1024 * 1024
 
   # `grep -r -l -I -i` lists every text file under the dependency that
   # mentions `target` or `mix` at all (binary files such as beams and images
@@ -851,8 +862,10 @@ defmodule NccWorker.BuildCache do
   # artifacts and VCS metadata are skipped. grep exit 1 is no candidate;
   # anything else (no grep, unreadable tree, a file that cannot be read or is
   # too large) counts as a match so the dependency stays target-scoped.
-  # `scan` is what of each file is matched (`scanned/3`).
-  defp reads_target?(dir, pattern \\ target_read_pattern(), scan \\ :whole) do
+  # `scan` is what of each file is matched (`scanned/3`); `opts` the
+  # rule-2 options, of which the bounded scan reads `scan_timeout_ms:`,
+  # `scan_budget_ms:` and `scan_hook:` (tests).
+  defp reads_target?(dir, pattern \\ target_read_pattern(), scan \\ :whole, opts \\ []) do
     excludes = Enum.map(~w(.git _build node_modules), &"--exclude-dir=#{&1}")
     args = ["-r", "-l", "-I", "-i", "-F", "--null", "--exclude=*.beam"] ++ excludes
     args = args ++ ["-e", "target", "-e", "mix", "--", dir]
@@ -862,9 +875,11 @@ defmodule NccWorker.BuildCache do
         false
 
       {output, 0} ->
+        limits = scan_limits(scan, opts)
+
         output
         |> String.split(<<0>>, trim: true)
-        |> Enum.any?(&target_read?(&1, pattern, scan))
+        |> Enum.any?(&target_read?(&1, pattern, scan, limits))
 
       _ ->
         true
@@ -873,16 +888,95 @@ defmodule NccWorker.BuildCache do
     _ -> true
   end
 
-  # Read-only inspection of a dependency file grep listed.
+  # The per-file cap and, for the package's own files past 4 MiB, the
+  # bounded scan's time: per file, and a deadline for all of them.
+  defp scan_limits(scan, opts) do
+    %{
+      cap: if(scan == :whole, do: @target_scan_max_bytes, else: @own_scan_max_bytes),
+      timeout_ms: Keyword.get(opts, :scan_timeout_ms, @big_scan_timeout_ms),
+      deadline: now_ms() + Keyword.get(opts, :scan_budget_ms, @big_scan_budget_ms),
+      hook: Keyword.get(opts, :scan_hook)
+    }
+  end
+
+  # Read-only inspection of a dependency file grep listed. A file the scan
+  # skips by its path alone (`skipped?/2`) is never sized or read.
+  defp target_read?(file, pattern, scan, limits) do
+    if skipped?(scan, file), do: false, else: sized_match?(file, pattern, scan, limits)
+  end
+
   # sobelow_skip ["Traversal.FileModule"]
-  defp target_read?(file, pattern, scan) do
-    with {:ok, %File.Stat{size: size}} when size <= @target_scan_max_bytes <- File.stat(file),
-         {:ok, contents} <- File.read(file) do
-      scanned_match?(pattern, scanned(scan, file, contents))
-    else
+  defp sized_match?(file, pattern, scan, limits) do
+    case File.stat(file) do
+      {:ok, %File.Stat{size: size}} when size <= @target_scan_max_bytes ->
+        read_match?(file, pattern, scan)
+
+      {:ok, %File.Stat{size: size}} when size <= limits.cap ->
+        bounded_match?(file, pattern, scan, limits)
+
+      _ ->
+        true
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_match?(file, pattern, scan) do
+    case File.read(file) do
+      {:ok, contents} -> scanned_match?(pattern, scanned(scan, file, contents))
       _ -> true
     end
   end
+
+  # Design S24 A5(b): `read_match?/3` in a monitored process of its own,
+  # killed past its heap cap, its 10 s or the package's deadline, which
+  # then counts as a target read; so does a scan that crashed.
+  defp bounded_match?(file, pattern, scan, limits) do
+    timeout = min(limits.timeout_ms, limits.deadline - now_ms())
+
+    if timeout <= 0 do
+      true
+    else
+      {pid, ref} =
+        spawn_monitor(fn ->
+          cap_heap()
+          if limits.hook, do: limits.hook.()
+          exit({:scanned, read_match?(file, pattern, scan)})
+        end)
+
+      receive do
+        {:DOWN, ^ref, :process, ^pid, {:scanned, match?}} -> match? != false
+        {:DOWN, ^ref, :process, ^pid, _other} -> true
+      after
+        timeout ->
+          Process.exit(pid, :kill)
+
+          receive do
+            {:DOWN, ^ref, :process, ^pid, _} -> true
+          end
+      end
+    end
+  end
+
+  # The file's bytes and the regex's copies are binaries off the heap, so
+  # they count too.
+  defp cap_heap do
+    words = div(@big_scan_heap_bytes, :erlang.system_info(:wordsize))
+
+    Process.flag(:max_heap_size, %{
+      size: words,
+      kill: true,
+      error_logger: false,
+      include_shared_binaries: true
+    })
+  end
+
+  defp now_ms, do: System.monotonic_time(:millisecond)
+
+  # Design S24 A5(a): what `scanned/3` skips by the path alone.
+  defp skipped?(:whole, _file), do: false
+  defp skipped?(:code, file), do: TargetScan.doc_file?(file)
+  defp skipped?(:compile_time, file), do: TargetScan.skipped?(file)
+  defp skipped?(:compile_time_elixir, file), do: TargetScan.skipped?(file, erlang: :runtime)
 
   # `:whole`, the file as it is; `:code`, nothing of a doc file
   # (`TargetScan.doc_file?/1`) and every other file whole; `:compile_time`,

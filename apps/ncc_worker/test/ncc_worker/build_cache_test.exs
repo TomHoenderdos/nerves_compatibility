@@ -704,6 +704,84 @@ defmodule NccWorker.BuildCacheTest do
     end
   end
 
+  # Design S24 A5: a file nothing compiles is skipped by its path before
+  # its size is looked at, and the package under test's own files are
+  # scanned up to 64 MiB (a bounded scan past 4 MiB) instead of counting
+  # as a target read. Closure dependencies keep 4 MiB.
+  describe "the target scan's size cap (A5)" do
+    setup do
+      deps = Path.join(System.tmp_dir!(), "ncc-deps-cap-#{System.unique_integer([:positive])}")
+      on_exit(fn -> File.rm_rf(deps) end)
+      {:ok, deps: deps}
+    end
+
+    @mib 1024 * 1024
+
+    # A package with a plain mix.exs and one `size`-byte file at `path`
+    # that mentions `mix` (so grep lists it) and holds no target read.
+    defp big(deps, name, path, size) do
+      dir = Path.join(deps, name)
+      File.mkdir_p!(Path.dirname(Path.join(dir, path)))
+      File.write!(Path.join(dir, "mix.exs"), "defmodule X.MixProject do end\n")
+      line = "mix data mix data mix data mix data mix data\n"
+      File.write!(Path.join(dir, path), :binary.copy(line, div(size, byte_size(line)) + 1))
+    end
+
+    defp own(deps, name, opts \\ []),
+      do: BuildCache.dep_target_agnostic_rule2?(deps, name, "mix", [own: true] ++ opts)
+
+    test "a doc file over 4 MiB is skipped by its path for the package", ctx do
+      big(ctx.deps, "docs", "dictionary.txt", 5 * @mib)
+      assert own(ctx.deps, "docs")
+      # Never sized or read: no time for a bounded scan is needed.
+      assert own(ctx.deps, "docs", scan_budget_ms: 0)
+      assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, "docs", "mix", docs: false)
+      # As a dependency, the file is still over its cap.
+      refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, "docs", "mix")
+    end
+
+    test "an Erlang header over 4 MiB is skipped with native_side and no transform", ctx do
+      big(ctx.deps, "hrl", "src/big.hrl", 5 * @mib)
+      assert own(ctx.deps, "hrl", native_side: true)
+      assert own(ctx.deps, "hrl", native_side: true, scan_budget_ms: 0)
+      # Without native_side it is code: scanned, which needs the time.
+      refute own(ctx.deps, "hrl", scan_budget_ms: 0)
+    end
+
+    test "a code file over 4 MiB with no target text is scanned for the package only", ctx do
+      big(ctx.deps, "json", "priv/data.json", 5 * @mib)
+      assert own(ctx.deps, "json")
+      assert BuildCache.dep_target_agnostic_rule2?(ctx.deps, "json", "mix", docs: false)
+      refute BuildCache.dep_target_agnostic_rule2?(ctx.deps, "json", "mix")
+      refute BuildCache.dep_target_agnostic?(ctx.deps, "json")
+
+      # Scanned, not trusted: a target read in it still counts.
+      File.write!(Path.join(ctx.deps, "json/priv/data.json"), "MIX_TARGET\n", [:append])
+      refute own(ctx.deps, "json")
+    end
+
+    test "a file over 64 MiB counts as a target read", ctx do
+      big(ctx.deps, "huge", "priv/data.json", 65 * @mib)
+      refute own(ctx.deps, "huge")
+    end
+
+    test "a bounded scan that dies, overruns its time or the package's budget counts", ctx do
+      big(ctx.deps, "slow", "priv/data.json", 5 * @mib)
+      assert own(ctx.deps, "slow")
+
+      refute own(ctx.deps, "slow", scan_hook: fn -> exit(:regex_engine_error) end)
+
+      refute own(ctx.deps, "slow",
+               scan_hook: fn -> Process.sleep(:infinity) end,
+               scan_timeout_ms: 50
+             )
+
+      refute own(ctx.deps, "slow", scan_budget_ms: 0)
+      # The kill leaves no scan running.
+      assert own(ctx.deps, "slow")
+    end
+  end
+
   describe "match_or_error?/2" do
     test "an engine error counts as a match" do
       # Catastrophic backtracking: PCRE gives up with a match limit error,
