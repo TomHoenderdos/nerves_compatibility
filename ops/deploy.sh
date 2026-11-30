@@ -315,6 +315,9 @@ if [[ $mode == builder ]]; then
 fi
 
 systemctl restart ncc-portal
+if [[ $mode == builder ]]; then
+  builder_restarted
+fi
 
 sleep_until_up() {
   for _ in $(seq 1 30); do
