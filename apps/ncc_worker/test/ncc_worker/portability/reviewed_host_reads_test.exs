@@ -46,6 +46,13 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
   def reads(def_line \\ 185, read_line \\ 194) do
     user = frame("node_name", 1, read_line)
 
+    Enum.map(
+      oban_events(def_line, read_line, user),
+      &Map.put(&1, "ts", 15)
+    )
+  end
+
+  defp oban_events(def_line, _read_line, user) do
     [
       %{
         "channel" => "env",
@@ -132,23 +139,50 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
     end
   end
 
-  describe "reviewed?/3" do
+  # The windows the reads are judged in: oban's 10 to 20, pkg's 30 to 40.
+  defp windows_ctx do
+    report = %Report{
+      closure: %{"packages" => ["pkg"], "deps" => []},
+      windows: [%{app: "oban", open: 10, close: 20}, %{app: "pkg", open: 30, close: 40}]
+    }
+
+    NccWorker.Portability.Context.build(System.tmp_dir!(), "pkg", report, [])
+  end
+
+  describe "reviewed?/4" do
     test "holds for each of the four reads in oban's own window" do
-      for event <- reads(), do: assert(ReviewedHostReads.reviewed?("oban", event, reviewed()))
+      for event <- reads(),
+          do: assert(ReviewedHostReads.reviewed?("oban", event, reviewed(), windows_ctx()))
     end
 
     test "holds in no other window, and for no unreviewed release" do
       for event <- reads() do
-        refute ReviewedHostReads.reviewed?("pkg", event, reviewed())
-        refute ReviewedHostReads.reviewed?(:outside, event, reviewed())
-        refute ReviewedHostReads.reviewed?("oban", event, %{})
+        refute ReviewedHostReads.reviewed?("pkg", event, reviewed(), windows_ctx())
+        refute ReviewedHostReads.reviewed?(:outside, event, reviewed(), windows_ctx())
+        refute ReviewedHostReads.reviewed?("oban", event, %{}, windows_ctx())
       end
+    end
+
+    # Fix round 1 (B1): the owner is not enough, the event must fall in the
+    # owner's own window; without a context nothing is reviewed.
+    test "holds only for an event in the owner's own window, and never without a context" do
+      for event <- reads(), ts <- [5, 25, 35, nil] do
+        refute ReviewedHostReads.reviewed?(
+                 "oban",
+                 Map.put(event, "ts", ts),
+                 reviewed(),
+                 windows_ctx()
+               ),
+               inspect(ts)
+      end
+
+      for event <- reads(), do: refute(ReviewedHostReads.reviewed?("oban", event, reviewed()))
     end
 
     test "holds only at the release's own lines" do
       # 2.17.0's lines on a 2.22.1 lock, and 2.22.1's lines swapped.
       for event <- reads(164, 173) ++ reads(194, 185),
-          do: refute(ReviewedHostReads.reviewed?("oban", event, reviewed()))
+          do: refute(ReviewedHostReads.reviewed?("oban", event, reviewed(), windows_ctx()))
     end
 
     test "holds for no other frame, argument, function, extent or caller" do
@@ -187,7 +221,11 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       ]
 
       for event <- changed,
-          do: refute(ReviewedHostReads.reviewed?("oban", event, reviewed()), inspect(event))
+          do:
+            refute(
+              ReviewedHostReads.reviewed?("oban", event, reviewed(), windows_ctx()),
+              inspect(event)
+            )
     end
   end
 
@@ -424,7 +462,12 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         closure: %{
           "packages" => ["pkg"],
           "deps" => [dep.("file_system", []), dep.("other", []), dep.("pkg", ["file_system"])]
-        }
+        },
+        windows: [
+          %{app: "file_system", open: 10, close: 20},
+          %{app: "other", open: 21, close: 29},
+          %{app: "pkg", open: 30, close: 40}
+        ]
       }
 
       ctx = NccWorker.Portability.Context.build(proj, "pkg", report, ["file_system"])
@@ -471,6 +514,7 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
       [
         %{
+          "ts" => 15,
           "channel" => "os_identity",
           "mfa" => "os:type/0",
           "arg" => %{},
@@ -481,6 +525,7 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           "caller" => user
         },
         %{
+          "ts" => 15,
           "channel" => "os_identity",
           "mfa" => "erlang:system_info/1",
           "arg" => %{"key" => "os_type"},
@@ -576,6 +621,24 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         refute ReviewedHostReads.reviewed?(:outside, event, reviewed, ctx.ctx)
         # Without the context its mix.exs cannot be told apart: not reviewed.
         refute ReviewedHostReads.reviewed?("file_system", event, reviewed)
+      end
+    end
+
+    # Fix round 1 (B1): `Context.owner/2` gives file_system any event whose
+    # first user frame is in its `mix.exs`, whatever window it ran in, so a
+    # dependent's module body calling file_system's alias fun is owned by
+    # file_system. Only file_system's own window is the review's.
+    test "holds only in file_system's own window", ctx do
+      reviewed = fs_reviewed()
+
+      for event <- fs_reads(ctx.mix_exs), ts <- [5, 25, 35, 45, nil] do
+        refute ReviewedHostReads.reviewed?(
+                 "file_system",
+                 Map.put(event, "ts", ts),
+                 reviewed,
+                 ctx.ctx
+               ),
+               inspect(ts)
       end
     end
   end
@@ -727,6 +790,17 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           ] do
         v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), opts)
         assert %{status: :pass, compile_inputs: [@linux]} = v, inspect(v.reason)
+        assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+      end
+    end
+
+    # Fix round 1 (B1): the same two events in pkg's own window (its module
+    # body running file_system's alias fun) or in another dependency's are
+    # owned by file_system too, and keep the item.
+    test "the same reads outside file_system's own window keep the item", ctx do
+      for ts <- [25, 35] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, ts), ctx.opts)
+        assert %{status: :pass, compile_inputs: [@linux]} = v, inspect({ts, v.reason})
         assert v.observations["trace_stats"]["reviewed_host_reads"] == []
       end
     end

@@ -345,25 +345,29 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   end
 
   @doc """
-  Whether `event`, in `owner`'s window, is one of the reviewed host reads of
-  `owner`'s release in `reviewed` (`reviewed_apps/3`). A review whose file
-  is `:mix_exs` needs `ctx`: the first user frame must be in `owner`'s own
-  `mix.exs` (`Context.mix_exs/3`).
+  Whether `event`, owned by `owner` and in `owner`'s own window of `ctx`
+  (`Context.window_of/2`), is one of the reviewed host reads of `owner`'s
+  release in `reviewed` (`reviewed_apps/3`). Never without `ctx`. A review
+  whose file is `:mix_exs` also needs the first user frame in `owner`'s
+  own `mix.exs` (`Context.mix_exs/3`).
   """
   @spec reviewed?(term(), map(), %{String.t() => map()}, Context.t() | nil) :: boolean()
   def reviewed?(owner, event, reviewed, ctx \\ nil)
 
-  def reviewed?(owner, %{"extent" => "frame"} = event, reviewed, ctx)
+  # Fix round 1 (B1): the event must fall in the owner's own window, as
+  # well as be the owner's. `Context.owner/2` gives a dependency every event
+  # whose first user frame is in its `mix.exs`, wherever it ran, and any
+  # closure dependency's `mix.exs` module can be called from any module body
+  # (a dependent running file_system's alias fun itself). Mix runs a
+  # dependency's aliases in its own window (`Context.window_of/2`).
+  def reviewed?(owner, %{"extent" => "frame"} = event, reviewed, %Context{} = ctx)
       when is_binary(owner) and is_map(reviewed) do
-    case reviewed do
-      %{^owner => release} ->
-        case Map.get(release, :entry) || Map.get(@reviewed, owner) do
-          %{reads: reads} = app -> Enum.any?(reads, &read?(event, &1, app, release, {owner, ctx}))
-          _ -> false
-        end
-
-      _ ->
-        false
+    with %{^owner => release} <- reviewed,
+         true <- Context.window_of(ctx, event["ts"]) == owner,
+         %{reads: reads} = app <- Map.get(release, :entry) || Map.get(@reviewed, owner) do
+      Enum.any?(reads, &read?(event, &1, app, release, {owner, ctx}))
+    else
+      _ -> false
     end
   end
 

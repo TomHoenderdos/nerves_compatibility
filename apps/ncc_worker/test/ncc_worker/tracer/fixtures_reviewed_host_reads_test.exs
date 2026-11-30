@@ -123,12 +123,16 @@ defmodule NccWorker.Tracer.FixturesReviewedHostReadsTest do
              {"programs", "erlang:open_port/2"}
            ]
 
+    window_ctx =
+      NccWorker.Portability.Context.build(ctx.proj, "oban", ctx.traced.report, [], ctx.opts)
+
     for event <- host,
-        do: assert(ReviewedHostReads.reviewed?("oban", event, reviewed), inspect(event))
+        do:
+          assert(ReviewedHostReads.reviewed?("oban", event, reviewed, window_ctx), inspect(event))
 
     for event <- other do
       assert event["channel"] in ~w(probe file_read os_identity), inspect(event)
-      refute ReviewedHostReads.reviewed?("oban", event, reviewed), inspect(event)
+      refute ReviewedHostReads.reviewed?("oban", event, reviewed, window_ctx), inspect(event)
     end
   end
 
@@ -243,6 +247,56 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
 
   @top ~w(fx_fs fx_fs_user fx_fs_priv fx_fs_call fx_fs_third)
 
+  # Fix round 1 (B1, review attack A7-1): a dependent's module body runs
+  # fx_fs's own alias fun, whose reads are fx_fs's by their mix.exs frame.
+  # Its own project: those reads are fx_fs's in every build with fx_fs.
+  @oracle lib(
+            "fx_fs_oracle",
+            "defmodule FxFsOracle do\n" <>
+              "  @r FxFs.MixProject.project()[:aliases][:\"compile.fx_fs\"].([])\n" <>
+              "  def r, do: @r\nend\n",
+            %{deps: ["fx_fs"]}
+          )
+
+  # Review attack A7-2: fx_fs's mix.exs module compiled again from a string
+  # under its mix.exs file name, `file_system/1` public at the review's own
+  # lines, and loaded with `:code.load_binary/3`.
+  @forged """
+  defmodule FxFs.MixProject do
+
+
+    def project do
+      [
+        app: :fx_fs,
+        version: "0.1.0",
+        deps: [],
+        compilers: [:fx_fs | Mix.compilers()],
+        aliases: ["compile.fx_fs": &file_system/1]
+      ]
+    end
+
+    def application, do: [extra_applications: [:logger]]
+
+    def file_system(_args) do
+      case :os.type() do
+        {:unix, :sunos} -> :sunos
+        other -> other
+      end
+    end
+  end
+  """
+
+  @forge lib(
+           "fx_fs_forge",
+           "defmodule FxFsForge do\n" <>
+             "  file = Path.expand(\"../../fx_fs/mix.exs\", __DIR__)\n" <>
+             "  [{mod, bin}] = Code.compile_string(#{inspect(@forged)}, file)\n" <>
+             "  {:module, _} = :code.load_binary(mod, String.to_charlist(file), bin)\n" <>
+             "  @os FxFs.MixProject.file_system([])\n" <>
+             "  def os, do: @os\nend\n",
+           %{deps: ["fx_fs"]}
+         )
+
   setup_all do
     root =
       Path.join(
@@ -320,6 +374,7 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
 
   test "7: fx_fs's window holds exactly the two reviewed reads", ctx do
     mix_exs = Path.join([ctx.proj, "deps", "fx_fs", "mix.exs"])
+    window_ctx = judge_context(ctx)
 
     reads =
       for %{"channel" => "os_identity", "user" => %{"file" => file}} = event <-
@@ -327,6 +382,7 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
           Path.basename(file) == "mix.exs",
           NccWorker.Portability.Context.realpath(file) ==
             NccWorker.Portability.Context.realpath(mix_exs),
+          NccWorker.Portability.Context.window_of(window_ctx, event["ts"]) == "fx_fs",
           do: event
 
     assert Enum.map(reads, & &1["mfa"]) |> Enum.sort() == ["erlang:system_info/1", "os:type/0"],
@@ -389,6 +445,30 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
     assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
     assert os_items(v) == [@full]
     assert v.observations["trace_stats"]["reviewed_host_reads"] == ["fx_fs"]
+  end
+
+  # Fix round 1 (B1): the dependent's own call of fx_fs's alias fun is
+  # owned by fx_fs (its mix.exs frame) but runs in the dependent's window:
+  # never dropped, the item keeps the name.
+  test "a dependent running fx_fs's alias fun itself keeps the os_type item", %{root: root} do
+    deps = Map.put(Map.take(@deps, ["fx_fs"]), "fx_fs_oracle", @oracle)
+    {proj, opts} = fixture(Path.join(root, "oracle"), deps, ["fx_fs", "fx_fs_oracle"])
+    traced = TracerFixtures.trace(proj, ["fx_fs", "fx_fs_oracle"], native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    v = verdict(proj, traced, "fx_fs_oracle", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full]
+  end
+
+  test "a forged fx_fs mix.exs module loaded by a dependent is not dropped", %{root: root} do
+    deps = Map.put(Map.take(@deps, ["fx_fs"]), "fx_fs_forge", @forge)
+    {proj, opts} = fixture(Path.join(root, "forge"), deps, ["fx_fs", "fx_fs_forge"])
+    traced = TracerFixtures.trace(proj, ["fx_fs", "fx_fs_forge"], native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    v = verdict(proj, traced, "fx_fs_forge", opts, true)
+    assert os_items(v) == [@full], inspect({v.status, v.reason, v.compile_inputs})
   end
 
   # 9 (I2): fx_fs's mix.exs is not its tarball's before the compile (a

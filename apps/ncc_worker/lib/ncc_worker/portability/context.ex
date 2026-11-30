@@ -974,6 +974,13 @@ defmodule NccWorker.Portability.Context do
   Whom an event counts against: the dependency whose `mix.exs` its first user
   frame is in (spec R4), the wrapper project for our own `mix.exs`, else the
   window or quiet interval its timestamp falls in, else `:outside`.
+
+  The `mix.exs` attribution holds wherever the code ran: any module body can
+  call a closure dependency's `mix.exs` module (its alias funs included), so
+  the owner is not the window. A rule that lets something through, or calls
+  something the package's own, on the owner must also ask the window
+  (`window_of/2`): `ReviewedHostReads.reviewed?/4` and `native_clean`'s
+  build-path read do (design S24, fix round 1).
   """
   @spec owner(t(), map()) :: String.t() | :outside | :quiet | :wrapper
   def owner(ctx, event) do
