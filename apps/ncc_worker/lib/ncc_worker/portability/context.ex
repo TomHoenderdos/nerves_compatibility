@@ -297,7 +297,7 @@ defmodule NccWorker.Portability.Context do
   # VM's events (`:outside` too), by app for a child VM's. The first is the
   # one a reason names; a judge that lets a window through by its marks
   # (`NccWorker.Portability.ConfigReads`) needs every one.
-  defp nested(ctx, report), do: marks(ctx, report, &nested_mark?/3)
+  defp nested(ctx, report), do: marks(ctx, report, "nested_compile", &nested_mark?/3)
 
   # S23 review round 1 (B1): the windows a module was compiled in under an
   # Env no module body of that file made (`module_compile`:
@@ -305,18 +305,21 @@ defmodule NccWorker.Portability.Context do
   # `Module.eval_quoted/2,3,4`), by owner, each mark once: a module body
   # there can name any file and line. Only the patch-invariant version rule
   # reads them (`NccWorker.Portability.Events`); `nested` stays as it was.
-  defp module_compiles(ctx, report), do: marks(ctx, report, &module_compile_mark?/3)
+  defp module_compiles(ctx, report),
+    do: marks(ctx, report, "module_compile", &module_compile_mark?/3)
 
-  defp marks(ctx, report, mark?) do
+  # Each event of `channel` that `mark?` takes, by owner; `owner/2` runs
+  # only for that channel's events.
+  defp marks(ctx, report, channel, mark?) do
     main =
-      for e <- report.events,
+      for %{"channel" => ^channel} = e <- report.events,
           owner = owner(ctx, e),
           mark?.(ctx, e, owner),
           do: {owner, e["mfa"]}
 
     children =
       for {app, %{events: events}} <- report.children,
-          e <- events,
+          %{"channel" => ^channel} = e <- events,
           mark?.(ctx, e, app),
           do: {app, e["mfa"]}
 

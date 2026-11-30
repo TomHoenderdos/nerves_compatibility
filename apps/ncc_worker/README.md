@@ -855,50 +855,59 @@ compiled under `@file` naming that path and the `mix.exs` module's own name. Old
 Revision 37 (S23): a module-body `System.version/0` read whose every use on its line keeps the major and minor alone
 needs no `Version.match?/2` or `Version.compare/2` comparison. `Events` marks the read (`"invariant"`, the line's read
 count and forms) when the module body made the call itself (an `elixir_compiler_N` user frame that is the read's
-caller, frame for frame, `first_kind` `user`); in the Mix VM, whose end line says no code but the Elixir install's was
-loaded under `Version`, `Float`, `String` or `Kernel` during the trace (`foreign_loads`: the forms call their
-functions untraced); in a window where package code started no nested compile and compiled no module under an Env that
-a module body of the same file did not make (`Context.module_compiles`: `:elixir_module.compile/6` under another file,
-from a function frame or from erl_eval, and `Module.eval_quoted/2,3,4`; a `defmodule` nested in a module body is not
-one); from a file the owner's Elixir compiler compiled in that window (`NccWorker.Portability.CompiledSources`, the
-`.mix/compile.elixir` manifest of a build dir the traced compile removes first), that is a member of a tree that
-matched its verified tarball before the compile and still has that member's bytes; on a line
-`NccWorker.Portability.PatchInvariant.site/2` passes. Each read on the line must be the whole subject of one of five
-forms (pipes read as `Kernel.|>/2` expands them): `elem(Float.parse(v), 0)` (the float stops at the `.` before the
-patch: mimic 2.5.0's `@elixir_version`); `Version.parse!(v).major` or `.minor`; `(&(B)).(Version.parse!(v))` with `B`
-built only from `&1.major`, `&1.minor`, integers, booleans, comparisons, `and`/`or`/`&&`/`||`/`not`/`!`, tuples and
-lists (dialyxir 1.4.8's and 1.4.9's `project.ex:467`); `case Version.parse(v) do` with `{:ok, v}`, `{:ok, _}`,
-`:error` and `_` clauses whose bodies are such expressions; and a comparison (`< > <= >= == != === !==`) with a plain
-string `"A.B"`: every version of the minor starts with `"major.minor."`, so Erlang's byte order decides it against a
-literal of one dot and a last digit before the patch (path_glob 0.2.0's `System.version() >= "1.11"`). Each read must
-run exactly once per module body: a statement of a `defmodule` body, reached only through an `if`/`unless` condition,
-an attribute value, comparison operands, the left operand of `&&`, `||`, `and`, `or`, and `not`/`!`. The file may not
-`import Kernel` or alias, `require ..., as:` or name a module `System`, `Version`, `Float`, `Code`, `Mix` or `Kernel`,
-and every module-level line up to the read's holds only `defmodule` with a literal name, def heads and bodies (their
-unquote fragments are module-level code), `defdelegate` with a literal `to:` and an atom `as:`, `alias`, `import` and
-`require` with a literal target and data options (`as:` an alias, `warn:` a boolean, `only:`/`except:` a name-arity
-list or `:functions`/`:macros`/`:sigils`), attributes with data values, typespecs, `if`/`unless`, `defstruct`,
-`defexception`, the operators, the forms, `Code.ensure_loaded?/1` of an alias and `Mix.env/0`: a `use`, an imported or
-required macro, a macro call as a target, option or module name, or any other call there could alias `Version` or
-import over Kernel's `elem/2` and operators. `Mix.env/0` reads the dependency's own env (Mix compiles a dependency
-under its `:env` option, `:prod` by default: `Mix.Dep.in_dependency/3`), which a build records as `dep_env` and the
-client compares with the dependency's env in the user's project (`Precompiled.Match`, `dep_env_reason/2`).
-`ElixirVersion` lets a marked read through only when every read of the window at that file and line has the same mark,
-there are exactly as many as the line holds and as the mark has forms (a callee's tail call, or code a later macro
-emits under the line, is one more: `FixturesVersionSitesTest`'s `fx_hidden`), and each form gives one value over the
-built version and every patch of its minor with its `-dev` and `-rc.N` pre-releases. What keeps refusing: a bound
-variable (croma 0.13.0), the struct or string kept whole (serum 1.5.1's `@elixir_version
-Version.parse!(System.version())`, spandex_datadog 1.4.0's `@headers`), a def's unquote fragment (version_tasks
-0.12.0's `unquote(System.version())`), `.patch`, `.pre`, `.build`, `Float.parse/1`'s rest, a literal with a patch, a
-read in a branch or right operand, a function-body read run at compile time, any read in a `mix.exs` (R4's), and a
-line after a `use` (wallaby 0.31.0's `selenium.ex:382` follows `use Supervisor` and stays on its reviewed entry). The
-frame's file and line are trusted only as far as these checks go. A module body's frame takes its file from the Env it
-is compiled under (`Env.file`: `:elixir_module.compile/6`, `@file` with a `defmodule` at run time,
-`Module.eval_quoted/4`'s `file:`), never from quote metadata (`keep:`, `quote file:` and `location: :keep` leave it at
-the compiled file; only `line:` moves the line). A forged file Mix never compiled fails the compiled-sources check
-(`fx_forged`, `fx_forged_tail`, `fx_innocent`, `fx_eval`); one Mix did compile runs its own read on that line, and the
-exact count refuses; the compile that forged it marks the window besides (`module_compiles`). A dependency that
-replaces the forms' modules in the VM fails `foreign_loads` (`FixturesVersionForeignTest`).
+caller, frame for frame, `first_kind` `user`); in the Mix VM, whose end line says no module the Elixir install or OTP
+ships a beam for had any other code loaded during the trace (`foreign_loads`, from the tracer's load history: the
+forms call their functions untraced, and those reach far past their own module, `Version.parse!/1` parsing in
+`Version.Parser`; a protocol Mix consolidated is the one other code allowed), no closure dependency's ebin holds a
+module-body beam (`elixir_compiler_*`), and package code wrote nothing in a closure dependency's build dir but its
+ebin (nor under any build dir's `.mix/` in a child VM); in a window where package code started no nested compile,
+compiled no module under an Env that a module body of the same file did not make and loaded no module itself
+(`Context.module_compiles`: `:elixir_module.compile/6` under another file, from a function frame or from erl_eval,
+`Module.eval_quoted/2,3,4`, and `erlang:load_module/2`, `erlang:prepare_loading/2`, `code:load_binary/3` or
+`code:load_abs/1,2` by package code; a `defmodule` nested in a module body is not one, nor the compiler's own loads);
+from a file the owner's Elixir compiler compiled in that window, both by the trace (the files each
+`Kernel.ParallelCompiler.compile_to_path/3` call was handed, `elixir_compile` lines, `Context.elixir_compiled`) and by
+the `.mix/compile.elixir` manifest of a build dir the traced compile removes first
+(`NccWorker.Portability.CompiledSources`), that is a member of a tree that matched its verified tarball before the
+compile and still has that member's bytes; on a line `NccWorker.Portability.PatchInvariant.site/2` passes. Each read
+on the line must be the whole subject of one of five forms (pipes read as `Kernel.|>/2` expands them):
+`elem(Float.parse(v), 0)` (the float stops at the `.` before the patch: mimic 2.5.0's `@elixir_version`);
+`Version.parse!(v).major` or `.minor`; `(&(B)).(Version.parse!(v))` with `B` built only from `&1.major`, `&1.minor`,
+integers, booleans, comparisons, `and`/`or`/`&&`/`||`/`not`/`!`, tuples and lists (dialyxir 1.4.8's and 1.4.9's
+`project.ex:467`); `case Version.parse(v) do` with `{:ok, v}`, `{:ok, _}`, `:error` and `_` clauses whose bodies are
+such expressions; and a comparison (`< > <= >= == != === !==`) with a plain string `"A.B"`: every version of the minor
+starts with `"major.minor."`, so Erlang's byte order decides it against a literal of one dot and a last digit before
+the patch (path_glob 0.2.0's `System.version() >= "1.11"`). Each read must run exactly once per module body: a
+statement of a `defmodule` body, reached only through an `if`/`unless` condition, an attribute value, comparison
+operands, the left operand of `&&`, `||`, `and`, `or`, and `not`/`!`. The file may not `import Kernel` or alias,
+`require ..., as:` or name a module `System`, `Version`, `Float`, `Code`, `Mix` or `Kernel`, and every module-level
+line up to the read's holds only `defmodule` with a literal name, def heads and bodies (their unquote fragments are
+module-level code), `defdelegate` with a literal `to:` and an atom `as:`, `alias`, `import` and `require` with a
+literal target and data options (`as:` an alias, `warn:` a boolean, `only:`/`except:` a name-arity list or
+`:functions`/`:macros`/`:sigils`), attributes with data values, typespecs, `if`/`unless`, `defstruct`, `defexception`,
+the operators, the forms, `Code.ensure_loaded?/1` of an alias and `Mix.env/0`: a `use`, an imported or required macro,
+a macro call as a target, option or module name, or any other call there could alias `Version` or import over Kernel's
+`elem/2` and operators. `Mix.env/0` reads the dependency's own env (Mix compiles a dependency under its `:env` option,
+`:prod` by default: `Mix.Dep.in_dependency/3`), which a build records as `dep_env` and the client compares with the
+dependency's env in the user's project (`Precompiled.Match`, `dep_env_reason/2`). `ElixirVersion` lets a marked read
+through only when every read of the window at that file and line has the same mark, there are exactly as many as the
+line holds and as the mark has forms (a callee's tail call, or code a later macro emits under the line, is one more:
+`FixturesVersionSitesTest`'s `fx_hidden`), and each form gives one value over the built version and every patch of its
+minor with its `-dev` and `-rc.N` pre-releases. What keeps refusing: a bound variable (croma 0.13.0), the struct or
+string kept whole (serum 1.5.1's `@elixir_version Version.parse!(System.version())`, spandex_datadog 1.4.0's
+`@headers`), a def's unquote fragment (version_tasks 0.12.0's `unquote(System.version())`), `.patch`, `.pre`,
+`.build`, `Float.parse/1`'s rest, a literal with a patch, a read in a branch or right operand, a function-body read
+run at compile time, any read in a `mix.exs` (R4's), and a line after a `use` (wallaby 0.31.0's `selenium.ex:382`
+follows `use Supervisor` and stays on its reviewed entry). The frame's file and line are trusted only as far as these
+checks go. A module body's frame takes its file from the Env it is compiled under (`Env.file`:
+`:elixir_module.compile/6`, `@file` with a `defmodule` at run time, `Module.eval_quoted/4`'s `file:`), never from
+quote metadata (`keep:`, `quote file:` and `location: :keep` leave it at the compiled file; only `line:` moves the
+line). A forged file Mix never compiled fails the compiled-files checks (`fx_forged`, `fx_forged_tail`, `fx_innocent`,
+`fx_eval`); one Mix did compile runs its own read on that line, and the exact count refuses. A forging compile through
+Elixir's compiler, or a hand-made module body loaded by package code, also marks the window (`module_compiles`); one
+written as a beam into an ebin, or a manifest rewritten in the build dir, fails `forms_kept` (`fx_manifest`,
+`fx_spawned`, `fx_beam`). A dependency that loads other code under any module the Elixir install or OTP ships fails
+`foreign_loads` (`FixturesVersionForeignTest`: a fake `Float`, `Version.Parser` and `:erl_tar`).
 
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
@@ -1409,9 +1418,10 @@ reviewed `System.version/0` reads of toolshed 0.5.0, toml 0.7.0, dialyxir 1.4.9,
 5.0.1 and wallaby 0.31.0 (`NccWorker.Portability.ElixirVersion`, `@reviewed_reads`: each release by its outer
 checksum, its tree verified, every read at a reviewed site), and from judge revision 37 a module-body read whose line
 keeps only the major and minor (`NccWorker.Portability.PatchInvariant`, revision 37 above). A trace pass that does
-not name its config reads at all is judged "portability could not be judged" and publishes nothing. A `pure_elixir` system result whose files are
-published carries the same list and `"compile_env_rule": 1`; one whose `.app` cannot be read (`compile_env` `null`,
-which no client matches) publishes nothing either, as "portability could not be judged".
+not name its config reads at all is judged "portability could not be judged" and publishes nothing. A `pure_elixir`
+system result whose files are published carries the same list and `"compile_env_rule": 1`; one whose `.app` cannot
+be read (`compile_env` `null`, which no client matches) publishes nothing either, as "portability could not be
+judged".
 
 One dropped read depends on its window: the type checker's `{elixir, ansi_enabled}` read from `Module.Types.Apply`,
 which colours the offending argument while it formats a warning. The warning goes to Mix, which keeps it under `.mix`,

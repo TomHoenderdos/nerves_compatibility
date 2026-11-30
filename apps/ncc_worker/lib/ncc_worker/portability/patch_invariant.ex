@@ -91,12 +91,15 @@ defmodule NccWorker.Portability.PatchInvariant do
 
   What the line does not show, `NccWorker.Portability.Events` and
   `NccWorker.Portability.ElixirVersion` check from the trace: the file is
-  one Mix compiled in the window (`CompiledSources`; a module body's frame
-  takes its file from the Env it is compiled under, which a dependency can
-  set, never from quote metadata), no module was compiled there under an
-  Env no module body of its file made (`Context.module_compiles`), no code
-  but the install's was loaded under `Version`, `Float`, `String` or
-  `Kernel` (`Context.forms_kept`), and the count.
+  one Mix's compiler was handed in the window and its manifest names
+  (`Context.elixir_compiled`, `CompiledSources`; a module body's frame takes
+  its file from the Env it is compiled under, which a dependency can set,
+  never from quote metadata), no module was compiled there under an Env no
+  module body of its file made and package code loaded none itself
+  (`Context.module_compiles`), no other code was loaded under any module
+  the Elixir install or OTP ships, nothing was written in a build dir but
+  an ebin and no module-body beam sits in one (`Context.forms_kept`), and
+  the count.
 
   Never raises.
   """

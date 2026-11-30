@@ -1174,14 +1174,18 @@ defmodule NccWorker.Portability.Events do
   # Judge revision 37: a `System.version/0` read the module body of a
   # closure dependency's source file made itself (the user frame is an
   # `elixir_compiler_N` frame and the read's caller, frame for frame), in
-  # the Mix VM of a trace whose end line lists no foreign load of the
-  # forms' modules (`Context.forms_kept`), in a window where package code
-  # compiled nothing itself (`Context.nested`) and compiled no module under
-  # an Env no module body of its file made (`Context.module_compiles`), from
-  # a file the owner's Elixir compiler compiled in that window
-  # (`CompiledSources`: a module body's frame takes its file from the Env,
-  # which `:elixir_module.compile/6`, `@file` and `Module.eval_quoted/4`
-  # set; a forged name is a file whose own read never ran), that is a member
+  # the Mix VM of a trace that holds for the whole compile
+  # (`Context.forms_kept`: no other code loaded under an Elixir or OTP
+  # module, no package write in a build dir but an ebin, no module-body
+  # beam in an ebin), in a window where package code compiled nothing
+  # itself (`Context.nested`), compiled no module under an Env no module
+  # body of its file made and loaded no module itself
+  # (`Context.module_compiles`), from a file the owner's Elixir compiler
+  # compiled in that window, by the trace (`Context.elixir_compiled`) and by
+  # its manifest (`CompiledSources`; a module body's frame takes its file
+  # from the Env, which `:elixir_module.compile/6`, `@file` and
+  # `Module.eval_quoted/4` set; a forged name is a file whose own read never
+  # ran), that is a member
   # of the dependency's tree that matched its verified tarball before the
   # compile and still has that member's bytes (so the analysed source is the
   # compiled one), on a line `PatchInvariant.site/2` passes, carries
