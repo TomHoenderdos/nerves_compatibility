@@ -60,7 +60,9 @@ the safer default — the CDN should allow-list the paths it caches rather
 than cache by default and bypass a list:
 
 - `/root.json`, `/batch.json`, `/batches/<n>.json`: signed metadata, short
-  lived (`public, max-age=60, must-revalidate`, revalidated by `etag`)
+  lived (`public, max-age=60, must-revalidate`, revalidated by `etag`). The
+  portal deletes batches older than 7 days, except the newest, and
+  `/batches/<n>.json` then answers `404`
 - `/manifests/<package>.json`, `/v2/manifests/<package>.json`: change with
   every batch (`private, max-age=60`)
 - every other path under the origin (and anything outside `/api/precompiled`,
@@ -125,6 +127,11 @@ file blob on the strength of a newer batch existing:
   never evict a `/files/<sha256>`, `*/manifests/by-sha/<sha256>.json` or
   `/systems/by-sha/<sha256>.json` object it has ever served, for the same reason the portal doesn't — an
   older, still-fresh client's batch may still name it.
+- **Deleting old batches deletes no manifest.** The portal keeps signed
+  batches for 7 days (`Portal.Workers.BatchRetention`, the newest always
+  kept). The by-sha routes do not read the batches: they serve any sha some
+  batch once named, so a manifest named only by a deleted batch stays
+  servable, and a client's recorded `manifest_sha256` stays fetchable.
 - **Purging is only for taking bytes off the CDN outright** — for example on
   a legal request — never for correctness. The cached paths (section 2) never
   need it in the ordinary course of operation.

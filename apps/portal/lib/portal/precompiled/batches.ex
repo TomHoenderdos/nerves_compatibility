@@ -164,6 +164,8 @@ defmodule Portal.Precompiled.Batches do
     # No locking: this runs from one Oban cron job with a uniqueness
     # constraint, so concurrent calls do not occur in production,
     # and `unique_sequence` turns any race into an error, not duplicate data.
+    # `Portal.Workers.BatchRetention` never deletes the newest row, so the
+    # sequence read here never goes back while old batches are deleted.
     sequence =
       case latest() do
         nil -> 1

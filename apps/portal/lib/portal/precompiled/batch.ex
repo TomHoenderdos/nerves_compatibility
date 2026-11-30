@@ -1,8 +1,10 @@
 defmodule Portal.Precompiled.Batch do
   @moduledoc """
   One signed batch index: the sequence, issue and expiry, the payload bytes
-  and the signatures over them. Append-only; the table is the public
-  history the signing RFC asks for.
+  and the signatures over them. Rows are inserted and never changed.
+  `Portal.Workers.BatchRetention` deletes the ones inserted more than seven
+  days ago, never the newest, whose sequence the next batch continues from;
+  so the table is the last seven days of signed history, not all of it.
   """
   use Ash.Resource, domain: Portal.Precompiled, data_layer: AshPostgres.DataLayer
 

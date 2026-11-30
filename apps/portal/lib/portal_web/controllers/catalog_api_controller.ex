@@ -413,7 +413,9 @@ defmodule PortalWeb.CatalogApiController do
     summary: "A past signed batch",
     description:
       "A batch by its sequence number, in the same envelope as the newest one: to audit " <>
-        "history, or to re-verify a manifest fetched against an older batch.",
+        "recent history, or to re-verify a manifest fetched against an older batch. Batches " <>
+        "older than 7 days are deleted, except the newest, and then answer 404 like a " <>
+        "sequence never signed.",
     parameters: [
       sequence: [
         in: :path,
@@ -425,7 +427,8 @@ defmodule PortalWeb.CatalogApiController do
     responses: [
       ok: {"The batch", "application/json", SignedEnvelope, headers: @etag_header},
       not_modified: @not_modified,
-      not_found: {"No batch with that sequence", "application/json", Error}
+      not_found:
+        {"No batch with that sequence, or one deleted after 7 days", "application/json", Error}
     ]
 
   def precompiled_batch_history(conn, %{"sequence" => raw}) do
