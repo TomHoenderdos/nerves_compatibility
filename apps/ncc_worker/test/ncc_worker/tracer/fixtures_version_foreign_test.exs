@@ -113,6 +113,91 @@ defmodule NccWorker.Tracer.FixturesVersionForeignTest do
     "otp" => {:erl_tar, @fake_otp, @float_user, ["erl_tar"]}
   }
 
+  # S23 review round 3 (Fable I4, fx_sleeper), in host mode, the mode that
+  # names Mix's consolidated dir: the fake Version.Parser written into the
+  # loader's own ebin (a write the build-dir check allows), the install's
+  # code deleted so the code server loads the fake on the next call, and a
+  # spawned waiter that copies the fake into the project's consolidated dir
+  # once Mix's consolidation has written it, so the end-of-trace check found
+  # that copy and excused the load. "sleeper_split": the loader in a
+  # dependency compiled first; "sleeper_same": in another file of the
+  # reading dependency, which requires it first.
+  # A refusal's reason with the run's project dir (either spelling of a
+  # macOS temp dir) and the compiler module's number left out.
+  defp normalize(reason, proj) do
+    reason =
+      Enum.reduce(["/private" <> proj, proj], reason, &String.replace(&2, &1, "<proj>"))
+
+    Regex.replace(~r/elixir_compiler_\d+/, reason, "elixir_compiler_N")
+  end
+
+  defp sleeper(forms) do
+    """
+    defmodule FxLoader do
+      forms = #{inspect(forms, limit: :infinity)}
+      {:ok, Version.Parser, bin} = :compile.forms(forms, [:binary])
+      File.write!(Path.join(Mix.Project.compile_path(), "Elixir.Version.Parser.beam"), bin)
+      :code.purge(Version.Parser)
+      :code.delete(Version.Parser)
+      dir = Mix.Project.consolidation_path()
+
+      spawn(fn ->
+        wait = fn wait ->
+          if File.exists?(Path.join(dir, "Elixir.String.Chars.beam")) do
+            File.write!(Path.join(dir, "Elixir.Version.Parser.beam"), bin)
+          else
+            Process.sleep(5)
+            wait.(wait)
+          end
+        end
+
+        wait.(wait)
+      end)
+
+      def ok, do: :ok
+    end
+    """
+  end
+
+  @same_user """
+  defmodule FxUser do
+    require FxLoader
+    @major Version.parse!(System.version()).major
+
+    def major, do: @major
+  end
+  """
+
+  @sleepers %{
+    "sleeper_split" => {:sleeper_split, @major_user},
+    "sleeper_same" => {:sleeper_same, @same_user}
+  }
+
+  # The dependencies of a case, and the trace mode.
+  defp specs({:sleeper_split, user}) do
+    {%{
+       "fx_loader" =>
+         {%{"lib/fx_loader.ex" => sleeper(@fake_parser)}, mix_exs("fx_loader", "[]")},
+       "fx_user" =>
+         {%{"lib/fx_user.ex" => user},
+          mix_exs("fx_user", ~s([{:fx_loader, path: "../fx_loader"}]))}
+     }, :host}
+  end
+
+  defp specs({:sleeper_same, user}) do
+    files = %{"lib/fx_loader.ex" => sleeper(@fake_parser), "lib/fx_user.ex" => user}
+    {%{"fx_user" => {files, mix_exs("fx_user", "[]")}}, :host}
+  end
+
+  defp specs({module, forms, user, _loads}) do
+    {%{
+       "fx_loader" => {loader(module, forms), mix_exs("fx_loader", "[]")},
+       "fx_user" =>
+         {%{"lib/fx_user.ex" => user},
+          mix_exs("fx_user", ~s([{:fx_loader, path: "../fx_loader"}]))}
+     }, :judge}
+  end
+
   defp mix_exs(name, deps) do
     """
     defmodule #{Macro.camelize(name)}.MixProject do
@@ -129,18 +214,12 @@ defmodule NccWorker.Tracer.FixturesVersionForeignTest do
     on_exit(fn -> File.rm_rf(root) end)
 
     runs =
-      @cases
+      Map.merge(@cases, @sleepers)
       |> Task.async_stream(
-        fn {name, {module, forms, user, _loads}} ->
+        fn {name, spec} ->
           dir = Path.join(root, name)
           hex_home = Path.join(dir, "hex")
-
-          specs = %{
-            "fx_loader" => {loader(module, forms), mix_exs("fx_loader", "[]")},
-            "fx_user" =>
-              {%{"lib/fx_user.ex" => user},
-               mix_exs("fx_user", ~s([{:fx_loader, path: "../fx_loader"}]))}
-          }
+          {specs, mode} = specs(spec)
 
           releases =
             Map.new(specs, fn {app, {files, mix}} ->
@@ -153,7 +232,7 @@ defmodule NccWorker.Tracer.FixturesVersionForeignTest do
 
           proj = TracerFixtures.project(dir, ["fx_user"], deps)
           trees = Trees.snapshot(proj, releases, hex_home, [])
-          traced = TracerFixtures.trace(proj, ["fx_user"])
+          traced = TracerFixtures.trace(proj, ["fx_user"], mode: mode)
 
           {name,
            %{
@@ -197,6 +276,54 @@ defmodule NccWorker.Tracer.FixturesVersionForeignTest do
 
       assert String.starts_with?(reason, @refusal), reason
       assert reason =~ "(lib/fx_user.ex:2)"
+    end
+  end
+
+  for {name, line} <- [{"sleeper_split", 2}, {"sleeper_same", 3}] do
+    test "#{name}: a fake copied into the consolidated dir excuses nothing", ctx do
+      run = ctx.runs[unquote(name)]
+      assert {:ok, 0} = run.traced.result, run.traced.log
+      assert Enum.all?(run.trees, &match?({_, {:ok, _}}, &1)), inspect(run.trees)
+      # Exactly the fake: Mix's consolidation of the wrapper project reloads
+      # String.Chars, List.Chars and Enumerable from the consolidated dir
+      # once every window closed, which is allowed.
+      assert run.traced.report.ending["foreign_loads"] == ["Elixir.Version.Parser"]
+
+      v = TracerFixtures.judge(run.proj, "fx_user", run.traced, [], run.opts)
+      assert %{status: :skip} = v
+
+      assert [read] =
+               for(
+                 %{"mfa" => "System.version/0", "file" => "lib/fx_user.ex"} = item <-
+                   v.observations["elixir_version"] || [],
+                 do: item
+               )
+
+      assert read["line"] == unquote(line)
+      refute Map.has_key?(read, "invariant")
+
+      # The exact set, with the project dir and the compiler module's number
+      # left out: the revision 37 refusal of the read, and the older rules'
+      # refusals of the waiter's poll of the consolidated dir and of its copy
+      # into it. Which window a poll falls in is timing, so the host read's
+      # owners are not part of the set; the other two owners are.
+      refusals =
+        for %{"owner" => o, "reason" => r} <- v.observations["refusals"] || [],
+            do: {o, normalize(r, run.proj)}
+
+      consolidated = "<proj>/_build/host/lib/fixture_wrapper/consolidated"
+
+      assert refusals |> Enum.map(&elem(&1, 1)) |> MapSet.new() ==
+               MapSet.new([
+                 "compile-time host read: file:read_file_info/2 #{consolidated}/Elixir.String.Chars.beam" <>
+                   " in elixir_compiler_N.-__MODULE__/1-fun-0-/3 (lib/fx_loader.ex:11)",
+                 "compile-time write outside ebin: file:write_file/3 #{consolidated}/Elixir.Version.Parser.beam",
+                 @refusal <> " in elixir_compiler_N (lib/fx_user.ex:#{unquote(line)})"
+               ]),
+             inspect(refusals, pretty: true)
+
+      assert [{"fx_user", _}] = Enum.filter(refusals, &String.starts_with?(elem(&1, 1), @refusal))
+      assert [{"outside", _}] = Enum.filter(refusals, &(elem(&1, 1) =~ "write outside ebin"))
     end
   end
 end

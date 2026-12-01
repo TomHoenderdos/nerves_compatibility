@@ -10,7 +10,7 @@
 %% Exported for the tests: stage-1 classification that never crashes.
 -export([safe_extent/4, maps_libs/1, built_fields/2, loaded_by_mix/0, object_verdict/4,
          installed_app/3, cache_hit/2, canary_patterns/0, code_prepared/3, code_finished/2,
-         foreign_loads/1,
+         foreign_loads/2,
          prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2]).
 
 -include_lib("kernel/include/file.hrl").
@@ -96,6 +96,8 @@
 %% it fails every check until the end.
 %% consolidated: the project's protocol consolidation dir, named by the
 %% driver after the project compile (host mode), else none.
+%% closed: the latest window close time the driver sent, else none
+%% (foreign_loads/2).
 %% sweep: {on, WorkerStart} when the worker asked the Mix VM to sweep the
 %% container at each window boundary (NCC_TRACE_SWEEP, read at start, before
 %% any package code runs), else off.
@@ -112,7 +114,7 @@
              dropped_probes = 0, compact = false, ensured_seen = #{},
              max_calls, max_user, max_queue, overflow = false, final = false,
              returns = #{}, values = #{}, value_bytes = 0, max_value_bytes,
-             consolidated = none, sweep = off, gc_at = ?GC_GROWTH}).
+             consolidated = none, closed = none, sweep = off, gc_at = ?GC_GROWTH}).
 
 %% --- API used by the driver ---------------------------------------------
 
@@ -1726,7 +1728,7 @@ request({window_close, App, Ts, Delivered}, _From, St0) ->
     {Checks, St1} = closing_checks(St0, Delivered),
     %% Every trace message of the window is handled by now (closing_checks/2
     %% waits for their delivery): a later compact line is another window's.
-    St = St1#st{ensured_seen = #{}},
+    St = St1#st{ensured_seen = #{}, closed = latest(St1#st.closed, Ts)},
     write(St, (maps:merge(Checks, libs_fields(mapped_libs())))#{kind => window_close, app => App,
                                                                 ts => Ts}),
     {ok, St};
@@ -1867,7 +1869,7 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
                       final_sentinel => St#st.final, overflow => St#st.overflow,
                       late_loaded => Late, in_memory => InMemory,
                       in_memory_over => InMemoryOver,
-                      foreign_loads => foreign_loads(St#st.consolidated)}),
+                      foreign_loads => foreign_loads(St#st.consolidated, St#st.closed)}),
     ok = write_out(Fd),
     _ = file:close(Fd),
     _ = quietly(fun() -> trace:session_destroy(Session) end),
@@ -2226,30 +2228,41 @@ prepared(Md5, Ts, Prepared) ->
 %% the trace is named here: code_prepared/3 keeps each version (every load
 %% passes PREPARE_LOADING, and a version put back later still counts; a
 %% history past its cap counts as other code). The one other code allowed
-%% is a protocol Mix consolidated, from the dir the driver named
-%% (consolidated/2). At most ?MAX_FOREIGN names, sorted. The judge marks no
+%% is Mix's consolidation of a protocol the install ships, from the dir the
+%% driver named (consolidated/2), first prepared once the last window closed
+%% (Closed): Mix consolidates in the project compile, after every window,
+%% and its reload comes on the next use of the protocol, before the driver
+%% names the dir. At most ?MAX_FOREIGN names, sorted. The judge marks no
 %% read invariant when the list is not empty (NccWorker.Portability.Context,
 %% forms_kept). Called in the collector, whose dictionary holds the history.
 -define(MAX_FOREIGN, 50).
 
-foreign_loads(Consolidated) ->
+foreign_loads(Consolidated, Closed) ->
     Index = install_index(),
     Found = lists:usort([atom_to_binary(M) || {{prepared, M}, Prepared} <- get(), is_atom(M),
-                                              foreign_load(M, Prepared, Index, Consolidated)]),
+                                              foreign_load(M, Prepared, Index, Consolidated, Closed)]),
     lists:sublist(Found, ?MAX_FOREIGN).
 
-foreign_load(M, Prepared, Index, Consolidated) ->
+foreign_load(M, Prepared, Index, Consolidated, Closed) ->
     case maps:find(atom_to_list(M), Index) of
         error -> false;
         {ok, Beam} ->
-            Allowed = [Md5 || Md5 <- [beam_md5(M, Beam), consolidated_md5(M, Consolidated)],
-                              Md5 =/= error],
+            Install = beam_md5(M, Beam),
+            Mix = consolidated_md5(M, Beam, Consolidated),
             case Prepared of
                 List when is_list(List) ->
-                    lists:any(fun({Md5, _First, _Last}) -> not lists:member(Md5, Allowed) end, List);
+                    lists:any(fun(Version) -> not allowed(Version, Install, Mix, Closed) end, List);
                 _Overflow -> true
             end
     end.
+
+allowed({Md5, _First, _Last}, Md5, _Mix, _Closed) when is_binary(Md5) -> true;
+allowed({Md5, First, _Last}, _Install, Md5, Closed)
+  when is_binary(Md5), is_integer(Closed), First >= Closed -> true;
+allowed(_Version, _Install, _Mix, _Closed) -> false.
+
+latest(none, Ts) -> Ts;
+latest(Old, Ts) -> max(Old, Ts).
 
 %% Module name => its beam, for every beam the Elixir install (elixir, mix,
 %% eex, logger, ex_unit, iex) and OTP ship. Names as strings: no atoms.
@@ -2269,9 +2282,23 @@ beam_md5(M, Beam) ->
         _ -> error
     end.
 
-consolidated_md5(M, Dir) when is_list(Dir) ->
-    beam_md5(M, filename:join(Dir, atom_to_list(M) ++ ".beam"));
-consolidated_md5(_M, _Dir) -> error.
+%% S23 review round 3 (Fable I4, Opus R2-2): the consolidated dir's copy
+%% is allowed only for a module the install ships as a protocol (its beam
+%% exports __protocol__/1); none of the forms' modules is one, and a
+%% package that wrote a copy into that dir has a build write the judge
+%% refuses (NccWorker.Portability.Context, forms_kept).
+consolidated_md5(M, Beam, Dir) when is_list(Dir) ->
+    case install_protocol(Beam) of
+        true -> beam_md5(M, filename:join(Dir, atom_to_list(M) ++ ".beam"));
+        false -> error
+    end;
+consolidated_md5(_M, _Beam, _Dir) -> error.
+
+install_protocol(Beam) ->
+    case (try beam_lib:chunks(Beam, [exports]) catch _:_ -> error end) of
+        {ok, {_M, [{exports, Exports}]}} -> lists:member({'__protocol__', 1}, Exports);
+        _ -> false
+    end.
 
 toolchain_code(M, Md5) ->
     case get({toolchain_code, M}) of

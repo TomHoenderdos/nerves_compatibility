@@ -210,10 +210,10 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
 
     defp install(module), do: File.read!(:code.which(module))
 
-    defp collector(steps, consolidated \\ :none) do
+    defp collector(steps, consolidated \\ :none, closed \\ 0) do
       Task.async(fn ->
         Enum.each(steps, & &1.())
-        :ncc_tracer.foreign_loads(consolidated)
+        :ncc_tracer.foreign_loads(consolidated, closed)
       end)
       |> Task.await()
     end
@@ -269,6 +269,32 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
       File.write!(Path.join(dir, "Elixir.Enumerable.beam"), bin)
       assert collector([prepared(Enumerable, bin, 10)], String.to_charlist(dir)) == []
       assert collector([prepared(Enumerable, bin, 10)]) == ["Elixir.Enumerable"]
+
+      # Round 3 (Fable I4, Opus R2-2): only code first prepared once the last
+      # window closed, when Mix's consolidation of the project ran (its
+      # reload comes on the next use, before the driver names the dir); a
+      # copy loaded inside a window, or with no window closed, is listed.
+      dir = String.to_charlist(dir)
+      assert collector([prepared(Enumerable, bin, 10)], dir, 10) == []
+      assert collector([prepared(Enumerable, bin, 10)], dir, 11) == ["Elixir.Enumerable"]
+
+      assert collector([prepared(Enumerable, bin, 10), prepared(Enumerable, bin, 30)], dir, 20) ==
+               ["Elixir.Enumerable"]
+
+      assert collector([prepared(Enumerable, bin, 10)], dir, :none) == ["Elixir.Enumerable"]
+
+      # The install's own beam (the test VM runs the umbrella's consolidated
+      # Enumerable, so not :code.which/1's).
+      own = File.read!(Path.join(:code.lib_dir(:elixir), "ebin/Elixir.Enumerable.beam"))
+      assert collector([prepared(Enumerable, own, 5)], dir, 20) == []
+
+      # Round 3 (Fable I4): only a module the install ships as a protocol;
+      # a copy of any other in the consolidated dir excuses nothing.
+      parser = fake(Version.Parser)
+      File.write!(Path.join(dir, "Elixir.Version.Parser.beam"), parser)
+
+      assert collector([prepared(Version.Parser, parser, 10)], dir) ==
+               ["Elixir.Version.Parser"]
 
       assert collector([prepared(Enumerable, fake(Enumerable) <> "", 10)], ~c"/nonexistent") == [
                "Elixir.Enumerable"
