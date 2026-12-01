@@ -12,7 +12,7 @@
          installed_app/3, cache_hit/2, canary_patterns/0, code_prepared/3, code_finished/2,
          foreign_loads/2, body_loaded_by_compiler/2,
          prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2,
-         project_modules/0]).
+         project_modules/0, mix_state_table/1, table_name/1]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -384,6 +384,10 @@ init(Parent, Role, Dir, App, Depth, Script, Libs, Before) ->
     put(owned_md5, owned_md5s()),
     Patterns = ncc_tracer_channels:patterns() ++ spawn_patterns() ++ role_patterns(Role)
         ++ [?PREPARE_LOADING, ?FINISH_LOADING],
+    %% S24 round 3: the id of Mix's state table now, in the Mix VM, for the
+    %% heads that name it (match_spec/3), the calls by it (mix_state_args/2)
+    %% and the end line (mix_state_table/1).
+    put(mix_state_tid, mix_state_tid(Role)),
     Canaries = canary_patterns(),
     _ = [quietly(fun() -> code:ensure_loaded(M) end) || {M, _, _} <- Patterns ++ Canaries],
     ok = hide_ebin(),
@@ -854,8 +858,34 @@ match_spec(MFA, _Role, Depth) ->
     Body = [Msg | return_action(MFA)],
     case ncc_tracer_channels:mix_state_heads(MFA) of
         undefined -> [{'_', [], Body}];
-        Heads -> [{Head, Guards, Body} || {Head, Guards} <- Heads]
+        Heads -> [{Head, Guards, Body} || {Head, Guards} <- Heads ++ tid_heads(MFA)]
     end.
+
+%% The heads that name Mix's state table by the id it had at the start
+%% (ncc_tracer_channels:mix_state_tid_heads/2), in the collector.
+tid_heads(MFA) ->
+    case get(mix_state_tid) of
+        Tid when is_reference(Tid) -> ncc_tracer_channels:mix_state_tid_heads(MFA, Tid);
+        _ -> []
+    end.
+
+mix_state_tid(main) ->
+    case (try ets:whereis('Elixir.Mix.State') catch _:_ -> undefined end) of
+        Tid when is_reference(Tid) -> Tid;
+        _ -> undefined
+    end;
+mix_state_tid(child) -> undefined.
+
+%% S24 round 3: whether Mix's state table at the end is the one whose id
+%% the tracer patterned at the start (`same`), another (`changed`: its owner
+%% was killed and made it again, under an id no head names) or none was
+%% patterned (`none`). The judge takes only `same` (NccWorker.Portability).
+mix_state_table(Tid) when is_reference(Tid) ->
+    case (try ets:whereis('Elixir.Mix.State') catch _:_ -> undefined end) of
+        Tid -> <<"same">>;
+        _ -> <<"changed">>
+    end;
+mix_state_table(_None) -> <<"none">>.
 
 %% exception_trace: a return_from message on return, an exception_from one
 %% when the call raises, so every pushed frame is popped
@@ -1234,13 +1264,19 @@ made_by_mix(_Class, Stack) -> ncc_tracer_stack:made_by_mix_strict(Stack, fun too
 %% ets:lookup/2 and lookup_element/3,4 by table id: only a lookup of the
 %% target key reaches here (the match spec's head), and only Mix.State's
 %% table is named for the classifier; any other table stays an id, which
-%% classifies as nothing.
-mix_state_args(ets, [Tid | Rest]) when is_reference(Tid) ->
-    case (try ets:info(Tid, name) catch _:_ -> undefined end) of
-        'Elixir.Mix.State' -> ['Elixir.Mix.State' | Rest];
-        _ -> [Tid | Rest]
-    end;
+%% classifies as nothing. S24 round 3: any ets call's argument that is the
+%% id the tracer patterned (a ?MIX_TABLE call by id, the table perhaps
+%% deleted by now) or names Mix.State's table is named too.
+mix_state_args(ets, Args) -> [table_name(Arg) || Arg <- Args];
 mix_state_args(_M, Args) -> Args.
+
+table_name(Tid) when is_reference(Tid) ->
+    case Tid =:= get(mix_state_tid)
+         orelse (try ets:info(Tid, name) catch _:_ -> undefined end) =:= 'Elixir.Mix.State' of
+        true -> 'Elixir.Mix.State';
+        false -> Tid
+    end;
+table_name(Arg) -> Arg.
 
 %% A call into Mix's compile entry points marks its window only when Mix
 %% did not make it (ncc_tracer_stack:made_by_mix/2).
@@ -1916,7 +1952,8 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
                       late_loaded => Late, in_memory => InMemory,
                       in_memory_over => InMemoryOver,
                       foreign_loads => foreign_loads(St#st.consolidated, St#st.closed),
-                      project_modules => Projects, project_modules_over => ProjectsOver}),
+                      project_modules => Projects, project_modules_over => ProjectsOver,
+                      mix_state_table => mix_state_table(get(mix_state_tid))}),
     ok = write_out(Fd),
     _ = file:close(Fd),
     _ = quietly(fun() -> trace:session_destroy(Session) end),

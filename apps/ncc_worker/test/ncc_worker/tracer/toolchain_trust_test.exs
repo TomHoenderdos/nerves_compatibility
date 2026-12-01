@@ -417,6 +417,42 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
+  # S24 round 3: the end line says whether Mix's state table is still the
+  # one whose id the tracer patterned at the start (`mix_state_table`): a
+  # table made again (its owner killed and restarted) has an id no pattern
+  # names.
+  describe "mix_state_table/1" do
+    test "same, changed or none" do
+      tid = :ets.whereis(Mix.State)
+      assert is_reference(tid)
+      assert :ncc_tracer.mix_state_table(tid) == "same"
+      assert :ncc_tracer.mix_state_table(make_ref()) == "changed"
+      assert :ncc_tracer.mix_state_table(:undefined) == "none"
+    end
+
+    # A call by the id the tracer patterned is Mix's table's even once that
+    # table is gone (a package's `:ets.delete(tid)`, judged after it ran).
+    test "table_name/1 names the patterned id, alive or not, and Mix's table by its id" do
+      gone = :ets.new(:ncc_s24_gone, [])
+      :ets.delete(gone)
+      other = :ets.new(:ncc_s24_other, [])
+
+      named =
+        Task.async(fn ->
+          Process.put(:mix_state_tid, gone)
+
+          Enum.map(
+            [gone, :ets.whereis(Mix.State), other, :atom, make_ref()],
+            &:ncc_tracer.table_name/1
+          )
+        end)
+        |> Task.await()
+
+      assert [Mix.State, Mix.State, ^other, :atom, ref] = named
+      assert is_reference(ref)
+    end
+  end
+
   describe "code swaps" do
     # The toolchain's code for :lists, and other code under that name.
     defp real, do: File.read!(:code.which(:lists))

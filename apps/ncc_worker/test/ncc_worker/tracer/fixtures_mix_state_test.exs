@@ -179,6 +179,38 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
         def p, do: @p
       end
       """),
+    # S24 round 3: the table's whole content, by name or by id, holds the
+    # target; a write by id is a Mix state write however the id was got.
+    "fx_ets_tab2list" =>
+      lib("fx_ets_tab2list", """
+      defmodule FxEtsTab2list do
+        @t Keyword.get(:ets.tab2list(Mix.State), :target)
+        def t, do: @t
+      end
+      """),
+    "fx_ets_select_tid" =>
+      lib("fx_ets_select_tid", """
+      defmodule FxEtsSelectTid do
+        @t :ets.select(:ets.whereis(Mix.State), [{{:target, :"$1"}, [], [:"$1"]}])
+        def t, do: @t
+      end
+      """),
+    "fx_ets_fold_tid" =>
+      lib("fx_ets_fold_tid", """
+      defmodule FxEtsFoldTid do
+        {:id, tid} = List.keyfind(:ets.info(Mix.State), :id, 0)
+        @t :ets.foldl(fn {:target, t}, _ -> t; _, acc -> acc end, nil, tid)
+        def t, do: @t
+      end
+      """),
+    "fx_ets_write_tid" =>
+      lib("fx_ets_write_tid", """
+      defmodule FxEtsWriteTid do
+        tid = :ets.whereis(Mix.State)
+        true = :ets.insert(tid, {:fx_ncc_round3, 1})
+        def x, do: 1
+      end
+      """),
     "fx_plain_ms" => lib("fx_plain_ms", "defmodule FxPlainMs do\n  def x, do: 1\nend\n"),
     "fx_project_version" =>
       lib("fx_project_version", """
@@ -323,5 +355,33 @@ defmodule NccWorker.Tracer.FixturesMixStateTest do
   test "a lookup of Mix.State by its table id refuses", ctx do
     assert %{status: :skip, reason: "compile-time host read: ets:lookup/2" <> _} =
              verdict(ctx, "fx_ets_whereis")
+  end
+
+  test "a read of Mix's table whole, by name or by id, refuses as a target read", ctx do
+    for {app, mfa} <- [
+          {"fx_ets_tab2list", "ets:tab2list/1"},
+          {"fx_ets_select_tid", "ets:select/2"},
+          {"fx_ets_fold_tid", "ets:foldl/3"}
+        ] do
+      assert %{status: :skip, reason: "compile-time host read: " <> reason} = verdict(ctx, app),
+             app
+
+      assert String.starts_with?(reason, mfa <> " "), inspect({app, reason})
+    end
+  end
+
+  # The id came from ets:whereis/1, itself recorded; the insert by the id is
+  # recorded too, named as Mix's table (the head that names the id). Both
+  # are observed, and refuse nothing by themselves.
+  test "a write to Mix's table by its id is a Mix state write", ctx do
+    assert %{status: :pass, observations: %{"mix_state_writes" => writes}} =
+             verdict(ctx, "fx_ets_write_tid")
+
+    assert Enum.map(writes, & &1["mfa"]) == ["ets:whereis/1", "ets:insert/2"],
+           inspect(writes)
+
+    assert Enum.all?(writes, &(&1["arg"]["fun"] == "write"))
+    assert %{status: :pass} = v = verdict(ctx, "fx_plain_ms")
+    assert v.observations["mix_state_writes"] in [nil, []]
   end
 end

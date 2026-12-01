@@ -677,6 +677,53 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
     assert [_ | _] = v.observations["mix_state_writes"]
   end
 
+  # Round 3: fx_fs depends on one dependency, compiled before it, that does
+  # one of the things below in its module body; a dependent depends on
+  # fx_fs. Each keeps the item for the dependent.
+  defp before_fx_fs(root, name, body, reader) do
+    mix_exs = with_before(@fs_mix_exs, name)
+
+    module = Macro.camelize(name)
+    before = lib(name, "defmodule #{module} do\n#{body}  def x, do: 1\nend\n", %{})
+    dependent = Map.put(reader, :deps, ["fx_fs"])
+    deps = %{"fx_fs" => %{@fs | mix_exs: mix_exs}, name => before, "fx_fs_dependent" => dependent}
+    {proj, opts} = fixture(root, deps, ["fx_fs", "fx_fs_dependent"])
+    traced = TracerFixtures.trace(proj, ["fx_fs", "fx_fs_dependent"], native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+    {proj, opts, traced}
+  end
+
+  defp with_before(source, name),
+    do: String.replace(source, "deps: [],", ~s|deps: [{:#{name}, path: "../#{name}"}],|)
+
+  defp window(traced, app), do: Enum.find(traced.report.windows, &(&1.app == app))
+
+  defp in_window?(event, %{open: open, close: close}),
+    do: is_integer(event["ts"]) and event["ts"] >= open and event["ts"] <= close
+
+  # Round 3: Mix's state table written by its id, the id from
+  # `:ets.whereis/1`: both calls are Mix state writes.
+  test "Mix's table written by its id before fx_fs's window keeps the os_type item",
+       %{root: root} do
+    body = "  tid = :ets.whereis(Mix.State)\n  true = :ets.insert(tid, {:fx_ncc_tid, 1})\n"
+    reader = %{files: %{"lib/fx_fs_dependent.ex" => "defmodule FxFsDependent do\nend\n"}}
+    {proj, opts, traced} = before_fx_fs(Path.join(root, "tid"), "fx_aa_tid", body, reader)
+    forger = window(traced, "fx_aa_tid")
+
+    writes =
+      for %{"channel" => "mix_state", "arg" => %{"fun" => "write"}} = e <- traced.report.events,
+          in_window?(e, forger),
+          do: e["mfa"]
+
+    assert writes == ["ets:whereis/1", "ets:insert/2"]
+    assert traced.report.ending["mix_state_table"] == "same"
+
+    v = verdict(proj, traced, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+
   # 9 (I2): fx_fs's mix.exs is not its tarball's before the compile (a
   # comment changed, the lines kept), and is put back after it: the tree
   # after the compile is clean, the one before is not, so the read the

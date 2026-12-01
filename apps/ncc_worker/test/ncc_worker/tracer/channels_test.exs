@@ -566,6 +566,110 @@ defmodule NccWorker.Tracer.ChannelsTest do
     refute :ncc_tracer_channels.mix_entry(:persistent_term)
   end
 
+  # S24 round 3: Mix's table reached without its name (the calls that give
+  # its id, `:ets.all/0` that gives its name), every other ets write to it,
+  # and every read of its whole content (which holds the target). A write or
+  # a reach is a mix_state write; a whole-content read is a target read.
+  # By name here; by its id through mix_state_tid_heads/2, which the tracer
+  # fills with the id it finds at the start.
+  test "Mix's table reached without its name, written or read whole" do
+    mix = :ncc_tracer_channels.mix_patterns()
+
+    reach = [
+      {:ets, :whereis, [Mix.State]},
+      {:ets, :info, [Mix.State]},
+      {:ets, :info, [Mix.State, :id]},
+      {:ets, :all, []}
+    ]
+
+    writes = [
+      {:ets, :update_element, [Mix.State, :env, {2, :prod}]},
+      {:ets, :update_element, [Mix.State, :env, {2, :prod}, {:env, :dev}]},
+      {:ets, :update_counter, [Mix.State, :k, 1]},
+      {:ets, :update_counter, [Mix.State, :k, 1, {:k, 0}]},
+      {:ets, :select_delete, [Mix.State, []]},
+      {:ets, :select_replace, [Mix.State, []]},
+      {:ets, :match_delete, [Mix.State, {:_, :_}]},
+      {:ets, :rename, [Mix.State, :other]},
+      {:ets, :setopts, [Mix.State, []]},
+      {:ets, :give_away, [Mix.State, self(), :x]},
+      {:ets, :init_table, [Mix.State, &Function.identity/1]},
+      {:ets, :from_dets, [Mix.State, :d]}
+    ]
+
+    reads = [
+      {:ets, :tab2list, [Mix.State]},
+      {:ets, :match, [Mix.State, {:target, :"$1"}]},
+      {:ets, :match, [Mix.State, {:target, :"$1"}, 1]},
+      {:ets, :match_object, [Mix.State, {:target, :_}]},
+      {:ets, :match_object, [Mix.State, {:target, :_}, 1]},
+      {:ets, :select, [Mix.State, []]},
+      {:ets, :select, [Mix.State, [], 1]},
+      {:ets, :select_reverse, [Mix.State, []]},
+      {:ets, :select_reverse, [Mix.State, [], 1]},
+      {:ets, :select_count, [Mix.State, []]},
+      {:ets, :foldl, [&Kernel.+/2, 0, Mix.State]},
+      {:ets, :foldr, [&Kernel.+/2, 0, Mix.State]},
+      {:ets, :take, [Mix.State, :target]},
+      {:ets, :first_lookup, [Mix.State]},
+      {:ets, :last_lookup, [Mix.State]},
+      {:ets, :next_lookup, [Mix.State, :env]},
+      {:ets, :prev_lookup, [Mix.State, :env]},
+      {:ets, :tab2file, [Mix.State, ~c"/tmp/x"]},
+      {:ets, :tab2file, [Mix.State, ~c"/tmp/x", []]},
+      {:ets, :to_dets, [Mix.State, :d]}
+    ]
+
+    for {m, f, args} <- reach ++ writes ++ reads do
+      assert {m, f, length(args)} in mix, inspect({m, f, length(args)})
+      assert :ncc_tracer_channels.mix_state(m, f, length(args)), inspect({m, f})
+    end
+
+    for {m, f, args} <- reach ++ writes,
+        do: assert({:mix_state, %{fun: "write"}} == classify(m, f, args), inspect({m, f, args}))
+
+    for {m, f, args} <- reads,
+        do: assert({:mix_state, %{fun: "target"}} == classify(m, f, args), inspect({m, f, args}))
+
+    # Any other table is nothing.
+    for {m, f, args} <- [
+          {:ets, :whereis, [:other]},
+          {:ets, :info, [:other, :id]},
+          {:ets, :tab2list, [:other]},
+          {:ets, :foldl, [&Kernel.+/2, 0, :other]},
+          {:ets, :update_element, [:other, :k, {2, 1}]}
+        ],
+        do: assert(:unknown == classify(m, f, args), inspect({m, f, args}))
+
+    # The heads name the table where each call takes it; ets:all/0 has none.
+    assert [{[Mix.State], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :whereis, 1})
+    assert [{[Mix.State, :_], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :info, 2})
+    assert [{[:_, :_, Mix.State], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :foldl, 3})
+    assert [{[], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :all, 0})
+
+    # By id: the same heads with the id where the name was; none for a call
+    # that takes no table or only a name, nor for the target lookups, whose
+    # heads take any id already.
+    tid = make_ref()
+    assert [{[^tid, :_], []}] = :ncc_tracer_channels.mix_state_tid_heads({:ets, :insert, 2}, tid)
+    assert [{[^tid], []}] = :ncc_tracer_channels.mix_state_tid_heads({:ets, :tab2list, 1}, tid)
+
+    assert [{[:_, :_, ^tid], []}] =
+             :ncc_tracer_channels.mix_state_tid_heads({:ets, :foldr, 3}, tid)
+
+    assert [{[^tid, :_], []}] = :ncc_tracer_channels.mix_state_tid_heads({:ets, :info, 2}, tid)
+
+    for mfa <- [
+          {:ets, :whereis, 1},
+          {:ets, :all, 0},
+          {:ets, :lookup, 2},
+          {:persistent_term, :put, 2},
+          {Mix.State, :put, 2},
+          {Mix.Project, :build_path, 0}
+        ],
+        do: assert([] == :ncc_tracer_channels.mix_state_tid_heads(mfa, tid), inspect(mfa))
+  end
+
   test "patterned/3 says whether a call has a channel's pattern" do
     assert :ncc_tracer_channels.patterned(:ssl, :connect, 3)
     assert :ncc_tracer_channels.patterned(:dbg, :tracer, 0)

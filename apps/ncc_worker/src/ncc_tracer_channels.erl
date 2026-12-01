@@ -4,6 +4,7 @@
 %% writes when the call happens in user extent. Pure: no process, no I/O.
 -export([patterns/0, probe_mfas/0, patterned/3, classify/3, chars/1, term_bin/1, module_load/3,
          checker_module/1, mix_patterns/0, mix_entry/1, mix_state/3, mix_state_heads/1,
+         mix_state_tid_heads/2,
          path_os_frames/0, path_os_frame/3, os_family_callers/0, checker_pool_frames/0,
          path_os_read/3, returned_mfas/0, returned_mfa/3, returned_value/4,
          returned_term/4, recorded/1, value_etf/1, value_b64/1]).
@@ -188,8 +189,8 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
 %% hold `<target>_<env>` on a Nerves build and are observed. The target is
 %% also read where Mix keeps it: Mix.State.get/fetch and the Mix.State ETS
 %% table by name or id, whose patterns fire only for the `target` key
-%% (mix_state_heads/1); `ets:match_object`, `select`, `tab2list`, `match`
-%% and `first`/`next` over that table are a known gap. Patterned like
+%% (mix_state_heads/1), and (S24 round 3) every read of that table's whole
+%% content (?MIX_TABLE, `read`). Patterned like
 %% ?NESTED_MIX: in the Mix VM, where loaded, and recorded only when Mix did
 %% not make the call: a target read only from the Mix functions that read
 %% it for Mix's own work (ncc_tracer_stack:target_read_by_mix/2), a build
@@ -223,20 +224,43 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
 %% reviewed rules refuse their drop and clearance after one
 %% (NccWorker.Portability.ReviewedHostReads, ReviewedNative). Mix's own
 %% writes are dropped like its reads (ncc_tracer_stack:made_by_mix_strict/2).
-%% A write to the table by its id is not patterned (every module attribute
-%% write is an ets:insert/2 by id): a known gap.
+%% Its table's ets calls are in ?MIX_TABLE.
 -define(MIX_STATE_WRITES, [{'Elixir.Mix.State', put, [2]},
                            {'Elixir.Mix.State', update, [2]},
                            {'Elixir.Mix.State', write_cache, [2]},
                            {'Elixir.Mix.State', delete_cache, [1]},
                            {'Elixir.Mix.State', clear_cache, [0]},
                            {persistent_term, put, [2]},
-                           {persistent_term, erase, [1]},
-                           {ets, insert, [2]},
-                           {ets, insert_new, [2]},
-                           {ets, delete, [1, 2]},
-                           {ets, delete_object, [2]},
-                           {ets, delete_all_objects, [1]}]).
+                           {persistent_term, erase, [1]}]
+        ++ [{ets, TableF, TableAs} || {TableF, TableAs, _, _} <- ?MIX_TABLE]).
+%% S24 round 3: the ets calls on Mix's state table, each with the position
+%% of its table argument and what it is: `write`, any change to the table;
+%% `reach`, a call that gives the table's id (or, ets:all/0, its name)
+%% without naming it in the package's code, counted as a write (fail
+%% closed: a write by the id needs one, or a forged id); `read`, a read of
+%% the table's whole content, which holds the target, so a target read.
+%% Each is patterned with a head that names the table (mix_state_heads/1)
+%% and, in the Mix VM, one that names the id it had at the start
+%% (mix_state_tid_heads/2, ncc_tracer match_spec/3): a write by the id is a
+%% write however the package got it, and every other table's calls (every
+%% module attribute write is an ets:insert/2 by id) stay out of the trace.
+%% The target lookups by key are ?MIX_STATE's own (table_heads/1).
+-define(MIX_TABLE, [{insert, [2], 1, write}, {insert_new, [2], 1, write},
+                    {delete, [1, 2], 1, write}, {delete_object, [2], 1, write},
+                    {delete_all_objects, [1], 1, write}, {update_element, [3, 4], 1, write},
+                    {update_counter, [3, 4], 1, write}, {select_delete, [2], 1, write},
+                    {select_replace, [2], 1, write}, {match_delete, [2], 1, write},
+                    {rename, [2], 1, write}, {setopts, [2], 1, write},
+                    {give_away, [3], 1, write}, {init_table, [2], 1, write},
+                    {from_dets, [2], 1, write},
+                    {whereis, [1], 1, reach}, {info, [1, 2], 1, reach}, {all, [0], none, reach},
+                    {tab2list, [1], 1, read}, {match, [2, 3], 1, read},
+                    {match_object, [2, 3], 1, read}, {select, [2, 3], 1, read},
+                    {select_reverse, [2, 3], 1, read}, {select_count, [2], 1, read},
+                    {foldl, [3], 3, read}, {foldr, [3], 3, read}, {take, [2], 1, read},
+                    {first_lookup, [1], 1, read}, {last_lookup, [1], 1, read},
+                    {next_lookup, [2], 1, read}, {prev_lookup, [2], 1, read},
+                    {tab2file, [2, 3], 1, read}, {to_dets, [2], 1, read}]).
 
 mix_patterns() -> [{M, F, A} || {M, F, As} <- ?NESTED_MIX ++ ?MIX_STATE, A <- As].
 
@@ -247,6 +271,13 @@ mix_entry(M) ->
 mix_state(M, F, A) ->
     lists:any(fun({M1, F1, As}) -> M1 =:= M andalso F1 =:= F andalso lists:member(A, As) end,
               ?MIX_STATE).
+
+%% The ?MIX_TABLE entry of an ets call: {Position, Kind}, else none.
+mix_table(F, A) ->
+    case [{Pos, Kind} || {F1, As, Pos, Kind} <- ?MIX_TABLE, F1 =:= F, lists:member(A, As)] of
+        [Found] -> Found;
+        [] -> none
+    end.
 
 %% The match-spec heads and guards of the patterns that must fire only for
 %% the target key: ets:lookup/2 is called everywhere, and the head keeps
@@ -261,12 +292,24 @@ mix_state_heads({ets, lookup_element, 3}) -> table_heads(['_']);
 mix_state_heads({ets, lookup_element, 4}) -> table_heads(['_', '_']);
 mix_state_heads({persistent_term, put, 2}) -> [{[{'Elixir.Mix.State', '_'}, '_'], []}];
 mix_state_heads({persistent_term, erase, 1}) -> [{[{'Elixir.Mix.State', '_'}], []}];
-mix_state_heads({ets, F, 1}) when F =:= delete; F =:= delete_all_objects ->
-    [{['Elixir.Mix.State'], []}];
-mix_state_heads({ets, F, 2})
-  when F =:= insert; F =:= insert_new; F =:= delete; F =:= delete_object ->
-    [{['Elixir.Mix.State', '_'], []}];
+mix_state_heads({ets, F, A}) ->
+    case mix_table(F, A) of
+        {none, _Kind} -> [{[], []}];
+        {Pos, _Kind} -> [{table_head(Pos, A, 'Elixir.Mix.State'), []}];
+        none -> undefined
+    end;
 mix_state_heads(_MFA) -> undefined.
+
+%% The heads of a ?MIX_TABLE call by the table's id `Tid` (S24 round 3), []
+%% for any other call and for ets:whereis/1 (a name) and ets:all/0.
+mix_state_tid_heads({ets, F, A}, Tid) ->
+    case mix_table(F, A) of
+        {Pos, _Kind} when is_integer(Pos), F =/= whereis -> [{table_head(Pos, A, Tid), []}];
+        _ -> []
+    end;
+mix_state_tid_heads(_MFA, _Tid) -> [].
+
+table_head(Pos, A, Table) -> [if I =:= Pos -> Table; true -> '_' end || I <- lists:seq(1, A)].
 
 table_heads(Rest) ->
     [{['Elixir.Mix.State', target | Rest], []},
@@ -549,12 +592,7 @@ specific('Elixir.Mix.State', F, Args)
     mix_state_write();
 specific(persistent_term, put, [{'Elixir.Mix.State', _}, _]) -> mix_state_write();
 specific(persistent_term, erase, [{'Elixir.Mix.State', _}]) -> mix_state_write();
-specific(ets, F, ['Elixir.Mix.State' | Rest])
-  when (F =:= insert orelse F =:= insert_new orelse F =:= delete orelse F =:= delete_object)
-       andalso length(Rest) =:= 1 ->
-    mix_state_write();
-specific(ets, F, ['Elixir.Mix.State']) when F =:= delete; F =:= delete_all_objects ->
-    mix_state_write();
+specific(ets, F, Args) when is_list(Args) -> mix_table_call(mix_table(F, length(Args)), Args);
 specific('Elixir.Mix.Project', F, Args)
   when (F =:= build_path orelse F =:= app_path orelse F =:= compile_path orelse
         F =:= manifest_path orelse F =:= consolidation_path orelse F =:= deps_config orelse
@@ -567,6 +605,17 @@ specific(_M, _F, _Args) -> unknown.
 mix_target() -> {mix_state, #{'fun' => <<"target">>}}.
 
 mix_state_write() -> {mix_state, #{'fun' => <<"write">>}}.
+
+%% A ?MIX_TABLE call whose table argument is Mix's (the tracer names the
+%% table for a call by its id, ncc_tracer mix_state_args/2).
+mix_table_call({none, reach}, _Args) -> mix_state_write();
+mix_table_call({Pos, Kind}, Args) when is_integer(Pos) ->
+    case lists:nth(Pos, Args) of
+        'Elixir.Mix.State' when Kind =:= read -> mix_target();
+        'Elixir.Mix.State' -> mix_state_write();
+        _ -> unknown
+    end;
+mix_table_call(none, _Args) -> unknown.
 
 %% code:where_is_file/1 of a module's beam or an application's .app, by
 %% its bare file name, is a probe of that module or application; of any
