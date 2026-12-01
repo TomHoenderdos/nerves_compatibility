@@ -15,8 +15,9 @@ defmodule NccWorker.Portability.ReviewedNative do
   that the package under test is such a release, that the trace's closure is
   exactly the release and its reviewed dependencies, that its `mix.exs`
   module is the one Mix compiled (`ReviewedHostReads.compiled_once?/3`) and
-  that no package code wrote Mix's state or compiled code before its window
-  closed. `NccWorker.BuildSelection.static_rules/4` checks the tarball it
+  that no package code wrote Mix's state, compiled or loaded code before its
+  window closed (and the trace's end line lists no `foreign_loads` and
+  names Mix's state table as the one the tracer patterned). `NccWorker.BuildSelection.static_rules/4` checks the tarball it
   judges against the same list before it clears anything.
 
   The reviews:

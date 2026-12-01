@@ -180,10 +180,14 @@ defmodule NccWorker.Portability.Events do
       observed as `mix_project_paths` and refuse nothing; one of the
       package's own, or one made in its window, makes its `native_clean`
       false (`NccWorker.Portability`) (refusing them would refuse
-      legitimate Mix compilers). Reading
-      the table other ways (`:ets.match_object`, `select`, `tab2list`,
-      `first`/`next`, `match`) is a known gap. Any other `mix_state`
-      function could not be judged.
+      legitimate Mix compilers). A read of the table's whole content
+      (`:ets.tab2list/1`, `select`, `match`, `match_object`, `foldl`,
+      `take` and the rest, by name or by the id the tracer found at the
+      start) is a target read too (S24 round 3). A write to Mix's state
+      (`fun` `"write"`: its functions, its project cache, its table by name
+      or id, and `:ets.whereis/1`, `:ets.info/1,2` of it and `:ets.all/0`)
+      is observed as `mix_state_writes`. Any other `mix_state` function
+      could not be judged.
     * Our generated project's own `mix.exs` (owner `:wrapper`) is ignored.
 
   Fail closed: an event whose stack the tracer could not judge (extent

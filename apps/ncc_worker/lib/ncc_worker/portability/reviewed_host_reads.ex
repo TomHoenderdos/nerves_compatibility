@@ -32,8 +32,10 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   review holds only in file_system's own window, never for its `mix.exs`
   code run elsewhere (fix round 1, B1), and only for the `mix.exs` module
   Mix compiled (`compiled_once?/4`), with no package code having written
-  Mix's state or started a nested compile before that window closed (fix
-  round 2, R1-I1).
+  Mix's state, started a nested compile or loaded a module itself before
+  that window closed (fix round 2, R1-I1; round 3, S23's load recording),
+  no `foreign_loads` on the end line and Mix's state table still the one
+  the tracer patterned (round 3).
   """
 
   alias NccWorker.Portability.Context
@@ -326,8 +328,10 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   in a module body) is a second version, and a single forged version is
   prepared in the forger's window, not the app's, unless Mix's project
   cache was written: `tampered?:` (a fun from the app to whether package
-  code wrote Mix's state or started a nested compile before its window
-  closed, fix round 2, R1-I1) must say no. A history past its cap, a list
+  code wrote Mix's state, started a nested compile or loaded a module
+  itself before its window closed, or the trace as a whole failed
+  `foreign_loads` or `mix_state_table`; fix round 2, R1-I1, and round 3)
+  must say no. A history past its cap, a list
   the tracer cut or no version at all is not one version.
 
   `table:` replaces the reviews (tests). Anything else, none.

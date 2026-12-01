@@ -91,8 +91,9 @@ defmodule NccWorker.Portability do
   the package under test is natively built in the trace, is a reviewed
   native release (`ReviewedNative`, pinned by its outer checksum; general
   A2 is parked) with exactly its reviewed closure, its mix.exs module the
-  one Mix compiled, no package code having written Mix's state or started a
-  nested compile before its window closed, and nothing in the
+  one Mix compiled, no package code having written Mix's state, started a
+  nested compile or loaded a module itself before its window closed (and
+  no `foreign_loads`, Mix's state table the one patterned), and nothing in the
   trace leaves room for a native step of its own (`native_clean_problem/4`:
   rule 2 and `native_side` on, its manager mix or rebar3 as its verified
   tarball gives, no reviewed rebar3 hook of its own, no `native_build`

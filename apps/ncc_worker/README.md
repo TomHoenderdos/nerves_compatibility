@@ -575,8 +575,10 @@ drops no read (file_system's own build keeps its `os_type` input with the name, 
 passes, the package is such a release (`"not a reviewed release"`), its closure in the trace is exactly the release and
 its reviewed dependencies (`"closure not as reviewed"`), its `mix.exs` module had exactly one version, loaded before
 every window (a path dependency) or inside its own window (a Hex dependency, which Mix compiles only when it compiles
-it) (`"mix.exs module not the one Mix compiled"`), no package code wrote Mix's state or started a nested compile before
-its window closed (`"package code wrote Mix state or compiled code before its window closed"`), both flags are on,
+it) (`"mix.exs module not the one Mix compiled"`), no package code wrote Mix's state (or reached its table's id),
+started a nested compile or loaded a module itself before its window closed, the end line lists no `foreign_loads` and
+Mix's state table at the end is the one the tracer patterned
+(`"package code wrote Mix state, compiled or loaded code before its window closed"`), both flags are on,
 Mix built it with the manager its verified tarball gives (`mix` or `rebar3`), it is not a reviewed rebar3 hook's app
 (quic), no `native_build` observation or mapped library is its own, no `mix_project_paths` observation is its own or
 was made in its own window by anyone's frame, every beam in its ebin compiled from a regular file of its own tree, and
@@ -1000,8 +1002,10 @@ of these skips the build:
   `Mix.State.get`/`fetch` of `:target`, or `:ets.lookup`/`lookup_element` of `Mix.State`'s `:target` by the table's
   name or id), anywhere, a dependency's `mix.exs` included. Only the Mix functions that read the target for Mix's own
   work count as Mix's; a package fun that Mix runs (`Mix.ProjectStack.recur/1`, `Mix.Project.in_project/4`, a
-  package task) is the package's. Reading `Mix.State`'s table other ways (`:ets.match_object`, `select`, `match`,
-  `tab2list`, `first`/`next`) is a known gap. `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`
+  package task) is the package's. Reading `Mix.State`'s whole table (`:ets.tab2list/1`, `select`, `match`,
+  `match_object`, `foldl`/`foldr`, `take`, the `*_lookup` walks, `tab2file`, `to_dets`), by its name or by the id the
+  tracer found at the start, is a target read too (S24 round 3); `first`/`next` give keys only, and a lookup of a key
+  other than `:target` reads no target. `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`
   `consolidation_path`, `deps_config` and `config` (the last four reach the build paths from a Mix frame, which the
   tracer takes for Mix's own, or hold them) are recorded as `mix_project_paths` observations and refuse nothing, but
   one of the package's own, or one made in its window, makes its `native_clean` false;
@@ -1520,13 +1524,18 @@ read are dropped: `os:type/0` from `file_system/1` at the release's `case :os.ty
 `erlang:system_info(os_type)` it makes. The load history must show exactly one version of the module, first
 prepared before every window (a path dependency's `mix.exs`, loaded with the dependencies) or inside file_system's
 own window (a Hex dependency's, which Mix compiles only when it compiles it), and no package code may have written
-Mix's state (its functions, its project cache in `:persistent_term`, its table by name; observed as
-`mix_state_writes`) or started a nested compile before file_system's window closed: a forged module written into
-Mix's project cache would otherwise be the only version. The dependent then records no `os_type` item. Gaps: a write
-to Mix's table by its id (every module attribute write is an `ets:insert/2` by id, so it is not patterned) and a
-module loaded by package code without a nested compile (`:code.load_binary/3` of a literal binary): the first leaves
-the project cache alone, and the second is a second version unless the cache was written; S23's load recording
-covers it directly. file_system's own build keeps the item with the name, so a macOS
+Mix's state (its functions, its project cache in `:persistent_term`, its table by name or by the id it had when the
+trace started, and any call that gives that id or the table's name, `:ets.whereis/1`, `:ets.info/1,2`, `:ets.all/0`;
+observed as `mix_state_writes`), started a nested compile or loaded a module itself (S23's load recording:
+`erlang:load_module/2`, `erlang:prepare_loading/2`, `code:load_binary/3`, `code:load_abs/1,2`, any name) before
+file_system's window closed: a forged module written into Mix's project cache would otherwise be the only version, and
+a forged module loaded from a literal binary is refused by its load alone, second version or not. For the whole
+trace, the end line must list no `foreign_loads` (other code under a module the Elixir install or OTP ships) and say
+Mix's state table is still the one the tracer patterned (`mix_state_table` `"same"`: a table made again has an id no
+pattern names); a trace with either fact missing is refused too. The dependent then records no `os_type` item. A
+read of the table's whole content (`:ets.tab2list/1`, `select`, `match`, `match_object`, `foldl`/`foldr`, `take`,
+the `*_lookup` walks, `tab2file`, `to_dets`), by name or by that id, is a target read and refuses wherever it is made.
+file_system's own build keeps the item with the name, so a macOS
 or Windows client compiles file_system itself. `compile_observations.trace_stats.reviewed_host_reads` lists the apps
 whose reviewed reads were dropped.
 
