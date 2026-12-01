@@ -342,10 +342,13 @@ defmodule NccWorker.Portability.Context do
   # (`:ncc_tracer.foreign_loads/1`: the forms' functions run untraced); no
   # closure dependency's ebin holds a module-body beam (`elixir_compiler_N`,
   # which the compiler never writes: a hand-made body under any file name);
-  # and package code wrote nothing in a closure dependency's build dir but
-  # its ebin in the Mix VM, nor under any build dir's `.mix/` in a child VM
-  # (the manifest `CompiledSources` reads lives there; a write it cannot
-  # place counts). Anything else, or no end line, is false.
+  # and package code wrote nothing in the project's build path but a closure
+  # dependency's ebin in the Mix VM, nor under any app's `.mix/` or the
+  # consolidated dir in a child VM (the manifest `CompiledSources` reads, and
+  # the consolidated protocols `foreign_loads` allows, live there; a write
+  # it cannot place counts). Anything else, or no end line, is false. This
+  # holds for the whole trace: one such write anywhere turns every mark off
+  # (fail closed).
   defp forms_kept(ctx, %Report{ending: %{"foreign_loads" => []}} = report),
     do: not forged_body_beam?(ctx) and not build_written?(ctx, report)
 
@@ -354,39 +357,64 @@ defmodule NccWorker.Portability.Context do
   defp forged_body_beam?(%__MODULE__{modules: modules}),
     do: Enum.any?(Map.keys(modules), &String.starts_with?(&1, "elixir_compiler_"))
 
+  # Round 3 (Fable I4): the whole project build path counts, not only each
+  # closure dependency's own dir: `_build/<env>` above every dependency's
+  # build dir (the wrapper's own app dir and Mix's consolidated dir with it)
+  # and `<project>/_build`. Only file writes are looked at, and their owner
+  # is taken for those alone.
   defp build_written?(ctx, report) do
     builds =
-      for app <- Map.keys(ctx.deps),
-          build = build_dir(ctx, app),
-          is_binary(build),
-          do: {build, ebin(ctx, app)}
+      for app <- Map.keys(ctx.deps), build = build_dir(ctx, app), is_binary(build), do: build
 
-    Enum.any?(report.events, &build_write?(ctx, &1, owner(ctx, &1), builds, :main)) or
+    ebins = for app <- Map.keys(ctx.deps), ebin = ebin(ctx, app), is_binary(ebin), do: ebin
+
+    roots =
+      Enum.uniq(
+        for(build <- builds, do: build |> Path.dirname() |> Path.dirname()) ++
+          List.wrap(realpath(Path.join(ctx.project_dir || "", "_build")))
+      )
+
+    main? = fn real ->
+      Enum.any?(roots, &at_or_under?(real, &1)) and not Enum.any?(ebins, &at_or_under?(real, &1))
+    end
+
+    child? = fn real -> Enum.any?(roots, &watched?(real, &1)) end
+
+    Enum.any?(report.events, fn
+      %{"channel" => "file_write"} = e -> build_write?(ctx, e, owner(ctx, e), main?)
+      _ -> false
+    end) or
       Enum.any?(report.children, fn {app, %{events: events}} ->
-        Enum.any?(events, &build_write?(ctx, &1, app, builds, :child))
+        Enum.any?(events, &build_write?(ctx, &1, app, child?))
       end)
   end
 
-  defp build_write?(_ctx, %{"channel" => "file_write", "arg" => %{"ram" => true}}, _o, _b, _vm),
+  defp build_write?(_ctx, %{"channel" => "file_write", "arg" => %{"ram" => true}}, _owner, _in?),
     do: false
 
-  defp build_write?(ctx, %{"channel" => "file_write", "arg" => %{} = arg}, owner, builds, vm) do
+  defp build_write?(ctx, %{"channel" => "file_write", "arg" => %{} = arg}, owner, in?) do
     targets = [arg["path"] | if(arg["from_kind"] == "write", do: [arg["from"]], else: [])]
 
     Enum.any?(targets, fn target ->
       case is_binary(target) && resolve(ctx, target, owner) do
-        real when is_binary(real) -> Enum.any?(builds, &in_build?(real, &1, vm))
+        real when is_binary(real) -> in?.(real)
         _ -> true
       end
     end)
   end
 
-  defp build_write?(_ctx, _event, _owner, _builds, _vm), do: false
+  defp build_write?(_ctx, _event, _owner, _in?), do: false
 
-  defp in_build?(real, {build, ebin}, :main),
-    do: at_or_under?(real, build) and not (is_binary(ebin) and at_or_under?(real, ebin))
-
-  defp in_build?(real, {build, _ebin}, :child), do: at_or_under?(real, Path.join(build, ".mix"))
+  # What a child VM may not write under a build path: any app's `.mix` and
+  # Mix's consolidated dir (`<root>/consolidated` in an umbrella, the app's
+  # own `<root>/lib/<app>/consolidated` outside one).
+  defp watched?(real, root) do
+    case at_or_under?(real, root) && Path.relative_to(real, root) |> Path.split() do
+      ["consolidated" | _] -> true
+      ["lib", _app, dir | _] when dir in [".mix", "consolidated"] -> true
+      _ -> false
+    end
+  end
 
   defp at_or_under?(path, root), do: path == root or under?(path, root)
 

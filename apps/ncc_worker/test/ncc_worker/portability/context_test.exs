@@ -366,10 +366,50 @@ defmodule NccWorker.Portability.ContextTest do
 
     assert kept.([write.(33, nil, %{"ram" => true})], %{})
 
+    # A child VM (a rebar3 build) writes its own ebin and priv.
+    assert kept.([], %{
+             "pkg" => %{
+               events: [
+                 write.(1, Path.join(build, "ebin/pkg.app"), %{}),
+                 write.(2, Path.join(build, "priv/pkg_nif.so"), %{})
+               ]
+             }
+           })
+
     for {events, children, why} <- [
           {[write.(33, Path.join(build, ".mix/compile.elixir"), %{})], %{}, "manifest"},
           {[write.(13, Path.join(proj, "_build/host/lib/nat/include/x"), %{})], %{},
            "another dep's build dir"},
+          # Round 3 (Fable I4): anywhere in the project's build path, the
+          # wrapper's own app dir and Mix's consolidated dir included.
+          {[
+             write.(
+               50,
+               Path.join(proj, "_build/host/consolidated/Elixir.Version.Parser.beam"),
+               %{}
+             )
+           ], %{}, "the consolidated dir, after every window"},
+          {[write.(33, Path.join(proj, "_build/host/lib/fixture_wrapper/ebin/x.beam"), %{})], %{},
+           "the wrapper's ebin"},
+          {[write.(33, Path.join(proj, "_build/other/x"), %{})], %{}, "another build env"},
+          {[],
+           %{"pkg" => %{events: [write.(1, Path.join(proj, "_build/host/consolidated/x"), %{})]}},
+           "a child VM's consolidated write"},
+          # Mix's consolidation path outside an umbrella: the app's own dir.
+          {[],
+           %{
+             "pkg" => %{
+               events: [
+                 write.(1, Path.join(proj, "_build/host/lib/fixture_wrapper/consolidated/x"), %{})
+               ]
+             }
+           }, "a child VM's write in the wrapper's consolidated dir"},
+          {[],
+           %{
+             "pkg" => %{
+               events: [write.(1, Path.join(proj, "_build/host/lib/fixture_wrapper/.mix/x"), %{})]
+             }
+           }, "a child VM's write in the wrapper's .mix"},
           {[
              write.(33, Path.join(dir, "tmp.bin"), %{
                "from" => Path.join(build, ".mix/compile.elixir"),
