@@ -3572,18 +3572,14 @@ defmodule NccWorker.Portability do
   def native_clean_problem(%Context{package: package} = ctx, decided, libs, flags) do
     Enum.find_value(
       [
-        fn -> unless flags[:rule2] == true, do: "makefile_rule2 off" end,
-        fn -> unless flags[:side] == true, do: "native_side off" end,
+        fn -> flags_problem(flags) end,
         # quic's reviewed hook runs its native build when `QUIC_BUILD_NIF=1`,
         # which no input records (`Rebar.reviewed_hooks/0`).
         fn -> if Map.has_key?(Rebar.reviewed_hooks(), package), do: "reviewed rebar3 hook" end,
         fn -> unless own_manager?(ctx), do: "manager" end,
         fn -> if owned?(decided, package, "native_build"), do: "native build" end,
         fn -> if package_lib?(ctx, libs), do: "native library mapped" end,
-        fn ->
-          if owned?(decided, package, "mix_project_paths") or flags[:window_paths] == true,
-            do: "build path read"
-        end,
+        fn -> if build_path_read?(decided, package, flags), do: "build path read" end,
         fn ->
           if foreign_beam(ctx) != nil, do: "beam not compiled from the package's own sources"
         end,
@@ -3592,6 +3588,20 @@ defmodule NccWorker.Portability do
       & &1.()
     )
   end
+
+  # Condition 2 (and F5): both judge flags, exactly `true`.
+  defp flags_problem(flags) do
+    cond do
+      flags[:rule2] != true -> "makefile_rule2 off"
+      flags[:side] != true -> "native_side off"
+      true -> nil
+    end
+  end
+
+  # Condition 9: a Mix state read of the package's own, or one made in its
+  # own window by anyone's frame (fix round 1, B2c).
+  defp build_path_read?(decided, package, flags),
+    do: owned?(decided, package, "mix_project_paths") or flags[:window_paths] == true
 
   # Condition 3: the trace's manager for the package is mix or rebar3 and
   # the one its verified tarball gives (`NativeBuild.manager/2`, design A3).
