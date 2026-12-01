@@ -868,9 +868,10 @@ window where package code started no nested compile,
 compiled no module under an Env that a module body of the same file did not make and loaded no module itself
 (`Context.module_compiles`: `:elixir_module.compile/6` under another file, from a function frame or from erl_eval,
 `Module.eval_quoted/2,3,4`, and `erlang:load_module/2`, `erlang:prepare_loading/2`, `code:load_binary/3` or
-`code:load_abs/1,2` by package code, or of an `elixir_compiler_<digits>` module by anything but the compiler's
-`elixir_compiler` or `elixir_module`, the timer server's process and the code server's autoload included; a
-`defmodule` nested in a module body is not one, nor the compiler's own loads);
+`code:load_abs/1,2` by package code, or of an `elixir_compiler_<digits>` module by anything but the compiler's own
+body load, `elixir_compiler:spawned_compile/3` with no `elixir_module` callback dispatcher on the stack (a package
+callback's tail call, the timer server's process and the code server's autoload included); a `defmodule` nested in a
+module body is not one, nor the compiler's own loads);
 from a file the owner's Elixir compiler compiled in that window, both by the trace (the files each
 `Kernel.ParallelCompiler.compile_to_path/3` call was handed, `elixir_compile` lines, `Context.elixir_compiled`) and by
 the `.mix/compile.elixir` manifest of a build dir the traced compile removes first
@@ -903,15 +904,18 @@ minor with its `-dev` and `-rc.N` pre-releases. What keeps refusing: a bound var
 string kept whole (serum 1.5.1's `@elixir_version Version.parse!(System.version())`, spandex_datadog 1.4.0's
 `@headers`), a def's unquote fragment (version_tasks 0.12.0's `unquote(System.version())`), `.patch`, `.pre`,
 `.build`, `Float.parse/1`'s rest, a literal with a patch, a read in a branch or right operand, a function-body read
-run at compile time, any read in a `mix.exs` (R4's), and a line after a `use` (wallaby 0.31.0's `selenium.ex:382`
-follows `use Supervisor` and stays on its reviewed entry). The frame's file and line are trusted only as far as these
+run at compile time, any read in a `mix.exs` (R4's), a line after a `use` (wallaby 0.31.0's `selenium.ex:382`
+follows `use Supervisor` and stays on its reviewed entry), and a line after a `defimpl` or `defprotocol`, which are
+outside the safe set (a file that `defimpl`s before its read loses the lift). The frame's file and line are trusted
+only as far as these
 checks go. A module body's frame takes its file from the Env it is compiled under (`Env.file`:
 `:elixir_module.compile/6`, `@file` with a `defmodule` at run time, `Module.eval_quoted/4`'s `file:`), never from
 quote metadata (`keep:`, `quote file:` and `location: :keep` leave it at the compiled file; only `line:` moves the
 line). A forged file Mix never compiled fails the compiled-files checks (`fx_forged`, `fx_forged_tail`, `fx_innocent`,
 `fx_eval`); one Mix did compile runs its own read on that line, and the exact count refuses. A forging compile through
 Elixir's compiler, or a hand-made module body loaded by anything but the compiler, also marks the window
-(`module_compiles`: `fx_spawned`, `fx_timer`, `fx_abs`, and `fx_beam`'s autoload); one written as a beam into an
+(`module_compiles`: `fx_spawned`, `fx_timer`, `fx_abs`, `fx_beam`'s autoload, and `fx_tail`, an `@after_compile`
+callback that tail-calls the load, with `fx_tail2` and `fx_tail3` that do not); one written as a beam into an
 ebin, or a manifest rewritten in the build dir, fails `forms_kept` (`fx_manifest`, `fx_beam`). A dependency that
 loads other code under any module the Elixir install or OTP ships fails `foreign_loads` (`FixturesVersionForeignTest`:
 a fake `Float`, `Version.Parser` and `:erl_tar`, and the sleepers, a fake `Version.Parser` copied into the

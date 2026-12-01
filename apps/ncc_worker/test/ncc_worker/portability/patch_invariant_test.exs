@@ -543,6 +543,20 @@ defmodule NccWorker.Portability.PatchInvariantTest do
   end
 
   describe "the source" do
+    # S23 final check (Fable M8): `defimpl` and `defprotocol` are macros
+    # outside the safe set, so a read after one in its file is not a site.
+    test "a defimpl or defprotocol before the read" do
+      read = "defmodule A do\n  @a System.version() >= \"1.11\"\nend\n"
+      assert {:ok, _} = PatchInvariant.site(read, 2)
+
+      for before <- [
+            "defimpl String.Chars, for: Version do\n  def to_string(v), do: v.major\nend\n",
+            "defprotocol P do\n  def f(x)\nend\n"
+          ] do
+        assert PatchInvariant.site(before <> read, 5) == :error, before
+      end
+    end
+
     test "one that does not parse, or is too large" do
       assert PatchInvariant.site("defmodule A do\n  @a System.version() >= \"1.11\"\n", 2) ==
                :error
