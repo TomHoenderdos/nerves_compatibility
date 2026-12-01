@@ -10,7 +10,7 @@
 %% Exported for the tests: stage-1 classification that never crashes.
 -export([safe_extent/4, maps_libs/1, built_fields/2, loaded_by_mix/0, object_verdict/4,
          installed_app/3, cache_hit/2, canary_patterns/0, code_prepared/3, code_finished/2,
-         foreign_loads/2,
+         foreign_loads/2, body_loaded_by_compiler/2,
          prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2]).
 
 -include_lib("kernel/include/file.hrl").
@@ -1255,7 +1255,7 @@ mix_entry(M, F, Args, Extent, Info, Stack, St) ->
 %% are not even written.
 toolchain_entry(M, F, Args, Extent, {Pid, _, _, _, _, _, _} = Info, Stack, St) ->
     Toolchain = case body_load(M, F, Args) of
-                    true -> body_loaded_by_compiler(Stack);
+                    true -> body_loaded_by_compiler(Stack, St#st.depth);
                     false ->
                         (try ncc_tracer_stack:made_by_toolchain(Stack, fun toolchain/1)
                          catch _:_ -> false end)
@@ -1266,13 +1266,20 @@ toolchain_entry(M, F, Args, Extent, {Pid, _, _, _, _, _, _} = Info, Stack, St) -
         false -> record(probed(channel(M, F, Args, St), Stack), Extent, Info, St)
     end.
 
-%% S23 review round 3 (Opus R2-1): a load of a module named like a module
-%% body (`elixir_compiler_<digits>`) is the compiler's only when the first
-%% frame past `code` and `erlang` is the compiler's own elixir_compiler or
-%% elixir_module, which load every body they compile. Any other load of
-%% such a name is recorded, whatever made it: one the timer server makes
-%% from code:load_binary/3 (an empty stack, no user lineage), or the code
-%% server's autoload of a body beam a package put on the code path.
+%% S23 review round 3 (Opus R2-1) and final check (Fable I5): a load of a
+%% module named like a module body (`elixir_compiler_<digits>`) is the
+%% compiler's only when the first frame past `code` and `erlang` is
+%% elixir_compiler:spawned_compile/3, the one call site that loads every
+%% body the compiler compiles (Elixir 1.19.2 to 1.20.5; not a tail call, so
+%% its frame stays), and no frame of the stack is one of elixir_module's
+%% callback dispatchers, which run package code (`@after_compile`,
+%% `@before_compile`: eval_callbacks/5, expand_callback/6 and their funs).
+%% A stack as deep as the depth may hide one: not the compiler's either.
+%% Any other load of such a name is recorded, whatever made it: one a
+%% package callback tail-calls (only elixir_module frames are left), the
+%% timer server's from code:load_binary/3 (an empty stack, no user
+%% lineage), or the code server's autoload of a body beam a package put on
+%% the code path.
 body_load(M, F, Args) ->
     ncc_tracer_channels:module_load(M, F, length(Args)) andalso body_name(loaded(M, F, Args)).
 
@@ -1284,11 +1291,18 @@ body_name(<<"elixir_compiler_", Digits/binary>>) when Digits =/= <<>> ->
     lists:all(fun(C) -> C >= $0 andalso C =< $9 end, binary_to_list(Digits));
 body_name(_Name) -> false.
 
-body_loaded_by_compiler(Stack) ->
-    case lists:dropwhile(fun({M, _, _, _}) -> M =:= code orelse M =:= erlang end, Stack) of
-        [{M, _, _, _} | _] when M =:= elixir_compiler; M =:= elixir_module -> toolchain(M);
-        _ -> false
-    end.
+body_loaded_by_compiler(Stack, Depth) ->
+    length(Stack) < Depth andalso not lists:any(fun callback_frame/1, Stack) andalso
+        case lists:dropwhile(fun({M, _, _, _}) -> M =:= code orelse M =:= erlang end, Stack) of
+            [{elixir_compiler, spawned_compile, 3, _} | _] -> toolchain(elixir_compiler);
+            _ -> false
+        end.
+
+callback_frame({elixir_module, F, _, _}) when is_atom(F) ->
+    Name = atom_to_list(F),
+    lists:any(fun(Callback) -> lists:prefix(Callback, Name) end,
+              ["eval_callbacks", "expand_callback", "-eval_callbacks/", "-expand_callback/"]);
+callback_frame(_Frame) -> false.
 
 %% S23 review round 2 (I3): Kernel.ParallelCompiler loads each module it
 %% compiled from a fun it spawns (Elixir 1.20's load_module/3), which

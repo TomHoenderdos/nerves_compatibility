@@ -378,6 +378,38 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     """
   }
 
+  # S23 final check (Fable I5): the same body loaded by an `@after_compile`
+  # callback, which `elixir_module` calls. fx_tail tail-calls the load, so
+  # no package frame is left over the compiler's callback frames; fx_tail2
+  # (a `case` with real clauses: an identity `case` compiles to a tail call
+  # too) and fx_tail3 make the same load from a package frame. The next
+  # module in the file calls the body.
+  @tail_user """
+  defmodule FxTail.User do
+    @patch :elixir_compiler_77.__MODULE__(nil)
+
+    def patch, do: @patch
+  end
+  """
+
+  @tail fn name, load ->
+    %{
+      "priv/forged.ex" => @forged_file,
+      "lib/#{name}.ex" => """
+      defmodule FxTail do
+        {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
+        @bin bin
+        @after_compile __MODULE__
+
+        def __after_compile__(_env, _bytecode), do: load(@bin)
+        def load(bin), do: #{load}
+      end
+
+      #{@tail_user}
+      """
+    }
+  end
+
   @deps %{
     "fx_dialyxir" => @dialyxir,
     "fx_mimic" => @mimic,
@@ -394,7 +426,19 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     "fx_spawned" => @spawned,
     "fx_beam" => @beam,
     "fx_timer" => @timer,
-    "fx_abs" => @abs
+    "fx_abs" => @abs,
+    "fx_tail" =>
+      @tail.("fx_tail", ":code.load_binary(:elixir_compiler_77, ~c\"priv/forged.ex\", bin)"),
+    "fx_tail2" =>
+      @tail.(
+        "fx_tail2",
+        "(case :code.load_binary(:elixir_compiler_77, ~c\"priv/forged.ex\", bin) do\n    {:module, m} -> {:ok, m}\n    other -> other\n  end)"
+      ),
+    "fx_tail3" =>
+      @tail.(
+        "fx_tail3",
+        ":persistent_term.put(:fx_tail3, :code.load_binary(:elixir_compiler_77, ~c\"priv/forged.ex\", bin))"
+      )
   }
 
   setup_all do
@@ -585,7 +629,10 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
         {"fx_spawned", true, ["erlang:load_module/2", "erlang:prepare_loading/2"]},
         {"fx_beam", false, ["erlang:prepare_loading/2"]},
         {"fx_timer", true, ["code:load_binary/3"]},
-        {"fx_abs", true, ["code:load_abs/1"]}
+        {"fx_abs", true, ["code:load_abs/1"]},
+        {"fx_tail", true, ["code:load_binary/3"]},
+        {"fx_tail2", true, ["code:load_binary/3", "erlang:prepare_loading/2"]},
+        {"fx_tail3", true, ["code:load_binary/3", "erlang:prepare_loading/2"]}
       ] do
     test "#{name}: a hand-made module body under a forged file refuses", ctx do
       assert %{status: :skip} = v = verdict(ctx, unquote(name))

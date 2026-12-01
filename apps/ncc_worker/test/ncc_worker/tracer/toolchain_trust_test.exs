@@ -303,6 +303,61 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
+  # S23 final check (Fable I5): a load of a module-body name is the
+  # compiler's own only from elixir_compiler:spawned_compile/3, with no
+  # elixir_module callback dispatcher anywhere on a stack the depth did not
+  # cut. The frames are the caller's, past the code module's own.
+  describe "body_loaded_by_compiler/2" do
+    defp body_load(stack, depth \\ 64) do
+      Task.async(fn ->
+        # The collector's view of the toolchain: the loaded compiler modules.
+        Process.put(
+          :owned_md5,
+          Map.new([:elixir_compiler, :elixir_module], &{&1, &1.module_info(:md5)})
+        )
+
+        :ncc_tracer.body_loaded_by_compiler(stack, depth)
+      end)
+      |> Task.await()
+    end
+
+    @code {:code, :load_binary, 3, []}
+    @spawned {:elixir_compiler, :spawned_compile, 3,
+              [file: ~c"src/elixir_compiler.erl", line: 60]}
+    @compile_frame {:elixir_compiler, :compile, 4, []}
+    @parallel {Kernel.ParallelCompiler, :spawn_workers, 8, []}
+
+    test "the compiler's own body load" do
+      assert body_load([@spawned, @compile_frame, @parallel])
+      assert body_load([@code, @spawned, @compile_frame, @parallel])
+      assert body_load([{:erlang, :prepare_loading, 2, []}, @code, @spawned, @compile_frame])
+    end
+
+    test "any other first frame, a callback dispatcher anywhere, or a cut stack" do
+      callback = {:elixir_module, :"-expand_callback/6-fun-0-", 6, []}
+
+      for stack <- [
+            [],
+            [@code],
+            [{:elixir_module, :"-eval_callbacks/5-fun-0-", 3, []}, @compile_frame],
+            [{:elixir_module, :compile, 6, []}, @compile_frame],
+            [@compile_frame, @parallel],
+            [{:elixir_compiler, :spawned_compile, 2, []}, @compile_frame],
+            [{FxTail, :load, 1, []}, @spawned],
+            [{:timer, :apply_after, 4, []}],
+            [@spawned, @compile_frame, callback, @parallel],
+            [@spawned, {:elixir_module, :eval_callbacks, 5, []}],
+            [@spawned, {:elixir_module, :expand_callback, 6, []}],
+            [@spawned, {:elixir_module, :"-eval_callbacks/5-fun-1-", 4, []}]
+          ] do
+        refute body_load(stack), inspect(stack)
+      end
+
+      refute body_load([@spawned, @compile_frame, @parallel], 3)
+      assert body_load([@spawned, @compile_frame, @parallel], 4)
+    end
+  end
+
   describe "code swaps" do
     # The toolchain's code for :lists, and other code under that name.
     defp real, do: File.read!(:code.which(:lists))
