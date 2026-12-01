@@ -327,13 +327,50 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
   }
 
   # The same body as a beam the module body writes into its own ebin
-  # (allowed) and calls, so the code server loads it.
+  # (allowed) and calls, so it is autoloaded (round 3: that load is
+  # recorded too, as any body load the compiler did not make).
   @beam %{
     "priv/forged.ex" => @forged_file,
     "lib/fx_beam.ex" => """
     defmodule FxBeam do
       {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
       File.write!(Path.join(Mix.Project.compile_path(), "elixir_compiler_77.beam"), bin)
+      @patch :elixir_compiler_77.__MODULE__(nil)
+
+      def patch, do: @patch
+    end
+    """
+  }
+
+  # S23 review round 3 (Opus R2-1): the same body loaded where no package
+  # frame shows. fx_timer: by the timer server's process, whose MFA is
+  # code:load_binary/3 itself (an empty stack, no user lineage).
+  @timer %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_timer.ex" => """
+    defmodule FxTimer do
+      {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
+      {:ok, _} = :timer.apply_after(1, :code, :load_binary, [:elixir_compiler_77, ~c"priv/forged.ex", bin])
+      Process.sleep(300)
+      @patch :elixir_compiler_77.__MODULE__(nil)
+
+      def patch, do: @patch
+    end
+    """
+  }
+
+  # fx_abs: the same through code:load_abs/1, which names the module only by
+  # its file (the beam written in a temp dir, a write outside ebin).
+  @abs %{
+    "priv/forged.ex" => @forged_file,
+    "lib/fx_abs.ex" => """
+    defmodule FxAbs do
+      {:ok, :elixir_compiler_77, bin} = :compile.forms(#{String.trim(@body_forms)}, [:binary])
+      dir = Path.join(System.tmp_dir!(), "fx_abs_\#{System.unique_integer([:positive])}")
+      File.mkdir_p!(dir)
+      File.write!(Path.join(dir, "elixir_compiler_77.beam"), bin)
+      {:ok, _} = :timer.apply_after(1, :code, :load_abs, [String.to_charlist(Path.join(dir, "elixir_compiler_77"))])
+      Process.sleep(300)
       @patch :elixir_compiler_77.__MODULE__(nil)
 
       def patch, do: @patch
@@ -355,7 +392,9 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
     "fx_eval" => @eval,
     "fx_manifest" => {@manifest, @manifest_mix_exs},
     "fx_spawned" => @spawned,
-    "fx_beam" => @beam
+    "fx_beam" => @beam,
+    "fx_timer" => @timer,
+    "fx_abs" => @abs
   }
 
   setup_all do
@@ -544,7 +583,9 @@ defmodule NccWorker.Tracer.FixturesVersionSitesTest do
   for {name, kept, marks} <- [
         {"fx_manifest", false, ["erlang:load_module/2", "erlang:prepare_loading/2"]},
         {"fx_spawned", true, ["erlang:load_module/2", "erlang:prepare_loading/2"]},
-        {"fx_beam", false, []}
+        {"fx_beam", false, ["erlang:prepare_loading/2"]},
+        {"fx_timer", true, ["code:load_binary/3"]},
+        {"fx_abs", true, ["code:load_abs/1"]}
       ] do
     test "#{name}: a hand-made module body under a forged file refuses", ctx do
       assert %{status: :skip} = v = verdict(ctx, unquote(name))

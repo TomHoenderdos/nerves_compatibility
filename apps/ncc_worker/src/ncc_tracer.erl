@@ -1254,10 +1254,40 @@ mix_entry(M, F, Args, Extent, Info, Stack, St) ->
 %% every module it compiles (ncc_tracer_stack:made_by_toolchain/2), so those
 %% are not even written.
 toolchain_entry(M, F, Args, Extent, {Pid, _, _, _, _, _, _} = Info, Stack, St) ->
-    case (try ncc_tracer_stack:made_by_toolchain(Stack, fun toolchain/1) catch _:_ -> false end)
-         orelse compiler_load(M, F, Args, Stack, Pid, St) of
+    Toolchain = case body_load(M, F, Args) of
+                    true -> body_loaded_by_compiler(Stack);
+                    false ->
+                        (try ncc_tracer_stack:made_by_toolchain(Stack, fun toolchain/1)
+                         catch _:_ -> false end)
+                            orelse compiler_load(M, F, Args, Stack, Pid, St)
+                end,
+    case Toolchain of
         true -> St;
         false -> record(probed(channel(M, F, Args, St), Stack), Extent, Info, St)
+    end.
+
+%% S23 review round 3 (Opus R2-1): a load of a module named like a module
+%% body (`elixir_compiler_<digits>`) is the compiler's only when the first
+%% frame past `code` and `erlang` is the compiler's own elixir_compiler or
+%% elixir_module, which load every body they compile. Any other load of
+%% such a name is recorded, whatever made it: one the timer server makes
+%% from code:load_binary/3 (an empty stack, no user lineage), or the code
+%% server's autoload of a body beam a package put on the code path.
+body_load(M, F, Args) ->
+    ncc_tracer_channels:module_load(M, F, length(Args)) andalso body_name(loaded(M, F, Args)).
+
+loaded(code, load_abs, [File | _]) -> ncc_tracer_channels:chars(filename:basename(File));
+loaded(_M, _F, [Mod | _]) -> Mod.
+
+body_name(Mod) when is_atom(Mod) -> ncc_tracer_stack:compiler_frame({Mod, none, 0, []});
+body_name(<<"elixir_compiler_", Digits/binary>>) when Digits =/= <<>> ->
+    lists:all(fun(C) -> C >= $0 andalso C =< $9 end, binary_to_list(Digits));
+body_name(_Name) -> false.
+
+body_loaded_by_compiler(Stack) ->
+    case lists:dropwhile(fun({M, _, _, _}) -> M =:= code orelse M =:= erlang end, Stack) of
+        [{M, _, _, _} | _] when M =:= elixir_compiler; M =:= elixir_module -> toolchain(M);
+        _ -> false
     end.
 
 %% S23 review round 2 (I3): Kernel.ParallelCompiler loads each module it
