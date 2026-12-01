@@ -1632,23 +1632,36 @@ defmodule NccWorker.Portability do
      %{reviewed: Enum.sort(dropped), window_paths?: window_paths?}}
   end
 
-  # S24 fix round 2 (review R1-I1): when package code (not our own wrapper)
-  # in the Mix VM wrote Mix's state (its project cache, where Mix finds a
-  # project module before it compiles a mix.exs) or started a nested
-  # compile: the times, `nil` for one without. A reviewed release's code is
-  # what ran only when none of them came before its window closed
-  # (`tampered?/3`). Module loads by package code come with S23's load
-  # recording.
+  # S24 fix round 2 (review R1-I1) and round 3: when package code (not our
+  # own wrapper) in the Mix VM wrote Mix's state (its project cache, where
+  # Mix finds a project module before it compiles a mix.exs, or its table,
+  # or reached the table's id), started a nested compile, or loaded a module
+  # itself (S23's load recording, `module_compile` with `load`: any name):
+  # the times, `nil` for one without. A reviewed release's code is what ran
+  # only when none of them came before its window closed (`tampered?/3`).
+  # Two facts of the end line count for the whole trace (one `nil`): other
+  # code loaded under a module the Elixir install or OTP ships
+  # (`foreign_loads`), and Mix's state table at the end not the one the
+  # tracer patterned at the start (`mix_state_table`), or either missing.
   defp tamper_times(report, ctx) do
-    for event <- report.events,
-        tamper?(event),
-        Context.owner(ctx, event) != :wrapper,
-        do: if(is_integer(event["ts"]), do: event["ts"])
+    times =
+      for event <- report.events,
+          tamper?(event),
+          Context.owner(ctx, event) != :wrapper,
+          do: if(is_integer(event["ts"]), do: event["ts"])
+
+    if trace_kept?(report), do: times, else: [nil | times]
   end
 
   defp tamper?(%{"channel" => "nested_compile"}), do: true
   defp tamper?(%{"channel" => "mix_state", "arg" => %{"fun" => "write"}}), do: true
+  defp tamper?(%{"channel" => "module_compile", "arg" => %{"load" => true}}), do: true
   defp tamper?(_event), do: false
+
+  defp trace_kept?(%Report{ending: %{"foreign_loads" => [], "mix_state_table" => "same"}}),
+    do: true
+
+  defp trace_kept?(_report), do: false
 
   # Whether any time in `times` (`tamper_times/2`) is at or before the close
   # of `app`'s window, or unknown; true when `app` has no closed window.
@@ -3626,7 +3639,7 @@ defmodule NccWorker.Portability do
             "mix.exs module not the one Mix compiled"
 
           tampered?(reviewed.tampers, ctx, package) ->
-            "package code wrote Mix state or compiled code before its window closed"
+            "package code wrote Mix state, compiled or loaded code before its window closed"
 
           true ->
             nil

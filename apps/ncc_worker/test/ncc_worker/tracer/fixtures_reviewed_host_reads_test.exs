@@ -678,8 +678,9 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
   end
 
   # Round 3: fx_fs depends on one dependency, compiled before it, that does
-  # one of the things below in its module body; a dependent depends on
-  # fx_fs. Each keeps the item for the dependent.
+  # one of the things below in its module body; a dependent reads the OS
+  # type a forged alias stashed, or just depends on fx_fs. Each keeps the
+  # item for the dependent.
   defp before_fx_fs(root, name, body, reader) do
     mix_exs = with_before(@fs_mix_exs, name)
 
@@ -700,6 +701,63 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
 
   defp in_window?(event, %{open: open, close: close}),
     do: is_integer(event["ts"]) and event["ts"] >= open and event["ts"] <= close
+
+  # Round 3 (S23's load recording): the forged FxFs.MixProject, compiled
+  # here and carried as a literal binary, loaded with `:code.load_binary/3`
+  # by a module body: no nested compile and no Mix state write, only the
+  # load. The load history shows a second version too; with that version
+  # taken out of the end line, the load alone still keeps the item.
+  test "a forged mix.exs module loaded from a literal binary keeps the os_type item",
+       %{root: root} do
+    lroot = Path.join(root, "literal")
+    file = Path.join([lroot, "proj", "deps", "fx_fs", "mix.exs"])
+    [{mod, bin} | _] = Code.compile_string(with_before(@forged_stash, "fx_aa_literal"), file)
+    :code.purge(mod)
+    :code.delete(mod)
+
+    body =
+      "  {:module, _} = :code.load_binary(#{inspect(mod)}, #{inspect(String.to_charlist(file))}, " <>
+        "#{inspect(bin, limit: :infinity)})\n"
+
+    reader = %{
+      files: %{
+        "lib/fx_fs_dependent.ex" =>
+          "defmodule FxFsDependent do\n  @os :persistent_term.get(:fx_leak, :none)\n" <>
+            "  def os, do: @os\nend\n"
+      }
+    }
+
+    {proj, opts, traced} = before_fx_fs(lroot, "fx_aa_literal", body, reader)
+    events = traced.report.events
+    forger = window(traced, "fx_aa_literal")
+
+    assert [%{"mfa" => "code:load_binary/3", "arg" => %{"load" => true} = arg}] =
+             Enum.filter(events, &(&1["channel"] == "module_compile" and in_window?(&1, forger)))
+
+    assert arg["module"] == "Elixir.FxFs.MixProject"
+
+    for channel <- ["nested_compile", "mix_state"],
+        do: assert([] == Enum.filter(events, &(&1["channel"] == channel)), channel)
+
+    v = verdict(proj, traced, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+
+    assert [%{"versions" => [real, _forged]} = loaded] =
+             Enum.filter(
+               traced.report.ending["project_modules"],
+               &(&1["module"] == Atom.to_string(mod))
+             )
+
+    ending =
+      Map.put(traced.report.ending, "project_modules", [%{loaded | "versions" => [real]}])
+
+    one = %{traced | report: %{traced.report | ending: ending}}
+    v = verdict(proj, one, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+  end
 
   # Round 3: Mix's state table written by its id, the id from
   # `:ets.whereis/1`: both calls are Mix state writes.

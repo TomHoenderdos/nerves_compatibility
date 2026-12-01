@@ -826,7 +826,10 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       report = fs_report(proj, package, events, children)
 
       ending =
-        Map.merge(report.ending, %{"project_modules" => loads, "project_modules_over" => false})
+        Map.merge(
+          %{"foreign_loads" => [], "mix_state_table" => "same"},
+          Map.merge(report.ending, %{"project_modules" => loads, "project_modules_over" => false})
+        )
 
       Portability.judge(proj, package, %{report | ending: ending}, ["file_system"], opts)
     end
@@ -941,6 +944,76 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       wrapper = put_in(write.(5), ["user", "file"], Path.join(ctx.proj, "mix.exs"))
       v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [wrapper], ctx.opts)
       assert %{status: :pass, compile_inputs: []} = v, inspect(v.reason)
+    end
+
+    # Round 3: a module package code loaded itself (S23's load recording:
+    # `erlang:load_module/2`, `prepare_loading/2`, `code:load_binary/3`,
+    # `code:load_abs/1,2`, any name) up to file_system's window keeps the
+    # item, as does any other code loaded under a module the Elixir install
+    # or OTP ships (`foreign_loads`, the whole trace) and a Mix state table
+    # at the end that is not the one the trace patterned (`mix_state_table`).
+    test "a module load up to file_system's window, a foreign load or another table",
+         ctx do
+      pkg_file = Path.join([ctx.proj, "deps", "pkg", "lib", "pkg.ex"])
+
+      load = fn ts, arg ->
+        %{
+          "ts" => ts,
+          "channel" => "module_compile",
+          "mfa" => "code:load_binary/3",
+          "arg" => Map.put(arg, "load", true),
+          "extent" => "frame",
+          "first_kind" => "user",
+          "user" => %{
+            "module" => "Elixir.X",
+            "function" => "f",
+            "arity" => 0,
+            "file" => pkg_file,
+            "line" => 1
+          }
+        }
+      end
+
+      forged = %{"module" => "Elixir.FileSystem.MixProject"}
+
+      for extra <- [
+            load.(5, forged),
+            load.(15, %{"module" => "Elixir.Anything"}),
+            load.(12, %{"file" => "/tmp/Elixir.FileSystem.MixProject.beam"}),
+            Map.delete(load.(5, forged), "ts")
+          ] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
+        assert %{compile_inputs: [@linux]} = v, inspect({extra["ts"], extra["arg"], v.reason})
+      end
+
+      for extra <- [load.(25, forged), load.(35, forged)] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
+        assert %{status: :pass, compile_inputs: []} = v, inspect({extra["ts"], v.reason})
+      end
+
+      report = fs_report(ctx.proj, "pkg", fs_events(ctx.proj, 15), %{})
+      base = %{"project_modules" => @fs_loads, "project_modules_over" => false}
+
+      for ending <- [
+            %{"foreign_loads" => ["Elixir.Version"], "mix_state_table" => "same"},
+            %{"foreign_loads" => [], "mix_state_table" => "changed"},
+            %{"foreign_loads" => [], "mix_state_table" => "none"},
+            %{"mix_state_table" => "same"},
+            %{"foreign_loads" => []}
+          ] do
+        ending = report.ending |> Map.merge(base) |> Map.merge(ending)
+
+        v =
+          Portability.judge(
+            ctx.proj,
+            "pkg",
+            %{report | ending: ending},
+            ["file_system"],
+            ctx.opts
+          )
+
+        assert %{status: :pass, compile_inputs: [@linux]} = v, inspect(ending)
+      end
     end
 
     test "file_system's own build keeps its item with the name", ctx do

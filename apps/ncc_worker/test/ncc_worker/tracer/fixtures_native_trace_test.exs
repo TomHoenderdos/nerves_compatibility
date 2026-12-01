@@ -416,7 +416,7 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
       do:
         assert(
           stat(v) in [
-            "no: package code wrote Mix state or compiled code before its window closed",
+            "no: package code wrote Mix state, compiled or loaded code before its window closed",
             "no: beam not compiled from the package's own sources"
           ]
         )

@@ -3630,7 +3630,13 @@ defmodule NccWorker.Portability.JudgeTest do
     ]
 
     defp loaded(r) do
-      defaults = %{"project_modules" => @pkg_loaded, "project_modules_over" => false}
+      defaults = %{
+        "project_modules" => @pkg_loaded,
+        "project_modules_over" => false,
+        "foreign_loads" => [],
+        "mix_state_table" => "same"
+      }
+
       %{r | ending: Map.merge(defaults, r.ending)}
     end
 
@@ -3712,11 +3718,64 @@ defmodule NccWorker.Portability.JudgeTest do
         assert %{native_clean: false} = v, inspect(extra)
 
         assert clean_stat(v) ==
-                 "no: package code wrote Mix state or compiled code before its window closed"
+                 "no: package code wrote Mix state, compiled or loaded code before its window closed"
       end
 
       v = clean(proj, report(proj, %{events: [nested.(45)]}), opts)
       assert %{status: :pass, native_clean: true} = v, inspect(clean_stat(v))
+    end
+
+    # Round 3: a module package code loaded itself (S23's load recording,
+    # any name) up to pkg's window, any other code loaded under a module the
+    # Elixir install or OTP ships (`foreign_loads`), or Mix's state table not
+    # the one the trace patterned at its end, may have replaced what Mix
+    # compiled for it.
+    test "a module load up to pkg's window, a foreign load or another Mix state table",
+         %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      tampered =
+        "no: package code wrote Mix state, compiled or loaded code before its window closed"
+
+      load = fn ts, arg ->
+        ts
+        |> event("code:load_binary/3", "lib/dep.ex", "module_compile")
+        |> Map.put("arg", Map.put(arg, "load", true))
+      end
+
+      for extra <- [
+            load.(15, %{"module" => "Elixir.Pkg.MixProject"}),
+            load.(35, %{"module" => "Elixir.Anything"}),
+            load.(5, %{"file" => "/tmp/x.beam"})
+          ] do
+        v = clean(proj, report(proj, %{events: [extra]}), opts)
+        assert %{status: :pass, native_clean: false} = v, inspect(extra)
+        assert clean_stat(v) == tampered
+      end
+
+      v =
+        clean(proj, report(proj, %{events: [load.(45, %{"module" => "Elixir.Anything"})]}), opts)
+
+      assert %{status: :pass, native_clean: true} = v, inspect(clean_stat(v))
+
+      for ending <- [
+            %{"foreign_loads" => ["Elixir.Version"]},
+            %{"mix_state_table" => "changed"},
+            %{"mix_state_table" => "none"}
+          ] do
+        r = report(proj)
+        v = clean(proj, %{r | ending: Map.merge(r.ending, ending)}, opts)
+        assert %{status: :pass, native_clean: false} = v, inspect(ending)
+        assert clean_stat(v) == tampered
+      end
+
+      # A trace with neither on its end line (no line, or one before round 3).
+      for key <- ["foreign_loads", "mix_state_table"] do
+        r = report(proj)
+        v = clean(proj, %{r | ending: Map.put(r.ending, key, nil)}, opts)
+        assert %{status: :pass, native_clean: false} = v, key
+        assert clean_stat(v) == tampered
+      end
     end
 
     test "a package not on the native list is n/a", %{proj: proj, dir: dir} do
