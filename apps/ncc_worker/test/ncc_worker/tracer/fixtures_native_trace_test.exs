@@ -208,8 +208,15 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
         end
         """,
         files: %{"lib/fx_r1_helper.ex" => "defmodule FxR1Helper do\n  def x, do: 1\nend\n"}
-      },
-      # 6: a beam in its ebin compiled from a file outside its tree.
+      }
+    }
+  end
+
+  # 6: a beam in its ebin compiled from a file outside its tree. Its own
+  # project: its nested compile would count against every package compiled
+  # after it (fix round 2, R1-I1).
+  defp gen_dep do
+    %{
       "fx_nc_gen" =>
         c_pkg("fx_nc_gen", mix_exs("fx_nc_gen", "    :ok"), """
         defmodule FxNcGen do
@@ -384,12 +391,35 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
     end
   end
 
-  test "6: a beam compiled from a file outside the package's tree", ctx do
-    v = verdict(ctx, "fx_nc_gen")
+  test "6: a beam compiled from a file outside the package's tree", %{root: root} do
+    home = Path.join(root, "gen-hex")
+    proj = TracerFixtures.project(Path.join(root, "gen"), ["fx_nc_gen"], gen_dep())
+    {releases, _tarballs} = releases(proj, home, ["fx_nc_gen"])
+    trees = Trees.snapshot(proj, releases, home, ["fx_nc_gen"], keep: ["fx_nc_gen"])
+    traced = TracerFixtures.trace(proj, ["fx_nc_gen"], native: ["fx_nc_gen"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    opts = [
+      releases: releases,
+      hex_home: home,
+      trees: trees,
+      makefile_rule2: true,
+      native_side: true,
+      reviewed_native: review(%{opts: [releases: releases]}, "fx_nc_gen")
+    ]
+
+    v = TracerFixtures.judge(proj, "fx_nc_gen", traced, ["fx_nc_gen"], opts)
     assert %{native_clean: false} = v, inspect({v.reason, v.observations["problems"]})
 
+    # Its nested compile is in its own window too, which comes first.
     if v.status == :pass,
-      do: assert(stat(v) == "no: beam not compiled from the package's own sources")
+      do:
+        assert(
+          stat(v) in [
+            "no: package code wrote Mix state or compiled code before its window closed",
+            "no: beam not compiled from the package's own sources"
+          ]
+        )
   end
 
   # FIXTURE_BUILD=1: the compiler that runs a program is chosen, and refuses.
