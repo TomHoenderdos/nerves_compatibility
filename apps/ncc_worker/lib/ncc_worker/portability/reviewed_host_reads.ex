@@ -28,7 +28,12 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   unreadable and a compile-time call into it refuses or taints), so the
   review also needs file_system on the trace's native list and its tree
   exactly its verified tarball's before the compile (the tree snapshot
-  keeps it, `dependency_apps/0`, as `native_trees`) and after it.
+  keeps it, `dependency_apps/0`, as `native_trees`) and after it. And the
+  review holds only in file_system's own window, never for its `mix.exs`
+  code run elsewhere (fix round 1, B1), and only for the `mix.exs` module
+  Mix compiled (`compiled_once?/4`), with no package code having written
+  Mix's state or started a nested compile before that window closed (fix
+  round 2, R1-I1).
   """
 
   alias NccWorker.Portability.Context

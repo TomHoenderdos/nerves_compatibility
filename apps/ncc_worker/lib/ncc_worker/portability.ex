@@ -88,7 +88,11 @@ defmodule NccWorker.Portability do
 
   A pass also carries `native_clean` (design S24 A2), and
   `trace_stats["native_clean"]` says how it was judged: `true` only when
-  the package under test is natively built in the trace and nothing in the
+  the package under test is natively built in the trace, is a reviewed
+  native release (`ReviewedNative`, pinned by its outer checksum; general
+  A2 is parked) with exactly its reviewed closure, its mix.exs module the
+  one Mix compiled, no package code having written Mix's state or started a
+  nested compile before its window closed, and nothing in the
   trace leaves room for a native step of its own (`native_clean_problem/4`:
   rule 2 and `native_side` on, its manager mix or rebar3 as its verified
   tarball gives, no reviewed rebar3 hook of its own, no `native_build`

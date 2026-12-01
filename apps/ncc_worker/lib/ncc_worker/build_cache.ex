@@ -585,7 +585,9 @@ defmodule NccWorker.BuildCache do
   # other check stays whole: the package's own name in the native-tool grep
   # (zigler), its optional-only tools and a target read anywhere in its code.
   #
-  # `native: :trace` (design S24 A2), for the package under test only
+  # `native: :trace` (design S24 A2; `NccWorker.BuildSelection` passes it
+  # only for a reviewed native release, `Portability.ReviewedNative`), for
+  # the package under test only
   # (`own: true`), leaves out every native heuristic (`native_rule2?/3`:
   # native source dirs, native build files, native tool names in
   # `mix.exs`, rebar `port_specs`/`port_env`), because the passing trace
