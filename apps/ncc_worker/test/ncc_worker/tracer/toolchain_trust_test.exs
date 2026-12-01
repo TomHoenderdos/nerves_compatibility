@@ -453,6 +453,84 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
+  # S24 round 4 (review R3-B1): what a window line says of code that can
+  # run in a later window, and the frames a reviewed read is judged by.
+  describe "round 4 window facts and frames" do
+    test "compiler_hooks/1: tracers or a parser_options fun in force, or unreadable" do
+      table = :ets.new(:ncc_s24_config, [:public])
+
+      for {objects, hooked} <- [
+            {[tracers: [], parser_options: []], false},
+            {[tracers: [], parser_options: [columns: true]], false},
+            {[tracers: [X], parser_options: []], true},
+            {[tracers: [], parser_options: [static_atoms_encoder: fn a, _ -> {:ok, a} end]], true}
+          ] do
+        :ets.delete_all_objects(table)
+        :ets.insert(table, objects)
+        assert :ncc_tracer.compiler_hooks(table) == hooked, inspect(objects)
+      end
+
+      :ets.delete(table)
+      assert :ncc_tracer.compiler_hooks(table) == true
+      # This VM's own table: no hook here.
+      assert :ncc_tracer.compiler_hooks(:elixir_config) == false
+    end
+
+    test "package_processes/4: alive, not there at the start, package lineage or code" do
+      toolchain? = &(not String.starts_with?(Atom.to_string(&1), "Elixir.NccWorker."))
+
+      sleeper = fn -> spawn(:timer, :sleep, [:infinity]) end
+      plain = sleeper.()
+      initial = sleeper.()
+      lineage = sleeper.()
+      tool = sleeper.()
+      own = spawn(fn -> NccWorker.Tracer.ToolchainTrustTest.Park.park() end)
+      dead = spawn(fn -> :ok end)
+      Process.sleep(50)
+
+      procs = %{lineage => true, tool => false, own => false}
+      pids = [plain, initial, lineage, tool, own, dead]
+
+      assert :ncc_tracer.package_processes(pids, %{initial => true}, procs, toolchain?) ==
+               [lineage, own]
+
+      Enum.each(pids, &Process.exit(&1, :kill))
+    end
+
+    test "below/2 names the frame under a mix.exs user frame, none for any other file" do
+      user = {FileSystem.MixProject, :file_system, 1, [file: ~c"deps/fs/mix.exs", line: 47]}
+      runner = {Mix.Task, :run_alias, 6, [file: ~c"lib/mix/task.ex", line: 583]}
+      lib = {X, :f, 0, [file: ~c"lib/x.ex", line: 1]}
+
+      assert :ncc_tracer.below([user, runner], user) == runner
+      assert :ncc_tracer.below([lib, user, runner], user) == runner
+      assert :ncc_tracer.below([user], user) == :none
+      assert :ncc_tracer.below([lib, runner], lib) == :none
+      assert :ncc_tracer.below([user, runner], :none) == :none
+    end
+
+    test "origin/3: the bottom-most package frame of a whole stack, unknown when cut" do
+      toolchain? = &(&1 in [Mix.Task, :elixir_compiler, Kernel.ParallelCompiler])
+      body = {:elixir_compiler_3, :__MODULE__, 1, [file: ~c"lib/oban/testing.ex", line: 4]}
+      new = {Oban.Config, :new, 1, [file: ~c"lib/oban/config.ex", line: 70]}
+      hook = {AaHook, :trace, 2, [file: ~c"lib/aa_hook.ex", line: 3]}
+      compiler = {:elixir_compiler, :dispatch, 4, []}
+
+      assert :ncc_tracer.origin([new, body, compiler], 64, toolchain?) == body
+      assert :ncc_tracer.origin([new, hook, compiler], 64, toolchain?) == hook
+      assert :ncc_tracer.origin([compiler], 64, toolchain?) == :none
+      assert :ncc_tracer.origin([new, body, compiler], 3, toolchain?) == :unknown
+    end
+  end
+
+  defmodule Park do
+    def park do
+      receive do
+        :never -> :ok
+      end
+    end
+  end
+
   describe "code swaps" do
     # The toolchain's code for :lists, and other code under that name.
     defp real, do: File.read!(:code.which(:lists))

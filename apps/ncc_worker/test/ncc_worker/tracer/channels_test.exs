@@ -562,7 +562,10 @@ defmodule NccWorker.Tracer.ChannelsTest do
     assert [{[{Mix.State, :_}, :_], []}] =
              :ncc_tracer_channels.mix_state_heads({:persistent_term, :put, 2})
 
-    assert [{[Mix.State, :_], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :insert, 2})
+    # (And, S24 round 4, the compiler options' table: compiler_option/2.)
+    assert [{[Mix.State, :_], []}, {[:elixir_config, :_], []}] =
+             :ncc_tracer_channels.mix_state_heads({:ets, :insert, 2})
+
     refute :ncc_tracer_channels.mix_entry(:persistent_term)
   end
 
@@ -668,6 +671,152 @@ defmodule NccWorker.Tracer.ChannelsTest do
           {Mix.Project, :build_path, 0}
         ],
         do: assert([] == :ncc_tracer_channels.mix_state_tid_heads(mfa, tid), inspect(mfa))
+  end
+
+  # S24 round 4 (review R3-B1): code a package leaves to run later, outside
+  # its own window: a timer that applies a function or sends a message, a
+  # logger or event handler, a process state replaced or code changed by a
+  # system message. `deferred`, a tamper for the reviewed rules.
+  test "timers, handlers and replaced process state are deferred code" do
+    patterns = :ncc_tracer_channels.patterns()
+
+    calls = [
+      {:timer, :apply_after, [3, Kernel, :node, []]},
+      {:timer, :apply_after, [3, fn -> :ok end]},
+      {:timer, :apply_after, [3, fn _ -> :ok end, [1]]},
+      {:timer, :apply_interval, [3, Kernel, :node, []]},
+      {:timer, :apply_interval, [3, fn -> :ok end]},
+      {:timer, :apply_interval, [3, fn _ -> :ok end, [1]]},
+      {:timer, :apply_repeatedly, [3, Kernel, :node, []]},
+      {:timer, :apply_repeatedly, [3, fn -> :ok end]},
+      {:timer, :apply_repeatedly, [3, fn _ -> :ok end, [1]]},
+      {:timer, :send_after, [3, :msg]},
+      {:timer, :send_after, [3, self(), :msg]},
+      {:timer, :send_interval, [3, :msg]},
+      {:timer, :send_interval, [3, self(), :msg]},
+      {:erlang, :send_after, [3, self(), :msg]},
+      {:erlang, :send_after, [3, self(), :msg, []]},
+      {:erlang, :start_timer, [3, self(), :msg]},
+      {:erlang, :start_timer, [3, self(), :msg, []]},
+      {:logger, :add_handler, [:h, Kernel, %{}]},
+      {:logger, :add_primary_filter, [:f, {&Function.identity/1, []}]},
+      {:logger, :add_handler_filter, [:default, :f, {&Function.identity/1, []}]},
+      {:gen_event, :add_handler, [:m, Kernel, []]},
+      {:gen_event, :add_sup_handler, [:m, Kernel, []]},
+      {:gen_event, :swap_handler, [:m, {A, 1}, {B, 2}]},
+      {:gen_event, :swap_sup_handler, [:m, {A, 1}, {B, 2}]},
+      {:sys, :replace_state, [Mix.ProjectStack, &Function.identity/1]},
+      {:sys, :replace_state, [Mix.ProjectStack, &Function.identity/1, 5000]},
+      {:sys, :change_code, [:p, M, :v, :x]},
+      {:sys, :change_code, [:p, M, :v, :x, 5000]}
+    ]
+
+    for {m, f, args} <- calls do
+      assert {m, f, length(args)} in patterns, inspect({m, f, length(args)})
+      assert {:deferred, %{}} == classify(m, f, args), inspect({m, f, args})
+    end
+
+    assert :unknown == classify(:timer, :sleep, [1])
+    assert :unknown == classify(:timer, :tc, [&Function.identity/1, [1]])
+  end
+
+  # S24 round 4: Mix's project stack holds the config the next project
+  # pushed takes (`post_config`, merged on push: aliases, compilers,
+  # elixirc_options) and the callbacks Mix runs later: package writes to it
+  # are Mix state writes. Reads (peek, config_files, ...) are not.
+  test "Mix.ProjectStack's writers are mix_state writes" do
+    mix = :ncc_tracer_channels.mix_patterns()
+
+    writes = [
+      {:on_clean_slate, [fn -> :ok end]},
+      {:clear_stack, []},
+      {:post_config, [[aliases: []]]},
+      {:pop_post_config, [:state_loader]},
+      {:merge_config, [[aliases: []]]},
+      {:on_recursing_root, [fn -> :ok end]},
+      {:loaded_config, [[], []]},
+      {:reset_config_mtime, []},
+      {:compile_env, [[]]},
+      {:pop_after_compiler, [:elixir]},
+      {:pop, []},
+      {:push, [X.MixProject, [], "mix.exs"]}
+    ]
+
+    for {f, args} <- writes do
+      assert {Mix.ProjectStack, f, length(args)} in mix, inspect(f)
+      assert :ncc_tracer_channels.mix_state(Mix.ProjectStack, f, length(args)), inspect(f)
+
+      assert {:mix_state, %{fun: "write"}} == classify(Mix.ProjectStack, f, args), inspect(f)
+    end
+
+    for {f, args} <- [peek: [], config_files: [], project_file: [], recursing: []],
+        do: refute(:ncc_tracer_channels.mix_state(Mix.ProjectStack, f, length(args)), inspect(f))
+  end
+
+  # S24 round 4: the compiler options live in the `elixir_config` table,
+  # which `:elixir_config` writes from its own server process whoever asked:
+  # every ets write to it, by name or by the id it had at the start, is
+  # patterned (`table_heads/3`), and compiler_option/2 says whether a write
+  # can make code run in a later compile (a non-empty `tracers` list, a fun
+  # in `parser_options`, or anything it cannot read: fail closed).
+  test "an ets write to elixir_config is a compiler option write, hooked or not" do
+    assert [{[Mix.State, :_], []}, {[:elixir_config, :_], []}] =
+             :ncc_tracer_channels.mix_state_heads({:ets, :insert, 2})
+
+    assert [{[Mix.State], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :tab2list, 1})
+
+    tid = make_ref()
+    assert [{[^tid, :_], []}] = :ncc_tracer_channels.config_tid_heads({:ets, :insert, 2}, tid)
+
+    assert [{[^tid, :_, :_], []}] =
+             :ncc_tracer_channels.config_tid_heads({:ets, :update_element, 3}, tid)
+
+    for mfa <- [{:ets, :tab2list, 1}, {:ets, :whereis, 1}, {:ets, :lookup, 2}, {:ets, :all, 0}],
+        do: assert([] == :ncc_tracer_channels.config_tid_heads(mfa, tid), inspect(mfa))
+
+    fun = fn a, _ -> {:ok, a} end
+
+    for {f, args, hook} <- [
+          {:insert, [:elixir_config, {:tracers, []}], false},
+          {:insert, [:elixir_config, {:tracers, [X]}], true},
+          {:insert, [:elixir_config, {:tracers, :bad}], true},
+          {:insert, [:elixir_config, {:ignore_module_conflict, true}], false},
+          {:insert, [:elixir_config, {:parser_options, [columns: true]}], false},
+          {:insert, [:elixir_config, {:parser_options, [static_atoms_encoder: fun]}], true},
+          {:insert, [:elixir_config, {:parser_options, [x: {[{:y, [fun]}]}]}], true},
+          {:insert, [:elixir_config, [{:docs, true}, {:tracers, [X]}]], true},
+          {:insert, [:elixir_config, [{:docs, true}, {:debug_info, true}]], false},
+          {:insert, [:elixir_config, :odd], true},
+          {:insert_new, [:elixir_config, {:tracers, [X]}], true},
+          {:update_element, [:elixir_config, :tracers, {2, [X]}], true},
+          {:update_element, [:elixir_config, :docs, {2, false}], false},
+          {:update_element, [:elixir_config, :parser_options, {2, []}, {:parser_options, []}],
+           true},
+          {:delete, [:elixir_config, :tracers], false},
+          {:delete_object, [:elixir_config, {:docs, true}], false},
+          {:match_delete, [:elixir_config, {:docs, :_}], false},
+          {:select_delete, [:elixir_config, []], false},
+          {:update_counter, [:elixir_config, :k, 1], false},
+          {:select_replace, [:elixir_config, []], true},
+          {:rename, [:elixir_config, :x], true},
+          {:delete, [:elixir_config], true},
+          {:delete_all_objects, [:elixir_config], true},
+          {:init_table, [:elixir_config, fun], true},
+          {:from_dets, [:elixir_config, :d], true},
+          {:setopts, [:elixir_config, []], true},
+          {:give_away, [:elixir_config, self(), :x], true}
+        ] do
+      assert {:compiler_option, ^hook} = :ncc_tracer_channels.compiler_option(f, args),
+             inspect({f, args})
+    end
+
+    for {f, args} <- [
+          {:insert, [Mix.State, {:k, 1}]},
+          {:insert, [:other, {:tracers, [X]}]},
+          {:lookup, [:elixir_config, :tracers]},
+          {:tab2list, [:elixir_config]}
+        ],
+        do: assert(:none == :ncc_tracer_channels.compiler_option(f, args), inspect({f, args}))
   end
 
   test "patterned/3 says whether a call has a channel's pattern" do

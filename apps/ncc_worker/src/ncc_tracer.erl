@@ -12,7 +12,8 @@
          installed_app/3, cache_hit/2, canary_patterns/0, code_prepared/3, code_finished/2,
          foreign_loads/2, body_loaded_by_compiler/2,
          prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2,
-         project_modules/0, mix_state_table/1, table_name/1]).
+         project_modules/0, mix_state_table/1, table_name/1, compiler_hooks/1,
+         package_processes/4, below/2, origin/3]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -388,6 +389,8 @@ init(Parent, Role, Dir, App, Depth, Script, Libs, Before) ->
     %% heads that name it (match_spec/3), the calls by it (mix_state_args/2)
     %% and the end line (mix_state_table/1).
     put(mix_state_tid, mix_state_tid(Role)),
+    %% S24 round 4: the compiler options' table's id, the same way.
+    put(config_tid, table_tid(Role, elixir_config)),
     Canaries = canary_patterns(),
     _ = [quietly(fun() -> code:ensure_loaded(M) end) || {M, _, _} <- Patterns ++ Canaries],
     ok = hide_ebin(),
@@ -864,17 +867,25 @@ match_spec(MFA, _Role, Depth) ->
 %% The heads that name Mix's state table by the id it had at the start
 %% (ncc_tracer_channels:mix_state_tid_heads/2), in the collector.
 tid_heads(MFA) ->
-    case get(mix_state_tid) of
-        Tid when is_reference(Tid) -> ncc_tracer_channels:mix_state_tid_heads(MFA, Tid);
-        _ -> []
-    end.
+    Mix = case get(mix_state_tid) of
+              Tid when is_reference(Tid) -> ncc_tracer_channels:mix_state_tid_heads(MFA, Tid);
+              _ -> []
+          end,
+    Config = case get(config_tid) of
+                 ConfigTid when is_reference(ConfigTid) ->
+                     ncc_tracer_channels:config_tid_heads(MFA, ConfigTid);
+                 _ -> []
+             end,
+    Mix ++ Config.
 
-mix_state_tid(main) ->
-    case (try ets:whereis('Elixir.Mix.State') catch _:_ -> undefined end) of
+mix_state_tid(Role) -> table_tid(Role, 'Elixir.Mix.State').
+
+table_tid(main, Name) ->
+    case (try ets:whereis(Name) catch _:_ -> undefined end) of
         Tid when is_reference(Tid) -> Tid;
         _ -> undefined
     end;
-mix_state_tid(child) -> undefined.
+table_tid(child, _Name) -> undefined.
 
 %% S24 round 3: whether Mix's state table at the end is the one whose id
 %% the tracer patterned at the start (`same`), another (`changed`: its owner
@@ -1172,8 +1183,11 @@ call_event(Pid, M, F, Args, Stack, Ts, #st{calls = Calls} = St0) ->
             Extent = safe_extent(Stack, St#st.depth, fun toolchain/1, user_process(Pid, St),
                                  is_script(Pid)),
             %% The call's id is its own count, taken here once.
-            Info = {Pid, M, F, Args, Ts, {caller(Stack), bottom(Stack, St#st.depth)}, Calls + 1},
-            classified(M, F, Args, Extent, Info, Stack, elixir_compile(M, F, Args, Ts, St))
+            Info = {Pid, M, F, Args, Ts,
+                    {caller(Stack), bottom(Stack, St#st.depth), {Stack, is_script(Pid)}},
+                    Calls + 1},
+            classified(M, F, Args, Extent, Info, Stack,
+                       compiler_option_line(M, F, Args, Ts, elixir_compile(M, F, Args, Ts, St)))
     end.
 
 %% S23 review round 2 (I3): the files each Kernel.ParallelCompiler
@@ -1188,6 +1202,23 @@ elixir_compile('Elixir.Kernel.ParallelCompiler', compile_to_path, [Files | _], T
     Names = [ncc_tracer_channels:chars(File) || File <- Files, is_binary(File) orelse is_list(File)],
     counted_line(#{kind => elixir_compile, ts => Ts, files => [N || N <- Names, is_binary(N)]}, St);
 elixir_compile(_M, _F, _Args, _Ts, St) -> St.
+
+%% S24 round 4 (review R3-B1): every ets write to the compiler options'
+%% table, whoever makes it and in any extent (`:elixir_config` makes it from
+%% its own server process for every Code.put_compiler_option/2 and
+%% Code.compiler_options/1, Mix's own included): one `compiler_option` line,
+%% `hook` true when the write can make code run in a later compile
+%% (ncc_tracer_channels:compiler_option/2). The judge takes a hook up to a
+%% reviewed app's window close as a tamper (NccWorker.Portability). Counted
+%% as a call.
+compiler_option_line(ets, F, Args, Ts, St) ->
+    case ncc_tracer_channels:compiler_option(F, [table_name(Arg) || Arg <- Args]) of
+        {compiler_option, Hook} ->
+            counted_line(#{kind => compiler_option, ts => Ts, 'fun' => atom_to_binary(F),
+                           hook => Hook}, St);
+        none -> St
+    end;
+compiler_option_line(_M, _F, _Args, _Ts, St) -> St.
 
 classified(erlang, F, _Args, Extent, {Pid, _, _, _, _, _, _}, _Stack, St)
   when F =:= spawn; F =:= spawn_link; F =:= spawn_monitor; F =:= spawn_opt;
@@ -1271,10 +1302,13 @@ mix_state_args(ets, Args) -> [table_name(Arg) || Arg <- Args];
 mix_state_args(_M, Args) -> Args.
 
 table_name(Tid) when is_reference(Tid) ->
-    case Tid =:= get(mix_state_tid)
-         orelse (try ets:info(Tid, name) catch _:_ -> undefined end) =:= 'Elixir.Mix.State' of
-        true -> 'Elixir.Mix.State';
-        false -> Tid
+    Name = (try ets:info(Tid, name) catch _:_ -> undefined end),
+    Mix = get(mix_state_tid),
+    Config = get(config_tid),
+    if
+        Tid =:= Mix; Name =:= 'Elixir.Mix.State' -> 'Elixir.Mix.State';
+        Tid =:= Config; Name =:= elixir_config -> elixir_config;
+        true -> Tid
     end;
 table_name(Arg) -> Arg.
 
@@ -1526,11 +1560,12 @@ user_line({Channel, Arg0}, {user, Kind0, First0, User0}, {Pid, M, F, Args, Ts, E
 user_line({Channel, Arg0}, {user, Kind0, First0, User0}, {Pid, M, F, Args, Ts, Ends, Id}, St0) ->
     {Kind, First, User, {Caller, Bottom}} = frames(Kind0, First0, User0, Ends),
     {Arg, St1} = written_value(Arg0, St0),
-    Line0 = #{kind => event, ts => Ts, pid => pid_bin(Pid), channel => Channel,
-              mfa => ncc_tracer_stack:mfa_bin(M, F, length(Args)),
-              arg => enrich(Channel, Arg), extent => Kind, first => First, user => User,
-              caller => Caller, caller_kind => caller_kind(Ends),
-              bottom => Bottom, first_kind => first_kind(First0)},
+    Line0 = maps:merge(#{kind => event, ts => Ts, pid => pid_bin(Pid), channel => Channel,
+                         mfa => ncc_tracer_stack:mfa_bin(M, F, length(Args)),
+                         arg => enrich(Channel, Arg), extent => Kind, first => First,
+                         user => User, caller => Caller, caller_kind => caller_kind(Ends),
+                         bottom => Bottom, first_kind => first_kind(First0)},
+                       origin_fields(Kind, User0, Ends, St1#st.depth)),
     {Line, St} = hold(Pid, M, F, Args, Id, Line0, St1),
     user_event(Line, Kind =:= unjudged orelse Channel =:= unclassified, St).
 
@@ -1555,7 +1590,7 @@ closing_checks(St0, Delivered) ->
 
 %% A frame the renderer cannot take apart turns the event unjudged, with no
 %% frames, rather than crashing the collector or dropping the event.
-frames(Kind, First, User, {Caller, Bottom}) ->
+frames(Kind, First, User, {Caller, Bottom, _Whole}) ->
     try {Kind, ncc_tracer_stack:frame(First), ncc_tracer_stack:frame(User),
          {ncc_tracer_stack:frame(Caller), ncc_tracer_stack:frame(Bottom)}}
     catch _:_ -> {unjudged, null, null, {null, null}}
@@ -1572,13 +1607,80 @@ first_kind(First) ->
 %% code (`toolchain`), anything else (`user`), or no frame (`none`): the
 %% judge narrows an os:type/0 read to the family only when the toolchain's
 %% own File.rm_rf/1 made it, never a package's module of that name.
-caller_kind({{M, _F, _A, _Location}, _Bottom}) when is_atom(M) ->
+caller_kind({{M, _F, _A, _Location}, _Bottom, _Whole}) when is_atom(M) ->
     try toolchain(M) of
         true -> <<"toolchain">>;
         false -> <<"user">>
     catch _:_ -> <<"none">>
     end;
 caller_kind(_Ends) -> <<"none">>.
+
+%% S24 round 4 (review R3-B1): who ran the code that made a read, for the
+%% reviewed host reads (NccWorker.Portability.ReviewedHostReads). `below`,
+%% on an event whose first user frame is in a mix.exs: the frame right
+%% under it (below/2), Mix's alias runner when Mix ran the alias.
+%% `origin`, when it is not the first user frame itself: the bottom-most
+%% package frame of the stack (origin/3; the mix script's own frame is
+%% not one), `null` when the stack was cut, so a package's hook, handler
+%% or timer that called the read's code is named. Only on an event judged
+%% by its frames.
+origin_fields(frame, User, {_Caller, _Bottom, {Stack, IsScript}}, Depth) ->
+    try
+        Below = case mix_exs_frame_raw(User) of
+                    true -> #{below => ncc_tracer_stack:frame(below(Stack, User))};
+                    false -> #{}
+                end,
+        Kept = [Frame || Frame <- Stack, not script_frame(Frame, IsScript)],
+        Origin = case origin(Kept, Depth - (length(Stack) - length(Kept)), fun toolchain/1) of
+                     User -> #{};
+                     unknown -> #{origin => null};
+                     none -> #{origin => null};
+                     Frame0 -> #{origin => ncc_tracer_stack:frame(Frame0)}
+                 end,
+        maps:merge(Below, Origin)
+    catch _:_ -> #{origin => null}
+    end;
+origin_fields(_Kind, _User, _Ends, _Depth) -> #{}.
+
+mix_exs_frame_raw({_M, _F, _A, Location}) when is_list(Location) ->
+    case lists:keyfind(file, 1, Location) of
+        {file, File} -> filename:basename(ncc_tracer_channels:chars(File)) =:= <<"mix.exs">>;
+        false -> false
+    end;
+mix_exs_frame_raw(_User) -> false.
+
+script_frame({_M, _F, _A, Location} = Frame, IsScript) when is_list(Location) ->
+    ncc_tracer_stack:compiler_frame(Frame) andalso
+        case lists:keyfind(file, 1, Location) of
+            {file, File} -> IsScript(File);
+            false -> false
+        end;
+script_frame(_Frame, _IsScript) -> false.
+
+%% The frame right under the first user frame `User` when that frame is in
+%% a mix.exs, else none.
+below(Stack, User) when is_list(Stack), is_tuple(User) ->
+    case mix_exs_frame_raw(User) of
+        true ->
+            case lists:dropwhile(fun(Frame) -> Frame =/= User end, Stack) of
+                [User, Below | _] -> Below;
+                _ -> none
+            end;
+        false -> none
+    end;
+below(_Stack, _User) -> none.
+
+%% The bottom-most frame of `Stack` whose module is not the toolchain's, when
+%% the stack is whole (shorter than the depth it was cut at), `unknown`
+%% otherwise, `none` when it has no such frame.
+origin(Stack, Depth, _IsToolchain) when length(Stack) >= Depth -> unknown;
+origin(Stack, _Depth, IsToolchain) ->
+    Package = [Frame || {M, _, _, _} = Frame <- Stack,
+                        not (try IsToolchain(M) catch _:_ -> false end)],
+    case Package of
+        [] -> none;
+        _ -> lists:last(Package)
+    end.
 
 %% The frame right below the traced call, before any wrapper is stripped:
 %% the judge exempts one OTP-internal caller (erlang:big_binary_to_int/2).
@@ -1802,16 +1904,69 @@ compile_module(_Result) -> null.
 
 %% --- requests ----------------------------------------------------------------
 
+%% S24 round 4 (review R3-B1): what a window open or close says of code that
+%% can run later, in another window, with no frame of the package that left
+%% it on the stack: whether a compiler hook is in force (compiler_hooks/1:
+%% a global tracer, which Mix merges into every compile, or a fun in the
+%% parser options), and how many package processes are alive
+%% (package_processes/4). The judge needs both clean in every window up to a
+%% reviewed app's close (NccWorker.Portability).
+window_facts(St) ->
+    Pids = erlang:processes() -- [self(), St#st.watcher],
+    #{compiler_hooks => compiler_hooks(elixir_config),
+      package_processes => length(package_processes(Pids, St#st.initial, St#st.procs,
+                                                    fun toolchain/1))}.
+
+%% Whether the compiler options in `Table` hold a hook: a tracers list that
+%% is not empty, a fun in parser_options; true when the table cannot be read.
+compiler_hooks(Table) ->
+    try ets:lookup(Table, tracers) ++ ets:lookup(Table, parser_options) of
+        Objects ->
+            case ncc_tracer_channels:compiler_option(insert, [elixir_config, Objects]) of
+                {compiler_option, Hook} -> Hook;
+                none -> true
+            end
+    catch _:_ -> true
+    end.
+
+%% The processes of `Pids` alive now that were not there when the trace
+%% started (`Initial`) and are the package's: of user lineage (`Procs`, the
+%% tracer's spawn records), or with a package module on their stack, as
+%% their initial call or as the `$initial_call` proc_lib keeps (a process a
+%% toolchain supervisor started for package code). Such a process can run
+%% package code in any later window.
+package_processes(Pids, Initial, Procs, IsToolchain) ->
+    [Pid || Pid <- Pids, not is_map_key(Pid, Initial),
+            package_process(Pid, Procs, IsToolchain)].
+
+package_process(Pid, Procs, IsToolchain) ->
+    Items = [current_stacktrace, initial_call, {dictionary, '$initial_call'}],
+    case (try erlang:process_info(Pid, Items) catch _:_ -> undefined end) of
+        undefined -> false;
+        Info ->
+            maps:get(Pid, Procs, false) =:= true
+                orelse lists:any(fun(M) -> not (try IsToolchain(M) catch _:_ -> false end) end,
+                                 info_modules(Info))
+    end.
+
+info_modules(Info) ->
+    Stack = case lists:keyfind(current_stacktrace, 1, Info) of
+                {current_stacktrace, S} when is_list(S) -> [M || {M, _, _, _} <- S];
+                _ -> []
+            end,
+    Initial = [M || {_, {M, _F, _A}} <- Info, is_atom(M)],
+    Stack ++ Initial.
+
 request({window_open, App, Ts}, _From, St) ->
-    write(St, #{kind => window_open, app => App, ts => Ts}),
+    write(St, (window_facts(St))#{kind => window_open, app => App, ts => Ts}),
     {ok, St#st{ensured_seen = #{}}};
 request({window_close, App, Ts, Delivered}, _From, St0) ->
     {Checks, St1} = closing_checks(St0, Delivered),
     %% Every trace message of the window is handled by now (closing_checks/2
     %% waits for their delivery): a later compact line is another window's.
     St = St1#st{ensured_seen = #{}, closed = latest(St1#st.closed, Ts)},
-    write(St, (maps:merge(Checks, libs_fields(mapped_libs())))#{kind => window_close, app => App,
-                                                                ts => Ts}),
+    write(St, (maps:merge(maps:merge(Checks, libs_fields(mapped_libs())), window_facts(St)))
+              #{kind => window_close, app => App, ts => Ts}),
     {ok, St};
 request({closure, Packages, Deps}, _From, St) ->
     write(St, #{kind => closure, packages => Packages, deps => Deps, ts => now_ns()}),

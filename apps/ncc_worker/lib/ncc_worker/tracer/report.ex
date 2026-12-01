@@ -59,7 +59,13 @@ defmodule NccWorker.Tracer.Report do
   Its `elixir_compile` lines, the files each `Kernel.ParallelCompiler`
   `compile_to_path/3` call was handed (`ts`, `files`), are kept in trace
   order as `elixir_compiles`, for `NccWorker.Portability.Context`'s
-  `elixir_compiled` (judge revision 37).
+  `elixir_compiled` (judge revision 37). Its `compiler_option` lines, one
+  per ets write to the compiler options' table (`ts`, `fun`, `hook`: the
+  write can make code run in a later compile), are kept in trace order as
+  `compiler_options`, and each window keeps what its open and close lines
+  said of compiler hooks and package processes as `facts` (`%{open:,
+  close:}`, `nil` for a line with neither); `NccWorker.Portability`'s
+  reviewed rules read both (S24 round 4).
 
   A `built` line follows each window: the digest of the dependency's `ebin`
   and `priv` as its compile left them (`:ncc_tracer_digest`), kept per app in
@@ -101,6 +107,7 @@ defmodule NccWorker.Tracer.Report do
             sweeps: [],
             erlang_compiles: [],
             elixir_compiles: [],
+            compiler_options: [],
             over_budget: false,
             problems: [],
             # returns: call_id => value (or {:value_id, id}) of the main file's
@@ -116,7 +123,8 @@ defmodule NccWorker.Tracer.Report do
           depth_ok: boolean() | nil,
           integrity_ok: boolean() | nil,
           delivered: boolean() | nil,
-          libs: map() | nil
+          libs: map() | nil,
+          facts: %{open: map() | nil, close: map() | nil}
         }
 
   @type child :: %{
@@ -157,6 +165,7 @@ defmodule NccWorker.Tracer.Report do
           sweeps: [%{app: String.t() | nil, result: String.t() | nil}],
           erlang_compiles: [map()],
           elixir_compiles: [map()],
+          compiler_options: [map()],
           over_budget: boolean(),
           problems: [String.t()]
         }
@@ -263,7 +272,8 @@ defmodule NccWorker.Tracer.Report do
       depth_ok: nil,
       integrity_ok: nil,
       delivered: nil,
-      libs: nil
+      libs: nil,
+      facts: %{open: facts(l), close: nil}
     }
 
     %{r | windows: [window | r.windows]}
@@ -320,6 +330,9 @@ defmodule NccWorker.Tracer.Report do
 
   defp main_line({:line, %{"kind" => "elixir_compile"} = l}, r),
     do: %{r | elixir_compiles: [l | r.elixir_compiles]}
+
+  defp main_line({:line, %{"kind" => "compiler_option"} = l}, r),
+    do: %{r | compiler_options: [l | r.compiler_options]}
 
   defp main_line({:line, %{"kind" => "stats"} = l}, r), do: %{r | stats: r.stats || l}
 
@@ -424,7 +437,8 @@ defmodule NccWorker.Tracer.Report do
         depth_ok: l["depth_ok"],
         integrity_ok: l["integrity_ok"],
         delivered: l["delivered"],
-        libs: libs(l)
+        libs: libs(l),
+        facts: Map.put(Map.get(w, :facts) || %{open: nil}, :close, facts(l))
     }
 
     [closed | rest]
@@ -438,10 +452,21 @@ defmodule NccWorker.Tracer.Report do
       depth_ok: l["depth_ok"],
       integrity_ok: l["integrity_ok"],
       delivered: l["delivered"],
-      libs: libs(l)
+      libs: libs(l),
+      facts: %{open: nil, close: facts(l)}
     }
 
     [stray | windows]
+  end
+
+  # S24 round 4: what a window open or close says of compiler hooks and
+  # package processes (`NccWorker.Portability`'s reviewed rules), nil when the
+  # line has neither.
+  defp facts(l) do
+    case Map.take(l, ["compiler_hooks", "package_processes"]) do
+      empty when empty == %{} -> nil
+      facts -> facts
+    end
   end
 
   # The mapped-library snapshot a window close carries (`MappedLibs`).
@@ -579,6 +604,7 @@ defmodule NccWorker.Tracer.Report do
         sweeps: Enum.reverse(r.sweeps),
         erlang_compiles: Enum.reverse(r.erlang_compiles),
         elixir_compiles: Enum.reverse(r.elixir_compiles),
+        compiler_options: Enum.reverse(r.compiler_options),
         events:
           r.events
           |> Enum.reverse()

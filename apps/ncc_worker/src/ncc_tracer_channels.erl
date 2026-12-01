@@ -4,7 +4,7 @@
 %% writes when the call happens in user extent. Pure: no process, no I/O.
 -export([patterns/0, probe_mfas/0, patterned/3, classify/3, chars/1, term_bin/1, module_load/3,
          checker_module/1, mix_patterns/0, mix_entry/1, mix_state/3, mix_state_heads/1,
-         mix_state_tid_heads/2,
+         mix_state_tid_heads/2, config_tid_heads/2, compiler_option/2, deferred/3,
          path_os_frames/0, path_os_frame/3, os_family_callers/0, checker_pool_frames/0,
          path_os_read/3, returned_mfas/0, returned_mfa/3, returned_value/4,
          returned_term/4, recorded/1, value_etf/1, value_b64/1]).
@@ -23,6 +23,26 @@
                  {prim_file, make_dir}, {prim_file, write_file_info},
                  {prim_file, delete}, {prim_file, del_dir}]).
 -define(WRITE_MODES, [write, append, exclusive, read_write]).
+
+%% S24 round 4 (review R3-B1): code a package leaves to run later, outside
+%% its own window, where no frame of it may be left on the stack that runs
+%% it: a timer that applies a function or sends a message, a logger or
+%% event handler, a process state replaced or code changed by a system
+%% message. Recorded as `deferred` (deferred/3); a tamper for the reviewed
+%% host reads and native releases (NccWorker.Portability). Only a call in
+%% user extent is recorded, as for every channel.
+-define(DEFERRED, [{timer, apply_after, [2, 3, 4]}, {timer, apply_interval, [2, 3, 4]},
+                   {timer, apply_repeatedly, [2, 3, 4]}, {timer, send_after, [2, 3]},
+                   {timer, send_interval, [2, 3]}, {erlang, send_after, [3, 4]},
+                   {erlang, start_timer, [3, 4]}, {logger, add_handler, [3]},
+                   {logger, add_primary_filter, [2]}, {logger, add_handler_filter, [3]},
+                   {gen_event, add_handler, [3]}, {gen_event, add_sup_handler, [3]},
+                   {gen_event, swap_handler, [3]}, {gen_event, swap_sup_handler, [3]},
+                   {sys, replace_state, [2, 3]}, {sys, change_code, [4, 5]}]).
+
+deferred(M, F, A) ->
+    lists:any(fun({M1, F1, As}) -> M1 =:= M andalso F1 =:= F andalso lists:member(A, As) end,
+              ?DEFERRED).
 
 patterns() ->
     [{os, type, 0}, {os, version, 0}, {erlang, system_info, 1},
@@ -124,6 +144,7 @@ patterns() ->
      %% module the tracer loaded.
      {code, all_loaded, 0}, {erlang, loaded, 0}, {code, module_status, 0},
      {code, modified_modules, 0}]
+    ++ [{M, F, A} || {M, F, As} <- ?DEFERRED, A <- As]
     ++ nested_compile_patterns().
 
 %% A nested compile or a capture of diagnostics: a type checker's lookups in
@@ -225,6 +246,9 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
 %% (NccWorker.Portability.ReviewedHostReads, ReviewedNative). Mix's own
 %% writes are dropped like its reads (ncc_tracer_stack:made_by_mix_strict/2).
 %% Its table's ets calls are in ?MIX_TABLE.
+%% S24 round 4: Mix.ProjectStack's writers too, whose state holds the config
+%% the next project pushed takes (`post_config`, merged on push: aliases,
+%% compilers, elixirc_options) and the callbacks Mix runs later.
 -define(MIX_STATE_WRITES, [{'Elixir.Mix.State', put, [2]},
                            {'Elixir.Mix.State', update, [2]},
                            {'Elixir.Mix.State', write_cache, [2]},
@@ -232,7 +256,12 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
                            {'Elixir.Mix.State', clear_cache, [0]},
                            {persistent_term, put, [2]},
                            {persistent_term, erase, [1]}]
+        ++ [{'Elixir.Mix.ProjectStack', PsF, [PsA]} || {PsF, PsA} <- ?PROJECT_STACK_WRITES]
         ++ [{ets, TableF, TableAs} || {TableF, TableAs, _, _} <- ?MIX_TABLE]).
+-define(PROJECT_STACK_WRITES, [{on_clean_slate, 1}, {clear_stack, 0}, {post_config, 1},
+                               {pop_post_config, 1}, {merge_config, 1}, {on_recursing_root, 1},
+                               {loaded_config, 2}, {reset_config_mtime, 0}, {compile_env, 1},
+                               {pop_after_compiler, 1}, {pop, 0}, {push, 3}]).
 %% S24 round 3: the ets calls on Mix's state table, each with the position
 %% of its table argument and what it is: `write`, any change to the table;
 %% `reach`, a call that gives the table's id (or, ets:all/0, its name)
@@ -295,6 +324,8 @@ mix_state_heads({persistent_term, erase, 1}) -> [{[{'Elixir.Mix.State', '_'}], [
 mix_state_heads({ets, F, A}) ->
     case mix_table(F, A) of
         {none, _Kind} -> [{[], []}];
+        {Pos, write} ->
+            [{table_head(Pos, A, 'Elixir.Mix.State'), []}, {table_head(Pos, A, elixir_config), []}];
         {Pos, _Kind} -> [{table_head(Pos, A, 'Elixir.Mix.State'), []}];
         none -> undefined
     end;
@@ -308,6 +339,61 @@ mix_state_tid_heads({ets, F, A}, Tid) ->
         _ -> []
     end;
 mix_state_tid_heads(_MFA, _Tid) -> [].
+
+%% S24 round 4: the heads of a ?MIX_TABLE write to the compiler options'
+%% table (`elixir_config`) by the id `Tid` it had at the start; [] for any
+%% other call.
+config_tid_heads({ets, F, A}, Tid) ->
+    case mix_table(F, A) of
+        {Pos, write} when is_integer(Pos) -> [{table_head(Pos, A, Tid), []}];
+        _ -> []
+    end;
+config_tid_heads(_MFA, _Tid) -> [].
+
+%% S24 round 4 (review R3-B1): an ets write to the compiler options' table
+%% (`elixir_config`, named or an id the tracer named), which `:elixir_config`
+%% makes from its own server process whoever asked for it, so every
+%% `Code.put_compiler_option/2` and `Code.compiler_options/1` (Mix's own
+%% included) ends here: `{compiler_option, Hook}`, `Hook` true when the write
+%% can make code run in a later compile: a `tracers` list that is not empty
+%% (Mix merges the global tracers into every compile), a fun anywhere in
+%% `parser_options` (the tokenizer's encoders), and any write this cannot
+%% read (fail closed). A deletion runs no code. `none` for any other call.
+compiler_option(F, Args) when is_list(Args) ->
+    case mix_table(F, length(Args)) of
+        {Pos, write} when is_integer(Pos) ->
+            case lists:nth(Pos, Args) of
+                elixir_config -> {compiler_option, option_hook(F, Args)};
+                _ -> none
+            end;
+        _ -> none
+    end;
+compiler_option(_F, _Args) -> none.
+
+option_hook(F, [_Table, Objects]) when F =:= insert; F =:= insert_new -> objects_hook(Objects);
+option_hook(update_element, [_Table, Key | _]) -> Key =:= tracers orelse Key =:= parser_options;
+option_hook(delete, [_Table]) -> true;
+option_hook(F, _Args)
+  when F =:= delete; F =:= delete_object; F =:= match_delete; F =:= select_delete;
+       F =:= update_counter ->
+    false;
+option_hook(_F, _Args) -> true.
+
+objects_hook(Objects) when is_list(Objects) -> lists:any(fun object_hook/1, Objects);
+objects_hook(Object) -> object_hook(Object).
+
+object_hook({tracers, []}) -> false;
+object_hook({tracers, _Value}) -> true;
+object_hook({parser_options, Value}) -> has_fun(Value, 8);
+object_hook({_Key, _Value}) -> false;
+object_hook(_Object) -> true.
+
+has_fun(_Term, 0) -> true;
+has_fun(Fun, _Depth) when is_function(Fun) -> true;
+has_fun([H | T], Depth) -> has_fun(H, Depth - 1) orelse has_fun(T, Depth);
+has_fun(Tuple, Depth) when is_tuple(Tuple) -> has_fun(tuple_to_list(Tuple), Depth - 1);
+has_fun(Map, Depth) when is_map(Map) -> has_fun(maps:to_list(Map), Depth - 1);
+has_fun(_Term, _Depth) -> false.
 
 table_head(Pos, A, Table) -> [if I =:= Pos -> Table; true -> '_' end || I <- lists:seq(1, A)].
 
@@ -502,6 +588,24 @@ env_file(#{file := File}) when is_binary(File) -> File;
 env_file(_Env) -> null.
 
 classify(M, F, Args) ->
+    case early(M, F, Args) of
+        unknown -> late(M, F, Args);
+        Class -> Class
+    end.
+
+%% S24 round 4: deferred code and Mix.ProjectStack's writers, by their
+%% lists, before the per-function clauses.
+early(M, F, Args) when is_atom(M), is_atom(F), is_list(Args) ->
+    case {deferred(M, F, length(Args)),
+          M =:= 'Elixir.Mix.ProjectStack' andalso
+              lists:member({F, length(Args)}, ?PROJECT_STACK_WRITES)} of
+        {true, _} -> {deferred, #{}};
+        {false, true} -> mix_state_write();
+        {false, false} -> unknown
+    end;
+early(_M, _F, _Args) -> unknown.
+
+late(M, F, Args) ->
     case specific(M, F, Args) of
         unknown -> generic(M, F, Args);
         Class -> Class

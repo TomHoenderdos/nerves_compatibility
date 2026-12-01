@@ -221,6 +221,37 @@ defmodule NccWorker.Tracer.ReportTest do
     assert read(dir, clean()).elixir_compiles == []
   end
 
+  # S24 round 4 (review R3-B1): the compiler options' table writes, in trace
+  # order, and what each window open and close said of compiler hooks and
+  # package processes; a line without them leaves `nil`.
+  test "compiler_option lines and the window facts are kept", %{tmp_dir: dir} do
+    option = fn ts, hook ->
+      %{"kind" => "compiler_option", "ts" => ts, "fun" => "insert", "hook" => hook}
+    end
+
+    {head, tail} = Enum.split(clean(), 8)
+    lines = head ++ [option.(32, false), option.(34, true)] ++ tail
+
+    lines =
+      lines
+      |> replace("window_open", "r3", %{"compiler_hooks" => false, "package_processes" => 0})
+      |> replace("window_close", "r3", %{"compiler_hooks" => true, "package_processes" => 2})
+
+    r = read(dir, lines)
+    assert r.problems == []
+    assert [%{"ts" => 32, "hook" => false}, %{"ts" => 34, "hook" => true}] = r.compiler_options
+
+    assert [%{app: "r3", facts: facts}, %{app: "pkg", facts: none}] = r.windows
+
+    assert facts == %{
+             open: %{"compiler_hooks" => false, "package_processes" => 0},
+             close: %{"compiler_hooks" => true, "package_processes" => 2}
+           }
+
+    assert none == %{open: nil, close: nil}
+    assert read(dir, clean()).compiler_options == []
+  end
+
   test "every failed integrity or delivery check is a problem", %{tmp_dir: dir} do
     for {lines, problem} <- [
           {replace(clean(), "window_close", "r3", %{"integrity_ok" => false}),
