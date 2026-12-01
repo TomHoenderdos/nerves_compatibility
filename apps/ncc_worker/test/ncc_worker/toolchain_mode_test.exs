@@ -281,28 +281,40 @@ defmodule NccWorker.ToolchainModeTest do
     end
 
     # Design S24 A2: the worker hands the static rule the trace's
-    # `native_clean` only on a pass, so a package that ships native sources
-    # is published when the trace shows no native step ran.
-    test "a passing trace's native_clean clears a c_src package's native heuristics",
+    # `native_clean` only on a pass, and the static rule takes it only for a
+    # reviewed native release (fix round 2 ruling, `ReviewedNative`): the
+    # real zoneinfo 0.1.9, natively built for its `elixir_make` mention. A
+    # c_src package with the same word keeps its heuristics, as on main.
+    test "a passing trace's native_clean clears a reviewed release only",
          %{tmp_dir: work_dir} do
-      {project, _built} = project(work_dir, "circular_buffer-1.0.0")
-      File.mkdir_p!(Path.join([project, "deps", "sample", "c_src"]))
-      File.write!(Path.join([project, "deps", "sample", "c_src", "x.c"]), "int x;\n")
+      {project, built} = project(work_dir, "circular_buffer-1.0.0")
+      tarball = Path.expand("../fixtures/hex/zoneinfo-0.1.9.tar", __DIR__)
+      dest = Path.join([project, "deps", "zoneinfo"])
+      {:ok, tar} = NccWorker.Portability.Rebar.contents_tar(File.read!(tarball))
+      :ok = :erl_tar.extract({:binary, tar}, cwd: String.to_charlist(dest))
+      File.rename!(built, Path.join([project, "_build", "host", "lib", "zoneinfo"]))
 
       home = Path.join(work_dir, "hex")
       File.mkdir_p!(Path.join(home, "packages/hexpm"))
-      tar = Path.join(home, "packages/hexpm/sample-1.0.0.tar")
+      File.cp!(tarball, Path.join(home, "packages/hexpm/zoneinfo-0.1.9.tar"))
+
+      sample_tar = Path.join(home, "packages/hexpm/sample-1.0.0.tar")
       meta = ~s({<<"name">>,<<"sample">>}.\n{<<"build_tools">>,[<<"mix">>]}.\n)
-      :ok = :erl_tar.create(String.to_charlist(tar), [{~c"metadata.config", meta}])
+      :ok = :erl_tar.create(String.to_charlist(sample_tar), [{~c"metadata.config", meta}])
+      File.mkdir_p!(Path.join([project, "deps", "sample", "c_src"]))
+      File.write!(Path.join([project, "deps", "sample", "c_src", "x.c"]), "int x;\n")
 
-      File.write!(
-        Path.join(project, "mix.lock"),
-        ~s(%{"sample": {:hex, :sample, "1.0.0", "i", [:mix], [], "hexpm", "#{sha256(tar)}"}}\n)
-      )
+      File.write!(Path.join(project, "mix.lock"), """
+      %{
+        "sample": {:hex, :sample, "1.0.0", "i", [:mix], [], "hexpm", "#{sha256(sample_tar)}"},
+        "zoneinfo": {:hex, :zoneinfo, "0.1.9", "i", [:mix], [], "hexpm", "#{sha256(tarball)}"}
+      }
+      """)
 
-      build = fn verdict ->
-        Worker.toolchain_build(project, "sample", passing_host(), @toolchain, verdict,
+      build = fn package, verdict ->
+        Worker.toolchain_build(project, package, passing_host(), @toolchain, verdict,
           makefile_rule2: true,
+          native_side: true,
           hex_home: home
         )
       end
@@ -310,16 +322,28 @@ defmodule NccWorker.ToolchainModeTest do
       pass = Map.put(@traced_pass, :manager, "mix")
       native = "reads the target or ships native code"
 
-      assert %{status: "pass"} = build.(Map.put(pass, :native_clean, true))
-      assert %{status: "skipped", reason: ^native} = build.(Map.put(pass, :native_clean, false))
-      assert %{status: "skipped", reason: ^native} = build.(pass)
+      assert %{status: "pass"} = build.("zoneinfo", Map.put(pass, :native_clean, true))
+
+      assert %{status: "skipped", reason: ^native} =
+               build.("zoneinfo", Map.put(pass, :native_clean, false))
+
+      assert %{status: "skipped", reason: ^native} = build.("zoneinfo", pass)
 
       # Only a pass speaks for the build: a held or refused verdict that kept
       # the key clears nothing (its own reason wins anyway).
       held =
         %{@not_judged | observations: @not_judged.observations} |> Map.put(:native_clean, true)
 
-      assert %{status: "skipped"} = build.(Map.put(held, :manager, "mix"))
+      assert %{status: "skipped"} = build.("zoneinfo", Map.put(held, :manager, "mix"))
+
+      # An unreviewed release: the trace's word clears nothing.
+      File.cp_r!(
+        Path.join([project, "_build", "host", "lib", "zoneinfo"]),
+        Path.join([project, "_build", "host", "lib", "sample"])
+      )
+
+      assert %{status: "skipped", reason: ^native} =
+               build.("sample", Map.put(pass, :native_clean, true))
     end
 
     test "makefile_rule2 records one more; the build carries the trace's manager",

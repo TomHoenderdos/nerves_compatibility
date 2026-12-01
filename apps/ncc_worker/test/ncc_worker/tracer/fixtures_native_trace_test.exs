@@ -171,6 +171,44 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
         """,
         files: %{"lib/fx_nc_helper_mx.ex" => "defmodule FxNcHelperMx do\n  def x, do: 1\nend\n"}
       },
+      # Fix round 2, review attacks R1-B1 and R1-B2 (Fable): what the trace
+      # does not see. (A) an unpatterned Mix function named at run time,
+      # (B) a helper's mix.exs stashing the build path at deps loading.
+      # General A2 is parked: neither is a reviewed release, so neither is
+      # ever native_clean.
+      "fx_r1_peek" =>
+        c_pkg(
+          "fx_r1_peek",
+          mix_exs("fx_r1_peek", """
+              cfg = apply(Module.concat(["Mix", "ProjectStack"]), :peek, [])[:config]
+              path = Keyword.get(cfg, String.to_atom("deps_app" <> "_path")) || ""
+              if String.contains?(path, "rpi4"), do: System.cmd("true", []), else: :ok
+          """)
+        ),
+      "fx_r1_stash" =>
+        c_pkg(
+          "fx_r1_stash",
+          "fx_r1_stash"
+          |> mix_exs("""
+              if String.contains?(:persistent_term.get(:fx_r1_bp, ""), "rpi4"),
+                do: System.cmd("true", []),
+                else: :ok
+          """)
+          |> String.replace("deps: [],", ~s|deps: [{:fx_r1_helper, path: "../fx_r1_helper"}],|)
+        ),
+      "fx_r1_helper" => %{
+        mix_exs: """
+        defmodule FxR1Helper.MixProject do
+          use Mix.Project
+          def project do
+            :persistent_term.put(:fx_r1_bp, String.trim(Mix.Project.build_path()))
+            [app: :fx_r1_helper, version: "0.1.0", deps: []]
+          end
+          def application, do: [extra_applications: [:logger]]
+        end
+        """,
+        files: %{"lib/fx_r1_helper.ex" => "defmodule FxR1Helper do\n  def x, do: 1\nend\n"}
+      },
       # 6: a beam in its ebin compiled from a file outside its tree.
       "fx_nc_gen" =>
         c_pkg("fx_nc_gen", mix_exs("fx_nc_gen", "    :ok"), """
@@ -244,8 +282,36 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
     end
   end
 
-  defp verdict(ctx, app, opts \\ []),
-    do: TracerFixtures.judge(ctx.proj, app, ctx.traced, packages(), ctx.opts ++ opts)
+  # Fix round 2 (ruling): only a reviewed release is cleared. Each fixture
+  # package is judged here as if it were one (`judge/5`'s `reviewed_native:`,
+  # its own release and closure), so the trace's conditions stay tested;
+  # `shipped/3` judges with the shipped reviews, which name none of them.
+  defp verdict(ctx, app, opts \\ []) do
+    opts = Keyword.put_new(opts, :reviewed_native, review(ctx, app))
+    TracerFixtures.judge(ctx.proj, app, ctx.traced, packages(), ctx.opts ++ opts)
+  end
+
+  defp shipped(ctx, app),
+    do: TracerFixtures.judge(ctx.proj, app, ctx.traced, packages(), ctx.opts)
+
+  @children %{"fx_nc_viahelper" => ["fx_nc_helper_mx"], "fx_r1_stash" => ["fx_r1_helper"]}
+
+  defp review(ctx, app) do
+    release = ctx.opts[:releases][app]
+
+    %{
+      app => %{
+        deps: Map.get(@children, app, []),
+        releases: [
+          %{
+            version: release.version,
+            checksum: release.checksum,
+            module: "Elixir.#{Macro.camelize(app)}.MixProject"
+          }
+        ]
+      }
+    }
+  end
 
   defp stat(v), do: v.observations["trace_stats"]["native_clean"]
 
@@ -362,15 +428,50 @@ defmodule NccWorker.Tracer.FixturesNativeTraceTest do
       manager: v.manager
     ]
 
-    assert BuildSelection.static_rules(ctx.proj, "fx_nc_clean", scan, opts) ==
-             {:skip, "reads the target or ships native code"}
+    native = {:skip, "reads the target or ships native code"}
+    assert BuildSelection.static_rules(ctx.proj, "fx_nc_clean", scan, opts) == native
 
+    reviewed = opts ++ [native_clean: true, reviewed_native: review(ctx, "fx_nc_clean")]
+    assert BuildSelection.static_rules(ctx.proj, "fx_nc_clean", scan, reviewed) == :ok
+
+    # The shipped reviews name no fixture package: as on main.
     assert BuildSelection.static_rules(
              ctx.proj,
              "fx_nc_clean",
              scan,
              opts ++ [native_clean: true]
            ) ==
-             :ok
+             native
+  end
+
+  # Fix round 2 (ruling): with the shipped reviews no fixture package is a
+  # reviewed release, a clean one included, and the static rule keeps its
+  # native heuristics.
+  test "an unreviewed package is never native_clean, however clean its trace", ctx do
+    for app <- ~w(fx_nc_clean fx_nc_env fx_r1_peek fx_r1_stash) do
+      v = shipped(ctx, app)
+      assert %{status: :pass, native_clean: false} = v, inspect({app, v.reason})
+      assert stat(v) == "no: not a reviewed release", app
+    end
+  end
+
+  # The two review attacks the trace does not see, as must-refuse static
+  # results on the shipped reviews.
+  test "review attacks R1-B1 and R1-B2 keep their native heuristics", ctx do
+    for app <- ~w(fx_r1_peek fx_r1_stash) do
+      v = shipped(ctx, app)
+      scan = BeamScanner.analyze(Path.join(ctx.proj, "_build/host/lib/#{app}"))
+
+      static =
+        BuildSelection.static_rules(ctx.proj, app, scan,
+          tarball: {:binary, ctx.tarballs[app]},
+          makefile_rule2: true,
+          native_side: true,
+          manager: v.manager,
+          native_clean: v.status == :pass and v[:native_clean] == true
+        )
+
+      assert static == {:skip, "reads the target or ships native code"}, app
+    end
   end
 end

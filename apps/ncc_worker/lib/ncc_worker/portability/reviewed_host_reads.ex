@@ -348,7 +348,12 @@ defmodule NccWorker.Portability.ReviewedHostReads do
 
   defp in_scope?(_scope, _app, _trees, _opts), do: false
 
-  defp compiled_once?(:mix_exs, %{module: module}, opts) when is_binary(module) do
+  @doc false
+  # Public for `NccWorker.Portability`'s reviewed native releases
+  # (`ReviewedNative`): the same identity rule for the package's own
+  # mix.exs module.
+  @spec compiled_once?(term(), map(), keyword()) :: boolean()
+  def compiled_once?(:mix_exs, %{module: module}, opts) when is_binary(module) do
     with %{} = loads <- Keyword.get(opts, :project_modules),
          [%{"first" => first}] when is_integer(first) <- Map.get(loads, module),
          open when is_integer(open) <- Keyword.get(opts, :first_window) do
@@ -358,8 +363,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
     end
   end
 
-  defp compiled_once?(:mix_exs, _release, _opts), do: false
-  defp compiled_once?(_file, _release, _opts), do: true
+  def compiled_once?(:mix_exs, _release, _opts), do: false
+  def compiled_once?(_file, _release, _opts), do: true
 
   defp call(opts, key, app) do
     case Keyword.get(opts, key) do

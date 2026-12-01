@@ -3601,8 +3601,38 @@ defmodule NccWorker.Portability.JudgeTest do
 
     @flags [rule2: true, side: true, window_paths: false]
 
-    defp clean(proj, r, opts, native \\ ["pkg"]),
-      do: Portability.judge(proj, "pkg", r, native, opts)
+    # Fix round 2 (ruling): only a reviewed release is cleared. `pkg`'s own
+    # release, reviewed with the closure the report names, and the tracer's
+    # load history of its mix.exs module (one version, before every window).
+    defp clean(proj, r, opts, native \\ ["pkg"]) do
+      opts = Keyword.put_new_lazy(opts, :reviewed_native, fn -> pkg_review(opts) end)
+      Portability.judge(proj, "pkg", loaded(r), native, opts)
+    end
+
+    defp pkg_review(opts, overrides \\ %{}) do
+      release = opts[:releases]["pkg"]
+
+      reviewed =
+        Map.merge(
+          %{
+            version: release.version,
+            checksum: release.checksum,
+            module: "Elixir.Pkg.MixProject"
+          },
+          overrides
+        )
+
+      %{"pkg" => %{deps: Map.get(overrides, :deps, ["dep"]), releases: [reviewed]}}
+    end
+
+    @pkg_loaded [
+      %{"module" => "Elixir.Pkg.MixProject", "versions" => [%{"first" => 5, "last" => 5}]}
+    ]
+
+    defp loaded(r) do
+      defaults = %{"project_modules" => @pkg_loaded, "project_modules_over" => false}
+      %{r | ending: Map.merge(defaults, r.ending)}
+    end
 
     defp clean_stat(v), do: v.observations["trace_stats"]["native_clean"]
 
@@ -3610,6 +3640,50 @@ defmodule NccWorker.Portability.JudgeTest do
       v = clean(proj, report(proj), clean_setup(proj, dir))
       assert %{status: :pass, native_clean: true} = v, inspect({v.reason, v.observations})
       assert clean_stat(v) == "yes"
+    end
+
+    # Fix round 2 (ruling): general A2 is parked. A release-pinned review
+    # (`ReviewedNative`) with the closure it was reviewed with, and the
+    # mix.exs module Mix compiled, before anything else.
+    test "only a reviewed release, with its reviewed closure, is native_clean",
+         %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+      zero = String.duplicate("0", 64)
+
+      for {table, why} <- [
+            {%{}, "not a reviewed release"},
+            {pkg_review(opts, %{checksum: zero}), "not a reviewed release"},
+            {pkg_review(opts, %{version: "9.9.9"}), "not a reviewed release"},
+            {pkg_review(opts, %{deps: []}), "closure not as reviewed"},
+            {pkg_review(opts, %{deps: ["other"]}), "closure not as reviewed"},
+            {pkg_review(opts, %{deps: ["dep", "other"]}), "closure not as reviewed"}
+          ] do
+        v = clean(proj, report(proj), Keyword.put(opts, :reviewed_native, table))
+        assert %{status: :pass, native_clean: false} = v, inspect(table)
+        assert clean_stat(v) == "no: " <> why, inspect(table)
+      end
+
+      # Without a table, the shipped reviews: `pkg` is none of them.
+      v = clean(proj, report(proj), Keyword.put(opts, :reviewed_native, nil))
+      assert clean_stat(v) == "no: not a reviewed release"
+    end
+
+    test "the package's mix.exs module must be the one Mix compiled", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+      [loaded] = @pkg_loaded
+
+      for modules <- [
+            [%{loaded | "versions" => loaded["versions"] ++ [%{"first" => 25, "last" => 25}]}],
+            [%{"module" => "Elixir.Pkg.MixProject", "overflow" => true}],
+            [%{loaded | "module" => "Elixir.Other.MixProject"}],
+            []
+          ] do
+        r = report(proj)
+        r = %{r | ending: Map.put(r.ending, "project_modules", modules)}
+        v = clean(proj, r, opts)
+        assert %{status: :pass, native_clean: false} = v, inspect(modules)
+        assert clean_stat(v) == "no: mix.exs module not the one Mix compiled"
+      end
     end
 
     test "a package not on the native list is n/a", %{proj: proj, dir: dir} do

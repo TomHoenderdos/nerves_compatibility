@@ -190,6 +190,7 @@ defmodule NccWorker.Portability do
     RebarPlugins,
     Relocate,
     ReviewedHostReads,
+    ReviewedNative,
     ReviewedScripts,
     Trees
   }
@@ -1367,6 +1368,11 @@ defmodule NccWorker.Portability do
         side: native_side?(opts),
         window_paths: judged.window_paths?
       ],
+      reviewed_native: %{
+        table: Keyword.get(opts, :reviewed_native),
+        project_modules: project_modules(report),
+        first_window: first_window(report)
+      },
       reviewed_reads: judged.reviewed,
       relocate: Relocate.enabled(opts),
       slots: Relocate.slots(ctx, opts),
@@ -3550,11 +3556,42 @@ defmodule NccWorker.Portability do
       status != :pass ->
         {false, "no: not a pass"}
 
+      why = reviewed_problem(ctx, facts.reviewed_native) ->
+        {false, "no: " <> why}
+
       why = native_clean_problem(ctx, facts.decided, facts.libs.native, facts.clean_flags) ->
         {false, "no: " <> why}
 
       true ->
         {true, "yes"}
+    end
+  end
+
+  # Fix round 2 (ruling): only a release-pinned reviewed release
+  # (`ReviewedNative`) is cleared, and only with the closure it was
+  # reviewed with (the package's closure in the trace, itself aside, exactly
+  # its reviewed dependencies) and its own mix.exs module the one Mix compiled
+  # (`ReviewedHostReads.compiled_once?/3`). `reviewed` carries the test
+  # table (`judge/5`'s `reviewed_native:`) and the tracer's load history.
+  defp reviewed_problem(%Context{package: package, hex: {_home, releases}} = ctx, reviewed) do
+    case ReviewedNative.release(package, Map.get(releases || %{}, package), reviewed.table) do
+      nil ->
+        "not a reviewed release"
+
+      release ->
+        cond do
+          Enum.sort(Context.closure_of(ctx, package) -- [package]) != Enum.sort(release.deps) ->
+            "closure not as reviewed"
+
+          not ReviewedHostReads.compiled_once?(:mix_exs, release,
+            project_modules: reviewed.project_modules,
+            first_window: reviewed.first_window
+          ) ->
+            "mix.exs module not the one Mix compiled"
+
+          true ->
+            nil
+        end
     end
   end
 

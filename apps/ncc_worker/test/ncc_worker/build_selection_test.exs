@@ -63,6 +63,13 @@ defmodule NccWorker.BuildSelectionTest do
     tools_tarball(Enum.map(managers, &Atom.to_string/1))
   end
 
+  # A reviewed native release (`ReviewedNative`) of `package` whose outer
+  # checksum is `tarball`'s.
+  defp review(package, {:binary, bytes}) do
+    sum = :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
+    %{package => %{deps: [], releases: [%{version: "1.0.0", checksum: sum, module: "X"}]}}
+  end
+
   defp tools_tarball(build_tools) do
     meta = ~s({<<"build_tools">>,[#{Enum.map_join(build_tools, ",", &~s(<<"#{&1}">>))}]}.\n)
     path = Path.join(System.tmp_dir!(), "ncc-tools-#{System.unique_integer([:positive])}.tar")
@@ -455,9 +462,26 @@ defmodule NccWorker.BuildSelectionTest do
       )
 
       tarball = lock_managers(root, "fsys", [:mix])
-      on = [makefile_rule2: true, manager: "mix", tarball: tarball]
+
+      on = [
+        makefile_rule2: true,
+        manager: "mix",
+        tarball: tarball,
+        reviewed_native: review("fsys", tarball)
+      ]
 
       assert BuildSelection.static_rules(root, "fsys", scan(), on ++ [native_clean: true]) == :ok
+
+      # Fix round 2 (ruling): only a reviewed release, by its tarball.
+      for table <- [
+            nil,
+            %{},
+            review("other", tarball),
+            review("fsys", tools_tarball(["mix", "make"]))
+          ] do
+        opts = Keyword.put(on, :reviewed_native, table) ++ [native_clean: true]
+        assert BuildSelection.static_rules(root, "fsys", scan(), opts) == native, inspect(table)
+      end
 
       assert BuildSelection.static_rules(root, "fsys", scan(), on ++ [native_clean: false]) ==
                native
@@ -481,10 +505,13 @@ defmodule NccWorker.BuildSelectionTest do
       File.write!(Path.join(port, "rebar.config"), "{port_specs, []}.\n{port_env, []}.\n")
       File.rm!(Path.join(port, "mix.exs"))
 
+      tarball = lock_managers(root, "port", [:rebar3])
+
       opts = [
         makefile_rule2: true,
         manager: "rebar3",
-        tarball: lock_managers(root, "port", [:rebar3])
+        tarball: tarball,
+        reviewed_native: review("port", tarball)
       ]
 
       assert BuildSelection.static_rules(root, "port", scan(), opts) == native
@@ -502,7 +529,15 @@ defmodule NccWorker.BuildSelectionTest do
         File.mkdir_p!(Path.join(source, "c_src"))
         File.write!(Path.join(source, "c_src/x.c"), "")
         tarball = lock_managers(root, name, [:mix])
-        {source, [makefile_rule2: true, manager: "mix", tarball: tarball, native_clean: true]}
+
+        {source,
+         [
+           makefile_rule2: true,
+           manager: "mix",
+           tarball: tarball,
+           native_clean: true,
+           reviewed_native: review(name, tarball)
+         ]}
       end
 
       {source, opts} = csrc.("modlevel")

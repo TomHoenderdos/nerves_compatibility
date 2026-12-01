@@ -7,6 +7,7 @@ defmodule NccWorker.BuildSelection do
   """
 
   alias NccWorker.{BuildCache, NativeBuild, StaticPriv}
+  alias NccWorker.Portability.ReviewedNative
 
   @spec select(String.t(), String.t(), String.t(), map(), [{String.t(), String.t()}]) ::
           :pure_elixir | :firmware
@@ -112,11 +113,12 @@ defmodule NccWorker.BuildSelection do
   `native_side: true` reads the target and native-tool grep finer
   (`BuildCache.dep_target_agnostic_rule2?/4`), and `native_clean: true`
   (design S24 A2, exactly `true`: the passing trace's word that no native
-  step ran for the package, `NccWorker.Portability`) leaves out the
-  package's native heuristics: native source dirs, native build files,
-  native tool names in its `mix.exs` and rebar `port_specs`/`port_env`.
-  The `nerves*` name, the target read, the beam scan and the priv rule
-  stay. `built_priv:` (default
+  step ran for the package, `NccWorker.Portability`), for a reviewed native
+  release only (`NccWorker.Portability.ReviewedNative`, by the tarball's
+  outer checksum), leaves out the package's native heuristics: native
+  source dirs, native build files, native tool names in its `mix.exs` and
+  rebar `port_specs`/`port_env`. The `nerves*` name, the target read, the
+  beam scan and the priv rule stay. `built_priv:` (default
   `[]`) lists the paths below `priv` that a passing trace says the package's
   own compile wrote and a second traced build wrote the same (byte for byte,
   or a tar archive but for its times, `NccWorker.Portability.TarTimes`)
@@ -166,11 +168,26 @@ defmodule NccWorker.BuildSelection do
       BuildCache.dep_target_agnostic_rule2?(deps, package, trace,
         own: true,
         native_side: Keyword.get(opts, :native_side) == true,
-        native: if(Keyword.get(opts, :native_clean) == true, do: :trace, else: :sources)
+        native: if(trace_cleared?(package, opts), do: :trace, else: :sources)
       )
     else
       BuildCache.dep_target_agnostic?(deps, package)
     end
+  end
+
+  # Design S24 A2 as ruled after fix round 1: the passing trace's
+  # `native_clean` (exactly `true`) counts only for a reviewed native
+  # release (`NccWorker.Portability.ReviewedNative`), the tarball judged
+  # being one of its pinned releases. `reviewed_native:` replaces the
+  # reviews (tests). Every other package keeps its native heuristics, as on
+  # main.
+  defp trace_cleared?(package, opts) do
+    Keyword.get(opts, :native_clean) == true and
+      ReviewedNative.tarball?(
+        package,
+        StaticPriv.tarball_bytes(Keyword.get(opts, :tarball)),
+        Keyword.get(opts, :reviewed_native)
+      )
   end
 
   defp portable_scan(scan) do
