@@ -800,6 +800,8 @@ defmodule NccWorker.Portability do
           :probe_inputs,
           :host_native,
           :foreign_priv,
+          # Fix round 2 (R1-1): `native_clean` needs it in `judge/5`.
+          :makefile_rule2,
           :native_side,
           :relocate,
           :holders,
