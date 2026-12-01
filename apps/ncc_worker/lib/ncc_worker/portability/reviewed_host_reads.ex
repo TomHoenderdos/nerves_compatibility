@@ -311,11 +311,17 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   that ran to be the one Mix compiled from that file (fix round 1, I2):
   `project_modules:` (the tracer's end line, `%{module => versions}`) holds
   exactly one version of the release's module, first prepared before every
-  window (`first_window:`, the first window's open time). Mix compiles a
-  dependency's `mix.exs` while it loads the dependencies, before any
-  window; any other code loaded under that name (`:code.load_binary/3`, a
-  `defmodule` in a module body) is a second version. A history past its
-  cap, a list the tracer cut or no version at all is not one version.
+  window (`first_window:`, the first window's open time) or inside the
+  app's own window (`window_of:`, a fun from a time to its window). Mix
+  compiles a path dependency's `mix.exs` while it loads the dependencies,
+  before any window, and a Hex dependency's only when it compiles that
+  dependency, inside its window (Elixir 1.20's `Mix.Dep.Loader.mix_dep/3`
+  leaves a remote converger's dependency unloaded; fix round 2, R1-2). Any
+  other code loaded under that name (`:code.load_binary/3`, a `defmodule`
+  in a module body) is a second version, and a single forged version is
+  prepared in the forger's window, not the app's, unless Mix's project
+  cache was written (`NccWorker.Portability` refuses that). A history past
+  its cap, a list the tracer cut or no version at all is not one version.
 
   `table:` replaces the reviews (tests). Anything else, none.
   """
@@ -327,7 +333,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
         %{version: version, checksum: sum} = release <- reviewed,
         match?(%{name: ^app, version: ^version, checksum: ^sum}, releases[app]),
         in_scope?(Map.get(entry, :scope, :any), app, trees, opts),
-        compiled_once?(Map.get(entry, :file), release, opts),
+        compiled_once?(Map.get(entry, :file), release, app, opts),
         into: %{},
         do: {app, Map.put(release, :entry, Map.delete(entry, :releases))}
   end
@@ -352,19 +358,22 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   # Public for `NccWorker.Portability`'s reviewed native releases
   # (`ReviewedNative`): the same identity rule for the package's own
   # mix.exs module.
-  @spec compiled_once?(term(), map(), keyword()) :: boolean()
-  def compiled_once?(:mix_exs, %{module: module}, opts) when is_binary(module) do
+  @spec compiled_once?(term(), map(), String.t(), keyword()) :: boolean()
+  def compiled_once?(:mix_exs, %{module: module}, app, opts) when is_binary(module) do
     with %{} = loads <- Keyword.get(opts, :project_modules),
-         [%{"first" => first}] when is_integer(first) <- Map.get(loads, module),
-         open when is_integer(open) <- Keyword.get(opts, :first_window) do
-      first < open
+         [%{"first" => first}] when is_integer(first) <- Map.get(loads, module) do
+      before_windows?(first, Keyword.get(opts, :first_window)) or
+        call(opts, :window_of, first) == app
     else
       _ -> false
     end
   end
 
-  def compiled_once?(:mix_exs, _release, _opts), do: false
-  def compiled_once?(_file, _release, _opts), do: true
+  def compiled_once?(:mix_exs, _release, _app, _opts), do: false
+  def compiled_once?(_file, _release, _app, _opts), do: true
+
+  defp before_windows?(first, open) when is_integer(open), do: first < open
+  defp before_windows?(_first, _open), do: false
 
   defp call(opts, key, app) do
     case Keyword.get(opts, key) do

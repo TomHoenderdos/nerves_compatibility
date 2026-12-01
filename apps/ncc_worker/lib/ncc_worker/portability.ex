@@ -1655,7 +1655,8 @@ defmodule NccWorker.Portability do
         clean_tree: &clean_tree(ctx, &1),
         native?: &(Context.dep?(ctx, &1) and ctx.deps[&1].native?),
         project_modules: project_modules(report),
-        first_window: first_window(report)
+        first_window: first_window(report),
+        window_of: &Context.window_of(ctx, &1)
       ] ++ if(table, do: [table: table], else: [])
     )
   end
@@ -3583,9 +3584,10 @@ defmodule NccWorker.Portability do
           Enum.sort(Context.closure_of(ctx, package) -- [package]) != Enum.sort(release.deps) ->
             "closure not as reviewed"
 
-          not ReviewedHostReads.compiled_once?(:mix_exs, release,
+          not ReviewedHostReads.compiled_once?(:mix_exs, release, package,
             project_modules: reviewed.project_modules,
-            first_window: reviewed.first_window
+            first_window: reviewed.first_window,
+            window_of: &Context.window_of(ctx, &1)
           ) ->
             "mix.exs module not the one Mix compiled"
 

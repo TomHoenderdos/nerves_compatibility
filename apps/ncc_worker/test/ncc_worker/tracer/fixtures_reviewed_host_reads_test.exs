@@ -550,6 +550,62 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
     assert os_items(v) == [@full], inspect({v.status, v.reason, v.compile_inputs})
   end
 
+  # Fix round 2 (R1-2): a Hex dependency's mix.exs is compiled only when
+  # Mix compiles the dependency, inside its window (Elixir 1.20's
+  # `Mix.Dep.Loader.mix_dep/3`: a remote converger's dependency is not
+  # loaded). The wrapper registers a remote converger that claims fx_fs, so
+  # fx_fs is loaded as Hex loads one, with no network; the review still
+  # drops its read for the dependent.
+  @remote_wrapper """
+  defmodule FixtureRemote do
+    def remote?(%Mix.Dep{app: :fx_fs}), do: true
+    def remote?(_dep), do: false
+    def converge(_deps, lock), do: lock
+    def deps(_dep, _lock), do: []
+    def post_converge, do: :ok
+  end
+
+  Mix.RemoteConverger.register(FixtureRemote)
+
+  defmodule FixtureWrapper.MixProject do
+    use Mix.Project
+
+    def project do
+      [
+        app: :fixture_wrapper,
+        version: "0.1.0",
+        deps: [{:fx_fs, path: "deps/fx_fs"}, {:fx_fs_user, path: "deps/fx_fs_user"}]
+      ]
+    end
+  end
+  """
+
+  test "a Hex-shaped fx_fs, its mix.exs loaded in its own window, is dropped", %{root: root} do
+    deps = Map.take(@deps, ["fx_fs", "fx_fs_user"])
+    {proj, opts} = fixture(Path.join(root, "hexshaped"), deps, ["fx_fs", "fx_fs_user"])
+    File.write!(Path.join(proj, "mix.exs"), @remote_wrapper)
+    traced = TracerFixtures.trace(proj, ["fx_fs", "fx_fs_user"], native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    [first_window | _] = Enum.sort_by(traced.report.windows, & &1.open)
+    %{open: open, close: close} = Enum.find(traced.report.windows, &(&1.app == "fx_fs"))
+
+    assert [%{"versions" => [%{"first" => first}]}] =
+             for(
+               %{"module" => "Elixir.FxFs.MixProject"} = m <-
+                 traced.report.ending["project_modules"],
+               do: m
+             )
+
+    assert first > first_window.open or first_window.app == "fx_fs"
+    assert first >= open and first <= close
+
+    v = verdict(proj, traced, "fx_fs_user", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == []
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == ["fx_fs"]
+  end
+
   # 9 (I2): fx_fs's mix.exs is not its tarball's before the compile (a
   # comment changed, the lines kept), and is put back after it: the tree
   # after the compile is clean, the one before is not, so the read the

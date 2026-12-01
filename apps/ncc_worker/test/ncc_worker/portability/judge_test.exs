@@ -3672,7 +3672,15 @@ defmodule NccWorker.Portability.JudgeTest do
       opts = clean_setup(proj, dir)
       [loaded] = @pkg_loaded
 
+      # Fix round 2 (R1-2): one version loaded inside pkg's own window (a Hex
+      # dependency's mix.exs, which Mix compiles when it compiles it).
+      r = report(proj)
+      inside = [%{loaded | "versions" => [%{"first" => 35, "last" => 35}]}]
+      v = clean(proj, %{r | ending: Map.put(r.ending, "project_modules", inside)}, opts)
+      assert %{status: :pass, native_clean: true} = v, inspect(clean_stat(v))
+
       for modules <- [
+            [%{loaded | "versions" => [%{"first" => 15, "last" => 15}]}],
             [%{loaded | "versions" => loaded["versions"] ++ [%{"first" => 25, "last" => 25}]}],
             [%{"module" => "Elixir.Pkg.MixProject", "overflow" => true}],
             [%{loaded | "module" => "Elixir.Other.MixProject"}],

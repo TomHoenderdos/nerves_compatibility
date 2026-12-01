@@ -492,11 +492,18 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           clean_tree: fn "file_system" -> @members end,
           native?: fn app -> app == "file_system" end,
           project_modules: @loads,
-          first_window: 10
+          first_window: 10,
+          window_of: &window_of/1
         ],
         overrides
       )
     end
+
+    # file_system's window 10 to 20, other's 21 to 29, pkg's 30 to 40.
+    defp window_of(ts) when ts in 10..20, do: "file_system"
+    defp window_of(ts) when ts in 21..29, do: "other"
+    defp window_of(ts) when ts in 30..40, do: "pkg"
+    defp window_of(_ts), do: :outside
 
     defp fs_reviewed(releases \\ fs_locked(), overrides \\ []),
       do: ReviewedHostReads.reviewed_apps(releases, %{}, fs_opts(overrides))
@@ -557,6 +564,19 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       assert ReviewedHostReads.dependency_apps() == ["file_system"]
     end
 
+    # Fix round 2 (R1-2): Mix compiles a Hex dependency's mix.exs only when
+    # it compiles the dependency, inside its window (Elixir 1.20's
+    # `Mix.Dep.Loader.mix_dep/3` leaves a remote converger's dependency
+    # unloaded); a path dependency's before every window.
+    test "one version loaded before every window or in file_system's own window" do
+      for first <- [3, 10, 12, 20] do
+        loads = %{"Elixir.FileSystem.MixProject" => [%{"first" => first, "last" => first}]}
+
+        assert %{"file_system" => _} = fs_reviewed(fs_locked(), project_modules: loads),
+               "#{first}"
+      end
+    end
+
     test "each reviewed release's two reads are dropped in file_system's window", ctx do
       for {version, sum, module, _def_line, line} <- @fs do
         reviewed = fs_reviewed(fs_locked(version, sum))
@@ -597,16 +617,17 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
                  ]
                }
              ]},
+            # Fix round 2 (R1-2): in another window, or after every window.
             {fs_locked(),
              [
                project_modules: %{
-                 "Elixir.FileSystem.MixProject" => [%{"first" => 12, "last" => 12}]
+                 "Elixir.FileSystem.MixProject" => [%{"first" => 25, "last" => 25}]
                }
              ]},
             {fs_locked(),
              [
                project_modules: %{
-                 "Elixir.FileSystem.MixProject" => [%{"first" => 10, "last" => 10}]
+                 "Elixir.FileSystem.MixProject" => [%{"first" => 45, "last" => 45}]
                }
              ]},
             {fs_locked(), [project_modules: %{"Elixir.FileSystem.MixProject" => :overflow}]},
@@ -823,6 +844,11 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
     test "a second version of file_system's mix.exs module, or none, keeps the item", ctx do
       second = %{"first" => 25, "last" => 25}
       [loaded] = @fs_loads
+
+      # Inside file_system's own window (a Hex dependency's load): dropped.
+      inside = [%{loaded | "versions" => [%{"first" => 12, "last" => 12}]}]
+      v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15), ctx.opts, %{}, inside)
+      assert %{status: :pass, compile_inputs: []} = v, inspect(v.reason)
 
       for loads <- [
             [%{loaded | "versions" => loaded["versions"] ++ [second]}],
