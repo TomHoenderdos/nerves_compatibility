@@ -772,18 +772,19 @@ defmodule NccWorker.BuildCache do
 
       {output, 0} ->
         otp = otp_apps()
-
-        output
-        |> String.split("\n", trim: true)
-        |> Enum.any?(fn match ->
-          case Regex.run(~r/\Ainclude_lib\s*\(\s*"([A-Za-z0-9_]+)\//, match) do
-            [_, app] -> not MapSet.member?(otp, app)
-            _ -> true
-          end
-        end)
+        output |> String.split("\n", trim: true) |> Enum.any?(&foreign_app?(&1, otp))
 
       _ ->
         true
+    end
+  end
+
+  # One `include_lib(...)` match: a literal `"<app>/..."` of an application
+  # OTP does not ship, or anything the scan cannot read.
+  defp foreign_app?(match, otp) do
+    case Regex.run(~r/\Ainclude_lib\s*\(\s*"([A-Za-z0-9_]+)\//, match) do
+      [_, app] -> not MapSet.member?(otp, app)
+      _ -> true
     end
   end
 
