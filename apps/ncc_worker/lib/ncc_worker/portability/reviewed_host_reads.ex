@@ -320,8 +320,10 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   other code loaded under that name (`:code.load_binary/3`, a `defmodule`
   in a module body) is a second version, and a single forged version is
   prepared in the forger's window, not the app's, unless Mix's project
-  cache was written (`NccWorker.Portability` refuses that). A history past
-  its cap, a list the tracer cut or no version at all is not one version.
+  cache was written: `tampered?:` (a fun from the app to whether package
+  code wrote Mix's state or started a nested compile before its window
+  closed, fix round 2, R1-I1) must say no. A history past its cap, a list
+  the tracer cut or no version at all is not one version.
 
   `table:` replaces the reviews (tests). Anything else, none.
   """
@@ -360,7 +362,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   # mix.exs module.
   @spec compiled_once?(term(), map(), String.t(), keyword()) :: boolean()
   def compiled_once?(:mix_exs, %{module: module}, app, opts) when is_binary(module) do
-    with %{} = loads <- Keyword.get(opts, :project_modules),
+    with false <- Keyword.has_key?(opts, :tampered?) and call(opts, :tampered?, app) != false,
+         %{} = loads <- Keyword.get(opts, :project_modules),
          [%{"first" => first}] when is_integer(first) <- Map.get(loads, module) do
       before_windows?(first, Keyword.get(opts, :first_window)) or
         call(opts, :window_of, first) == app

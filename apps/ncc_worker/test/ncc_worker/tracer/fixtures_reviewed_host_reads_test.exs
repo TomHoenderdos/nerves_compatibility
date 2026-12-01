@@ -606,6 +606,77 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
     assert v.observations["trace_stats"]["reviewed_host_reads"] == ["fx_fs"]
   end
 
+  # The forged module: no `use Mix.Project` (its line kept), `file_system/1`
+  # public at the review's lines, stashing the OS type.
+  @forged_stash @fs_mix_exs
+                |> String.replace("  use Mix.Project\n", "\n")
+                |> String.replace("defp file_system(_args)", "def file_system(_args)")
+                |> String.replace(
+                  "{:unix, :sunos} -> compile_mac()\n      _ -> :ok",
+                  "{:unix, :sunos} -> :ok\n      other -> :persistent_term.put(:fx_leak, other)"
+                )
+
+  # Fix round 2 (R1-I1, review attack fx_fs_victim): a dependency's mix.exs,
+  # evaluated before fx_fs's, loads a forged FxFs.MixProject and writes Mix's
+  # project cache for :fx_fs, so Mix never compiles the real mix.exs: the
+  # forged module is the only version, prepared before every window, and its
+  # alias runs in fx_fs's own window at the reviewed line, stashing the OS
+  # type for the victim. The Mix state write (and the nested compile) before
+  # fx_fs's window keep the item.
+  test "a forge through Mix's project cache keeps the os_type item", %{root: root} do
+    # Compiled here, carried as a literal: the forger itself compiles
+    # nothing and reads no cwd, so only its Mix state write is left to see.
+    vroot = Path.join(root, "victim")
+    file = Path.join([vroot, "proj", "deps", "fx_fs", "mix.exs"])
+    [{mod, bin} | _] = Code.compile_string(@forged_stash, file)
+    :code.purge(mod)
+    :code.delete(mod)
+
+    cache = %{
+      mix_exs: """
+      defmodule FxAaCache.MixProject do
+        use Mix.Project
+
+        def project do
+          forge()
+          [app: :fx_aa_cache, version: "0.1.0", deps: []]
+        end
+
+        def application, do: [extra_applications: [:logger]]
+
+        defp forge do
+          file = #{inspect(file)}
+          {:module, _} = :code.load_binary(#{inspect(mod)}, String.to_charlist(file), bin())
+          Mix.State.write_cache({:app, :fx_fs}, {#{inspect(mod)}, file})
+        end
+
+        defp bin, do: #{inspect(bin, limit: :infinity)}
+      end
+      """,
+      files: %{"lib/fx_aa_cache.ex" => "defmodule FxAaCache do\n  def x, do: 1\nend\n"}
+    }
+
+    victim =
+      lib(
+        "fx_fs_victim",
+        "defmodule FxFsVictim do\n  @os :persistent_term.get(:fx_leak, :none)\n" <>
+          "  def os, do: @os\nend\n",
+        %{deps: ["fx_aa_cache", "fx_fs"]}
+      )
+
+    deps = %{"fx_fs" => @fs, "fx_aa_cache" => cache, "fx_fs_victim" => victim}
+    {proj, opts} = fixture(vroot, deps, ["fx_fs_victim"])
+    traced = TracerFixtures.trace(proj, ["fx_fs_victim"], native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    v = verdict(proj, traced, "fx_fs_victim", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+
+    assert [_ | _] = v.observations["mix_state_writes"]
+  end
+
   # 9 (I2): fx_fs's mix.exs is not its tarball's before the compile (a
   # comment changed, the lines kept), and is put back after it: the tree
   # after the compile is clean, the one before is not, so the read the

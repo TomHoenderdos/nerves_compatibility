@@ -424,8 +424,9 @@ defmodule NccWorker.Tracer.ChannelsTest do
 
     assert :unknown == classify(Mix.ProjectStack, :peek, [])
 
+    # `:persistent_term` for Mix's project cache (S24 fix round 2).
     assert Enum.sort(Enum.uniq(for {m, _, _} <- mix, do: m)) ==
-             [Mix, Mix.Project, Mix.ProjectStack, Mix.State, Mix.Task, :ets]
+             [Mix, Mix.Project, Mix.ProjectStack, Mix.State, Mix.Task, :ets, :persistent_term]
 
     assert :ncc_tracer_channels.mix_entry(Mix.Task)
     assert :ncc_tracer_channels.mix_entry(Mix.ProjectStack)
@@ -507,7 +508,62 @@ defmodule NccWorker.Tracer.ChannelsTest do
              :ncc_tracer_channels.mix_state_heads({:ets, :lookup, 2})
 
     refute :ncc_tracer_channels.mix_state(Mix.Task, :run, 1)
-    refute :ncc_tracer_channels.mix_state(:ets, :insert, 2)
+  end
+
+  # S24 fix round 2 (review R1-I1): a write to Mix's own state (its project
+  # cache in `:persistent_term`, its table) is mix_state too, only for Mix's
+  # keys and table; Mix's own writes are dropped like its reads.
+  test "a write to Mix.State, its cache or its table is a mix_state write" do
+    mix = :ncc_tracer_channels.mix_patterns()
+
+    for mfa <- [
+          {Mix.State, :put, 2},
+          {Mix.State, :update, 2},
+          {Mix.State, :write_cache, 2},
+          {Mix.State, :delete_cache, 1},
+          {Mix.State, :clear_cache, 0},
+          {:persistent_term, :put, 2},
+          {:persistent_term, :erase, 1},
+          {:ets, :insert, 2},
+          {:ets, :insert_new, 2},
+          {:ets, :delete, 1},
+          {:ets, :delete, 2},
+          {:ets, :delete_object, 2},
+          {:ets, :delete_all_objects, 1}
+        ],
+        do: assert(mfa in mix, inspect(mfa))
+
+    for {m, f, args} <- [
+          {Mix.State, :put, [:remote_converger, X]},
+          {Mix.State, :update, [:k, &Function.identity/1]},
+          {Mix.State, :write_cache, [{:app, :fx}, {X, "mix.exs"}]},
+          {Mix.State, :delete_cache, [{:app, :fx}]},
+          {Mix.State, :clear_cache, []},
+          {:persistent_term, :put, [{Mix.State, {:app, :fx}}, {X, "mix.exs"}]},
+          {:persistent_term, :erase, [{Mix.State, {:app, :fx}}]},
+          {:ets, :insert, [Mix.State, {:target, :rpi4}]},
+          {:ets, :insert_new, [Mix.State, {:k, 1}]},
+          {:ets, :delete, [Mix.State]},
+          {:ets, :delete, [Mix.State, :target]},
+          {:ets, :delete_object, [Mix.State, {:k, 1}]},
+          {:ets, :delete_all_objects, [Mix.State]}
+        ],
+        do: assert({:mix_state, %{fun: "write"}} = classify(m, f, args), inspect({m, f, args}))
+
+    # Any other key or table is no Mix state.
+    for {m, f, args} <- [
+          {:persistent_term, :put, [{Other, :k}, 1]},
+          {:persistent_term, :put, [:k, 1]},
+          {:ets, :insert, [:other, {:k, 1}]}
+        ],
+        do: assert(:unknown == classify(m, f, args), inspect({m, f, args}))
+
+    # The heads keep every other call out of the trace.
+    assert [{[{Mix.State, :_}, :_], []}] =
+             :ncc_tracer_channels.mix_state_heads({:persistent_term, :put, 2})
+
+    assert [{[Mix.State, :_], []}] = :ncc_tracer_channels.mix_state_heads({:ets, :insert, 2})
+    refute :ncc_tracer_channels.mix_entry(:persistent_term)
   end
 
   test "patterned/3 says whether a call has a channel's pattern" do

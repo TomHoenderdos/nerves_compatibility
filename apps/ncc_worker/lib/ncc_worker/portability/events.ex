@@ -535,6 +535,12 @@ defmodule NccWorker.Portability.Events do
        when fun in @mix_paths,
        do: {:observe, "mix_project_paths", summary(event)}
 
+  # S24 fix round 2 (R1-I1): a write to Mix's own state (its project cache,
+  # its table). Observed only: the reviewed rules refuse their drop and
+  # clearance after one (`NccWorker.Portability`).
+  defp channel("mix_state", %{"arg" => %{"fun" => "write"}} = event, _ctx, _owner),
+    do: {:observe, "mix_state_writes", summary(event)}
+
   defp channel("install", event, ctx, owner), do: install(event, ctx, owner)
   defp channel("file_read", event, ctx, owner), do: file_read(event, ctx, owner)
   defp channel("file_write", event, ctx, owner), do: file_write(event, ctx, owner)

@@ -3694,6 +3694,31 @@ defmodule NccWorker.Portability.JudgeTest do
       end
     end
 
+    # Fix round 2 (R1-I1): package code that wrote Mix's state or made a
+    # nested compile before pkg's window closed may have replaced what Mix
+    # compiled for it.
+    test "a Mix state write or a nested compile up to pkg's window", %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      tamper = fn ts, channel, mfa, arg ->
+        ts |> event(mfa, "lib/dep.ex", channel) |> Map.put("arg", arg)
+      end
+
+      write = &tamper.(&1, "mix_state", "Mix.State.write_cache/2", %{"fun" => "write"})
+      nested = &tamper.(&1, "nested_compile", "Elixir.Code:compile_string/2", %{})
+
+      for extra <- [write.(15), write.(35), nested.(15), nested.(5)] do
+        v = clean(proj, report(proj, %{events: [extra]}), opts)
+        assert %{native_clean: false} = v, inspect(extra)
+
+        assert clean_stat(v) ==
+                 "no: package code wrote Mix state or compiled code before its window closed"
+      end
+
+      v = clean(proj, report(proj, %{events: [nested.(45)]}), opts)
+      assert %{status: :pass, native_clean: true} = v, inspect(clean_stat(v))
+    end
+
     test "a package not on the native list is n/a", %{proj: proj, dir: dir} do
       v = clean(proj, report(proj), clean_setup(proj, dir), [])
       assert %{status: :pass, native_clean: false} = v

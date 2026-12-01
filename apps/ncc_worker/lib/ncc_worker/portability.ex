@@ -220,6 +220,7 @@ defmodule NccWorker.Portability do
     "build_root_source_path" => 50,
     "build_root_recompile_dir" => 50,
     "mix_project_paths" => 50,
+    "mix_state_writes" => 50,
     "env_reads" => 50,
     "endian_reads" => 50,
     "os_type_reads" => 50,
@@ -1371,7 +1372,8 @@ defmodule NccWorker.Portability do
       reviewed_native: %{
         table: Keyword.get(opts, :reviewed_native),
         project_modules: project_modules(report),
-        first_window: first_window(report)
+        first_window: first_window(report),
+        tampers: tamper_times(report, ctx)
       },
       reviewed_reads: judged.reviewed,
       relocate: Relocate.enabled(opts),
@@ -1577,7 +1579,7 @@ defmodule NccWorker.Portability do
     vms = [{"main", main} | children]
     owned = Enum.flat_map(vms, &elem(&1, 1))
     slices = Events.mix_exs_slices(ctx, Enum.reject(owned, &match?({:quiet, _}, &1)))
-    reviewed = reviewed_apps(ctx, report, table)
+    reviewed = reviewed_apps(ctx, report, table, tamper_times(report, ctx))
 
     decided =
       for {vm_name, vm} <- vms,
@@ -1626,6 +1628,33 @@ defmodule NccWorker.Portability do
      %{reviewed: Enum.sort(dropped), window_paths?: window_paths?}}
   end
 
+  # S24 fix round 2 (review R1-I1): when package code (not our own wrapper)
+  # in the Mix VM wrote Mix's state (its project cache, where Mix finds a
+  # project module before it compiles a mix.exs) or started a nested
+  # compile: the times, `nil` for one without. A reviewed release's code is
+  # what ran only when none of them came before its window closed
+  # (`tampered?/3`). Module loads by package code come with S23's load
+  # recording.
+  defp tamper_times(report, ctx) do
+    for event <- report.events,
+        tamper?(event),
+        Context.owner(ctx, event) != :wrapper,
+        do: if(is_integer(event["ts"]), do: event["ts"])
+  end
+
+  defp tamper?(%{"channel" => "nested_compile"}), do: true
+  defp tamper?(%{"channel" => "mix_state", "arg" => %{"fun" => "write"}}), do: true
+  defp tamper?(_event), do: false
+
+  # Whether any time in `times` (`tamper_times/2`) is at or before the close
+  # of `app`'s window, or unknown; true when `app` has no closed window.
+  defp tampered?(times, %Context{windows: windows}, app) do
+    case Enum.find(windows, &(&1.app == app and is_integer(Map.get(&1, :close)))) do
+      %{close: close} -> Enum.any?(times, &(not is_integer(&1) or &1 <= close))
+      nil -> true
+    end
+  end
+
   # Judge revision 31: a reviewed release's own host reads
   # (`ReviewedHostReads`), in its own window of the Mix VM, are dropped
   # before any rule sees them: oban's compile-time `Config.new([])`, and
@@ -1645,7 +1674,7 @@ defmodule NccWorker.Portability do
   # the trace, its tree its tarball's before (`native_trees`) and after
   # (`clean_tree/2`) the compile. `table` replaces the reviews (`judge/5`'s
   # `reviewed_host_reads:`, tests).
-  defp reviewed_apps(%Context{hex: {_home, releases}} = ctx, report, table) do
+  defp reviewed_apps(%Context{hex: {_home, releases}} = ctx, report, table, tampers) do
     ReviewedHostReads.reviewed_apps(
       releases,
       ctx.trees,
@@ -1656,7 +1685,8 @@ defmodule NccWorker.Portability do
         native?: &(Context.dep?(ctx, &1) and ctx.deps[&1].native?),
         project_modules: project_modules(report),
         first_window: first_window(report),
-        window_of: &Context.window_of(ctx, &1)
+        window_of: &Context.window_of(ctx, &1),
+        tampered?: &tampered?(tampers, ctx, &1)
       ] ++ if(table, do: [table: table], else: [])
     )
   end
@@ -3590,6 +3620,9 @@ defmodule NccWorker.Portability do
             window_of: &Context.window_of(ctx, &1)
           ) ->
             "mix.exs module not the one Mix compiled"
+
+          tampered?(reviewed.tampers, ctx, package) ->
+            "package code wrote Mix state or compiled code before its window closed"
 
           true ->
             nil

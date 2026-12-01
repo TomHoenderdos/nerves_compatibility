@@ -899,6 +899,50 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       end
     end
 
+    # Fix round 2 (R1-I1): package code that wrote Mix's state (its project
+    # cache: a forged mix.exs module Mix then takes as file_system's) or made
+    # a nested compile, before file_system's window closed, keeps the item;
+    # the same after it, or our own wrapper's, does not.
+    test "a Mix state write or a nested compile up to file_system's window keeps the item",
+         ctx do
+      pkg_file = Path.join([ctx.proj, "deps", "pkg", "lib", "pkg.ex"])
+
+      tamper = fn ts, channel, mfa, arg ->
+        %{
+          "ts" => ts,
+          "channel" => channel,
+          "mfa" => mfa,
+          "arg" => arg,
+          "extent" => "frame",
+          "first_kind" => "user",
+          "user" => %{
+            "module" => "Elixir.X",
+            "function" => "f",
+            "arity" => 0,
+            "file" => pkg_file,
+            "line" => 1
+          }
+        }
+      end
+
+      write = &tamper.(&1, "mix_state", "Mix.State.write_cache/2", %{"fun" => "write"})
+      nested = &tamper.(&1, "nested_compile", "Elixir.Code:compile_string/2", %{})
+
+      for extra <- [write.(5), write.(15), nested.(5), nested.(15), Map.delete(write.(5), "ts")] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
+        assert %{compile_inputs: [@linux]} = v, inspect({extra["ts"], extra["channel"], v.reason})
+      end
+
+      for extra <- [write.(25), write.(35), nested.(35)] do
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
+        assert %{status: :pass, compile_inputs: []} = v, inspect({extra["ts"], v.reason})
+      end
+
+      wrapper = put_in(write.(5), ["user", "file"], Path.join(ctx.proj, "mix.exs"))
+      v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [wrapper], ctx.opts)
+      assert %{status: :pass, compile_inputs: []} = v, inspect(v.reason)
+    end
+
     test "file_system's own build keeps its item with the name", ctx do
       v = fs_judge(ctx.proj, "file_system", fs_events(ctx.proj, 15), ctx.opts)
       assert %{status: :pass, compile_inputs: [@linux]} = v, inspect({v.reason, v.observations})

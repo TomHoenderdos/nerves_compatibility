@@ -213,13 +213,36 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
                     {'Elixir.Mix.State', get, [1, 2]},
                     {'Elixir.Mix.State', fetch, [1]},
                     {ets, lookup, [2]},
-                    {ets, lookup_element, [3, 4]}]).
+                    {ets, lookup_element, [3, 4]}]
+        ++ ?MIX_STATE_WRITES).
+%% S24 fix round 2 (review R1-I1): a write to Mix's own state by package
+%% code: its functions, its project cache (`:persistent_term` keys
+%% `{Mix.State, _}`, where Mix.Project's load_project/2 finds a project
+%% module before it compiles a mix.exs) and its table by name, each with a
+%% head that keeps every other key and table out. Observed only; the
+%% reviewed rules refuse their drop and clearance after one
+%% (NccWorker.Portability.ReviewedHostReads, ReviewedNative). Mix's own
+%% writes are dropped like its reads (ncc_tracer_stack:made_by_mix_strict/2).
+%% A write to the table by its id is not patterned (every module attribute
+%% write is an ets:insert/2 by id): a known gap.
+-define(MIX_STATE_WRITES, [{'Elixir.Mix.State', put, [2]},
+                           {'Elixir.Mix.State', update, [2]},
+                           {'Elixir.Mix.State', write_cache, [2]},
+                           {'Elixir.Mix.State', delete_cache, [1]},
+                           {'Elixir.Mix.State', clear_cache, [0]},
+                           {persistent_term, put, [2]},
+                           {persistent_term, erase, [1]},
+                           {ets, insert, [2]},
+                           {ets, insert_new, [2]},
+                           {ets, delete, [1, 2]},
+                           {ets, delete_object, [2]},
+                           {ets, delete_all_objects, [1]}]).
 
 mix_patterns() -> [{M, F, A} || {M, F, As} <- ?NESTED_MIX ++ ?MIX_STATE, A <- As].
 
 mix_entry(M) ->
     lists:keymember(M, 1, ?NESTED_MIX) orelse
-        (M =/= ets andalso lists:keymember(M, 1, ?MIX_STATE)).
+        (M =/= ets andalso M =/= persistent_term andalso lists:keymember(M, 1, ?MIX_STATE)).
 
 mix_state(M, F, A) ->
     lists:any(fun({M1, F1, As}) -> M1 =:= M andalso F1 =:= F andalso lists:member(A, As) end,
@@ -236,6 +259,13 @@ mix_state_heads({'Elixir.Mix.State', fetch, 1}) -> [{[target], []}];
 mix_state_heads({ets, lookup, 2}) -> table_heads([]);
 mix_state_heads({ets, lookup_element, 3}) -> table_heads(['_']);
 mix_state_heads({ets, lookup_element, 4}) -> table_heads(['_', '_']);
+mix_state_heads({persistent_term, put, 2}) -> [{[{'Elixir.Mix.State', '_'}, '_'], []}];
+mix_state_heads({persistent_term, erase, 1}) -> [{[{'Elixir.Mix.State', '_'}], []}];
+mix_state_heads({ets, F, 1}) when F =:= delete; F =:= delete_all_objects ->
+    [{['Elixir.Mix.State'], []}];
+mix_state_heads({ets, F, 2})
+  when F =:= insert; F =:= insert_new; F =:= delete; F =:= delete_object ->
+    [{['Elixir.Mix.State', '_'], []}];
 mix_state_heads(_MFA) -> undefined.
 
 table_heads(Rest) ->
@@ -511,6 +541,20 @@ specific('Elixir.Mix.State', fetch, [target]) -> mix_target();
 specific(ets, lookup, ['Elixir.Mix.State', target]) -> mix_target();
 specific(ets, lookup_element, ['Elixir.Mix.State', target | Rest]) when length(Rest) =< 2 ->
     mix_target();
+specific('Elixir.Mix.State', F, Args)
+  when (F =:= put andalso length(Args) =:= 2) orelse (F =:= update andalso length(Args) =:= 2)
+       orelse (F =:= write_cache andalso length(Args) =:= 2)
+       orelse (F =:= delete_cache andalso length(Args) =:= 1)
+       orelse (F =:= clear_cache andalso Args =:= []) ->
+    mix_state_write();
+specific(persistent_term, put, [{'Elixir.Mix.State', _}, _]) -> mix_state_write();
+specific(persistent_term, erase, [{'Elixir.Mix.State', _}]) -> mix_state_write();
+specific(ets, F, ['Elixir.Mix.State' | Rest])
+  when (F =:= insert orelse F =:= insert_new orelse F =:= delete orelse F =:= delete_object)
+       andalso length(Rest) =:= 1 ->
+    mix_state_write();
+specific(ets, F, ['Elixir.Mix.State']) when F =:= delete; F =:= delete_all_objects ->
+    mix_state_write();
 specific('Elixir.Mix.Project', F, Args)
   when (F =:= build_path orelse F =:= app_path orelse F =:= compile_path orelse
         F =:= manifest_path orelse F =:= consolidation_path orelse F =:= deps_config orelse
@@ -521,6 +565,8 @@ specific(os, unsetenv, [Name]) -> {env_write, (written(error))#{name => chars(Na
 specific(_M, _F, _Args) -> unknown.
 
 mix_target() -> {mix_state, #{'fun' => <<"target">>}}.
+
+mix_state_write() -> {mix_state, #{'fun' => <<"write">>}}.
 
 %% code:where_is_file/1 of a module's beam or an application's .app, by
 %% its bare file name, is a probe of that module or application; of any

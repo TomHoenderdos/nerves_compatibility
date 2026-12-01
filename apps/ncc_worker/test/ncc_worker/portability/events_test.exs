@@ -1193,6 +1193,15 @@ defmodule NccWorker.Portability.EventsTest do
       end
     end
 
+    # S24 fix round 2 (R1-I1): observed, never refused; only the reviewed
+    # rules read them.
+    test "a write to Mix's state is observed", %{ctx: ctx} do
+      event = ev("mix_state", "Mix.State.write_cache/2", %{"fun" => "write"})
+
+      assert {:observe, "mix_state_writes", %{"mfa" => "Mix.State.write_cache/2"}} =
+               Events.decide(event, ctx, "pkg")
+    end
+
     test "an unknown mix_state function could not be judged", %{ctx: ctx} do
       for arg <- [%{"fun" => "env"}, %{}] do
         assert {:unjudged, "portability could not be judged" <> _} =
