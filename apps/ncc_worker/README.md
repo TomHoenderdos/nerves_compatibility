@@ -906,9 +906,10 @@ string kept whole (serum 1.5.1's `@elixir_version Version.parse!(System.version(
 `.build`, `Float.parse/1`'s rest, a literal with a patch, a read in a branch or right operand, a function-body read
 run at compile time, any read in a `mix.exs` (R4's), a line after a `use` (wallaby 0.31.0's `selenium.ex:382`
 follows `use Supervisor` and stays on its reviewed entry), and a line after a `defimpl` or `defprotocol`, which are
-outside the safe set (a file that `defimpl`s before its read loses the lift). The frame's file and line are trusted
-only as far as these
-checks go. A module body's frame takes its file from the Env it is compiled under (`Env.file`:
+outside the safe set (a file that `defimpl`s before its read loses the lift). A dependency whose `@after_compile`
+callback defines a module at run time loses the lift in that window too: that compile is marked
+(`elixir_module:compile/6` from a callback frame, not a module body's own). The frame's file and line are trusted only
+as far as these checks go. A module body's frame takes its file from the Env it is compiled under (`Env.file`:
 `:elixir_module.compile/6`, `@file` with a `defmodule` at run time, `Module.eval_quoted/4`'s `file:`), never from
 quote metadata (`keep:`, `quote file:` and `location: :keep` leave it at the compiled file; only `line:` moves the
 line). A forged file Mix never compiled fails the compiled-files checks (`fx_forged`, `fx_forged_tail`, `fx_innocent`,
