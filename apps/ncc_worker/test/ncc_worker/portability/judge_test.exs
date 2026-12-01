@@ -3637,7 +3637,9 @@ defmodule NccWorker.Portability.JudgeTest do
         "mix_state_table" => "same"
       }
 
-      %{r | ending: Map.merge(defaults, r.ending)}
+      clean = %{"compiler_hooks" => false, "package_processes" => 0}
+      windows = Enum.map(r.windows, &Map.put_new(&1, :facts, %{open: clean, close: clean}))
+      %{r | ending: Map.merge(defaults, r.ending), windows: windows}
     end
 
     defp clean_stat(v), do: v.observations["trace_stats"]["native_clean"]
@@ -3718,7 +3720,7 @@ defmodule NccWorker.Portability.JudgeTest do
         assert %{native_clean: false} = v, inspect(extra)
 
         assert clean_stat(v) ==
-                 "no: package code wrote Mix state, compiled or loaded code before its window closed"
+                 "no: package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"
       end
 
       v = clean(proj, report(proj, %{events: [nested.(45)]}), opts)
@@ -3735,7 +3737,7 @@ defmodule NccWorker.Portability.JudgeTest do
       opts = clean_setup(proj, dir)
 
       tampered =
-        "no: package code wrote Mix state, compiled or loaded code before its window closed"
+        "no: package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"
 
       load = fn ts, arg ->
         ts
@@ -3774,6 +3776,61 @@ defmodule NccWorker.Portability.JudgeTest do
         r = report(proj)
         v = clean(proj, %{r | ending: Map.put(r.ending, key, nil)}, opts)
         assert %{status: :pass, native_clean: false} = v, key
+        assert clean_stat(v) == tampered
+      end
+    end
+
+    # Round 4 (review R3-B1): code left to run later, a compiler hook
+    # written, or a window up to pkg's close whose open or close saw a
+    # compiler hook or a live package process (or said neither).
+    test "deferred code, a compiler hook or a live package process up to pkg's window",
+         %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      tampered =
+        "no: package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"
+
+      deferred = fn ts ->
+        ts |> event("timer:apply_after/4", "lib/dep.ex", "deferred") |> Map.put("arg", %{})
+      end
+
+      for extra <- [deferred.(15), deferred.(35)] do
+        v = clean(proj, report(proj, %{events: [extra]}), opts)
+        assert %{status: :pass, native_clean: false} = v, inspect(extra["ts"])
+        assert clean_stat(v) == tampered
+      end
+
+      v = clean(proj, report(proj, %{events: [deferred.(45)]}), opts)
+      assert %{status: :pass, native_clean: true} = v, inspect(clean_stat(v))
+
+      hook = %{"kind" => "compiler_option", "ts" => 15, "fun" => "insert", "hook" => true}
+
+      for {lines, clean?} <- [
+            {[hook], false},
+            {[%{hook | "hook" => false}], true},
+            {[%{hook | "ts" => 45}], true}
+          ] do
+        r = report(proj)
+        v = clean(proj, %{r | compiler_options: lines}, opts)
+        assert %{status: :pass, native_clean: ^clean?} = v, inspect(lines)
+      end
+
+      for facts <- [
+            %{"compiler_hooks" => true, "package_processes" => 0},
+            %{"compiler_hooks" => false, "package_processes" => 1},
+            nil
+          ],
+          side <- [:open, :close] do
+        r = loaded(report(proj))
+
+        windows =
+          Enum.map(r.windows, fn
+            %{app: "pkg"} = w -> put_in(w, [:facts, side], facts)
+            w -> w
+          end)
+
+        v = clean(proj, %{r | windows: windows}, opts)
+        assert %{status: :pass, native_clean: false} = v, inspect({facts, side})
         assert clean_stat(v) == tampered
       end
     end

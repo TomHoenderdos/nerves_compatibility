@@ -575,10 +575,13 @@ drops no read (file_system's own build keeps its `os_type` input with the name, 
 passes, the package is such a release (`"not a reviewed release"`), its closure in the trace is exactly the release and
 its reviewed dependencies (`"closure not as reviewed"`), its `mix.exs` module had exactly one version, loaded before
 every window (a path dependency) or inside its own window (a Hex dependency, which Mix compiles only when it compiles
-it) (`"mix.exs module not the one Mix compiled"`), no package code wrote Mix's state (or reached its table's id),
-started a nested compile or loaded a module itself before its window closed, the end line lists no `foreign_loads` and
-Mix's state table at the end is the one the tracer patterned
-(`"package code wrote Mix state, compiled or loaded code before its window closed"`), both flags are on,
+it) (`"mix.exs module not the one Mix compiled"`), no package code changed Mix's state (or reached its table's id) or
+the compiler options, started a nested compile, loaded a module itself or left code to run later (a timer, a handler, a
+replaced process state) before its window closed, no write to the compiler options installed a hook (a global tracer or
+a parser-options fun) and no window open or close up to then saw one in force or a package process alive, the end line
+lists no `foreign_loads` and Mix's state table at the end is the one the tracer patterned
+(`"package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"`), both
+flags are on,
 Mix built it with the manager its verified tarball gives (`mix` or `rebar3`), it is not a reviewed rebar3 hook's app
 (quic), no `native_build` observation or mapped library is its own, no `mix_project_paths` observation is its own or
 was made in its own window by anyone's frame, every beam in its ebin compiled from a regular file of its own tree, and
@@ -1509,7 +1512,13 @@ argument `System.get_env()`, so no `env_all` input is recorded. Each must match 
 argument, first frame and caller, with the first user frame at the release's own line of `lib/oban/config.ex`. Any
 other read of the window, the same reads in another window, 2.16.0 (whose `@conf_keys` is a literal list), any release
 not listed and a tree that differs keep their refusal. Anywhere else the `inet_default_udp_options` read refuses as a
-host read, beside the `inet:gethostname/0` refusal itself.
+host read, beside the `inet:gethostname/0` refusal itself. From S24 round 4 each read must also start in
+`Oban.Testing`'s own module body (the tracer's `origin`, the bottom-most package frame of the read's stack, is an
+`elixir_compiler_<digits>` frame of `lib/oban/testing.ex`), and the review holds only under the tamper rule below (no
+package code that changed Mix or the compiler, compiled, loaded or left code to run, up to oban's window close): a
+dependency compiled before oban that arms a global compiler tracer from a self-arming timer can run `Config.new([])`
+in oban's own window, with every frame the review names, and stash the node name for a dependent. That route reaches
+revision 31 (reproduced with the real oban 2.22.1 tarball and its closure); revision 39 refuses it.
 
 A second review holds only in a dependent's build (S24 A7): file_system 0.1.5, 0.2.10, 1.0.0, 1.0.1, 1.1.0 and 1.1.1
 (by outer checksum) compile with a `compile.file_system` alias whose `case :os.type()` builds `priv/mac_listener` on
@@ -1532,7 +1541,18 @@ file_system's window closed: a forged module written into Mix's project cache wo
 a forged module loaded from a literal binary is refused by its load alone, second version or not. For the whole
 trace, the end line must list no `foreign_loads` (other code under a module the Elixir install or OTP ships) and say
 Mix's state table is still the one the tracer patterned (`mix_state_table` `"same"`: a table made again has an id no
-pattern names); a trace with either fact missing is refused too. The dependent then records no `os_type` item. A
+pattern names); a trace with either fact missing is refused too. Round 4 (review R3-B1): neither may package code
+have left code to run later (`deferred`: `timer:apply_after`, `apply_interval`, `apply_repeatedly`, `send_after`,
+`send_interval`, `erlang:send_after`, `start_timer`, a logger or `gen_event` handler, `sys:replace_state` or
+`change_code`) or written Mix.ProjectStack (its `post_config`, merged into the next project Mix pushes, and the other
+writers), no write to the compiler options' table, Mix's own included, may have installed a hook (a `compiler_option`
+line with `hook`: a non-empty `tracers` list, which Mix merges into every later compile, or a fun in
+`parser_options`), and every window open and close up to file_system's close must have seen no hook in force and no
+package process alive (the window line's `compiler_hooks` and `package_processes`, missing counts as seen). And both
+reads must have Mix's alias runner, `Mix.Task.run_alias/6`, right under `file_system/1` (the tracer's `below`): a
+dependency's compiler tracer, armed from a timer so Mix's restore of the compiler options cannot remove it, runs
+file_system's alias fun inside file_system's own compile, from the module Mix compiled, and stashes what it returns.
+The dependent then records no `os_type` item. A
 read of the table's whole content (`:ets.tab2list/1`, `select`, `match`, `match_object`, `foldl`/`foldr`, `take`,
 the `*_lookup` walks, `tab2file`, `to_dets`), by name or by that id, is a target read and refuses wherever it is made.
 file_system's own build keeps the item with the name, so a macOS

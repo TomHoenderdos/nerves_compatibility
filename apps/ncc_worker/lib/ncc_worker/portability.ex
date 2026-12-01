@@ -91,9 +91,11 @@ defmodule NccWorker.Portability do
   the package under test is natively built in the trace, is a reviewed
   native release (`ReviewedNative`, pinned by its outer checksum; general
   A2 is parked) with exactly its reviewed closure, its mix.exs module the
-  one Mix compiled, no package code having written Mix's state, started a
-  nested compile or loaded a module itself before its window closed (and
-  no `foreign_loads`, Mix's state table the one patterned), and nothing in the
+  one Mix compiled, no package code having changed Mix or the compiler,
+  started a nested compile, loaded a module itself or left code to run
+  before its window closed (and no `foreign_loads`, Mix's state table the
+  one patterned, no compiler hook and no package process alive at a window
+  open or close up to it), and nothing in the
   trace leaves room for a native step of its own (`native_clean_problem/4`:
   rule 2 and `native_side` on, its manager mix or rebar3 as its verified
   tarball gives, no reviewed rebar3 hook of its own, no `native_build`
@@ -226,6 +228,7 @@ defmodule NccWorker.Portability do
     "build_root_recompile_dir" => 50,
     "mix_project_paths" => 50,
     "mix_state_writes" => 50,
+    "deferred_calls" => 50,
     "env_reads" => 50,
     "endian_reads" => 50,
     "os_type_reads" => 50,
@@ -1644,6 +1647,14 @@ defmodule NccWorker.Portability do
   # code loaded under a module the Elixir install or OTP ships
   # (`foreign_loads`), and Mix's state table at the end not the one the
   # tracer patterned at the start (`mix_state_table`), or either missing.
+  # Round 4 (review R3-B1): and when package code left code to run later
+  # (`deferred`: a timer, a handler, a replaced process state); when any
+  # write to the compiler options, Mix's own included, installed a hook
+  # (`compiler_option` lines with `hook`: a global tracer, which Mix merges
+  # into every later compile, or a fun in the parser options), at its time;
+  # and when a window's open or close saw a compiler hook in force or a
+  # package process alive, or said neither (its facts, `Report`), at that
+  # open or close.
   defp tamper_times(report, ctx) do
     times =
       for event <- report.events,
@@ -1651,10 +1662,29 @@ defmodule NccWorker.Portability do
           Context.owner(ctx, event) != :wrapper,
           do: if(is_integer(event["ts"]), do: event["ts"])
 
-    if trace_kept?(report), do: times, else: [nil | times]
+    hooks =
+      for %{} = line <- report.compiler_options || [],
+          line["hook"] != false,
+          do: if(is_integer(line["ts"]), do: line["ts"])
+
+    facts = Enum.flat_map(report.windows, &window_tampers/1)
+    all = times ++ hooks ++ facts
+    if trace_kept?(report), do: all, else: [nil | all]
   end
 
+  defp window_tampers(window) do
+    facts = Map.get(window, :facts) || %{}
+
+    for {side, ts} <- [open: window[:open], close: window[:close]],
+        not clean_facts?(Map.get(facts, side)),
+        do: if(is_integer(ts), do: ts)
+  end
+
+  defp clean_facts?(%{"compiler_hooks" => false, "package_processes" => 0}), do: true
+  defp clean_facts?(_facts), do: false
+
   defp tamper?(%{"channel" => "nested_compile"}), do: true
+  defp tamper?(%{"channel" => "deferred"}), do: true
   defp tamper?(%{"channel" => "mix_state", "arg" => %{"fun" => "write"}}), do: true
   defp tamper?(%{"channel" => "module_compile", "arg" => %{"load" => true}}), do: true
   defp tamper?(_event), do: false
@@ -3640,7 +3670,7 @@ defmodule NccWorker.Portability do
             "mix.exs module not the one Mix compiled"
 
           tampered?(reviewed.tampers, ctx, package) ->
-            "package code wrote Mix state, compiled or loaded code before its window closed"
+            "package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"
 
           true ->
             nil

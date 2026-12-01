@@ -36,6 +36,20 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   that window closed (fix round 2, R1-I1; round 3, S23's load recording),
   no `foreign_loads` on the end line and Mix's state table still the one
   the tracer patterned (round 3).
+
+  Round 4 (review R3-B1): every review, oban's too, holds only when no
+  package code changed Mix or the compiler, compiled, loaded or left code to
+  run up to the app's window close (`tampered?:`, `NccWorker.Portability`:
+  besides the above, a timer, handler or replaced process state, a compiler
+  option write that installs a hook, and a window open or close that saw a
+  hook in force or a package process alive), and only for a read made by
+  the reviewed code path: oban's with `Oban.Testing`'s own module body as
+  its `origin` (the bottom-most package frame of its stack), file_system's
+  with Mix's alias runner right under `file_system/1` (`below`). A
+  dependency's global compiler tracer, armed from a timer so that Mix's
+  restore of the compiler options after its own compile cannot remove it,
+  runs in the reviewed app's own window and can call the reviewed code and
+  stash what it returns; it fails all of these.
   """
 
   alias NccWorker.Portability.Context
@@ -80,12 +94,22 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   # Each read: the event's own fields, the first and caller frames (`:user`
   # for the first user frame itself), and the first user frame's
   # `{function, arity, line}`, the line a release key.
+  # S24 round 4 (review R3-B1): who ran the code that made a read. The
+  # tracer's `origin`, the bottom-most package frame of the read's stack,
+  # must be `Oban.Testing`'s own module body (`elixir_compiler_<digits>` of
+  # `lib/oban/testing.ex`): a dependency's compiler tracer, handler, timer
+  # or process that called `Config.new/1` in oban's window, and stashed the
+  # node name for a dependent, is that origin instead (or, by a tail call
+  # from a toolchain dispatcher, leaves the read's own frame as it).
+  @oban_origin {:module_body, "lib/oban/testing.ex"}
+
   @oban_reads [
     %{
       fields: %{"channel" => "env", "mfa" => "os:env/0", "arg" => %{}, "first_kind" => "user"},
       first: :user,
       caller: @get_env,
-      user: {"node_name", 0, :def_line}
+      user: {"node_name", 0, :def_line},
+      origin: @oban_origin
     },
     %{
       fields: %{
@@ -96,7 +120,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       },
       first: :user,
       caller: :user,
-      user: {"node_name", 1, :read_line}
+      user: {"node_name", 1, :read_line},
+      origin: @oban_origin
     },
     %{
       fields: %{
@@ -113,7 +138,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       },
       first: @udp_options,
       caller: @udp_options,
-      user: {"node_name", 1, :read_line}
+      user: {"node_name", 1, :read_line},
+      origin: @oban_origin
     },
     %{
       fields: %{
@@ -124,7 +150,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       },
       first: @udp_open,
       caller: @udp_open,
-      user: {"node_name", 1, :read_line}
+      user: {"node_name", 1, :read_line},
+      origin: @oban_origin
     }
   ]
 
@@ -208,6 +235,13 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   # user frame (the tracer passes over `os`, a wrapper) and whose caller is
   # `os:type/0`. Both must go, or the second alone records the item.
   @os_type {"os", "type", 0}
+  # S24 round 4 (review R3-B1): the frame right under `file_system/1` (the
+  # tracer's `below`) is Mix's alias runner, `Mix.Task.run_alias/6` (Elixir
+  # 1.17 to 1.20; not a tail call, so its frame stays): a dependency's
+  # compiler tracer, handler or timer that called the alias fun in
+  # file_system's window, and stashed what it returned, is that frame
+  # instead.
+  @alias_runner {"Elixir.Mix.Task", "run_alias", 6}
 
   @file_system_reads [
     %{
@@ -219,7 +253,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       },
       first: :user,
       caller: :user,
-      user: {"file_system", 1, :read_line}
+      user: {"file_system", 1, :read_line},
+      below: @alias_runner
     },
     %{
       fields: %{
@@ -230,7 +265,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       },
       first: :user,
       caller: @os_type,
-      user: {"file_system", 1, :read_line}
+      user: {"file_system", 1, :read_line},
+      below: @alias_runner
     }
   ]
 
@@ -327,11 +363,11 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   other code loaded under that name (`:code.load_binary/3`, a `defmodule`
   in a module body) is a second version, and a single forged version is
   prepared in the forger's window, not the app's, unless Mix's project
-  cache was written: `tampered?:` (a fun from the app to whether package
-  code wrote Mix's state, started a nested compile or loaded a module
-  itself before its window closed, or the trace as a whole failed
-  `foreign_loads` or `mix_state_table`; fix round 2, R1-I1, and round 3)
-  must say no. A history past its cap, a list
+  cache was written. Every review (round 4): `tampered?:` (a fun from the
+  app to whether package code changed Mix or the compiler, compiled,
+  loaded or left code to run before its window closed, or the trace as a
+  whole failed `foreign_loads` or `mix_state_table`; fix round 2, R1-I1,
+  rounds 3 and 4) must say exactly `false`; without it, none. A history past its cap, a list
   the tracer cut or no version at all is not one version.
 
   `table:` replaces the reviews (tests). Anything else, none.
@@ -344,6 +380,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
         %{version: version, checksum: sum} = release <- reviewed,
         match?(%{name: ^app, version: ^version, checksum: ^sum}, releases[app]),
         in_scope?(Map.get(entry, :scope, :any), app, trees, opts),
+        call(opts, :tampered?, app) == false,
         compiled_once?(Map.get(entry, :file), release, app, opts),
         into: %{},
         do: {app, Map.put(release, :entry, Map.delete(entry, :releases))}
@@ -432,8 +469,30 @@ defmodule NccWorker.Portability.ReviewedHostReads do
     Map.take(event, Map.keys(read.fields)) == read.fields and
       user_frame?(user_frame, user, Map.fetch!(release, line_key), event, where) and
       frame?(event["first"], read.first, user_frame) and
-      frame?(event["caller"], read.caller, user_frame)
+      frame?(event["caller"], read.caller, user_frame) and
+      origin?(event, Map.get(read, :origin)) and below?(event, Map.get(read, :below))
   end
+
+  # The read's `origin` (absent: the first user frame itself) is a module
+  # body of `file`, the compiler's `elixir_compiler_<digits>` frame.
+  defp origin?(_event, nil), do: true
+
+  defp origin?(%{"origin" => %{"module" => "elixir_compiler_" <> n, "file" => file}}, {
+         :module_body,
+         file
+       })
+       when n != "",
+       do: String.match?(n, ~r/\A[0-9]+\z/)
+
+  defp origin?(_event, _expected), do: false
+
+  # The read's `below` is `{module, function, arity}`.
+  defp below?(_event, nil), do: true
+
+  defp below?(%{"below" => %{"module" => m, "function" => f, "arity" => a}}, {m, f, a}),
+    do: true
+
+  defp below?(_event, _expected), do: false
 
   defp user_frame?(%{"line" => line} = frame, user, line, event, where),
     do:

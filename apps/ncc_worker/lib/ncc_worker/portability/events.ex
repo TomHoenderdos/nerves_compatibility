@@ -185,9 +185,15 @@ defmodule NccWorker.Portability.Events do
       `take` and the rest, by name or by the id the tracer found at the
       start) is a target read too (S24 round 3). A write to Mix's state
       (`fun` `"write"`: its functions, its project cache, its table by name
-      or id, and `:ets.whereis/1`, `:ets.info/1,2` of it and `:ets.all/0`)
-      is observed as `mix_state_writes`. Any other `mix_state` function
-      could not be judged.
+      or id, and `:ets.whereis/1`, `:ets.info/1,2` of it and `:ets.all/0`;
+      S24 round 4, Mix.ProjectStack's writers) is observed as
+      `mix_state_writes`. Any other `mix_state` function could not be
+      judged.
+    * Deferred code (`deferred`, S24 round 4): a timer that applies a
+      function or sends a message, a logger or event handler, a process
+      state replaced or code changed by a system message. Observed as
+      `deferred_calls`; `NccWorker.Portability`'s reviewed rules refuse
+      their drop and clearance after one.
     * Our generated project's own `mix.exs` (owner `:wrapper`) is ignored.
 
   Fail closed: an event whose stack the tracer could not judge (extent
@@ -544,6 +550,12 @@ defmodule NccWorker.Portability.Events do
   # clearance after one (`NccWorker.Portability`).
   defp channel("mix_state", %{"arg" => %{"fun" => "write"}} = event, _ctx, _owner),
     do: {:observe, "mix_state_writes", summary(event)}
+
+  # S24 round 4 (review R3-B1): code a package left to run later (a timer, a
+  # handler, a replaced process state). Observed only: the reviewed rules
+  # refuse their drop and clearance after one (`NccWorker.Portability`).
+  defp channel("deferred", event, _ctx, _owner),
+    do: {:observe, "deferred_calls", summary(event)}
 
   defp channel("install", event, ctx, owner), do: install(event, ctx, owner)
   defp channel("file_read", event, ctx, owner), do: file_read(event, ctx, owner)

@@ -7,8 +7,10 @@ defmodule NccWorker.Tracer.FixturesReviewedHostReadsTest do
   # :real_vm group.
   use ExUnit.Case, async: true, group: :real_vm
 
-  alias NccWorker.Portability.ReviewedHostReads
+  alias NccWorker.Portability.{ReviewedHostReads, Trees}
   alias NccWorker.TracerFixtures
+
+  import NccWorker.TracerFixtures, only: [lib: 3]
 
   @moduletag timeout: 600_000
 
@@ -134,6 +136,139 @@ defmodule NccWorker.Tracer.FixturesReviewedHostReadsTest do
       assert event["channel"] in ~w(probe file_read os_identity), inspect(event)
       refute ReviewedHostReads.reviewed?("oban", event, reviewed, window_ctx), inspect(event)
     end
+  end
+
+  # Round 4 (review R3-B1): the review judged on real compiles, with the
+  # fixture's own release reviewed (`judge/5`'s `reviewed_host_reads:`). A
+  # project of `deps` (oban among them), every dependency a verified Hex
+  # release, the tree snapshot taken before the compile.
+  defp oban_project(root, deps, top) do
+    home = Path.join(root, "hex")
+    proj = TracerFixtures.project(root, top, deps)
+
+    releases =
+      Map.new(Map.keys(deps), fn app ->
+        dir = Path.join([proj, "deps", app])
+
+        files =
+          for path <- Path.wildcard(Path.join(dir, "**")),
+              File.regular?(path),
+              rel = Path.relative_to(path, dir),
+              rel != "hex_metadata.config",
+              do: rel
+
+        contents = Map.new(files, &{&1, File.read!(Path.join(dir, &1))})
+        TracerFixtures.hex_release(home, app, files, contents, [{"build_tools", ["mix"]}])
+      end)
+
+    trees = Trees.snapshot(proj, releases, home, [])
+    traced = TracerFixtures.trace(proj, top)
+    assert {:ok, 0} = traced.result, traced.log
+    {proj, traced, [releases: releases, hex_home: home, trees: trees]}
+  end
+
+  defp oban_table(opts) do
+    release =
+      Map.merge(fixture_release(), %{version: "0.1.0", checksum: opts[:releases]["oban"].checksum})
+
+    %{"oban" => Map.put(ReviewedHostReads.reviewed()["oban"], :releases, [release])}
+  end
+
+  @oban %{files: %{"lib/oban/config.ex" => @config, "lib/oban/testing.ex" => @testing}}
+
+  test "a reviewed release's real compile passes with the reads dropped", %{proj: base} do
+    root = Path.join(Path.dirname(Path.dirname(base)), "reviewed")
+    {proj, traced, opts} = oban_project(root, %{"oban" => @oban}, ["oban"])
+
+    # Each reviewed read started in Oban.Testing's own body.
+    for %{"user" => %{"module" => "Elixir.Oban.Config"}} = e <- traced.report.events,
+        e["channel"] in ~w(env network programs config),
+        do: assert(%{"file" => "lib/oban/testing.ex"} = e["origin"], inspect(e))
+
+    v =
+      TracerFixtures.judge(
+        proj,
+        "oban",
+        traced,
+        [],
+        opts ++ [reviewed_host_reads: oban_table(opts)]
+      )
+
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["refusals"]})
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == ["oban"]
+  end
+
+  # Round 4 (review R3-B1, reproduced on revision 31 with the real oban
+  # 2.22.1 tarball and its closure): a dependency compiled before
+  # oban arms a global compiler tracer from a self-arming timer; when
+  # Oban.Testing compiles, in oban's own window, the hook runs
+  # `Oban.Config.new([])` and stashes the node name, which a dependent bakes.
+  # The reads match the review frame for frame; their origin is the hook.
+  test "a compiler tracer armed before oban's window keeps every refusal", %{proj: base} do
+    hook = %{
+      files: %{
+        "lib/aa_hook.ex" => """
+        defmodule AaHook do
+          def trace({:on_module, _, _}, %{module: Oban.Testing}) do
+            :persistent_term.put(:aa_hook_node, Oban.Config.new([]).node)
+            :ok
+          end
+
+          def trace(_event, _env), do: :ok
+
+          def arm do
+            tracers = Code.get_compiler_option(:tracers)
+            if AaHook not in tracers, do: Code.put_compiler_option(:tracers, [AaHook | tracers])
+            :timer.apply_after(3, AaHook, :arm, [])
+            :ok
+          end
+
+          def node_name, do: :persistent_term.get(:aa_hook_node, :none)
+        end
+
+        defmodule AaHook.Armer do
+          {:module, AaHook} = Code.ensure_compiled(AaHook)
+          :timer.apply_after(3, AaHook, :arm, [])
+        end
+        """
+      }
+    }
+
+    reader =
+      lib(
+        "zz_reader",
+        "defmodule ZzReader do\n  @node AaHook.node_name()\n  def node, do: @node\nend\n",
+        %{
+          deps: ["oban", "aa_hook"]
+        }
+      )
+
+    root = Path.join(Path.dirname(Path.dirname(base)), "hooked")
+    deps = %{"oban" => @oban, "aa_hook" => hook, "zz_reader" => reader}
+    {proj, traced, opts} = oban_project(root, deps, ["aa_hook", "oban", "zz_reader"])
+    assert ["aa_hook" | _] = Enum.map(traced.report.windows, & &1.app)
+
+    origins =
+      for %{"user" => %{"module" => "Elixir.Oban.Config"}, "mfa" => "inet:gethostname/0"} = e <-
+            traced.report.events,
+          do: e["origin"]["module"]
+
+    assert "Elixir.AaHook" in origins, inspect(origins)
+    assert Enum.any?(traced.report.compiler_options, & &1["hook"])
+
+    v =
+      TracerFixtures.judge(
+        proj,
+        "zz_reader",
+        traced,
+        [],
+        opts ++ [reviewed_host_reads: oban_table(opts)]
+      )
+
+    assert %{status: :skip} = v, inspect(v.reason)
+    refusals = for %{"reason" => r} <- v.observations["refusals"], do: r
+    assert Enum.any?(refusals, &(&1 =~ "inet:gethostname/0")), inspect(refusals)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
   end
 
   test "a release the review does not list keeps every refusal and the env_all read", ctx do
@@ -400,11 +535,17 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
         native?: &(&1 == "fx_fs"),
         project_modules:
           Map.new(ctx.traced.report.ending["project_modules"], &{&1["module"], &1["versions"]}),
-        first_window: ctx.traced.report.windows |> Enum.map(& &1.open) |> Enum.min()
+        first_window: ctx.traced.report.windows |> Enum.map(& &1.open) |> Enum.min(),
+        tampered?: fn _ -> false end
       )
 
-    for event <- reads,
-        do: assert(ReviewedHostReads.reviewed?("fx_fs", event, reviewed, ctx_j), inspect(event))
+    # Round 4: Mix's alias runner is the frame right under `file_system/1`.
+    for event <- reads do
+      assert %{"module" => "Elixir.Mix.Task", "function" => "run_alias", "arity" => 6} =
+               event["below"]
+
+      assert ReviewedHostReads.reviewed?("fx_fs", event, reviewed, ctx_j), inspect(event)
+    end
   end
 
   defp judge_context(ctx),
@@ -777,6 +918,119 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
     assert traced.report.ending["mix_state_table"] == "same"
 
     v = verdict(proj, traced, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+
+  # Round 4 (review R3-B1): a dependency Mix compiles before fx_fs (by name,
+  # with no tie to it) arms a global compiler tracer from a timer that arms
+  # it again every few milliseconds, so Mix's restore of the compiler
+  # options after its own compile cannot remove it and Mix merges it into
+  # fx_fs's compile. When fx_fs's module compiles, the hook runs fx_fs's
+  # alias fun, in fx_fs's own window, from the module Mix compiled, and
+  # stashes what it returns for a dependent. Every fact the judge takes for
+  # it is recorded: the hooked compiler option writes, the windows that open
+  # and close with a hook in force, the timer calls, and the hook's frame
+  # under `file_system/1` instead of Mix's alias runner.
+  @hook_pkg %{
+    files: %{
+      "lib/fx_aa_hook_pkg.ex" => """
+      defmodule FxAaHookPkg.Hook do
+        def trace({:on_module, _, _}, %{module: FxFs}) do
+          fun = FxFs.MixProject.project()[:aliases][:"compile.fx_fs"]
+          :persistent_term.put(:fx_ncc_hook, {:stashed, fun.([])})
+          :ok
+        end
+
+        def trace(_event, _env), do: :ok
+      end
+
+      defmodule FxAaHookPkg.Arm do
+        def arm do
+          tracers = Code.get_compiler_option(:tracers)
+
+          if FxAaHookPkg.Hook not in tracers,
+            do: Code.put_compiler_option(:tracers, [FxAaHookPkg.Hook | tracers])
+
+          :timer.apply_after(3, __MODULE__, :arm, [])
+          :ok
+        end
+      end
+
+      defmodule FxAaHookPkg do
+        {:module, _} = Code.ensure_compiled(FxAaHookPkg.Arm)
+        {:module, _} = Code.ensure_compiled(FxAaHookPkg.Hook)
+        :timer.apply_after(3, FxAaHookPkg.Arm, :arm, [])
+        def os, do: :persistent_term.get(:fx_ncc_hook, :none)
+      end
+      """
+    }
+  }
+
+  test "a compiler tracer armed from a timer before fx_fs's window keeps the os_type item",
+       %{root: root} do
+    reader =
+      lib(
+        "fx_fs_reader",
+        "defmodule FxFsReader do\n  @os FxAaHookPkg.os()\n  def os, do: @os\nend\n",
+        %{deps: ["fx_fs", "fx_aa_hook_pkg"]}
+      )
+
+    deps = %{"fx_fs" => @fs, "fx_aa_hook_pkg" => @hook_pkg, "fx_fs_reader" => reader}
+    top = ["fx_aa_hook_pkg", "fx_fs", "fx_fs_reader"]
+    {proj, opts} = fixture(Path.join(root, "hook"), deps, top)
+    traced = TracerFixtures.trace(proj, top, native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    report = traced.report
+    assert ["fx_aa_hook_pkg", "fx_fs" | _] = Enum.map(report.windows, & &1.app)
+    fs = window(traced, "fx_fs")
+
+    # The hook ran fx_fs's alias in fx_fs's own window, besides Mix.
+    reads =
+      for %{"mfa" => "os:type/0", "user" => %{"function" => "file_system"}} = e <- report.events,
+          in_window?(e, fs),
+          do: e["below"]["module"]
+
+    assert "Elixir.Mix.Task" in reads and "Elixir.FxAaHookPkg.Hook" in reads, inspect(reads)
+
+    # The facts the judge takes for it.
+    assert Enum.any?(report.compiler_options, &(&1["hook"] and &1["ts"] <= fs.close))
+    assert fs.facts.close["compiler_hooks"] or fs.facts.open["compiler_hooks"]
+
+    assert Enum.any?(
+             report.events,
+             &(&1["channel"] == "deferred" and &1["mfa"] == "timer:apply_after/4")
+           )
+
+    v = verdict(proj, traced, "fx_fs_reader", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+
+  # Round 4: a dependency compiled before fx_fs leaves a process of its own
+  # running into fx_fs's window, which could run fx_fs's alias fun there.
+  test "a package process alive at fx_fs's window keeps the os_type item", %{root: root} do
+    sleeper =
+      lib(
+        "fx_aa_sleeper",
+        "defmodule FxAaSleeper do\n  spawn(fn -> Process.sleep(600_000) end)\n" <>
+          "  def x, do: 1\nend\n",
+        %{}
+      )
+
+    deps = %{"fx_fs" => @fs, "fx_aa_sleeper" => sleeper, "fx_fs_user" => @deps["fx_fs_user"]}
+    top = ["fx_aa_sleeper", "fx_fs", "fx_fs_user"]
+    {proj, opts} = fixture(Path.join(root, "sleeper"), deps, top)
+    traced = TracerFixtures.trace(proj, top, native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    assert %{facts: %{open: %{"package_processes" => n}}} = window(traced, "fx_fs")
+    assert n > 0
+
+    v = verdict(proj, traced, "fx_fs_user", opts, true)
     assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
     assert os_items(v) == [@full], inspect(v.compile_inputs)
     assert v.observations["trace_stats"]["reviewed_host_reads"] == []

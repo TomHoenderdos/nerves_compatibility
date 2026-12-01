@@ -20,7 +20,18 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
   defp verified, do: %{"oban" => {:ok, %{"lib/oban/config.ex" => "x"}}}
 
-  defp reviewed, do: ReviewedHostReads.reviewed_apps(locked(), verified())
+  defp reviewed,
+    do: ReviewedHostReads.reviewed_apps(locked(), verified(), tampered?: fn _ -> false end)
+
+  # S24 round 4: the bottom-most package frame of the real reads' stack,
+  # `Oban.Testing`'s own module body (the tracer's `origin`).
+  @testing_body %{
+    "module" => "elixir_compiler_272",
+    "function" => "__MODULE__",
+    "arity" => 1,
+    "file" => "lib/oban/testing.ex",
+    "line" => 110
+  }
 
   defp frame(function, arity, line),
     do: %{
@@ -48,7 +59,7 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
     Enum.map(
       oban_events(def_line, read_line, user),
-      &Map.put(&1, "ts", 15)
+      &(&1 |> Map.put("ts", 15) |> Map.put("origin", @testing_body))
     )
   end
 
@@ -104,6 +115,16 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
   end
 
   describe "reviewed_apps/2" do
+    # S24 round 4 (review R3-B1): every review, oban's too, holds only when
+    # `tampered?:` says no for its app (package code that changed Mix or the
+    # compiler, compiled, loaded or left code to run up to its window close).
+    test "names oban only when tampered? says no for it" do
+      assert %{"oban" => _} = reviewed()
+
+      for opts <- [[tampered?: fn _ -> true end], [tampered?: fn _ -> nil end], []],
+          do: assert(ReviewedHostReads.reviewed_apps(locked(), verified(), opts) == %{})
+    end
+
     test "lists every oban release from 2.15.4 to 2.22.1 but 2.16.0, each by its outer checksum" do
       releases = ReviewedHostReads.releases("oban")
       assert Enum.map(releases, & &1.version) == @versions
@@ -213,6 +234,18 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         %{config | "mfa" => "application:get_env/3"},
         %{port | "mfa" => "erlang:open_port/1"},
         %{host | "channel" => "os_identity"},
+        # S24 round 4: run by any code but Oban.Testing's own body (a
+        # package's compiler tracer, handler or timer; a tail call from a
+        # toolchain dispatcher leaves the read's own frame as the origin),
+        # or from a stack cut before its bottom.
+        Map.delete(host, "origin"),
+        %{host | "origin" => nil},
+        %{
+          host
+          | "origin" => %{@testing_body | "module" => "Elixir.AaHook", "function" => "trace"}
+        },
+        %{host | "origin" => %{@testing_body | "file" => "lib/oban/other.ex"}},
+        %{env | "origin" => %{@testing_body | "module" => "Elixir.Oban.Testing"}},
         # A stack the tracer did not see whole.
         %{host | "extent" => "truncated"},
         %{env | "first_kind" => "toolchain"},
@@ -259,6 +292,8 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         "children" => children
       }
 
+    @clean %{"compiler_hooks" => false, "package_processes" => 0}
+
     defp window(app, open, close),
       do: %{
         app: app,
@@ -267,7 +302,8 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         depth_ok: true,
         integrity_ok: true,
         delivered: true,
-        libs: @libs
+        libs: @libs,
+        facts: %{open: @clean, close: @clean}
       }
 
     # A trace made on Elixir 1.19.5: oban's window 10 to 20, pkg's 30 to 40.
@@ -294,7 +330,9 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
               "final_sentinel" => true,
               "overflow" => false,
               "integrity_ok" => true,
-              "delivered" => true
+              "delivered" => true,
+              "foreign_loads" => [],
+              "mix_state_table" => "same"
             },
             @libs
           )
@@ -303,20 +341,20 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
     defp at(events, ts), do: Enum.map(events, &Map.put(&1, "ts", ts))
 
-    defp judge(proj, events, opts \\ []) do
-      opts =
-        Keyword.merge(
-          [
-            built_check: false,
-            releases: locked(),
-            hex_home: Path.join(Path.dirname(proj), "hex"),
-            trees: verified()
-          ],
-          opts
-        )
-
-      Portability.judge(proj, "pkg", report(proj, events), [], opts)
+    defp judge_opts(proj, opts \\ []) do
+      Keyword.merge(
+        [
+          built_check: false,
+          releases: locked(),
+          hex_home: Path.join(Path.dirname(proj), "hex"),
+          trees: verified()
+        ],
+        opts
+      )
     end
+
+    defp judge(proj, events, opts \\ []),
+      do: Portability.judge(proj, "pkg", report(proj, events), [], judge_opts(proj, opts))
 
     defp refused?(v, text), do: Enum.any?(v.observations["refusals"], &(&1["reason"] =~ text))
 
@@ -378,6 +416,101 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
                v,
                "compile-time host read: inet:gethostname/0 in Oban.Testing.__MODULE__/1"
              )
+    end
+
+    # S24 round 4 (review R3-B1, the same route as file_system's): package
+    # code that changed Mix or the compiler, compiled, loaded or left code
+    # to run up to oban's window close keeps every refusal, and so does a
+    # read whose stack does not start in Oban.Testing's own body (a
+    # dependency's compiler tracer calling `Config.new([])` in oban's window
+    # and stashing the node name).
+    test "a tamper up to oban's window, or a read not from Oban.Testing's body, refuses",
+         %{proj: proj} do
+      pkg_file = Path.join([proj, "deps", "pkg", "lib", "pkg.ex"])
+
+      event = fn ts, channel, mfa, arg ->
+        %{
+          "ts" => ts,
+          "channel" => channel,
+          "mfa" => mfa,
+          "arg" => arg,
+          "extent" => "frame",
+          "first_kind" => "user",
+          "user" => %{
+            "module" => "Elixir.X",
+            "function" => "f",
+            "arity" => 0,
+            "file" => pkg_file,
+            "line" => 1
+          }
+        }
+      end
+
+      clean = judge(proj, at(reads(), 15))
+      assert %{status: :pass} = clean, inspect(clean.observations["refusals"])
+
+      for extra <- [
+            event.(5, "deferred", "timer:apply_after/4", %{}),
+            event.(15, "deferred", "erlang:send_after/3", %{}),
+            event.(5, "nested_compile", "Elixir.Code:compile_string/2", %{}),
+            event.(5, "module_compile", "code:load_binary/3", %{"load" => true}),
+            event.(5, "mix_state", "Elixir.Mix.ProjectStack:post_config/1", %{"fun" => "write"})
+          ] do
+        v = judge(proj, at(reads(), 15) ++ [extra])
+        assert %{status: :skip} = v, inspect(extra)
+        assert refused?(v, "inet:gethostname/0"), inspect(extra)
+      end
+
+      v = judge(proj, at(reads(), 15) ++ [event.(25, "deferred", "timer:apply_after/4", %{})])
+      assert %{status: :pass} = v
+
+      hooked = %{"kind" => "compiler_option", "ts" => 5, "fun" => "insert", "hook" => true}
+      plain = %{hooked | "hook" => false}
+
+      for {lines, status} <- [
+            {[hooked], :skip},
+            {[plain], :pass},
+            {[%{hooked | "ts" => 25}], :pass}
+          ] do
+        r = report(proj, at(reads(), 15))
+        v = Portability.judge(proj, "pkg", %{r | compiler_options: lines}, [], judge_opts(proj))
+        assert v.status == status, inspect(lines)
+      end
+
+      for {app, side} <- [{"oban", :open}, {"oban", :close}],
+          facts <- [
+            %{"compiler_hooks" => true, "package_processes" => 0},
+            %{"compiler_hooks" => false, "package_processes" => 1},
+            nil
+          ] do
+        r = report(proj, at(reads(), 15))
+
+        windows =
+          Enum.map(r.windows, fn
+            %{app: ^app} = w -> put_in(w, [:facts, side], facts)
+            w -> w
+          end)
+
+        v = Portability.judge(proj, "pkg", %{r | windows: windows}, [], judge_opts(proj))
+        assert %{status: :skip} = v, inspect({app, side, facts})
+      end
+
+      # pkg's window comes after oban's: its facts do not count.
+      r = report(proj, at(reads(), 15))
+
+      windows =
+        Enum.map(r.windows, fn
+          %{app: "pkg"} = w -> put_in(w, [:facts, :open, "package_processes"], 3)
+          w -> w
+        end)
+
+      v = Portability.judge(proj, "pkg", %{r | windows: windows}, [], judge_opts(proj))
+      assert %{status: :pass} = v
+
+      hook = %{@testing_body | "module" => "Elixir.AaHook", "function" => "trace", "arity" => 2}
+      v = judge(proj, at(Enum.map(reads(), &Map.put(&1, "origin", hook)), 15))
+      assert %{status: :skip} = v
+      assert refused?(v, "inet:gethostname/0")
     end
 
     test "any other read of the window keeps its refusal", %{proj: proj} do
@@ -493,7 +626,8 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           native?: fn app -> app == "file_system" end,
           project_modules: @loads,
           first_window: 10,
-          window_of: &window_of/1
+          window_of: &window_of/1,
+          tampered?: fn _ -> false end
         ],
         overrides
       )
@@ -528,6 +662,15 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         "line" => 120
       }
 
+      # S24 round 4: Mix's alias runner right under it (the tracer's `below`).
+      runner = %{
+        "module" => "Elixir.Mix.Task",
+        "function" => "run_alias",
+        "arity" => 6,
+        "file" => "lib/mix/task.ex",
+        "line" => 589
+      }
+
       [
         %{
           "ts" => 15,
@@ -538,7 +681,8 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           "first_kind" => "user",
           "first" => user,
           "user" => user,
-          "caller" => user
+          "caller" => user,
+          "below" => runner
         },
         %{
           "ts" => 15,
@@ -549,7 +693,8 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           "first_kind" => "user",
           "first" => user,
           "user" => user,
-          "caller" => os_type
+          "caller" => os_type,
+          "below" => runner
         }
       ]
     end
@@ -641,7 +786,10 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
       # oban needs no dependent and no native tree.
       assert %{"oban" => _} =
-               ReviewedHostReads.reviewed_apps(locked(), verified(), package: "oban")
+               ReviewedHostReads.reviewed_apps(locked(), verified(),
+                 package: "oban",
+                 tampered?: fn _ -> false end
+               )
     end
 
     test "holds for no other line, module, file, owner, extent or read", ctx do
@@ -763,7 +911,11 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         depth_ok: true,
         integrity_ok: true,
         delivered: true,
-        libs: @libs2
+        libs: @libs2,
+        facts: %{
+          open: %{"compiler_hooks" => false, "package_processes" => 0},
+          close: %{"compiler_hooks" => false, "package_processes" => 0}
+        }
       }
 
     # file_system's window 10 to 20, other's 21 to 29, pkg's 30 to 40, made
@@ -1013,6 +1165,129 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           )
 
         assert %{status: :pass, compile_inputs: [@linux]} = v, inspect(ending)
+      end
+    end
+
+    # Round 4 (review R3-B1): a dependency compiled before file_system that
+    # left code to run later (a timer, a handler, a replaced process state),
+    # a compiler hook written up to file_system's window close (a global
+    # tracer, which Mix merges into file_system's own compile), a window up
+    # to that close whose open or close saw a compiler hook or a package
+    # process alive (or said neither), and a read Mix's alias runner did not
+    # make keep the item; the same after the window does not.
+    test "deferred code, a compiler hook, a live package process or another caller keeps the item",
+         ctx do
+      pkg_file = Path.join([ctx.proj, "deps", "pkg", "lib", "pkg.ex"])
+
+      deferred = fn ts ->
+        %{
+          "ts" => ts,
+          "channel" => "deferred",
+          "mfa" => "timer:apply_after/4",
+          "arg" => %{},
+          "extent" => "frame",
+          "first_kind" => "user",
+          "user" => %{
+            "module" => "Elixir.X",
+            "function" => "f",
+            "arity" => 0,
+            "file" => pkg_file,
+            "line" => 1
+          }
+        }
+      end
+
+      for ts <- [5, 15, nil] do
+        extra = if ts, do: deferred.(ts), else: Map.delete(deferred.(5), "ts")
+        v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
+        assert %{compile_inputs: [@linux]} = v, inspect({ts, v.reason})
+      end
+
+      v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [deferred.(25)], ctx.opts)
+      assert %{status: :pass, compile_inputs: []} = v, inspect(v.reason)
+
+      report = fs_report(ctx.proj, "pkg", fs_events(ctx.proj, 15), %{})
+
+      ending =
+        Map.merge(report.ending, %{
+          "project_modules" => @fs_loads,
+          "project_modules_over" => false,
+          "foreign_loads" => [],
+          "mix_state_table" => "same"
+        })
+
+      judged = fn r ->
+        Portability.judge(ctx.proj, "pkg", %{r | ending: ending}, ["file_system"], ctx.opts)
+      end
+
+      hook = %{"kind" => "compiler_option", "ts" => 5, "fun" => "insert", "hook" => true}
+
+      for {lines, items} <- [
+            {[hook], [@linux]},
+            {[%{hook | "ts" => 15}], [@linux]},
+            {[Map.delete(hook, "ts")], [@linux]},
+            {[%{hook | "hook" => false}], []},
+            {[%{hook | "ts" => 25}], []}
+          ] do
+        v = judged.(%{report | compiler_options: lines})
+        assert %{status: :pass, compile_inputs: ^items} = v, inspect({lines, v.reason})
+      end
+
+      bad = [
+        %{"compiler_hooks" => true, "package_processes" => 0},
+        %{"compiler_hooks" => false, "package_processes" => 2},
+        %{"package_processes" => 0},
+        nil
+      ]
+
+      for side <- [:open, :close], facts <- bad do
+        windows =
+          Enum.map(report.windows, fn
+            %{app: "file_system"} = w -> put_in(w, [:facts, side], facts)
+            w -> w
+          end)
+
+        v = judged.(%{report | windows: windows})
+        assert %{compile_inputs: [@linux]} = v, inspect({side, facts})
+      end
+
+      # "other"'s window comes after file_system's: its facts do not count.
+      windows =
+        Enum.map(report.windows, fn
+          %{app: "other"} = w -> put_in(w, [:facts, :open, "compiler_hooks"], true)
+          w -> w
+        end)
+
+      assert %{status: :pass, compile_inputs: []} = judged.(%{report | windows: windows})
+
+      # Not Mix's alias runner right under file_system/1: a package's
+      # compiler tracer, handler or timer called the alias fun (or the
+      # tracer did not see it).
+      for below <- [
+            %{
+              "module" => "Elixir.AaHook",
+              "function" => "trace",
+              "arity" => 2,
+              "file" => "lib/aa_hook.ex",
+              "line" => 3
+            },
+            %{
+              "module" => "Elixir.Mix.Task",
+              "function" => "run_task",
+              "arity" => 5,
+              "file" => "lib/mix/task.ex",
+              "line" => 1
+            },
+            nil,
+            :missing
+          ] do
+        events =
+          Enum.map(fs_events(ctx.proj, 15), fn e ->
+            if below == :missing, do: Map.delete(e, "below"), else: Map.put(e, "below", below)
+          end)
+
+        v = fs_judge(ctx.proj, "pkg", events, ctx.opts)
+        assert %{compile_inputs: [@linux]} = v, inspect(below)
       end
     end
 
