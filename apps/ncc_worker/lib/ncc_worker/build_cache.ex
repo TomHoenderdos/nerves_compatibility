@@ -735,21 +735,63 @@ defmodule NccWorker.BuildCache do
 
   # Whether any text file of the package names a parse or core transform,
   # which runs Erlang code while the package compiles, or includes a header
-  # of another application (`-include_lib`), whose `-compile` attribute can
-  # name a transform the package's own text never does (fix round 1, M1). A
-  # grep that fails counts as one.
+  # of an application other than OTP's own (`-include_lib`), whose
+  # `-compile` attribute can name a transform the package's own text never
+  # does (fix round 1, M1; round 2, R1-3). A grep that fails counts as one.
   defp transforms?(dir) do
     excludes = Enum.map(~w(.git _build node_modules), &"--exclude-dir=#{&1}")
-    args = ["-r", "-l", "-I", "-F", "--exclude=*.beam"] ++ excludes
-    args = args ++ ["-e", "parse_transform", "-e", "core_transform", "-e", "include_lib"]
-    args = args ++ ["--", dir]
+    args = ["-r", "-I", "-F", "--exclude=*.beam"] ++ excludes
 
+    named? =
+      grep_listed?(["-l" | args] ++ ["-e", "parse_transform", "-e", "core_transform", "--", dir])
+
+    named? or foreign_include?(["-h", "-o", "-E" | args -- ["-F"]], dir)
+  rescue
+    _ -> true
+  end
+
+  defp grep_listed?(args) do
     case System.cmd("grep", args, stderr_to_stdout: true) do
       {_, 1} -> false
       _ -> true
     end
-  rescue
-    _ -> true
+  end
+
+  # Fix round 2 (R1-3): an `-include_lib` counts only when it names an
+  # application that is not OTP's own (a header under the OTP install's
+  # `lib/<app>-<vsn>`), or a path the scan cannot read: an OTP header
+  # brings only OTP's transforms (`ms_transform`, `qlc`), which do not run
+  # the package's text against Mix state (covertool's `kernel` and `xmerl`
+  # headers). The names are compared as strings: no atom is made.
+  defp foreign_include?(args, dir) do
+    case System.cmd("grep", args ++ ["-e", "include_lib[^)]*", "--", dir], stderr_to_stdout: true) do
+      {_, 1} ->
+        false
+
+      {output, 0} ->
+        otp = otp_apps()
+
+        output
+        |> String.split("\n", trim: true)
+        |> Enum.any?(fn match ->
+          case Regex.run(~r/\Ainclude_lib\s*\(\s*"([A-Za-z0-9_]+)\//, match) do
+            [_, app] -> not MapSet.member?(otp, app)
+            _ -> true
+          end
+        end)
+
+      _ ->
+        true
+    end
+  end
+
+  # The applications the OTP install ships, by name (`<app>-<vsn>` under
+  # its `lib`).
+  defp otp_apps do
+    [:code.root_dir() |> List.to_string(), "lib", "*"]
+    |> Path.join()
+    |> Path.wildcard()
+    |> MapSet.new(&(&1 |> Path.basename() |> String.replace(~r/-[^-]*\z/, "")))
   end
 
   @doc false

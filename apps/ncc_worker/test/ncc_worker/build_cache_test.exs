@@ -621,6 +621,33 @@ defmodule NccWorker.BuildCacheTest do
       refute rule2(ctx.deps, name, "rebar3", @side)
     end
 
+    # Fix round 2 (R1-3): covertool and rebar_covertool include OTP headers
+    # only (`kernel/include/file.hrl`, `xmerl/include/xmerl.hrl`), whose
+    # transforms are OTP's own: their Erlang sources stay skipped. A header
+    # of any other application, or an include the scan cannot read, counts.
+    test "an -include_lib of an OTP application's header is no transform", ctx do
+      for include <- [
+            ~s|-include_lib("kernel/include/file.hrl").|,
+            ~s|-include_lib( "xmerl/include/xmerl.hrl" ).|,
+            ~s|-include_lib("stdlib/include/ms_transform.hrl").|
+          ] do
+        erl = @erl_mix <> include <> "\n"
+        name = side_pkg(ctx.deps, [{"rebar.config", "{deps, []}."}, {"src/mix_x.erl", erl}])
+        assert rule2(ctx.deps, name, "rebar3", [own: true] ++ @side), include
+      end
+
+      for include <- [
+            ~s|-include_lib("dep/include/t.hrl").|,
+            ~s|-include_lib("kernelx/include/t.hrl").|,
+            ~s|-include_lib(?HDR).|,
+            ~s|-include_lib("kernel").|
+          ] do
+        erl = @erl_mix <> include <> "\n"
+        name = side_pkg(ctx.deps, [{"rebar.config", "{deps, []}."}, {"src/mix_x.erl", erl}])
+        refute rule2(ctx.deps, name, "rebar3", [own: true] ++ @side), include
+      end
+    end
+
     test "with a parse transform in the package, its Erlang files are read whole", ctx do
       for extra <- [
             {"src/other.erl", "-module(other).\n-compile({parse_transform, mix_x}).\n"},
