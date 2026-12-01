@@ -194,9 +194,10 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
   # install or OTP ships a beam for, prepared during the trace with any other
   # code (a version put back later still counts), is listed on the end line,
   # in a collector's process as code_prepared/3 keeps its history. Mix's
-  # consolidated protocols, loaded from the project's consolidated dir, are
-  # the one other code allowed.
-  describe "foreign_loads/1" do
+  # consolidation of an install protocol, loaded from the project's
+  # consolidated dir once the last window closed, is the one other code
+  # allowed.
+  describe "foreign_loads/2" do
     defp fake(module) do
       forms = [
         {:attribute, 1, :module, module},

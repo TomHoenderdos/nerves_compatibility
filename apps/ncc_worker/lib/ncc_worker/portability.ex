@@ -379,10 +379,12 @@ defmodule NccWorker.Portability do
   # exists). 37: a `System.version/0` read a closure dependency's module
   # body makes itself (its `elixir_compiler_N` frame is the read's caller),
   # in the Mix VM of a trace that loaded no other code under any module the
-  # Elixir install or OTP ships, wrote nothing in a build dir but an ebin
-  # and left no module-body beam in one, in a window where package code
+  # Elixir install or OTP ships (but Mix's consolidation of its protocols),
+  # wrote nothing in the project's build path but a dependency's ebin and
+  # left no module-body beam in one, in a window where package code
   # compiled nothing itself, no module under a foreign Env and loaded no
-  # module itself, from a file Mix compiled in that window (by the trace's
+  # module itself (nor did anything but the compiler load a module body),
+  # from a file Mix compiled in that window (by the trace's
   # `elixir_compile` lines and its `.mix/compile.elixir`) and a tree that
   # matched its verified tarball and still has the member's bytes, is
   # marked `"invariant"` (`Events`) when every read on its line is

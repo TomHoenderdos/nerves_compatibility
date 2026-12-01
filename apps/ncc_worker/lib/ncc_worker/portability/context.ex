@@ -339,7 +339,7 @@ defmodule NccWorker.Portability.Context do
   # S23 review rounds 1 (F3) and 2 (B2, I3): what the patch-invariant
   # version rule needs to hold for the whole trace. The end line says every
   # module the Elixir install or OTP ships ran the install's code
-  # (`:ncc_tracer.foreign_loads/1`: the forms' functions run untraced); no
+  # (`:ncc_tracer.foreign_loads/2`: the forms' functions run untraced); no
   # closure dependency's ebin holds a module-body beam (`elixir_compiler_N`,
   # which the compiler never writes: a hand-made body under any file name);
   # and package code wrote nothing in the project's build path but a closure

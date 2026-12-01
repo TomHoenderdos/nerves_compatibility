@@ -858,13 +858,19 @@ count and forms) when the module body made the call itself (an `elixir_compiler_
 caller, frame for frame, `first_kind` `user`); in the Mix VM, whose end line says no module the Elixir install or OTP
 ships a beam for had any other code loaded during the trace (`foreign_loads`, from the tracer's load history: the
 forms call their functions untraced, and those reach far past their own module, `Version.parse!/1` parsing in
-`Version.Parser`; a protocol Mix consolidated is the one other code allowed), no closure dependency's ebin holds a
-module-body beam (`elixir_compiler_*`), and package code wrote nothing in a closure dependency's build dir but its
-ebin (nor under any build dir's `.mix/` in a child VM); in a window where package code started no nested compile,
+`Version.Parser`; the one other code allowed is Mix's consolidation of a protocol the install ships, an install beam
+exporting `__protocol__/1`, from the consolidated dir the driver names and first loaded once the last window closed),
+no closure dependency's ebin holds a module-body beam (`elixir_compiler_*`), and package code wrote nothing in the
+project's build path (`_build`, the wrapper's own app dir and Mix's consolidated dir included) but a closure
+dependency's ebin (nor under any app's `.mix/` or the consolidated dir in a child VM); these conditions hold for the
+whole trace, so one such write anywhere leaves no read marked (fail closed: a lost lift, never a false hit); in a
+window where package code started no nested compile,
 compiled no module under an Env that a module body of the same file did not make and loaded no module itself
 (`Context.module_compiles`: `:elixir_module.compile/6` under another file, from a function frame or from erl_eval,
 `Module.eval_quoted/2,3,4`, and `erlang:load_module/2`, `erlang:prepare_loading/2`, `code:load_binary/3` or
-`code:load_abs/1,2` by package code; a `defmodule` nested in a module body is not one, nor the compiler's own loads);
+`code:load_abs/1,2` by package code, or of an `elixir_compiler_<digits>` module by anything but the compiler's
+`elixir_compiler` or `elixir_module`, the timer server's process and the code server's autoload included; a
+`defmodule` nested in a module body is not one, nor the compiler's own loads);
 from a file the owner's Elixir compiler compiled in that window, both by the trace (the files each
 `Kernel.ParallelCompiler.compile_to_path/3` call was handed, `elixir_compile` lines, `Context.elixir_compiled`) and by
 the `.mix/compile.elixir` manifest of a build dir the traced compile removes first
@@ -904,10 +910,12 @@ checks go. A module body's frame takes its file from the Env it is compiled unde
 quote metadata (`keep:`, `quote file:` and `location: :keep` leave it at the compiled file; only `line:` moves the
 line). A forged file Mix never compiled fails the compiled-files checks (`fx_forged`, `fx_forged_tail`, `fx_innocent`,
 `fx_eval`); one Mix did compile runs its own read on that line, and the exact count refuses. A forging compile through
-Elixir's compiler, or a hand-made module body loaded by package code, also marks the window (`module_compiles`); one
-written as a beam into an ebin, or a manifest rewritten in the build dir, fails `forms_kept` (`fx_manifest`,
-`fx_spawned`, `fx_beam`). A dependency that loads other code under any module the Elixir install or OTP ships fails
-`foreign_loads` (`FixturesVersionForeignTest`: a fake `Float`, `Version.Parser` and `:erl_tar`).
+Elixir's compiler, or a hand-made module body loaded by anything but the compiler, also marks the window
+(`module_compiles`: `fx_spawned`, `fx_timer`, `fx_abs`, and `fx_beam`'s autoload); one written as a beam into an
+ebin, or a manifest rewritten in the build dir, fails `forms_kept` (`fx_manifest`, `fx_beam`). A dependency that
+loads other code under any module the Elixir install or OTP ships fails `foreign_loads` (`FixturesVersionForeignTest`:
+a fake `Float`, `Version.Parser` and `:erl_tar`, and the sleepers, a fake `Version.Parser` copied into the
+consolidated dir after Mix wrote it).
 
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
