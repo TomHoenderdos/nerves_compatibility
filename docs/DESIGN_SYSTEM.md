@@ -377,13 +377,15 @@ Argus findings stay admin-only.
 
 ## 10. Implementation notes
 
-- **CSS.** Tailwind v4 stays. Replace the two daisyUI themes with an `@theme`
-  block that maps these tokens (`--color-paper`, `--color-ink`, ...,
-  `--font-sans`, `--font-mono`, `--font-hand`, `--radius-card`). Write the
-  components above as plain CSS classes in `assets/css/components/*.css`
-  with the nerves-project.org names (`.btn`, `.chip`, `.tag`, `.eyebrow`,
-  `.ink-card`), so the markup reads like theirs. Remove daisyUI from public
-  pages first; Cinder (admin) keeps its daisyUI base theme until phase 3.
+- **CSS.** Tailwind v4 stays for layout utilities. No `@theme` block is
+  needed: the tokens are CSS custom properties on a `.n-site`
+  wrapper that only the public layout renders, so admin pages (daisyUI,
+  dark mode, Cinder) stay untouched until phase 3. Components are plain CSS
+  classes in `assets/css/site.css` with the nerves-project.org names behind
+  an `n-` prefix (`.n-btn`, `.n-chip`, `.n-tag`, `.n-eyebrow`,
+  `.n-ink-card`), because daisyUI's `.btn`, `.card`, `.badge` and `.table`
+  are still loaded. Implementation plan:
+  `docs/superpowers/plans/2026-12-03-nerves-look-public-pages.md`.
 - **Fonts.** Vendor the woff2 subsets (Latin, Latin Extended) into
   `priv/static/fonts`, add `@font-face` with `font-display: swap`, and preload
   Nunito Sans Latin in `root.html.heex`.
