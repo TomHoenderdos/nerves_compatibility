@@ -7,17 +7,22 @@ defmodule Portal.HostNative.OriginFetch do
   The URL is a third party's, recorded from a build container's trace, so
   the fetch is held to what a release asset download needs and nothing an
   internal service would answer: `https` on port 443 to a DNS name (no IP
-  literal, no userinfo) at every hop, every address the name resolves to a
-  public one (no loopback, private, CGNAT, link-local, multicast, reserved
-  or documentation range, IPv4 or IPv6, mapped addresses included), at most
-  five redirects (each checked the same way; a redirect may carry a query,
-  as a signed asset URL does), the body hashed as it streams and abandoned
-  past `Compatibility.NifOrigin.max_archive_bytes/0`, a 10 s connect and a
-  60 s receive timeout. Nothing it fetched is stored.
+  literal, no userinfo) at every hop; the name resolved once per hop, and
+  every address it resolves to a public one (no loopback, private, CGNAT,
+  link-local, multicast, reserved or documentation range, IPv4 or IPv6,
+  mapped addresses included, so no cloud metadata address either); the
+  connection made to one of exactly those addresses, the name kept for TLS
+  SNI, the certificate check and the Host header, so a second answer the
+  name gives later (DNS rebinding) is never connected to; at most five
+  redirects, each checked the same way (a redirect may carry a query, as a
+  signed asset URL does); the body hashed as it streams and abandoned past
+  `Compatibility.NifOrigin.max_archive_bytes/0`; a 10 s connect and a 60 s
+  receive timeout. Nothing it fetched is stored.
 
   Options (tests): `resolve:` (host => `{:ok, [address]}` | `{:error, _}`)
-  and `request:` (url => `{:sha256, hex}`, `{:body, bytes}`,
-  `{:redirect, status, location}`, `{:status, code}` or `{:error, reason}`).
+  and `request:` ((url, address) => `{:sha256, hex}`, `{:body, bytes}`,
+  `{:redirect, status, location}`, `{:status, code}` or `{:error, reason}`),
+  `address` the checked one to connect to.
   """
 
   import Bitwise
@@ -31,7 +36,7 @@ defmodule Portal.HostNative.OriginFetch do
   @spec fetch(String.t(), keyword()) :: {:ok, String.t()} | :missing | {:error, term()}
   def fetch(url, opts \\ []) do
     resolve = Keyword.get(opts, :resolve, &resolve/1)
-    request = Keyword.get(opts, :request, &request/1)
+    request = Keyword.get(opts, :request, &request/2)
     hop(url, 0, resolve, request)
   end
 
@@ -40,8 +45,8 @@ defmodule Portal.HostNative.OriginFetch do
 
   defp hop(url, n, resolve, request) do
     with {:ok, uri} <- checked_uri(url),
-         :ok <- public_host(uri.host, resolve) do
-      case request.(url) do
+         {:ok, address} <- public_address(uri.host, resolve) do
+      case request.(url, address) do
         {:sha256, hex} -> {:ok, hex}
         {:body, bytes} -> {:ok, :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
         {:redirect, _status, location} -> hop(next(uri, location), n + 1, resolve, request)
@@ -80,10 +85,14 @@ defmodule Portal.HostNative.OriginFetch do
       Regex.match?(~r/[A-Za-z]/, List.last(labels))
   end
 
-  defp public_host(host, resolve) do
+  # One resolution of the host: every answer public, and the one connected
+  # to, an IPv4 one when there is one.
+  defp public_address(host, resolve) do
     case resolve.(host) do
       {:ok, [_ | _] = addresses} ->
-        if Enum.all?(addresses, &public?/1), do: :ok, else: {:error, :private_address}
+        if Enum.all?(addresses, &public?/1),
+          do: {:ok, Enum.find(addresses, hd(addresses), &(tuple_size(&1) == 4))},
+          else: {:error, :private_address}
 
       {:ok, []} ->
         {:error, :nxdomain}
@@ -160,19 +169,25 @@ defmodule Portal.HostNative.OriginFetch do
   defp to_integer(address, width),
     do: address |> Tuple.to_list() |> Enum.reduce(0, &(&2 <<< width ||| &1))
 
-  # The real request: no redirect followed by Req, no retry, no body decoding;
-  # the body hashed as it streams, abandoned past the archive cap.
-  defp request(url) do
+  # The real request, to `address` itself with the URL's host name for SNI,
+  # the certificate check and the Host header: no redirect followed by Req,
+  # no retry, no body decoding; the body hashed as it streams, abandoned past
+  # the archive cap.
+  defp request(url, address) do
     max = NifOrigin.max_archive_bytes()
+    uri = URI.parse(url)
+    target = %{uri | host: address |> :inet.ntoa() |> to_string()}
 
     result =
-      Req.get(url,
+      Req.get(URI.to_string(target),
+        headers: [{"host", uri.host}],
         redirect: false,
         retry: false,
         decode_body: false,
         compressed: false,
+        inet6: tuple_size(address) == 8,
         receive_timeout: @receive_timeout,
-        connect_options: [timeout: @connect_timeout],
+        connect_options: [timeout: @connect_timeout, hostname: uri.host],
         into: collector(max)
       )
 

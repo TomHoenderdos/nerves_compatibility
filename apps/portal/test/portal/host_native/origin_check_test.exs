@@ -163,11 +163,14 @@ defmodule Portal.HostNative.OriginCheckTest do
   describe "OriginFetch" do
     defp public(_host), do: {:ok, [{140, 82, 112, 3}]}
 
+    # The request is handed the URL and the one address it connects to,
+    # the one the fetch resolved and checked.
     defp responder(map) do
       test = self()
 
-      fn url ->
+      fn url, address ->
         send(test, {:requested, url})
+        send(test, {:connected, url, address})
         Map.fetch!(map, url)
       end
     end
@@ -212,10 +215,84 @@ defmodule Portal.HostNative.OriginCheckTest do
           ] do
         resolve = fn _host -> {:ok, [{140, 82, 112, 3}, address]} end
 
-        assert OriginFetch.fetch(@url, resolve: resolve, request: fn _ -> flunk("connected") end) ==
+        assert OriginFetch.fetch(@url,
+                 resolve: resolve,
+                 request: fn _, _ -> flunk("connected") end
+               ) ==
                  {:error, :private_address},
                inspect(address)
       end
+    end
+
+    test "never connects to a cloud metadata address" do
+      for address <- [
+            {169, 254, 169, 254},
+            {100, 100, 100, 200},
+            {0xFD00, 0xEC2, 0, 0, 0, 0, 0, 0x254}
+          ] do
+        resolve = fn _host -> {:ok, [address]} end
+
+        assert OriginFetch.fetch(@url,
+                 resolve: resolve,
+                 request: fn _, _ -> flunk("connected") end
+               ) ==
+                 {:error, :private_address},
+               inspect(address)
+      end
+    end
+
+    # DNS rebinding: the name is resolved once per hop, every answer checked,
+    # and the connection made to a checked address (the host name kept for
+    # SNI, the certificate and the Host header), so a second answer the name
+    # gives later is never the one connected to.
+    test "connects to the address it checked, resolving each host once" do
+      test = self()
+      {:ok, answers} = Agent.start_link(fn -> [[{140, 82, 112, 3}], [{127, 0, 0, 1}]] end)
+
+      resolve = fn host ->
+        send(test, {:resolved, host})
+        Agent.get_and_update(answers, fn [first | rest] -> {{:ok, first}, rest ++ [first]} end)
+      end
+
+      assert {:ok, _} =
+               OriginFetch.fetch(@url,
+                 resolve: resolve,
+                 request: responder(%{@url => {:body, "x"}})
+               )
+
+      assert_received {:connected, @url, {140, 82, 112, 3}}
+      assert_received {:resolved, "github.com"}
+      refute_received {:resolved, _}
+    end
+
+    test "a redirect is connected to its own checked address" do
+      cdn = "https://objects.example-cdn.com/a?sig=x"
+
+      resolve = fn
+        "objects.example-cdn.com" -> {:ok, [{185, 199, 108, 133}]}
+        _ -> {:ok, [{140, 82, 112, 3}]}
+      end
+
+      request = responder(%{@url => {:redirect, 302, cdn}, cdn => {:body, "x"}})
+      assert {:ok, _} = OriginFetch.fetch(@url, resolve: resolve, request: request)
+      assert_received {:connected, @url, {140, 82, 112, 3}}
+      assert_received {:connected, ^cdn, {185, 199, 108, 133}}
+    end
+
+    test "a redirect to a host that resolves to a private address is never connected to" do
+      internal = "https://metadata.example.org/latest"
+
+      resolve = fn
+        "metadata.example.org" -> {:ok, [{169, 254, 169, 254}]}
+        _ -> {:ok, [{140, 82, 112, 3}]}
+      end
+
+      request = responder(%{@url => {:redirect, 301, internal}})
+
+      assert OriginFetch.fetch(@url, resolve: resolve, request: request) ==
+               {:error, :private_address}
+
+      refute_received {:connected, ^internal, _}
     end
 
     test "a redirect to a private host, to plain http or too many times is an error" do
@@ -254,7 +331,10 @@ defmodule Portal.HostNative.OriginCheckTest do
     test "a URL that is not a recorded selection URL is never fetched" do
       for url <- ["http://github.com/a.tar.gz", "https://user@github.com/a", "https://10.0.0.1/a"] do
         assert {:error, _} =
-                 OriginFetch.fetch(url, resolve: &public/1, request: fn _ -> flunk("fetched") end)
+                 OriginFetch.fetch(url,
+                   resolve: &public/1,
+                   request: fn _, _ -> flunk("fetched") end
+                 )
       end
     end
   end
