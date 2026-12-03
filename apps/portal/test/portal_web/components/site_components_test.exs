@@ -78,6 +78,20 @@ defmodule PortalWeb.SiteComponentsTest do
       assert render_component(&status_pill/1, status: :whatever) =~ "? not checked"
     end
 
+    test "global attributes reach the pill, so a count label can say what it means" do
+      html =
+        render_component(&status_pill/1,
+          status: :fail,
+          label: "3/9",
+          role: "img",
+          "aria-label": "3 of 9 targets fail"
+        )
+
+      assert html =~ ~s(role="img")
+      assert html =~ ~s(aria-label="3 of 9 targets fail")
+      assert html =~ "✕ 3/9"
+    end
+
     test "a label replaces the default word while the glyph still comes from status" do
       html = render_component(&status_pill/1, status: "unknown", label: "in queue")
       assert html =~ "?"
@@ -195,15 +209,18 @@ defmodule PortalWeb.SiteComponentsTest do
     end
   end
 
-  describe "log_hit?/1" do
+  describe "log_hit?/2" do
     test "matches an exception, an error: line and a fwup line, and nothing else" do
-      assert log_hit?("** (Mix) Could not compile dependency :foo")
-      assert log_hit?("lib/foo.ex:3: error: undefined function bar/0")
-      assert log_hit?("fwup: file size assertion failed")
+      pattern = log_hit_pattern()
 
-      refute log_hit?("==> foo")
-      refute log_hit?("Compiling 3 files (.ex)")
-      refute log_hit?("cannot execute binary file: Exec format error")
+      assert log_hit?("** (Mix) Could not compile dependency :foo", pattern)
+      assert log_hit?("lib/foo.ex:3: error: undefined function bar/0", pattern)
+      assert log_hit?("fwup: file size assertion failed", pattern)
+
+      refute log_hit?("==> foo", pattern)
+      refute log_hit?("Compiling 3 files (.ex)", pattern)
+      refute log_hit?("cannot execute binary file: Exec format error", pattern)
+      refute log_hit?("", pattern)
     end
   end
 

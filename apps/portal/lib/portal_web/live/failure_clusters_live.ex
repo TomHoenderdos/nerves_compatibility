@@ -6,18 +6,20 @@ defmodule PortalWeb.FailureClustersLive do
   `--night` panel (`.n-log`, `site.css`).
 
   The sample is the tail of one log, so its lines carry no numbers and only
-  its first error line is marked (`PortalWeb.SiteComponents.log_hit?/1`),
+  its first error line is marked (`PortalWeb.SiteComponents.log_hit?/2`),
   as on the package page's excerpt.
   """
   use PortalWeb, :live_view
 
-  import PortalWeb.SiteComponents, only: [failures_switch: 1, log_hit?: 1]
+  import PortalWeb.SiteComponents, only: [failures_switch: 1, log_hit?: 2, log_hit_pattern: 0]
 
   alias Portal.Catalog
   alias PortalWeb.PrecompiledHomeHTML
 
   @impl true
   def mount(_params, _session, socket) do
+    pattern = log_hit_pattern()
+
     clusters =
       50
       |> Catalog.failure_clusters()
@@ -26,7 +28,7 @@ defmodule PortalWeb.FailureClustersLive do
         Map.merge(cluster, %{
           rank: rank,
           package_names: package_names(cluster.entries),
-          sample_lines: sample_lines(cluster.sample_log)
+          sample_lines: sample_lines(cluster.sample_log, pattern)
         })
       end)
 
@@ -83,7 +85,7 @@ defmodule PortalWeb.FailureClustersLive do
               <div :if={c.sample_lines != []} class="n-log">
                 <div class="n-log__head">
                   <span>Representative log</span>
-                  <span>last {length(c.sample_lines)} lines</span>
+                  <span>last {count(length(c.sample_lines), "line")}</span>
                 </div>
                 <pre class="n-log__body"><code><span :for={{text, hit} <- c.sample_lines} class="n-log__ln" data-hit={hit}>{text}</span></code></pre>
               </div>
@@ -102,11 +104,11 @@ defmodule PortalWeb.FailureClustersLive do
 
   # `{text, marked?}` per line, the first error line marked. A trailing
   # newline is not a line.
-  defp sample_lines(nil), do: []
+  defp sample_lines(nil, _pattern), do: []
 
-  defp sample_lines(log) do
+  defp sample_lines(log, pattern) do
     lines = log |> String.trim_trailing("\n") |> String.split("\n")
-    first = Enum.find_index(lines, &log_hit?/1)
+    first = Enum.find_index(lines, &log_hit?(&1, pattern))
 
     lines
     |> Enum.with_index()

@@ -109,9 +109,14 @@ defmodule PortalWeb.TopFailingLiveTest do
     refute has_element?(view, "#top-failing-filters label.n-chip.is-on input[value='recent']")
     assert has_element?(view, "#top-failing-filters select.n-select[name='system']")
 
-    # Error versus fail by glyph and word, not by colour alone.
+    # Error versus fail by glyph and words, not by colour alone.
     assert has_element?(view, "#top-failing-table tr", "rising")
     assert has_element?(view, "#top-failing-table .n-pill--fail", "1/1")
+
+    assert has_element?(
+             view,
+             ~s(#top-failing-table .n-pill--fail[role="img"][aria-label="1 of 1 targets fail"])
+           )
 
     # The two failure pages link to each other.
     assert has_element?(view, "#failures-switch a.is-on[href='/failing']")

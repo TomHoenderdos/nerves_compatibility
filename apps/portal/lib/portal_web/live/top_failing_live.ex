@@ -147,6 +147,8 @@ defmodule PortalWeb.TopFailingLive do
                       <.status_pill
                         status={row.status}
                         label={"#{row.failing_count}/#{row.total_targets}"}
+                        role="img"
+                        aria-label={failing_label(row)}
                       />
                     </td>
                     <td class="n-table__dim">{top_category(row.failing_targets)}</td>
@@ -162,6 +164,14 @@ defmodule PortalWeb.TopFailingLive do
     </Layouts.site>
     """
   end
+
+  # What the failing-targets pill says in words: its glyph and "3/9" alone
+  # do not. An `:error` row has at least one target our build could not
+  # judge among the failing ones.
+  defp failing_label(%{status: :error} = row),
+    do: "#{row.failing_count} of #{row.total_targets} targets fail or error"
+
+  defp failing_label(row), do: "#{row.failing_count} of #{row.total_targets} targets fail"
 
   defp count(nil), do: "-"
   defp count(n) when is_integer(n), do: PrecompiledHomeHTML.delimit(n)

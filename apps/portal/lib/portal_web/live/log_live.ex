@@ -12,7 +12,7 @@ defmodule PortalWeb.LogLive do
     * Nothing here uses `raw/1`. HEEx escapes every interpolation, and that is
       the only thing standing between a package's log and the browser.
 
-  Every line that names an error (`PortalWeb.SiteComponents.log_hit?/1`) is
+  Every line that names an error (`PortalWeb.SiteComponents.log_hit?/2`) is
   marked in the `--night` panel (`.n-log`, `site.css`), not only the first:
   this is the full log and the reader filters it down. The mark is worked
   out once per line at mount, with the downcased copy the filter uses.
@@ -20,7 +20,7 @@ defmodule PortalWeb.LogLive do
 
   use PortalWeb, :live_view
 
-  import PortalWeb.SiteComponents, only: [status_pill: 1, log_hit?: 1]
+  import PortalWeb.SiteComponents, only: [status_pill: 1, log_hit?: 2, log_hit_pattern: 0]
 
   alias Portal.Catalog
 
@@ -56,10 +56,13 @@ defmodule PortalWeb.LogLive do
 
   @impl true
   def handle_event("filter", %{"filter" => query}, socket) when is_binary(query) do
+    visible = filter_lines(socket.assigns.lines, query)
+
     {:noreply,
      socket
      |> assign(:filter, query)
-     |> assign(:visible, filter_lines(socket.assigns.lines, query))}
+     |> assign(:visible, visible)
+     |> assign(:first_hit, first_hit(visible))}
   end
 
   # `phx-change` payloads are decoded by `Plug.Conn.Query`, so `filter[a]=b`
@@ -141,13 +144,15 @@ defmodule PortalWeb.LogLive do
 
   # A marked line's attributes, or none: one dynamic per line either way, and
   # an empty one for every line that is not marked. The id is the target of
-  # the "jump to the first error" link.
+  # the "jump to the first error" link, which `first_hit/1` points at the
+  # first marked line still shown, so a filter never leaves it dead.
   defp hit_attrs(false, _number), do: []
   defp hit_attrs(true, number), do: [id: "log-L#{number}", "data-hit": true]
 
   # The widest line number, in `ch`, so the text column never shifts (`.n-log__no`).
   defp number_width(count), do: "#{count |> Integer.digits() |> length() |> max(3)}ch"
 
+  # The number of the first marked line of `lines` (the shown ones), or nil.
   defp first_hit(lines) do
     Enum.find_value(lines, fn {_text, _downcased, number, hit} -> hit && number end)
   end
@@ -161,12 +166,17 @@ defmodule PortalWeb.LogLive do
   # Each line carries a downcased copy built once here rather than on every
   # keystroke. Re-downcasing a 16k-line log per debounced change threw away
   # ~800 KB of garbage each time to recompute a string that never changes.
+  # The mark is worked out here too, with one compiled pattern for the log.
   defp number_lines(body) do
+    pattern = log_hit_pattern()
+
     body
     |> String.split("\n")
     |> drop_trailing_blank()
     |> Enum.with_index(1)
-    |> Enum.map(fn {text, number} -> {text, String.downcase(text), number, log_hit?(text)} end)
+    |> Enum.map(fn {text, number} ->
+      {text, String.downcase(text), number, log_hit?(text, pattern)}
+    end)
   end
 
   # A newline-terminated log splits into a final "" that is not a line. It was

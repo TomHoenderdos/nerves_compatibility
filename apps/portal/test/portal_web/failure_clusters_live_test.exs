@@ -75,6 +75,8 @@ defmodule PortalWeb.FailureClustersLiveTest do
 
     assert has_element?(view, "#cluster-1 .n-log .n-log__ln", "Exec format error")
     refute has_element?(view, "#cluster-1 .n-log .n-log__no")
+    assert has_element?(view, "#cluster-1 .n-log__head", "last 1 line")
+    refute has_element?(view, "#cluster-1 .n-log__head", "last 1 lines")
   end
 
   # A sample is an excerpt, so only its first error line is marked, as on the

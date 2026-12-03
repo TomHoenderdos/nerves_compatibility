@@ -101,6 +101,42 @@ defmodule PortalWeb.LogLiveTest do
     assert hits.() == ["5fwup: file size assertion failed"]
   end
 
+  # The jump link follows the filter: it points at the first marked line
+  # still shown, and goes away when none is, so it never targets a line the
+  # filter took out.
+  test "the jump link points at the first marked line the filter leaves", %{conn: conn} do
+    seed("""
+    Compiling 3 files (.ex)
+    ** (Mix) Could not compile dependency :foo
+    ok line
+    fwup: file size assertion failed
+    """)
+
+    {:ok, view, _html} = live(conn, ~p"/packages/logpkg/log/nerves_system_rpi4")
+
+    assert has_element?(view, ~s(a[href="#log-L2"]))
+
+    view |> element("#log-filter-form") |> render_change(%{"filter" => "fwup"})
+
+    assert has_element?(view, ~s(a[href="#log-L4"]), "line 4")
+    refute has_element?(view, ~s(a[href="#log-L2"]))
+
+    view |> element("#log-filter-form") |> render_change(%{"filter" => "ok line"})
+
+    refute has_element?(view, ~s(a[href^="#log-L"]))
+  end
+
+  # Over the first and last 400 KiB (`Portal.Catalog.LogSanitizer`) the log
+  # is stored truncated; the notice gives the original size in MB.
+  test "a truncated log says how big the original was", %{conn: conn} do
+    line = String.duplicate("x", 999) <> "\n"
+    seed(String.duplicate(line, 1_500))
+
+    {:ok, view, _html} = live(conn, ~p"/packages/logpkg/log/nerves_system_rpi4")
+
+    assert has_element?(view, "#log-truncation-banner", "The original log was 1.5 MB.")
+  end
+
   # Both directions on purpose. An uppercase query against lowercase text only
   # exercises `String.downcase(query)`; dropping the downcase on the *line* text
   # left the suite green. The second render_change is what covers it.

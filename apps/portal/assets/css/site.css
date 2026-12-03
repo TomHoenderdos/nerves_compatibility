@@ -1225,7 +1225,7 @@
    panel, and `code` is as wide as the longest line so a marked row's tint
    runs the whole scroll width.
 
-   A line that names an error (`PortalWeb.SiteComponents.log_hit?/1`)
+   A line that names an error (`PortalWeb.SiteComponents.log_hit?/2`)
    carries `data-hit`: a 3px --fail bar and a tinted row. An attribute, not
    a class, because a LiveView sends it per line as a dynamic: absent, it
    costs a few bytes on each of up to ~16,000 unmarked lines, where a
