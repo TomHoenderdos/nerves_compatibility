@@ -1,0 +1,495 @@
+/* The home page (`/`), in the nerves-project.org look. Scoped under
+   `.n-site` (see `site.css`); classes prefixed `n-home-` because this
+   markup is page-specific rather than a shared component -- a later task
+   extracts the board card, and when it does its CSS moves out of this file
+   with it. Ported from the `Home.dc.html` canvas; see docs/DESIGN_SYSTEM.md
+   section 6 for the shared pieces (target grid, legend, pills) this page
+   only consumes. */
+
+/* ---------------------------------------------------------------------- */
+/* Section rhythm                                                         */
+/* ---------------------------------------------------------------------- */
+
+.n-home-hero-section {
+  padding-top: 28px;
+  padding-bottom: 48px;
+}
+
+.n-home-latest-section {
+  padding-bottom: 72px;
+}
+
+.n-home-boards-section {
+  background: var(--sheet);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  padding-block: 64px;
+}
+
+.n-home-causes-section {
+  padding-top: 64px;
+  padding-bottom: 8px;
+}
+
+.n-home-trio-section {
+  padding-top: 56px;
+  padding-bottom: 64px;
+}
+
+.n-home-head-titles {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Hero                                                                    */
+/* ---------------------------------------------------------------------- */
+
+.n-home-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  gap: 56px;
+  align-items: end;
+}
+
+@media (max-width: 1023.98px) {
+  .n-home-hero {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.n-home-hero__copy {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.n-home-hero__title {
+  font: 900 52px/56px var(--sans);
+  letter-spacing: -0.035em;
+}
+
+@media (max-width: 719.98px) {
+  .n-home-hero__title {
+    font-size: 40px;
+    line-height: 44px;
+  }
+}
+
+.n-home-hero__lede {
+  font-size: 18px;
+  line-height: 28px;
+  color: var(--pencil);
+  max-width: 620px;
+}
+
+.n-home-search {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 640px;
+}
+
+.n-home-search .n-field {
+  color: var(--ink);
+}
+
+.n-home-try {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.n-home-try__label {
+  font-size: 15px;
+  font-weight: 800;
+  margin-right: 4px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Hero KPI card                                                           */
+/* ---------------------------------------------------------------------- */
+
+.n-home-kpi-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  overflow: hidden;
+}
+
+.n-home-kpis {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.n-home-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 16px 20px;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+
+.n-home-kpi:nth-child(-n + 2) {
+  border-top: 0;
+}
+
+.n-home-kpi:nth-child(odd) {
+  border-left: 0;
+}
+
+.n-home-kpi b {
+  font: 900 32px/36px var(--sans);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 719.98px) {
+  .n-home-kpi b {
+    font-size: 26px;
+    line-height: 30px;
+  }
+}
+
+.n-home-kpi span {
+  font-size: 14px;
+  color: var(--pencil-2);
+}
+
+.n-home-kpi--pass b {
+  color: var(--pass-ink);
+}
+
+.n-home-kpi--fail b {
+  color: var(--fail-ink);
+}
+
+.n-home-lastrun {
+  padding: 10px 20px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  font: 400 12px/16px var(--mono);
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Fresh off the bench (recently checked)                                 */
+/* ---------------------------------------------------------------------- */
+
+.n-home-latest-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px 22px 12px;
+}
+
+.n-home-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto 118px 44px;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 22px;
+  border-top: 1px solid var(--line);
+}
+
+.n-home-row:hover {
+  background: rgba(38, 34, 31, 0.035);
+}
+
+.n-home-row--head {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  background: var(--paper);
+}
+
+.n-home-row--head:hover {
+  background: var(--paper);
+}
+
+@media (max-width: 1199.98px) {
+  .n-home-row {
+    grid-template-columns: minmax(0, 1fr) auto 118px;
+  }
+
+  .n-home-row__time {
+    display: none;
+  }
+}
+
+@media (max-width: 959.98px) {
+  .n-home-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding: 12px 16px;
+  }
+
+  .n-home-row--head {
+    display: none;
+  }
+
+  .n-home-row__grid {
+    grid-column: 1 / -1;
+    order: 3;
+  }
+}
+
+.n-home-row__name {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  color: var(--ink);
+}
+
+.n-home-row__name::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.n-home-row__pkg {
+  font: 600 14px/18px var(--mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.n-home-row__ver {
+  font: 400 12px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-home-row__time {
+  font: 400 12px/16px var(--mono);
+  color: var(--muted);
+  text-align: right;
+}
+
+.n-home-latest-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+
+/* ---------------------------------------------------------------------- */
+/* By target (board cards)                                                */
+/* ---------------------------------------------------------------------- */
+
+.n-home-boards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+}
+
+.n-home-board {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  color: var(--ink);
+  background: var(--card);
+}
+
+.n-home-board__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.n-home-board__name {
+  font: 600 14px/18px var(--mono);
+}
+
+.n-home-board__arch {
+  font: 400 11px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-home-board__pct {
+  font: 900 28px/32px var(--sans);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-home-board__track {
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--fail-bd);
+}
+
+.n-home-board__fill {
+  display: block;
+  height: 6px;
+  background: var(--pass-seg);
+}
+
+.n-home-board__of {
+  font: 400 11px/16px var(--mono);
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Why builds fail (top causes)                                           */
+/* ---------------------------------------------------------------------- */
+
+.n-home-cause-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px 96px 84px;
+  align-items: center;
+  gap: 24px;
+  padding: 10px 24px;
+  background: var(--paper);
+}
+
+.n-home-cause-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px 96px 84px;
+  align-items: center;
+  gap: 24px;
+  padding: 16px 24px;
+  border-top: 1px solid var(--line);
+  color: var(--ink);
+}
+
+.n-home-cause-row:hover {
+  background: rgba(38, 34, 31, 0.035);
+  text-decoration: none;
+  color: var(--ink);
+}
+
+@media (max-width: 959.98px) {
+  .n-home-cause-head,
+  .n-home-cause-row {
+    grid-template-columns: minmax(0, 1fr) 84px 70px;
+    gap: 16px;
+    padding: 14px 16px;
+  }
+
+  .n-home-cause-row__bar-track,
+  .n-home-cause-head__bar-label {
+    display: none;
+  }
+}
+
+.n-home-cause-row__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.n-home-cause-row__title {
+  font: 800 16px/22px var(--sans);
+}
+
+.n-home-cause-row__hint {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--pencil);
+}
+
+.n-home-cause-row__bar-track {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--paper-deep);
+  overflow: hidden;
+}
+
+.n-home-cause-row__bar-fill {
+  display: block;
+  height: 8px;
+  background: var(--fail);
+}
+
+.n-home-cause-row__num {
+  font: 500 14px/20px var(--mono);
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-home-cause-row__pkgs {
+  color: var(--pencil-2);
+}
+
+.n-home-causes-foot {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 24px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Link cards (trio)                                                      */
+/* ---------------------------------------------------------------------- */
+
+.n-home-trio {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 20px;
+}
+
+@media (max-width: 1023.98px) {
+  .n-home-trio {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.n-home-trio-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 22px 24px;
+}
+
+.n-home-trio-card h3 {
+  font: 900 20px/26px var(--sans);
+}
+
+.n-home-trio-card p {
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--pencil);
+}
+
+.n-home-trio-card__action {
+  margin-top: auto;
+}
+
+.n-home-badge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: auto;
+}
+
+.n-home-badge-preview {
+  display: inline-flex;
+  font: 700 12px/20px var(--sans);
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.n-home-badge-preview span {
+  padding: 0 7px;
+}
+
+.n-home-badge-preview__nerves {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.n-home-badge-preview__status {
+  background: #2e7a52;
+  color: #fff;
+}

@@ -369,6 +369,32 @@ defmodule Portal.Catalog.DashboardCharacterizationTest do
              }
            ]
 
+    # golf's latest run is golf-open (unfinished, nil `finished_at`), so it
+    # has no sensible recency and is left out, same as from `recent_runs/2`;
+    # india has no run at all. Every other package appears once, newest
+    # `finished_at` first.
+    assert Enum.map(data.recent, & &1.package) == [
+             "alpha",
+             "bravo",
+             "charlie",
+             "hotel",
+             "foxtrot",
+             "echo",
+             "delta",
+             "lima",
+             "kilo",
+             "juliet"
+           ]
+
+    alpha_recent = Enum.find(data.recent, &(&1.package == "alpha"))
+    assert alpha_recent.finished_at == utc("2026-07-05T10:00:00Z")
+
+    assert alpha_recent.statuses == %{
+             "nerves_system_rpi4" => "pass",
+             "nerves_system_x86_64" => "pass",
+             "host" => "pass"
+           }
+
     assert data.last_run == "2026-07-06T10:00:00.000000Z"
   end
 
@@ -390,6 +416,7 @@ defmodule Portal.Catalog.DashboardCharacterizationTest do
              rates: [],
              recent_pass: [],
              recent_fail: [],
+             recent: [],
              last_run: nil
            }
 

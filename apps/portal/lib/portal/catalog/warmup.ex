@@ -9,7 +9,7 @@ defmodule Portal.Catalog.Warmup do
   shaped like production on 2026-10-06 (22,141 packages, 23,344 runs, 47,455
   system results) took ~850ms warm, and production was slower -- a cold
   `/api/stats`, built the same way before it moved to SQL, took 15.1s there.
-  Counted in Postgres since, a cold `dashboard(3, 10)` takes ~170ms on a
+  Counted in Postgres since, a cold `dashboard(5, 10)` takes ~170ms on a
   similar seeded catalog: smaller, but still a first visitor's wait, and still
   a pooled connection while it runs. Running them here moves that wait off the
   request path. After this the entries go stale and refresh in the background
@@ -64,13 +64,13 @@ defmodule Portal.Catalog.Warmup do
   end
 
   # The keys whose cold computation is the one a visitor would notice, with the
-  # arguments their pages pass: `DashboardLive` asks for `dashboard(3, 10)`,
+  # arguments their pages pass: `DashboardLive` asks for `dashboard(5, 10)`,
   # `FailureClustersLive` for `failure_clusters(50)`, `StatsLive` for the
   # status counts and `stats_json/0`, `/api/packages` for
   # `latest_by_pkg_json/0` -- the slowest of them, a whole-catalog fold.
   defp keys do
     [
-      {"dashboard", fn -> Catalog.dashboard(3, 10) end},
+      {"dashboard", fn -> Catalog.dashboard(5, 10) end},
       {"package_status_counts", &Catalog.package_status_counts/0},
       {"failure_clusters", fn -> Catalog.failure_clusters(50) end},
       {"stats_json", &Catalog.stats_json/0},

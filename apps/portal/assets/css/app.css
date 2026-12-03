@@ -105,6 +105,10 @@
    `.n-site`, so they never affect daisyUI or the admin UI. */
 @import "./site.css";
 
+/* Home page (`/`) only; see its own file header for why this lives apart
+   from `site.css`. */
+@import "./site-home.css";
+
 /* Add variants based on LiveView classes */
 @custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
 @custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
