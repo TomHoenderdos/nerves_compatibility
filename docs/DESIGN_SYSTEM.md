@@ -200,7 +200,9 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   outlined mono 13. Used for versions, architectures, languages. `--muted` on
   `--tag` is 4.3:1 and fails AA.
 - **Command** (`.cmd`): `$` prompt, mono command, copy button. Used for
-  install lines and badge snippets.
+  install lines and badge snippets. A command is never cut with an
+  ellipsis: give it a column where it fits (max-width 440px), let it scroll
+  sideways inside the box, and drop to 12.5px under 720px.
 - **Highlighter** (`.hl`): the sky marker under one or two words of a title.
 - **Notebook card** (`.ruled`): ruled paper with a red margin line. We use it
   for "What does compatible mean?".
