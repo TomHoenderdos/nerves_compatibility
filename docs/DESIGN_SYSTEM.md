@@ -213,7 +213,15 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   grouped by architecture: host, arm32 (rpi, rpi0, rpi2, rpi3, rpi3a, bbb,
   trellis), arm64 (rpi0_2, rpi4, rpi5, qemu_aarch64), riscv64 (mangopi_mq_pro),
   x86_64. A thin rule separates the groups. The order is the same on every
-  page, so a column always means the same board. Labels above the columns:
+  page, so a column always means the same board. On hover (wide screens),
+  each square shows a tooltip "rpi0 · arm32 · fails" (`host build · builds`
+  for the host), and each group label in the header explains its group
+  ("rv · RISC-V 64-bit · mangopi_mq_pro"). Labels with a tooltip get a
+  dotted underline and the help cursor. Tooltip: `--ink` ground, paper text,
+  12/16, radius 7, small arrow, above the element.
+- **Package table columns** (`/packages`, wide screens): Package, Kind,
+  board grid (host · arm32 · arm64 · rv · x86), Builds (`4/9`, its own
+  column), Verdict, Checked. Below 1180px Kind and Checked go. Labels above the columns:
   `host`, `arm32`, `arm64`, `rv`, `x86`, mono 10px, 13px apart (the 7px group
   gap plus two 3px cell gaps), so each label sits over its group.
 - **Result table** (NCC): on the package page, one row per target in the
