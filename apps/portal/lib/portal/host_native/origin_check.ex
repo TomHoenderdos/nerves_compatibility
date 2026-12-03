@@ -144,7 +144,10 @@ defmodule Portal.HostNative.OriginCheck do
   end
 
   defp outcome({:ok, sum}, url, sum, state) when sum != @empty,
-    do: %{state.acc | checked: state.acc.checked + update(@ok, [url, sum, now()])}
+    do: %{
+      state.acc
+      | checked: state.acc.checked + rows(Portal.Repo.query!(@ok, [url, sum, now()]))
+    }
 
   defp outcome({:ok, @empty}, url, sum, state), do: failed(url, sum, "empty", state)
   defp outcome({:ok, other}, url, sum, state), do: failed(url, sum, "sha256 " <> other, state)
@@ -153,7 +156,7 @@ defmodule Portal.HostNative.OriginCheck do
   defp outcome(other, url, sum, state) do
     why = "error: " <> error_text(other)
     Logger.warning("host-native origin check: #{url} not fetched (#{why})")
-    _ = update(@attempt, [url, sum, now(), why])
+    _ = Portal.Repo.query!(@attempt, [url, sum, now(), why])
     %{state.acc | failed: state.acc.failed + 1}
   end
 
@@ -172,7 +175,7 @@ defmodule Portal.HostNative.OriginCheck do
         %{acc | failed: acc.failed + 1, stopped: true}
 
       second? == true ->
-        n = update(@revoke, [url, sum, state.at, why])
+        n = rows(Portal.Repo.query!(@revoke, [url, sum, state.at, why]))
 
         Logger.warning(
           "security: revoked #{n} host-native builds of #{url} (pinned sha256 #{sum}): " <>
@@ -182,7 +185,7 @@ defmodule Portal.HostNative.OriginCheck do
         %{acc | revoked: acc.revoked + n}
 
       true ->
-        _ = update(@failed, [url, sum, now(), why])
+        _ = Portal.Repo.query!(@failed, [url, sum, now(), why])
         %{acc | failed: acc.failed + 1}
     end
   end
@@ -226,10 +229,7 @@ defmodule Portal.HostNative.OriginCheck do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  defp update(sql, params) do
-    %{num_rows: n} = Portal.Repo.query!(sql, params)
-    n
-  end
+  defp rows(%{num_rows: n}), do: n
 
   defp now, do: DateTime.utc_now()
 end
