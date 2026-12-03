@@ -1,0 +1,384 @@
+/* The smaller data pages in the nerves-project.org look: the build log
+   (`/packages/:name/log/:system`), the two failure pages
+   (`/failure_clusters`, `/failing`) and `/stats`. Scoped under `.n-site`
+   (see `site.css`), classes prefixed `n-`. The shared pieces they use live
+   in `site.css` (`.n-log*` panel, `.n-board*` card, `.n-chip`, `.n-tag`,
+   `.n-pill*`) and `site-forms.css` (`.n-input`, `.n-select`,
+   `.n-table-wrap`, `.n-table`); only the page layout is here. See
+   docs/DESIGN_SYSTEM.md sections 5, 6 and 8. */
+
+/* ---------------------------------------------------------------------- */
+/* Page frame: head, blocks, empty state                                  */
+/* ---------------------------------------------------------------------- */
+
+/* Data pages use 48px between blocks (DESIGN_SYSTEM.md section 5). */
+.n-page {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+}
+
+.n-page__head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.n-page__head .n-lede {
+  max-width: 680px;
+}
+
+.n-page__back {
+  font-size: 15px;
+  margin-bottom: 4px;
+}
+
+.n-page__block {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.n-page__titles {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.n-page__empty {
+  padding: 32px 24px;
+  text-align: center;
+  color: var(--pencil);
+}
+
+/* The "By cause / By package" chips on the two failure pages
+   (`PortalWeb.SiteComponents.failures_switch/1`). */
+.n-switch {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 8px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Build log                                                              */
+/* ---------------------------------------------------------------------- */
+
+/* A system name is one long word (`nerves_system_mangopi_mq_pro`): let it
+   break rather than push the page sideways on a phone. */
+.n-logpage__title {
+  overflow-wrap: anywhere;
+}
+
+.n-logpage__meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font: 500 14px/20px var(--mono);
+  color: var(--pencil);
+}
+
+/* The fail tint (DESIGN_SYSTEM.md section 3.3: callouts). */
+.n-logpage__trunc {
+  padding: 14px 18px;
+  border: 1.5px solid var(--fail-bd);
+  border-radius: 12px;
+  background: var(--fail-bg);
+  color: var(--fail-ink);
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.n-logpage__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px 24px;
+}
+
+.n-logpage__filter {
+  flex: 1 1 320px;
+  max-width: 440px;
+}
+
+.n-logpage__count {
+  padding-bottom: 12px;
+  font: 400 13px/16px var(--mono);
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Failure clusters                                                       */
+/* ---------------------------------------------------------------------- */
+
+.n-clusters {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.n-cluster {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 24px;
+  background: var(--card);
+}
+
+@media (max-width: 719.98px) {
+  .n-cluster {
+    padding: 20px 16px;
+  }
+}
+
+.n-cluster__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 16px;
+}
+
+.n-cluster__title {
+  font: 900 22px/28px var(--sans);
+  letter-spacing: -0.015em;
+}
+
+.n-cluster__count {
+  font: 500 13px/16px var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-cluster__hint {
+  max-width: 760px;
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--pencil);
+}
+
+.n-cluster__pkgs summary {
+  cursor: pointer;
+  width: fit-content;
+  color: var(--blue);
+  font: 800 15px/20px var(--sans);
+}
+
+.n-cluster__pkgs summary:hover {
+  color: var(--blue-dark);
+}
+
+.n-cluster__tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 12px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Top failing                                                            */
+/* ---------------------------------------------------------------------- */
+
+.n-failing {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.n-failing__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px 28px;
+}
+
+.n-failing__rank,
+.n-failing__target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 10px;
+}
+
+.n-failing__target .n-select {
+  width: auto;
+  min-width: 240px;
+}
+
+.n-failing__json {
+  margin-left: auto;
+  font-size: 15px;
+}
+
+/* The radio inside a chip: kept for the form and the keyboard, out of
+   sight; the chip shows the choice (`is-on`) and the focus ring. The chip
+   anchors it, so focusing it never scrolls the page somewhere else. */
+.n-chip:has(.n-chip__radio) {
+  position: relative;
+}
+
+.n-chip__radio {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.n-chip:has(.n-chip__radio:focus-visible) {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.n-failing__note {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--pencil);
+}
+
+/* Cell rules carry `.n-site .n-table`: `.n-site .n-table td` (colour,
+   top alignment) in `site-forms.css` outranks a single class. */
+.n-site .n-failing__table td {
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.n-failing__num {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-site .n-failing__table th.n-failing__num {
+  text-align: right;
+}
+
+.n-site .n-table .n-failing__rankno {
+  color: var(--muted);
+}
+
+.n-failing__name {
+  font: 600 14px/18px var(--mono);
+}
+
+.n-site .n-table .n-failing__date {
+  font: 400 13px/18px var(--mono);
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Stats                                                                  */
+/* ---------------------------------------------------------------------- */
+
+.n-stats-kpis {
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--card);
+}
+
+.n-stats-kpis__row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.n-stats-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 18px 22px;
+  border-left: 1px solid var(--line);
+}
+
+.n-stats-kpi:first-child {
+  border-left: 0;
+}
+
+.n-stats-kpi b {
+  font: 900 34px/38px var(--sans);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-stats-kpi span {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--pencil-2);
+}
+
+.n-stats-kpi--pass b {
+  color: var(--pass-ink);
+}
+
+.n-stats-kpi--fail b {
+  color: var(--fail-ink);
+}
+
+@media (max-width: 719.98px) {
+  .n-stats-kpis__row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .n-stats-kpi:nth-child(odd) {
+    border-left: 0;
+  }
+
+  .n-stats-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+
+  .n-stats-kpi b {
+    font-size: 26px;
+    line-height: 30px;
+  }
+}
+
+.n-stats-kpis__foot {
+  padding: 10px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--paper);
+  font: 400 12px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-site .n-stats-table td {
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.n-stats-ver {
+  margin-left: 8px;
+  color: var(--muted);
+}
+
+.n-stats-num {
+  text-align: right;
+  font-family: var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-site .n-stats-table th.n-stats-num {
+  text-align: right;
+}
+
+.n-site .n-table .n-stats-num--pass {
+  color: var(--pass-ink);
+}
+
+.n-site .n-table .n-stats-num--fail {
+  color: var(--fail-ink);
+}
+
+.n-site .n-table .n-stats-num--error {
+  color: var(--err-ink);
+}
+
+.n-site .n-table .n-stats-num--skipped {
+  color: var(--pencil-2);
+}

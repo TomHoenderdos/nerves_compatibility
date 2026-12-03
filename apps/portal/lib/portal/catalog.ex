@@ -276,7 +276,7 @@ defmodule Portal.Catalog do
       counts: compute_package_status_counts(),
       clusters: compute_failure_clusters(cluster_limit),
       native: native_breakdown(),
-      rates: pass_rate_per_system(),
+      rates: compute_pass_rate_per_system(),
       recent_pass: recent_runs(:pass, recent_limit),
       recent_fail: recent_runs(:fail, recent_limit),
       recent: recent_results(recent_limit),
@@ -3189,8 +3189,17 @@ defmodule Portal.Catalog do
     not (synthetic_system?(system_pkg) or assessment_system?(system_pkg))
   end
 
-  @doc "Per-system pass counts over the latest run of every package."
+  @doc """
+  Per-system pass counts over the latest run of every package.
+
+  Cached like `stats_json/0`, for the stats page's board cards; the
+  dashboard computes its own copy inside its cached entry.
+  """
   def pass_rate_per_system do
+    Cache.fetch(:pass_rate_per_system, &compute_pass_rate_per_system/0)
+  end
+
+  defp compute_pass_rate_per_system do
     from([s, _r] in latest_results(),
       group_by: s.system_pkg,
       select: {s.system_pkg, count(), filter(count(), s.status == "pass")}

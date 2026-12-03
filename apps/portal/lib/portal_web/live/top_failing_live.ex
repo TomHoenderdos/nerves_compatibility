@@ -5,12 +5,16 @@ defmodule PortalWeb.TopFailingLive do
   `Portal.Catalog.TopFailing.list/1`; the same list is `GET /api/failing`.
 
   Sort and target live in the URL (`?sort=recent|all&system=<system_pkg>`) so a
-  filtered view can be linked.
+  filtered view can be linked. "Rank by" is a pair of radio chips and the
+  target a select, all in one form, so either change sends both values.
   """
   use PortalWeb, :live_view
 
+  import PortalWeb.SiteComponents, only: [failures_switch: 1, status_pill: 1]
+
   alias Portal.Catalog
   alias Portal.Catalog.TopFailing
+  alias PortalWeb.PrecompiledHomeHTML
 
   @impl true
   def mount(_params, _session, socket) do
@@ -62,112 +66,105 @@ defmodule PortalWeb.TopFailingLive do
   def render(assigns) do
     ~H"""
     <Layouts.site flash={@flash} active={:failing} current_user={@current_user}>
-      <section class="space-y-6">
-        <PortalWeb.UI.page_header kicker="Diagnostics" title="Top failing">
-          <:subtitle>
-            Failing packages, most-downloaded first. Fixing one near the top helps the most projects.
-          </:subtitle>
-        </PortalWeb.UI.page_header>
+      <div class="n-wrap n-section--tight">
+        <div class="n-page">
+          <div class="n-page__head">
+            <span class="n-eyebrow">Failures</span>
+            <h1 class="n-h2">Top failing</h1>
+            <p class="n-lede">
+              Failing packages, most-downloaded first. Fixing one near the top helps the
+              most projects.
+            </p>
+            <.failures_switch active={:failing} />
+          </div>
 
-        <form
-          id="top-failing-filters"
-          phx-change="filter"
-          class="flex flex-wrap items-center gap-4 text-sm"
-        >
-          <label class="flex items-center gap-2">
-            <span class="text-base-content/60">Rank by</span>
-            <select name="sort" class="select select-bordered select-sm">
-              <option value="recent" selected={@sort == :recent}>Recent downloads (90 days)</option>
-              <option value="all" selected={@sort == :all}>All-time downloads</option>
-            </select>
-          </label>
-          <label class="flex items-center gap-2">
-            <span class="text-base-content/60">Target</span>
-            <select name="system" class="select select-bordered select-sm">
-              <option value="" selected={is_nil(@system)}>All targets</option>
-              <option :for={system <- @systems} value={system} selected={system == @system}>
-                {system}
-              </option>
-            </select>
-          </label>
-          <a href="/api/failing" class="link link-primary text-xs">JSON</a>
-        </form>
+          <div class="n-failing">
+            <form id="top-failing-filters" phx-change="filter" class="n-failing__filters">
+              <div class="n-failing__rank" role="radiogroup" aria-labelledby="top-failing-rank">
+                <span id="top-failing-rank" class="n-lab">Rank by</span>
+                <label class={["n-chip", @sort == :recent && "is-on"]}>
+                  <input
+                    type="radio"
+                    name="sort"
+                    value="recent"
+                    checked={@sort == :recent}
+                    class="n-chip__radio"
+                  /> Recent downloads (90 days)
+                </label>
+                <label class={["n-chip", @sort == :all && "is-on"]}>
+                  <input
+                    type="radio"
+                    name="sort"
+                    value="all"
+                    checked={@sort == :all}
+                    class="n-chip__radio"
+                  /> All-time downloads
+                </label>
+              </div>
+              <label class="n-failing__target">
+                <span class="n-lab">Target</span>
+                <select name="system" class="n-select">
+                  <option value="" selected={is_nil(@system)}>All targets</option>
+                  <option :for={system <- @systems} value={system} selected={system == @system}>
+                    {system}
+                  </option>
+                </select>
+              </label>
+              <a href="/api/failing" class="n-arrow n-failing__json">JSON</a>
+            </form>
 
-        <p :if={@system && @rows != []} id="system-filter-note" class="text-sm text-base-content/60">
-          Showing packages failing on {@system}. Counts and top failure cover every failing target of each package's latest run.
-        </p>
+            <p :if={@system && @rows != []} id="system-filter-note" class="n-failing__note">
+              Showing packages failing on {@system}. Counts and top failure cover every failing target of each package's latest run.
+            </p>
 
-        <p
-          :if={@rows == []}
-          class="rounded-2xl border border-base-300 bg-base-100 p-8 text-center text-base-content/60"
-        >
-          No failing packages{if @system, do: " on #{@system}"}.
-        </p>
+            <p :if={@rows == []} class="n-card n-page__empty">
+              No failing packages{if @system, do: " on #{@system}"}.
+            </p>
 
-        <div
-          :if={@rows != []}
-          class="overflow-x-auto rounded-2xl border border-base-300 bg-base-100 shadow-sm"
-        >
-          <table class="w-full text-left text-sm">
-            <thead class="border-b border-base-300 bg-base-200/60 text-xs uppercase tracking-wide text-base-content/60">
-              <tr>
-                <th class="px-5 py-3">#</th>
-                <th class="px-5 py-3">Package</th>
-                <th class="px-5 py-3">Recent downloads</th>
-                <th class="px-5 py-3">All downloads</th>
-                <th class="px-5 py-3">
-                  {if @system, do: "Failing targets (all)", else: "Failing targets"}
-                </th>
-                <th class="px-5 py-3">
-                  {if @system, do: "Top failure (all targets)", else: "Top failure"}
-                </th>
-                <th class="px-5 py-3">Version tested</th>
-                <th class="px-5 py-3">Last run</th>
-              </tr>
-            </thead>
-            <tbody class="divide-y divide-base-200">
-              <tr :for={{row, rank} <- Enum.with_index(@rows, 1)} class="hover:bg-base-200/40">
-                <td class="px-5 py-3 font-mono text-base-content/50">{rank}</td>
-                <td class="px-5 py-3">
-                  <a
-                    href={~p"/packages/#{row.name}"}
-                    class="font-medium text-base-content hover:text-primary"
-                  >
-                    {row.name}
-                  </a>
-                </td>
-                <td class="px-5 py-3 font-mono">{count(row.downloads_recent)}</td>
-                <td class="px-5 py-3 font-mono text-base-content/70">{count(row.downloads_all)}</td>
-                <td class={[
-                  "px-5 py-3 font-mono",
-                  if(row.status == :error,
-                    do: "text-red-600 dark:text-red-400",
-                    else: "text-orange-600 dark:text-orange-400"
-                  )
-                ]}>
-                  {row.failing_count}/{row.total_targets}
-                </td>
-                <td class="px-5 py-3 text-base-content/70">{top_category(row.failing_targets)}</td>
-                <td class="px-5 py-3 font-mono text-base-content/70">{row.version_tested || "-"}</td>
-                <td class="px-5 py-3 text-base-content/50">{date(row.last_run_at)}</td>
-              </tr>
-            </tbody>
-          </table>
+            <div :if={@rows != []} class="n-table-wrap">
+              <table id="top-failing-table" class="n-table n-failing__table">
+                <thead>
+                  <tr>
+                    <th class="n-failing__num">#</th>
+                    <th>Package</th>
+                    <th class="n-failing__num">Recent downloads</th>
+                    <th class="n-failing__num">All downloads</th>
+                    <th>{if @system, do: "Failing targets (all)", else: "Failing targets"}</th>
+                    <th>{if @system, do: "Top failure (all targets)", else: "Top failure"}</th>
+                    <th>Version tested</th>
+                    <th>Last run</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr :for={{row, rank} <- Enum.with_index(@rows, 1)}>
+                    <td class="n-failing__num n-failing__rankno">{rank}</td>
+                    <td>
+                      <a href={~p"/packages/#{row.name}"} class="n-failing__name">{row.name}</a>
+                    </td>
+                    <td class="n-failing__num">{count(row.downloads_recent)}</td>
+                    <td class="n-failing__num n-table__dim">{count(row.downloads_all)}</td>
+                    <td>
+                      <.status_pill
+                        status={row.status}
+                        label={"#{row.failing_count}/#{row.total_targets}"}
+                      />
+                    </td>
+                    <td class="n-table__dim">{top_category(row.failing_targets)}</td>
+                    <td class="n-table__mono">{row.version_tested || "-"}</td>
+                    <td class="n-failing__date">{date(row.last_run_at)}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
         </div>
-      </section>
+      </div>
     </Layouts.site>
     """
   end
 
   defp count(nil), do: "-"
-
-  defp count(n) when is_integer(n) do
-    n
-    |> Integer.to_string()
-    |> String.reverse()
-    |> String.replace(~r/(\d{3})(?=\d)/, "\\1,")
-    |> String.reverse()
-  end
+  defp count(n) when is_integer(n), do: PrecompiledHomeHTML.delimit(n)
 
   # The category most of the failing targets share; ties go to the one that
   # sorts first, so the column is stable between renders.

@@ -94,13 +94,13 @@ defmodule PortalWeb.DashboardLiveTest do
 
       assert has_element?(
                view,
-               "#home-board-nerves_system_mangopi_mq_pro .n-home-board__arch",
+               "#home-board-nerves_system_mangopi_mq_pro .n-board__arch",
                "rv"
              )
 
       assert has_element?(
                view,
-               "#home-board-nerves_system_x86_64 .n-home-board__arch",
+               "#home-board-nerves_system_x86_64 .n-board__arch",
                "x86"
              )
     end

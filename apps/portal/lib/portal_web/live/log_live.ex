@@ -11,9 +11,16 @@ defmodule PortalWeb.LogLive do
       user-supplied pattern is a ReDoS against this LiveView process.
     * Nothing here uses `raw/1`. HEEx escapes every interpolation, and that is
       the only thing standing between a package's log and the browser.
+
+  Every line that names an error (`PortalWeb.SiteComponents.log_hit?/1`) is
+  marked in the `--night` panel (`.n-log`, `site.css`), not only the first:
+  this is the full log and the reader filters it down. The mark is worked
+  out once per line at mount, with the downcased copy the filter uses.
   """
 
   use PortalWeb, :live_view
+
+  import PortalWeb.SiteComponents, only: [status_pill: 1, log_hit?: 1]
 
   alias Portal.Catalog
 
@@ -34,6 +41,9 @@ defmodule PortalWeb.LogLive do
          |> assign(:log, log)
          |> assign(:filter, "")
          |> assign(:lines, lines)
+         |> assign(:line_count, length(lines))
+         |> assign(:number_width, number_width(length(lines)))
+         |> assign(:first_hit, first_hit(lines))
          |> assign(:visible, lines)}
 
       :error ->
@@ -62,55 +72,91 @@ defmodule PortalWeb.LogLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
-      <section class="space-y-6">
-        <a
-          href={~p"/packages/#{@name}"}
-          class="inline-flex items-center gap-1.5 text-sm font-medium text-base-content/60 transition hover:text-base-content"
-        >
-          <.icon name="hero-chevron-left-mini" class="size-4" /> {@name}
-        </a>
+    <Layouts.site flash={@flash} active={:packages} current_user={@current_user} wide>
+      <div class="n-wrap n-section--tight">
+        <div class="n-page">
+          <div id="log-head" class="n-page__head">
+            <a href={~p"/packages/#{@name}"} class="n-arrow n-page__back">
+              <span aria-hidden="true">←</span> {@name}
+            </a>
+            <span class="n-eyebrow">Build log</span>
+            <h1 class="n-h2 n-logpage__title">{@log.system_pkg}</h1>
+            <p class="n-logpage__meta">
+              <span>{@name} {@log.version_tested}</span>
+              <span aria-hidden="true">·</span>
+              <.status_pill status={@log.status} />
+              <span aria-hidden="true">·</span>
+              <span>run {@log.run_id}</span>
+            </p>
+          </div>
 
-        <PortalWeb.UI.page_header kicker="Build log" title={@log.system_pkg}>
-          <:subtitle>
-            <span class="font-mono text-sm">
-              {@name} {@log.version_tested} · {@log.status} · run {@log.run_id}
-            </span>
-          </:subtitle>
-        </PortalWeb.UI.page_header>
+          <div :if={@log.truncated} id="log-truncation-banner" class="n-logpage__trunc">
+            The original log was {megabytes(@log.byte_size)}. Showing the first and last 400 KB;
+            the middle is marked where it was elided.
+          </div>
 
-        <div
-          :if={@log.truncated}
-          id="log-truncation-banner"
-          class="rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-sm"
-        >
-          The original log was {@log.byte_size} bytes. Showing the first and last 400 KB;
-          the middle is marked where it was elided.
+          <div class="n-page__block">
+            <div class="n-logpage__tools">
+              <form
+                id="log-filter-form"
+                phx-change="filter"
+                phx-submit="filter"
+                class="n-logpage__filter"
+              >
+                <label class="n-form-field" for="log-filter">
+                  <span class="n-form-label">Filter lines</span>
+                  <input
+                    type="text"
+                    id="log-filter"
+                    name="filter"
+                    value={@filter}
+                    class="n-input"
+                    placeholder="substring, case-insensitive"
+                    autocomplete="off"
+                    spellcheck="false"
+                    phx-debounce="300"
+                  />
+                </label>
+              </form>
+              <p id="log-line-count" class="n-logpage__count">
+                {length(@visible)} of {@line_count} lines
+              </p>
+            </div>
+
+            <div class="n-log" style={"--n-log-no: #{@number_width}"}>
+              <div class="n-log__head">
+                <span>log · {@log.system_pkg}</span>
+                <a :if={@first_hit} href={"#log-L#{@first_hit}"}>
+                  Jump to the first error, line {@first_hit}
+                </a>
+              </div>
+              <pre class="n-log__body"><code id="log-body"><span :for={{text, _downcased, number, hit} <- @visible} class="n-log__ln" {hit_attrs(hit, number)}><span class="n-log__no">{number}</span>{text}</span></code></pre>
+            </div>
+          </div>
         </div>
-
-        <form id="log-filter-form" phx-change="filter" phx-submit="filter" class="max-w-md">
-          <.input
-            type="text"
-            id="log-filter"
-            name="filter"
-            value={@filter}
-            label="Filter lines"
-            placeholder="substring, case-insensitive"
-            phx-debounce="300"
-          />
-        </form>
-
-        <div id="log-line-count" class="text-sm text-base-content/60">
-          {length(@visible)} of {length(@lines)} lines
-        </div>
-
-        <div class="overflow-hidden rounded-2xl border border-base-300 bg-base-300/30 shadow-sm">
-          <pre class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-base-content/80"><code id="log-body"><span :for={{text, _downcased, number} <- @visible} class="block"><span class="mr-4 inline-block w-10 select-none text-right text-base-content/30">{number}</span>{text}</span></code></pre>
-        </div>
-      </section>
+      </div>
     </Layouts.site>
     """
   end
+
+  # A marked line's attributes, or none: one dynamic per line either way, and
+  # an empty one for every line that is not marked. The id is the target of
+  # the "jump to the first error" link.
+  defp hit_attrs(false, _number), do: []
+  defp hit_attrs(true, number), do: [id: "log-L#{number}", "data-hit": true]
+
+  # The widest line number, in `ch`, so the text column never shifts (`.n-log__no`).
+  defp number_width(count), do: "#{count |> Integer.digits() |> length() |> max(3)}ch"
+
+  defp first_hit(lines) do
+    Enum.find_value(lines, fn {_text, _downcased, number, hit} -> hit && number end)
+  end
+
+  # Decimal megabytes, as `docs/DESIGN_SYSTEM.md` section 4 shows sizes.
+  defp megabytes(bytes) when is_integer(bytes),
+    do: "#{:erlang.float_to_binary(bytes / 1_000_000, decimals: 1)} MB"
+
+  defp megabytes(_bytes), do: "larger than shown"
 
   # Each line carries a downcased copy built once here rather than on every
   # keystroke. Re-downcasing a 16k-line log per debounced change threw away
@@ -120,7 +166,7 @@ defmodule PortalWeb.LogLive do
     |> String.split("\n")
     |> drop_trailing_blank()
     |> Enum.with_index(1)
-    |> Enum.map(fn {text, number} -> {text, String.downcase(text), number} end)
+    |> Enum.map(fn {text, number} -> {text, String.downcase(text), number, log_hit?(text)} end)
   end
 
   # A newline-terminated log splits into a final "" that is not a line. It was
@@ -138,7 +184,7 @@ defmodule PortalWeb.LogLive do
   defp filter_lines(lines, query) do
     needle = String.downcase(query)
 
-    Enum.filter(lines, fn {_text, downcased, _number} ->
+    Enum.filter(lines, fn {_text, downcased, _number, _hit} ->
       String.contains?(downcased, needle)
     end)
   end

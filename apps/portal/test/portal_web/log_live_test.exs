@@ -48,6 +48,59 @@ defmodule PortalWeb.LogLiveTest do
     assert has_element?(view, "#log-line-count")
   end
 
+  test "the head names the system, the package version, a status pill and the run",
+       %{conn: conn} do
+    seed("x\n")
+
+    {:ok, view, _html} = live(conn, ~p"/packages/logpkg/log/nerves_system_rpi4")
+
+    assert has_element?(view, "#log-head h1", "nerves_system_rpi4")
+    assert has_element?(view, "#log-head", "logpkg 1.0.0")
+    assert has_element?(view, "#log-head .n-pill--fail", "fail")
+    assert has_element?(view, "#log-head", "run logpkg-1")
+  end
+
+  # The full log, so every line that names an error is marked, not only the
+  # first; the reader filters it down from there.
+  test "highlights every exception, error: and fwup: line, and keeps them through a filter",
+       %{conn: conn} do
+    seed("""
+    Compiling 3 files (.ex)
+    ** (Mix) Could not compile dependency :foo
+    ok line
+    lib/foo.ex:3: error: undefined function bar/0
+    fwup: file size assertion failed
+    """)
+
+    {:ok, view, _html} = live(conn, ~p"/packages/logpkg/log/nerves_system_rpi4")
+
+    hits = fn ->
+      view
+      |> element("#log-body")
+      |> render()
+      |> LazyHTML.from_fragment()
+      |> LazyHTML.query(".n-log__ln[data-hit]")
+      |> Enum.map(&LazyHTML.text/1)
+    end
+
+    assert hits.() == [
+             "2** (Mix) Could not compile dependency :foo",
+             "4lib/foo.ex:3: error: undefined function bar/0",
+             "5fwup: file size assertion failed"
+           ]
+
+    assert has_element?(view, "#log-body .n-log__ln .n-log__no", "3")
+
+    # Only marked lines carry an id, the first one the jump link's target.
+    assert has_element?(view, ~s(a[href="#log-L2"]), "line 2")
+    assert has_element?(view, "#log-L2[data-hit]")
+    refute has_element?(view, "#log-L3")
+
+    view |> element("#log-filter-form") |> render_change(%{"filter" => "fwup"})
+
+    assert hits.() == ["5fwup: file size assertion failed"]
+  end
+
   # Both directions on purpose. An uppercase query against lowercase text only
   # exercises `String.downcase(query)`; dropping the downcase on the *line* text
   # left the suite green. The second render_change is what covers it.
