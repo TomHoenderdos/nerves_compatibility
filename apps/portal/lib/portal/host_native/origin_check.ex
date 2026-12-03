@@ -73,7 +73,7 @@ defmodule Portal.HostNative.OriginCheck do
     |> Enum.reduce(%{checked: 0, revoked: 0, failed: 0}, fn [url, sum], acc ->
       case answer(fetch, url) do
         {:ok, ^sum} ->
-          %{acc | checked: acc.checked + update(@mark, url, sum)}
+          %{acc | checked: acc.checked + mark(url, sum)}
 
         {:ok, other} when is_binary(other) ->
           %{acc | revoked: acc.revoked + revoke(url, sum, "sha256 is now #{other}")}
@@ -97,7 +97,7 @@ defmodule Portal.HostNative.OriginCheck do
   end
 
   defp revoke(url, sum, why) do
-    n = update(@revoke, url, sum)
+    %{num_rows: n} = Portal.Repo.query!(@revoke, [url, sum, DateTime.utc_now()])
 
     Logger.warning(
       "security: revoked #{n} host-native builds of #{url} (pinned sha256 #{sum}): #{why}"
@@ -106,8 +106,8 @@ defmodule Portal.HostNative.OriginCheck do
     n
   end
 
-  defp update(sql, url, sum) do
-    %{num_rows: n} = Portal.Repo.query!(sql, [url, sum, DateTime.utc_now()])
+  defp mark(url, sum) do
+    %{num_rows: n} = Portal.Repo.query!(@mark, [url, sum, DateTime.utc_now()])
     n
   end
 end

@@ -105,38 +105,60 @@ defmodule Portal.HostNative.OriginFetch do
     if addresses == [], do: {:error, :nxdomain}, else: {:ok, Enum.uniq(addresses)}
   end
 
+  # The ranges no release asset is served from: this network, private,
+  # CGNAT, loopback, link-local, IETF and documentation
+  # blocks, benchmarking, multicast, reserved and broadcast.
+  @private_v4 [
+    {{0, 0, 0, 0}, 8},
+    {{10, 0, 0, 0}, 8},
+    {{100, 64, 0, 0}, 10},
+    {{127, 0, 0, 0}, 8},
+    {{169, 254, 0, 0}, 16},
+    {{172, 16, 0, 0}, 12},
+    {{192, 0, 0, 0}, 24},
+    {{192, 0, 2, 0}, 24},
+    {{192, 168, 0, 0}, 16},
+    {{198, 18, 0, 0}, 15},
+    {{198, 51, 100, 0}, 24},
+    {{203, 0, 113, 0}, 24},
+    {{224, 0, 0, 0}, 3}
+  ]
+
+  # ::/16 (unspecified, loopback, IPv4-compatible), 64::/16 (NAT64), 100::/64
+  # (discard, as 100::/16), IETF 2001::/23, documentation 2001:db8::/32,
+  # 6to4 2002::/16, unique local fc00::/7, link-local fe80::/10, multicast.
+  # An IPv4-mapped address is judged as the IPv4 one it maps.
+  @private_v6 [
+    {{0, 0, 0, 0, 0, 0, 0, 0}, 16},
+    {{0x64, 0, 0, 0, 0, 0, 0, 0}, 16},
+    {{0x100, 0, 0, 0, 0, 0, 0, 0}, 16},
+    {{0x2001, 0, 0, 0, 0, 0, 0, 0}, 23},
+    {{0x2001, 0xDB8, 0, 0, 0, 0, 0, 0}, 32},
+    {{0x2002, 0, 0, 0, 0, 0, 0, 0}, 16},
+    {{0xFC00, 0, 0, 0, 0, 0, 0, 0}, 7},
+    {{0xFE80, 0, 0, 0, 0, 0, 0, 0}, 10},
+    {{0xFF00, 0, 0, 0, 0, 0, 0, 0}, 8}
+  ]
+
   @doc "Whether an address is a public unicast one (IPv4 or IPv6)."
   @spec public?(:inet.ip_address()) :: boolean()
-  def public?({a, b, c, _d}) do
-    not (a == 0 or a == 10 or a == 127 or a >= 224 or
-           (a == 100 and (b &&& 0xC0) == 64) or
-           (a == 169 and b == 254) or
-           (a == 172 and (b &&& 0xF0) == 16) or
-           (a == 192 and b == 0 and c in [0, 2]) or
-           (a == 192 and b == 168) or
-           (a == 198 and b in [18, 19]) or
-           (a == 198 and b == 51 and c == 100) or
-           (a == 203 and b == 0 and c == 113))
-  end
+  def public?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}),
+    do: public?({hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF})
 
-  def public?({0, 0, 0, 0, 0, 0xFFFF, hi, lo}), do: public?(v4(hi, lo))
-
-  def public?({w, _, _, _, _, _, _, _} = address) do
-    not (address in [{0, 0, 0, 0, 0, 0, 0, 0}, {0, 0, 0, 0, 0, 0, 0, 1}] or
-           (w &&& 0xFE00) == 0xFC00 or
-           (w &&& 0xFFC0) == 0xFE80 or
-           (w &&& 0xFF00) == 0xFF00 or
-           w == 0 or
-           w == 0x0064 or
-           w == 0x0100 or
-           (w == 0x2001 and elem(address, 1) == 0x0DB8) or
-           (w == 0x2001 and elem(address, 1) < 0x0200) or
-           w == 0x2002)
-  end
-
+  def public?({_, _, _, _} = address), do: not in_any?(address, @private_v4, 8, 32)
+  def public?({_, _, _, _, _, _, _, _} = address), do: not in_any?(address, @private_v6, 16, 128)
   def public?(_address), do: false
 
-  defp v4(hi, lo), do: {hi >>> 8, hi &&& 0xFF, lo >>> 8, lo &&& 0xFF}
+  defp in_any?(address, ranges, width, bits) do
+    value = to_integer(address, width)
+
+    Enum.any?(ranges, fn {network, prefix} ->
+      value >>> (bits - prefix) == to_integer(network, width) >>> (bits - prefix)
+    end)
+  end
+
+  defp to_integer(address, width),
+    do: address |> Tuple.to_list() |> Enum.reduce(0, &(&2 <<< width ||| &1))
 
   # The real request: no redirect followed by Req, no retry, no body decoding;
   # the body hashed as it streams, abandoned past the archive cap.

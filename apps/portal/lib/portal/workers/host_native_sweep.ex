@@ -89,26 +89,30 @@ defmodule Portal.Workers.HostNativeSweep do
           not MapSet.member?(done, {package, version, toolchain, triple}),
           do: {package, version, toolchain, triple}
     end)
-    |> Enum.reduce_while(0, fn {package, version, toolchain, triple}, n ->
-      if n >= max do
-        {:halt, n}
-      else
-        case HostNative.enqueue(package, version, toolchain: toolchain, triple: triple) do
-          {:ok, %Oban.Job{conflict?: true}} -> {:cont, n}
-          {:ok, _job} -> {:cont, n + 1}
-          {:error, reason} -> log_skip(package, version, toolchain, triple, reason, n)
-        end
-      end
+    |> Enum.reduce_while(0, fn
+      _identity, n when n >= max -> {:halt, n}
+      identity, n -> {:cont, n + queue(identity)}
     end)
   end
 
-  defp log_skip(package, version, toolchain, triple, reason, n) do
-    Logger.warning(
-      "host-native sweep: #{package} #{version} #{toolchain} #{triple} not queued: " <>
-        inspect(reason)
-    )
+  # 1 when this call queued the build, 0 when it was queued already or could
+  # not be.
+  defp queue({package, version, toolchain, triple}) do
+    case HostNative.enqueue(package, version, toolchain: toolchain, triple: triple) do
+      {:ok, %Oban.Job{conflict?: true}} ->
+        0
 
-    {:cont, n}
+      {:ok, _job} ->
+        1
+
+      {:error, reason} ->
+        Logger.warning(
+          "host-native sweep: #{package} #{version} #{toolchain} #{triple} not queued: " <>
+            inspect(reason)
+        )
+
+        0
+    end
   end
 
   # Every identity of the current builder version whose row stands: any but
