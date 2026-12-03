@@ -245,8 +245,12 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   row rules, mono first column, hover tint `rgba(38,34,31,.035)`, header in mono
   uppercase 12 `--muted`. A table with the target grid (330px) turns into
   stacked rows below 960px: name and verdict on the first line, the grid on
-  the second, no header row. The first column never overlaps the next one:
-  long names end in "…" and show in full in a `title`.
+  the second. The header row goes, and a row with only the board group
+  labels (host · arm32 · arm64 · rv · x86) takes its place, so the squares
+  keep their meaning. A legend row (✓ builds, ✕ fails, – skipped, empty not
+  built) sits at the top of every table with a target grid, at every width.
+  The first column never overlaps the next one: long names end in "…" and
+  show in full in a `title`.
 - **Search field** (NCC): white, 2px ink border, radius 12, 56px high in the
   hero, 44px elsewhere, search glyph left, `/` key hint right. Focus: 2px sky
   outline.
