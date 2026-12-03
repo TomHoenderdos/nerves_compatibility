@@ -175,38 +175,45 @@ defmodule Portal.HostNative.SweepTest do
       assert length(mine) == 3
     end
 
-    # A builder that still ran a worker from before B1 (judge revision below
-    # 43) passes without a selection, which ingest refuses: that row is built
-    # again once a day, so the identity is not lost until a new worker
-    # builds it. Any other refusal stands.
-    test "a refusal for a missing selection is built again after a day" do
+    # F7: a row a worker from before B1 wrote (it records no
+    # `system_architecture`: a pass it made is refused at ingest for its
+    # missing selection, and its judge skips lazy_html for the cc_precompiler
+    # read) is built again once a day old, until a new worker writes it. A
+    # B1 worker's row of any status stands; a builder version bump re-queues
+    # everything (the test above).
+    test "a row a worker from before B1 wrote is built again after a day" do
       name = unique("hn")
       run!(name, "1.0.0", [declared("rustler_precompiled")])
       downloads!(name, 10_000_000)
       package = Package |> Ash.Query.filter(name == ^name) |> Ash.read_one!(domain: Catalog)
 
       rows =
-        for {toolchain, reason} <- [
-              {"1.20/29", "refused at ingest: no exact origin: records no selection"},
-              {"1.19/28", "refused at ingest: no exact origin: records no nif_version read"}
+        for {toolchain, status, arch, reason} <- [
+              {"1.20/29", :fail, nil, "refused at ingest: no exact origin: records no selection"},
+              {"1.19/28", :skipped, nil, "compile-time host read: erlang:system_info/1"},
+              {"1.20/29", :skipped, "aarch64-unknown-linux-gnu", "bakes the build path: X"},
+              {"1.19/28", :fail, "aarch64-unknown-linux-gnu",
+               "refused at ingest: no exact origin: records no nif_version read"}
             ] do
+          triple = if arch, do: "aarch64-linux-gnu", else: "x86_64-linux-gnu"
+
           Catalog.HostNativeBuild
           |> Ash.Changeset.for_create(:upsert, %{
             package_id: package.id,
             version: "1.0.0",
             toolchain: toolchain,
-            triple: "x86_64-linux-gnu",
+            triple: triple,
             builder_version: 2,
-            status: :fail,
-            reason: reason
+            status: status,
+            reason: reason,
+            system_architecture: arch
           })
           |> Ash.create!(domain: Catalog)
         end
 
       # Not within the day.
       assert :ok = perform_job(HostNativeSweep, %{})
-      mine = Enum.filter(queued(), &(elem(&1, 0) == name))
-      refute Enum.any?(mine, &match?({_, _, _, "x86_64-linux-gnu", _}, &1))
+      assert Enum.filter(queued(), &(elem(&1, 0) == name)) == []
 
       for row <- rows do
         Portal.Repo.query!(
@@ -215,15 +222,42 @@ defmodule Portal.HostNative.SweepTest do
         )
       end
 
-      Portal.Repo.query!(
-        "DELETE FROM oban_jobs WHERE worker = 'Portal.Workers.HostNativeBuild'",
-        []
-      )
-
       assert :ok = perform_job(HostNativeSweep, %{})
       mine = Enum.filter(queued(), &(elem(&1, 0) == name))
       assert Enum.any?(mine, &match?({_, _, "1.20/29", "x86_64-linux-gnu", _}, &1))
-      refute Enum.any?(mine, &match?({_, _, "1.19/28", "x86_64-linux-gnu", _}, &1))
+      assert Enum.any?(mine, &match?({_, _, "1.19/28", "x86_64-linux-gnu", _}, &1))
+      refute Enum.any?(mine, &match?({_, _, _, "aarch64-linux-gnu", _}, &1))
+    end
+
+    # F5: each architecture's queue has its own cap, so a slow or offline
+    # aarch64 builder does not stop the x86_64 builds.
+    test "a full queue of one architecture does not hold the other" do
+      Application.put_env(:portal, HostNativeSweep, enabled: true, max_per_run: 2)
+      name = unique("hn")
+      run!(name, "1.0.0", [declared("rustler_precompiled")])
+      downloads!(name, 10_000_000)
+
+      for i <- 1..2 do
+        {:ok, _} =
+          %{
+            "package" => "waiting_#{i}",
+            "version" => "1.0.0",
+            "toolchain" => "1.20/29",
+            "triple" => "aarch64-linux-gnu",
+            "builder_version" => 2
+          }
+          |> Portal.Workers.HostNativeBuild.new(queue: "host_native_aarch64")
+          |> Oban.insert()
+      end
+
+      assert :ok = perform_job(HostNativeSweep, %{})
+      mine = Enum.filter(queued(), &(elem(&1, 0) == name))
+      assert length(mine) == 2
+      assert Enum.all?(mine, &match?({_, _, _, "x86_64-linux-gnu", "host_native_x86_64"}, &1))
+
+      # With both queues full, nothing.
+      assert :ok = perform_job(HostNativeSweep, %{})
+      assert length(Enum.filter(queued(), &(elem(&1, 0) == name))) == 2
     end
 
     test "at most max_per_run builds a run, the most downloaded first" do
