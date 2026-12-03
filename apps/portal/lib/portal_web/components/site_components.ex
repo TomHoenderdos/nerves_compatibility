@@ -157,8 +157,9 @@ defmodule PortalWeb.SiteComponents do
 
   @doc """
   The package kind tag: the NIF language, "port", "pure Elixir" or
-  "native deps", from a package's `native_components` map (or `nil`, for
-  which it renders nothing).
+  "native deps", from a package's `native_components` map. It renders
+  nothing for `nil`, and nothing for Nerves tooling, which is never built
+  and which the "Native deps" filter (basis `firmware`) does not list.
   """
   attr :native, :any, required: true
 
@@ -373,12 +374,15 @@ defmodule PortalWeb.SiteComponents do
 
   defp kind_label(nil), do: nil
 
+  # `port_languages` is in every map the worker writes, an empty list when
+  # the package ships no port program (`NccWorker.NativeLang`), so a port
+  # is a non-empty list, not the key being there.
   defp kind_label(native) when is_map(native) do
     cond do
       label = nif_label(native["nif_language"]) -> label
-      Map.has_key?(native, "port_languages") -> "port"
+      match?([_ | _], native["port_languages"]) -> "port"
       native["compatibility_basis"] in ["pure_elixir", "registry_deps"] -> "pure Elixir"
-      Map.has_key?(native, "compatibility_basis") -> "native deps"
+      native["compatibility_basis"] == "firmware" -> "native deps"
       true -> nil
     end
   end
