@@ -283,15 +283,6 @@ defmodule Portal.Catalog.DashboardCharacterizationTest do
              @precompiled_cluster
            ]
 
-    assert data.native ==
-             [
-               %{language: "Pure Elixir / none", packages: 9},
-               %{language: "c", packages: 1},
-               %{language: "rust", packages: 2},
-               %{language: "zig", packages: 1}
-             ]
-             |> Enum.sort_by(& &1.packages, :desc)
-
     assert data.rates == [
              %{system_pkg: "host", pass: 2, total: 2, rate: 1.0},
              %{system_pkg: "nerves_system_rpi0", pass: 0, total: 1, rate: 0.0},
@@ -299,74 +290,6 @@ defmodule Portal.Catalog.DashboardCharacterizationTest do
              %{system_pkg: "nerves_system_rpi4", pass: 2, total: 7, rate: 2 / 7},
              %{system_pkg: "nerves_system_rpi5", pass: 0, total: 1, rate: 0.0},
              %{system_pkg: "nerves_system_x86_64", pass: 3, total: 5, rate: 3 / 5}
-           ]
-
-    assert data.recent_pass == [
-             %{
-               package: "golf",
-               version: "1.0.0",
-               finished_at: utc("2026-07-06T10:00:00Z"),
-               overall_status: :pass
-             },
-             %{
-               package: "alpha",
-               version: "1.0.0",
-               finished_at: utc("2026-07-05T10:00:00Z"),
-               overall_status: :pass
-             },
-             %{
-               package: "bravo",
-               version: "1.0.0",
-               finished_at: utc("2026-07-04T10:00:00Z"),
-               overall_status: :pass
-             },
-             %{
-               package: "charlie",
-               version: "1.0.0",
-               finished_at: utc("2026-07-03T10:00:00Z"),
-               overall_status: :pass
-             },
-             %{
-               package: "hotel",
-               version: "1.0.0",
-               finished_at: utc("2026-07-02T13:00:00Z"),
-               overall_status: :pass
-             },
-             %{
-               package: "delta",
-               version: "1.0.0",
-               finished_at: utc("2026-07-02T10:00:00Z"),
-               overall_status: :pass
-             }
-           ]
-
-    # alpha's old failure is a run of its own; `recent_runs` reads every run,
-    # not only the latest.
-    assert data.recent_fail == [
-             %{
-               package: "lima",
-               version: "1.0.0",
-               finished_at: utc("2026-07-01T14:00:00Z"),
-               overall_status: :error
-             },
-             %{
-               package: "kilo",
-               version: "1.0.0",
-               finished_at: utc("2026-07-01T13:00:00Z"),
-               overall_status: :fail
-             },
-             %{
-               package: "juliet",
-               version: "1.0.0",
-               finished_at: utc("2026-07-01T12:00:00Z"),
-               overall_status: :fail
-             },
-             %{
-               package: "alpha",
-               version: "1.0.0",
-               finished_at: utc("2026-07-01T10:00:00Z"),
-               overall_status: :fail
-             }
            ]
 
     # golf's latest run is golf-open (unfinished, nil `finished_at`), so it
@@ -398,12 +321,11 @@ defmodule Portal.Catalog.DashboardCharacterizationTest do
     assert data.last_run == "2026-07-06T10:00:00.000000Z"
   end
 
-  test "recent runs stop at the limit" do
+  test "recent results stop at the limit" do
     seed()
 
     data = Catalog.dashboard(3, 2)
-    assert Enum.map(data.recent_pass, & &1.package) == ["golf", "alpha"]
-    assert Enum.map(data.recent_fail, & &1.package) == ["lima", "kilo"]
+    assert Enum.map(data.recent, & &1.package) == ["alpha", "bravo"]
   end
 
   test "an empty catalog" do
@@ -412,10 +334,7 @@ defmodule Portal.Catalog.DashboardCharacterizationTest do
     assert data == %{
              counts: %{unique: 0, pass: 0, fail: 0, partial: 0, skipped: 0, unknown: 0},
              clusters: [],
-             native: [],
              rates: [],
-             recent_pass: [],
-             recent_fail: [],
              recent: [],
              last_run: nil
            }

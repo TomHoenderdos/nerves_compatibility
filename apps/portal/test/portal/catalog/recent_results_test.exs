@@ -6,7 +6,7 @@ defmodule Portal.Catalog.RecentResultsTest do
   alias Portal.Catalog
   alias Portal.Catalog.Ingestion
 
-  defp ingest(name, run_id, finished_at, systems) do
+  defp ingest(name, run_id, finished_at, systems, native \\ nil) do
     dir = Path.join(System.tmp_dir!(), "rr-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
@@ -14,7 +14,7 @@ defmodule Portal.Catalog.RecentResultsTest do
     {:ok, run} =
       Ingestion.ingest(
         %{
-          "package" => %{"name" => name, "version" => "1.0.0"},
+          "package" => %{"name" => name, "version" => "1.0.0", "native_components" => native},
           "finished_at" => finished_at,
           "systems" => systems
         },
@@ -125,6 +125,24 @@ defmodule Portal.Catalog.RecentResultsTest do
              "nerves_system_rpi4" => "pass",
              "nerves_system_bbb" => "fail"
            }
+  end
+
+  # The home row renders an assessment (`pure_elixir`, `registry_deps`) or
+  # Nerves tooling differently from a firmware build, and its verdict needs
+  # the basis (`Portal.Catalog.Verdict`).
+  test "carries the package's compatibility basis, nil when it has none" do
+    ingest(
+      "assessed",
+      "assessed-1",
+      "2026-07-02T10:00:00Z",
+      %{"pure_elixir" => %{"status" => "pass"}},
+      %{"compatibility_basis" => "pure_elixir", "port_languages" => []}
+    )
+
+    ingest("legacy", "legacy-1", "2026-07-01T10:00:00Z", %{"host" => %{"status" => "pass"}})
+
+    assert [%{package: "assessed", basis: "pure_elixir"}, %{package: "legacy", basis: nil}] =
+             Catalog.recent_results(5)
   end
 
   test "a package with no run is left out" do

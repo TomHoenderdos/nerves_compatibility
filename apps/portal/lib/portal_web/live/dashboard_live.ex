@@ -5,6 +5,7 @@ defmodule PortalWeb.DashboardLive do
 
   alias Portal.Catalog
   alias Portal.Catalog.BoardOrder
+  alias Portal.Catalog.Verdict
   alias PortalWeb.PrecompiledHomeHTML
 
   @impl true
@@ -213,28 +214,49 @@ defmodule PortalWeb.DashboardLive do
 
   # One row of `Catalog.recent_results/1`: the package name and version
   # (the name link's `::after` covers the whole row, styled in
-  # `site-home.css`), its target grid, a verdict pill and when it finished.
+  # `site-home.css`), what was checked, a verdict pill and when it finished.
+  #
+  # What was checked follows the basis, as on `/packages`: a firmware build
+  # shows its target grid; a pure-Elixir or registry-assessed package, with
+  # no Nerves board to build for, a "no native code" line; Nerves tooling,
+  # never built, one "not checked" line. The pill is `Portal.Catalog.Verdict`,
+  # the rule `/packages`, the package page and the badge share.
   attr :row, :map, required: true
 
   defp latest_row(assigns) do
-    cells = BoardOrder.cells(assigns.row.statuses)
+    shape = row_shape(assigns.row.basis)
+    cells = if shape == :grid, do: BoardOrder.cells(assigns.row.statuses), else: []
     {passing, built} = BoardOrder.score(cells)
+
+    verdict =
+      assigns.row.statuses
+      |> Map.values()
+      |> Verdict.of(assigns.row.basis)
+      |> pill_verdict()
 
     assigns =
       assigns
+      |> assign(:shape, shape)
       |> assign(:cells, cells)
       |> assign(:bar_label, "#{passing} of #{built} boards build")
-      |> assign(:verdict, row_verdict(cells))
+      |> assign(:verdict, verdict)
       |> assign(:time, row_time(assigns.row.finished_at))
 
     ~H"""
-    <div class="n-home-row">
+    <div id={"home-row-#{@row.package}"} class="n-home-row">
       <a class="n-home-row__name" href={~p"/packages/#{@row.package}"}>
         <span class="n-home-row__pkg">{@row.package}</span>
         <span class="n-home-row__ver">{@row.version}</span>
       </a>
       <span class="n-home-row__grid">
-        <.target_grid cells={@cells} bar_label={@bar_label} />
+        <%= case @shape do %>
+          <% :assumed -> %>
+            <span class="n-assumed">no native code · no firmware build needed</span>
+          <% :tooling -> %>
+            <span class="n-assumed n-assumed--neutral">Nerves tooling · not checked</span>
+          <% :grid -> %>
+            <.target_grid cells={@cells} bar_label={@bar_label} />
+        <% end %>
       </span>
       <span><.verdict_pill verdict={@verdict} /></span>
       <span class="n-home-row__time">{@time}</span>
@@ -242,27 +264,17 @@ defmodule PortalWeb.DashboardLive do
     """
   end
 
-  # `:compatible` when every board the package built for passed and it built
-  # for at least one (`BoardOrder.score/1` returns `{n, n}`, `n > 0`);
-  # `:issues` when any built board failed or errored. A row with no built
-  # board at all -- an assessment (`pure_elixir`, `registry_deps`) or a
-  # `nerves_tooling` skip, which `BoardOrder.score/1` never counts -- goes by
-  # whether `host` passed instead.
-  defp row_verdict(cells) do
-    case BoardOrder.score(cells) do
-      {n, n} when n > 0 ->
-        :compatible
-
-      {_passing, built} when built > 0 ->
-        :issues
-
-      _ ->
-        case Enum.find(cells, &(&1.group == :host)) do
-          %{status: :pass} -> :compatible
-          _ -> :issues
-        end
+  defp row_shape(basis) do
+    cond do
+      Verdict.assumed_basis?(basis) -> :assumed
+      basis == "nerves_tooling" -> :tooling
+      true -> :grid
     end
   end
+
+  # A row with no results has nothing checked: the pill says so.
+  defp pill_verdict(:none), do: :not_checked
+  defp pill_verdict(verdict), do: verdict
 
   # `HH:MM` for a result finished today (UTC), else the bare date (`3 Dec`):
   # a visitor scanning the list cares about "just now" versus "a while ago",
