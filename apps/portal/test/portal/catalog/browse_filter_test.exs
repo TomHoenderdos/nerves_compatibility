@@ -163,11 +163,11 @@ defmodule Portal.Catalog.BrowseFilterTest do
     end
   end
 
-  # Ruling R11: a verdict chip's count must equal what clicking it returns
-  # (an empty search, no kind filter), not `Portal.Catalog.package_status_counts/0`'s
-  # rollup, which has no notion of "assumed" and so counted "assumed_pure"
-  # (a pure-Elixir package with a passing `host` row) under `pass` even
-  # though the `:compatible` filter itself excludes it.
+  # A verdict chip's count must equal what clicking it returns (an empty
+  # search, no kind filter). `Portal.Catalog.package_status_counts/0`'s
+  # rollup, which the chips once read, has no notion of "assumed" and so
+  # counted "assumed_pure" (a pure-Elixir package with a passing `host` row)
+  # under `pass` even though the `:compatible` filter itself excludes it.
   describe "verdict_counts/0" do
     setup do
       seed()
@@ -198,6 +198,180 @@ defmodule Portal.Catalog.BrowseFilterTest do
       assert counts.compatible == 3
       assert counts.issues == 1
       assert counts.assumed == 2
+    end
+  end
+
+  # Every shape a package's latest run takes, with the verdict
+  # `Portal.Catalog.Verdict` gives it. The row (the card's `verdict`), the
+  # verdict filter it appears under and that chip's count must all agree.
+  @shapes %{
+    "shape_all_pass" => :compatible,
+    "shape_pass_fail" => :issues,
+    "shape_partial" => :issues,
+    "shape_all_skipped" => :not_checked,
+    "shape_error" => :issues,
+    "shape_pure" => :assumed,
+    "shape_registry" => :assumed,
+    "nerves_system_shape" => :not_checked,
+    "shape_no_run" => :none
+  }
+
+  defp seed_shapes do
+    firmware = %{"compatibility_basis" => "firmware"}
+
+    ingest(
+      "shape_all_pass",
+      "shape_all_pass-1",
+      %{
+        "host" => %{"status" => "pass"},
+        "nerves_system_rpi4" => %{"status" => "pass"},
+        "nerves_system_bbb" => %{"status" => "pass"}
+      },
+      firmware
+    )
+
+    ingest(
+      "shape_pass_fail",
+      "shape_pass_fail-1",
+      %{
+        "nerves_system_rpi4" => %{"status" => "pass"},
+        "nerves_system_bbb" => %{"status" => "fail"}
+      },
+      firmware
+    )
+
+    ingest(
+      "shape_partial",
+      "shape_partial-1",
+      %{
+        "nerves_system_rpi4" => %{"status" => "pass"},
+        "nerves_system_bbb" => %{"status" => "skipped"}
+      },
+      firmware
+    )
+
+    ingest(
+      "shape_all_skipped",
+      "shape_all_skipped-1",
+      %{"nerves_system_rpi4" => %{"status" => "skipped"}},
+      firmware
+    )
+
+    ingest(
+      "shape_error",
+      "shape_error-1",
+      %{"host" => %{"status" => "pass"}, "nerves_system_rpi4" => %{"status" => "error"}},
+      firmware
+    )
+
+    ingest("shape_pure", "shape_pure-1", %{"pure_elixir" => %{"status" => "pass"}}, %{
+      "compatibility_basis" => "pure_elixir",
+      "port_languages" => []
+    })
+
+    {:ok, _} = Portal.Catalog.RegistryAssessment.record("shape_registry", "1.0.0", nil)
+    {:ok, _} = Portal.Catalog.ToolingSkip.record("nerves_system_shape", "1.0.0", nil)
+    package_fixture("shape_no_run")
+    request_fixture("shape_placeholder")
+  end
+
+  defp all_cards do
+    {cards, count} = Browse.page("", 0, 1000, no_filter())
+    assert length(cards) == count
+    cards
+  end
+
+  describe "one verdict per package" do
+    setup do
+      seed_shapes()
+      :ok
+    end
+
+    test "each shape's row carries the verdict Portal.Catalog.Verdict gives it" do
+      verdicts =
+        for card <- all_cards(), not card.placeholder?, into: %{}, do: {card.name, card.verdict}
+
+      assert verdicts == @shapes
+    end
+
+    test "each verdict filter lists exactly the rows that show that verdict" do
+      cards = all_cards()
+
+      for verdict <- [:compatible, :issues, :assumed] do
+        expected =
+          cards
+          |> Enum.filter(&(not &1.placeholder? and &1.verdict == verdict))
+          |> Enum.map(& &1.name)
+          |> Enum.sort()
+
+        assert names(Browse.page("", 0, 1000, %{verdict: verdict, kind: nil})) == expected,
+               "the #{verdict} filter and the #{verdict} rows disagree"
+      end
+    end
+
+    test "a row under no verdict chip is not checked, has no result, or is a placeholder" do
+      filtered =
+        for verdict <- [:compatible, :issues, :assumed],
+            name <- names(Browse.page("", 0, 1000, %{verdict: verdict, kind: nil})),
+            do: name
+
+      unfiltered = Enum.reject(all_cards(), &(&1.name in filtered))
+
+      assert Enum.sort(Enum.map(unfiltered, & &1.name)) ==
+               ["nerves_system_shape", "shape_all_skipped", "shape_no_run", "shape_placeholder"]
+
+      assert Enum.all?(unfiltered, &(&1.placeholder? or &1.verdict in [:not_checked, :none]))
+    end
+
+    test "each chip count equals its filter's length" do
+      counts = Browse.verdict_counts()
+
+      for verdict <- [:compatible, :issues, :assumed] do
+        {entries, count} = Browse.page("", 0, 1000, %{verdict: verdict, kind: nil})
+        assert length(entries) == count
+        assert Map.fetch!(counts, verdict) == count, "the #{verdict} chip miscounts"
+      end
+
+      assert counts.all == length(all_cards())
+      assert counts == %{all: 10, compatible: 1, issues: 3, assumed: 2}
+    end
+  end
+
+  # With the cache on, as in production: the filter reads the same cached
+  # buckets the chip counts do, so a build landing between two reads moves
+  # neither until the entry refreshes. The filter used to run its own
+  # whole-catalog aggregate per request while the counts were cached, so the
+  # two disagreed for up to a TTL.
+  describe "with the cache on" do
+    setup do
+      original = Application.get_env(:portal, Portal.Catalog.Cache, [])
+      Application.put_env(:portal, Portal.Catalog.Cache, ttl_ms: 60_000)
+      Portal.Catalog.Cache.flush()
+
+      on_exit(fn ->
+        Application.put_env(:portal, Portal.Catalog.Cache, original)
+        Portal.Catalog.Cache.flush()
+      end)
+
+      seed()
+      :ok
+    end
+
+    test "the compatible filter and its count move together" do
+      assert Browse.verdict_counts().compatible == 3
+      assert {_entries, 3} = Browse.page("", 0, 60, %{verdict: :compatible, kind: nil})
+
+      ingest("late_compat", "late_compat-1", %{"nerves_system_rpi4" => %{"status" => "pass"}}, %{
+        "compatibility_basis" => "firmware"
+      })
+
+      assert Browse.verdict_counts().compatible == 3
+      assert {_entries, 3} = Browse.page("", 0, 60, %{verdict: :compatible, kind: nil})
+
+      Portal.Catalog.Cache.flush()
+
+      assert Browse.verdict_counts().compatible == 4
+      assert {_entries, 4} = Browse.page("", 0, 60, %{verdict: :compatible, kind: nil})
     end
   end
 end

@@ -6,6 +6,7 @@ defmodule PortalWeb.PackageLive do
   alias Portal.Catalog.BoardOrder
   alias Portal.Catalog.FindingTriage
   alias Portal.Catalog.TargetTriples
+  alias Portal.Catalog.Verdict
   alias PortalWeb.Plugs.RequireAdmin
   alias PortalWeb.SiteComponents
 
@@ -791,20 +792,11 @@ defmodule PortalWeb.PackageLive do
     end
   end
 
-  # Same three-way split as the badge (`PortalWeb.CatalogApiController`), so
-  # the page never contradicts the image at its top. `:assumed` covers the two
-  # assessments that pass without a firmware build; they have their own copy.
-  defp verdict(systems) do
-    statuses = Enum.map(systems, & &1.status)
-
-    cond do
-      statuses == [] -> :none
-      Enum.all?(statuses, &(&1 == "skipped")) -> :not_checked
-      basis(systems) in ["pure_elixir", "registry_deps"] -> :assumed
-      Enum.all?(statuses, &(&1 == "pass")) -> :compatible
-      true -> :issues
-    end
-  end
+  # `Portal.Catalog.Verdict`: the badge's rule (`PortalWeb.CatalogApiController`),
+  # so the page never contradicts the image at its top, and the one the home
+  # page and `/packages` show. `:assumed` covers the two assessments that pass
+  # without a firmware build; they have their own copy.
+  defp verdict(systems), do: Verdict.of(Enum.map(systems, & &1.status), basis(systems))
 
   defp verdict_text(:compatible, _systems),
     do: "This package compiles cleanly for all tested hardware using Nerves."
@@ -877,7 +869,23 @@ defmodule PortalWeb.PackageLive do
       |> Map.put(:failure_category, extra && extra.failure_category)
       |> Map.put(:log_tail, extra && extra.log_tail)
     end)
-    |> Enum.sort_by(& &1.system_pkg)
+    |> sort_rows()
+  end
+
+  # Board order, the order of every target grid on the site: an assessment
+  # row (`pure_elixir`, `registry_deps`, `nerves_tooling`) first, since it is
+  # the verdict rather than a build, then the boards in `BoardOrder` order
+  # (host first), then any system `BoardOrder` does not list, by name
+  # (`board_rank/2`, which "Why it fails" sorts its boards by too).
+  defp sort_rows(systems) do
+    boards =
+      BoardOrder.boards()
+      |> Enum.with_index()
+      |> Map.new(fn {board, index} -> {board.system_pkg, {index, board.name}} end)
+
+    Enum.sort_by(systems, fn %{system_pkg: pkg} ->
+      if assessment?(pkg), do: {0, pkg}, else: {1, board_rank(boards, pkg)}
+    end)
   end
 
   defp failing?(%{status: status}), do: status in ["fail", "error"]
@@ -898,15 +906,17 @@ defmodule PortalWeb.PackageLive do
     if assessment?(system.system_pkg), do: nil, else: system.system_version
   end
 
-  # The Result column (Ruling R7): a failed or errored row gets its
-  # failure's title (fail ink in the template) and one plain sentence from
-  # `Portal.Catalog.failure_summary/2`. A passing firmware row
-  # (`nerves_system_*`) reads "Firmware builds"; a passing row that built
-  # nothing against a target -- the host, or an assessment
-  # (`pure_elixir`/`registry_deps`) -- reads "Compiles on the build
-  # machine". A `skipped` row (e.g. `nerves_tooling`,
-  # `Portal.Catalog.ToolingSkip`) reads "Not built"; anything else
-  # (a status this table doesn't otherwise name) reads "Not checked yet".
+  # The Result column: a failed or errored row gets its failure's title
+  # (fail ink in the template) and one plain sentence from
+  # `Portal.Catalog.failure_summary/2`, so the reason sits beside the row
+  # instead of only in its log. A passing firmware row (`nerves_system_*`)
+  # reads "Firmware builds"; a passing row that built nothing against a
+  # target -- the host, or an assessment (`pure_elixir`/`registry_deps`) --
+  # reads "Compiles on the build machine", since no firmware was built. A
+  # `skipped` row (e.g. `nerves_tooling`, `Portal.Catalog.ToolingSkip`)
+  # reads "Skipped", its status pill's word: "Not built" is the grid
+  # legend's word for a board with no result in the run. Anything else (a
+  # status this table doesn't otherwise name) reads "Not checked yet".
   defp result_text(%{status: status} = system) when status in ["fail", "error"] do
     summary =
       Catalog.failure_summary(system.failure_category, Architecture.label(system.system_pkg))
@@ -918,7 +928,7 @@ defmodule PortalWeb.PackageLive do
     do: {nil, "Firmware builds"}
 
   defp result_text(%{status: "pass"}), do: {nil, "Compiles on the build machine"}
-  defp result_text(%{status: "skipped"}), do: {nil, "Not built"}
+  defp result_text(%{status: "skipped"}), do: {nil, "Skipped"}
   defp result_text(_system), do: {nil, "Not checked yet"}
 
   # The table footer's date: the oldest `carried_at` among the failing or

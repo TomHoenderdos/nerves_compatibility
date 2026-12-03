@@ -4,7 +4,7 @@ defmodule PortalWeb.DashboardLiveTest do
   import Phoenix.LiveViewTest
   alias Portal.Catalog.Ingestion
 
-  defp ingest_systems(name, systems, finished_at \\ "2026-07-04T10:00:00Z") do
+  defp ingest_systems(name, systems, finished_at \\ "2026-07-04T10:00:00Z", native \\ nil) do
     dir = Path.join(System.tmp_dir!(), "dash-#{System.unique_integer([:positive])}")
     File.mkdir_p!(dir)
     on_exit(fn -> File.rm_rf(dir) end)
@@ -12,7 +12,7 @@ defmodule PortalWeb.DashboardLiveTest do
     {:ok, _} =
       Ingestion.ingest(
         %{
-          "package" => %{"name" => name, "version" => "1.0.0"},
+          "package" => %{"name" => name, "version" => "1.0.0", "native_components" => native},
           "finished_at" => finished_at,
           "systems" => systems
         },
@@ -58,6 +58,63 @@ defmodule PortalWeb.DashboardLiveTest do
 
       assert html =~ "freshpkg"
       assert has_element?(view, "#home-latest .n-mk[data-tip]")
+    end
+
+    # An assessment run has no host row and no board rows: one
+    # `pure_elixir` or `registry_deps` row. The row must not fall back to
+    # "issues" over an empty grid.
+    test "a pure-Elixir package is assumed compatible, with no grid", %{conn: conn} do
+      ingest_systems(
+        "homepure",
+        %{"pure_elixir" => %{"status" => "pass"}},
+        "2026-07-04T10:00:00Z",
+        %{"compatibility_basis" => "pure_elixir", "port_languages" => []}
+      )
+
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(view, "#home-row-homepure", "no native code · no firmware build needed")
+      assert has_element?(view, "#home-row-homepure .n-pill", "✓ assumed")
+      refute has_element?(view, "#home-row-homepure .n-mk")
+    end
+
+    test "a registry-assessed package is assumed compatible, with no grid", %{conn: conn} do
+      {:ok, _run} = Portal.Catalog.RegistryAssessment.record("homereg", "1.0.0", nil)
+
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(view, "#home-row-homereg", "no native code · no firmware build needed")
+      assert has_element?(view, "#home-row-homereg .n-pill", "✓ assumed")
+      refute has_element?(view, "#home-row-homereg .n-mk")
+    end
+
+    # ToolingSkip exists so a new Nerves system or toolchain release never
+    # reads as broken: the row says it was not checked, in one line.
+    test "a Nerves tooling package is not checked, with no grid", %{conn: conn} do
+      {:ok, _run} = Portal.Catalog.ToolingSkip.record("nerves_system_hometool", "1.0.0", nil)
+
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      row = "#home-row-nerves_system_hometool"
+      assert has_element?(view, row, "Nerves tooling · not checked")
+      assert has_element?(view, row <> " .n-pill", "? not checked")
+      refute has_element?(view, row <> " .n-pill", "issues")
+      refute has_element?(view, row <> " .n-mk")
+    end
+
+    # The badge calls a run that passed some boards and skipped the rest
+    # "compatibility issues"; the home row agrees with it.
+    test "a run that passed some boards and skipped the rest shows issues", %{conn: conn} do
+      ingest_systems("homepartial", %{
+        "host" => %{"status" => "pass"},
+        "nerves_system_rpi4" => %{"status" => "pass"},
+        "nerves_system_bbb" => %{"status" => "skipped"}
+      })
+
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(view, "#home-row-homepartial .n-pill", "✕ issues")
+      assert has_element?(view, "#home-row-homepartial .n-mk")
     end
   end
 

@@ -20,16 +20,22 @@ defmodule Portal.Catalog.Browse do
 
   A card also carries `systems` (`%{system_pkg => status}`, the latest run's
   system results keyed without `@version`, for `Portal.Catalog.BoardOrder`),
-  `native` (the package's `native_components` map, or `nil`) and `checked_at`
-  (the package's `last_run_at`), which the `/packages` board grid, kind tag
-  and "Checked" column render. A placeholder has none of a real run, so all
-  three are empty (`%{}`, `nil`, `nil`).
+  `native` (the package's `native_components` map, or `nil`), `checked_at`
+  (the package's `last_run_at`) and `verdict` (`Portal.Catalog.Verdict.of/2`
+  over the run's statuses and the package's basis), which the `/packages`
+  board grid, kind tag, "Checked" column and verdict pill render. A
+  placeholder has none of a real run, so all four are empty (`%{}`, `nil`,
+  `nil`, `nil`).
+
+  The verdict filter and its chip counts read one cached value,
+  `verdict_buckets/0`, which sorts every package by the same rule in SQL.
   """
 
   import Ecto.Query
 
   alias Portal.Catalog.Cache
   alias Portal.Catalog.LatestRun
+  alias Portal.Catalog.Verdict
   alias Portal.Repo
 
   @placeholder_statuses ["accepted", "queued", "error"]
@@ -76,15 +82,15 @@ defmodule Portal.Catalog.Browse do
 
   @doc """
   The `/packages` verdict chip counts: how many entries `page/4` returns for
-  each value of `filters.verdict`, with an empty search and no kind filter --
-  so a chip's displayed count always equals what clicking it shows (Ruling
-  R11; this replaced reading `compatible`/`issues` off
-  `Portal.Catalog.package_status_counts/0`, whose rollup has no notion of
-  "assumed" and so counted an assumed package with a passing host row under
-  `pass` -- a count the `:compatible` filter itself excludes).
+  each value of `filters.verdict`, with an empty search and no kind filter,
+  so a chip's displayed count always equals what clicking it shows.
 
-  Cached the same way `package_status_counts/0` is, under its own
-  `Portal.Catalog.Cache` key, so a page mount never runs this query cold.
+  Derived from `verdict_buckets/0` on every call, the same cached value the
+  filter itself reads, so a count and its filter never come from two
+  different moments. `Portal.Catalog.package_status_counts/0`, which the
+  chips read before, has no notion of "assumed" and counted an assumed
+  package with a passing host row under `pass`, a package the `:compatible`
+  filter excludes.
   """
   @spec verdict_counts() :: %{
           all: non_neg_integer(),
@@ -93,56 +99,91 @@ defmodule Portal.Catalog.Browse do
           assumed: non_neg_integer()
         }
   def verdict_counts do
-    Cache.fetch(:browse_verdict_counts, &compute_verdict_counts/0)
+    buckets = verdict_buckets()
+
+    %{
+      all: buckets.all,
+      compatible: length(buckets.compatible),
+      issues: length(buckets.issues),
+      assumed: buckets.assumed
+    }
   end
 
-  # Two queries rather than one: `all` is the unfiltered `listing/2` count,
-  # which is a `UNION ALL` with placeholders (a different table, `
-  # portal_scan_requests`); `compatible`/`issues`/`assumed` are one
-  # `FILTER`-aggregate pass over `catalog_packages` alone, the same
-  # `not_assumed_clause/0`, `vb.bucket` (`verdict_buckets/0`) and
-  # `assumed_clause/0` conditions `apply_verdict_filter/2` applies as a
-  # `where`, here as `count(*) FILTER (WHERE ...)` instead.
-  defp compute_verdict_counts do
-    all =
-      from(l in subquery(listing("%%", %{verdict: nil, kind: nil})), select: count())
+  @doc """
+  Every catalog package sorted by `Portal.Catalog.Verdict`, cached under one
+  `Portal.Catalog.Cache` key:
+
+    * `compatible`, `issues`: the ids of the packages with that verdict
+    * `assumed`: how many packages are assumed compatible
+    * `assumed_excluded`: the ids of packages with an assumed basis whose
+      verdict is not `:assumed` (no results, or every result skipped)
+    * `all`: the unfiltered listing's length (packages and placeholders)
+
+  The verdict filter narrows by these ids rather than aggregating the whole
+  catalog per request: a LiveView runs `handle_params/3` on the dead render
+  and again on connect, every "load more" pages again, and the chips are
+  plain links a crawler can walk. Assumed packages, most of the catalog, are
+  matched by their basis instead of by a list of ids.
+  """
+  @spec verdict_buckets() :: %{
+          compatible: [Ecto.UUID.t()],
+          issues: [Ecto.UUID.t()],
+          assumed: non_neg_integer(),
+          assumed_excluded: [Ecto.UUID.t()],
+          all: non_neg_integer()
+        }
+  def verdict_buckets do
+    Cache.fetch(:browse_verdict_buckets, &compute_verdict_buckets/0)
+  end
+
+  # Two queries: the packages, one aggregate over `bucket_query/0`; and the
+  # placeholders (a different table, `portal_scan_requests`), counted the
+  # way the unfiltered listing unions them in.
+  defp compute_verdict_buckets do
+    placeholders =
+      from(l in subquery(placeholders("%%")), select: count())
       |> Repo.one!()
 
-    from(p in "catalog_packages",
-      left_join: vb in subquery(verdict_buckets()),
-      on: vb.package_id == p.id,
-      select: %{
-        compatible:
-          fragment(
-            """
-            count(*) FILTER (
-              WHERE coalesce(?->>'compatibility_basis', '') NOT IN ('pure_elixir', 'registry_deps')
-                AND ? = 'pass'
+    buckets =
+      from(b in subquery(bucket_query()),
+        select: %{
+          packages: count(),
+          compatible:
+            type(
+              fragment(
+                "coalesce(array_agg(?) FILTER (WHERE ? = 'compatible'), '{}')",
+                b.package_id,
+                b.bucket
+              ),
+              {:array, Ecto.UUID}
+            ),
+          issues:
+            type(
+              fragment(
+                "coalesce(array_agg(?) FILTER (WHERE ? = 'issues'), '{}')",
+                b.package_id,
+                b.bucket
+              ),
+              {:array, Ecto.UUID}
+            ),
+          assumed: fragment("count(*) FILTER (WHERE ? = 'assumed')", b.bucket),
+          assumed_excluded:
+            type(
+              fragment(
+                "coalesce(array_agg(?) FILTER (WHERE ? AND ? <> 'assumed'), '{}')",
+                b.package_id,
+                b.assumed_basis,
+                b.bucket
+              ),
+              {:array, Ecto.UUID}
             )
-            """,
-            p.native_components,
-            vb.bucket
-          ),
-        issues:
-          fragment(
-            """
-            count(*) FILTER (
-              WHERE coalesce(?->>'compatibility_basis', '') NOT IN ('pure_elixir', 'registry_deps')
-                AND ? = 'fail'
-            )
-            """,
-            p.native_components,
-            vb.bucket
-          ),
-        assumed:
-          fragment(
-            "count(*) FILTER (WHERE coalesce(?->>'compatibility_basis', '') IN ('pure_elixir', 'registry_deps'))",
-            p.native_components
-          )
-      }
-    )
-    |> Repo.one!()
-    |> Map.put(:all, all)
+        }
+      )
+      |> Repo.one!()
+
+    buckets
+    |> Map.take([:compatible, :issues, :assumed, :assumed_excluded])
+    |> Map.put(:all, buckets.packages + placeholders)
   end
 
   # `LIKE '%term%'` rather than `strpos`: a trigram index can serve the former,
@@ -155,16 +196,15 @@ defmodule Portal.Catalog.Browse do
   end
 
   # No filter: the union of catalog packages and placeholders, as before.
-  # A verdict or kind filter drops placeholders (Ruling: a placeholder is
-  # none of compatible, issues, assumed, or any kind) and narrows the
-  # catalog side by `filters`.
+  # A verdict or kind filter drops placeholders and narrows the catalog side
+  # by `filters`: a placeholder has no run yet, so it has no verdict and no
+  # kind to match.
   defp listing(pattern, %{verdict: nil, kind: nil}) do
     union_all(packages(pattern), ^placeholders(pattern))
   end
 
   defp listing(pattern, filters) do
     packages(pattern)
-    |> join(:left, [p], vb in subquery(verdict_buckets()), on: vb.package_id == p.id)
     |> apply_kind_filter(filters.kind)
     |> apply_verdict_filter(filters.verdict)
   end
@@ -184,42 +224,52 @@ defmodule Portal.Catalog.Browse do
     )
   end
 
-  # The same rollup CASE as `Portal.Catalog.package_status_counts/0`
-  # (`compute_package_status_counts`'s `buckets`), one row per package
-  # instead of grouped into a total, so the verdict filter can narrow to
-  # just the matching packages rather than only counting them.
-  defp verdict_buckets do
-    from([s, r] in latest_run_results(),
-      group_by: r.package_id,
-      select: %{
-        package_id: r.package_id,
-        bucket:
-          fragment(
-            """
-            CASE
-              WHEN bool_or(? IN ('fail', 'error')) THEN 'fail'
-              WHEN bool_and(? = 'pass') THEN 'pass'
-              WHEN bool_and(? = 'skipped') THEN 'skipped'
-              WHEN bool_or(? = 'pass') THEN 'partial'
-              ELSE 'unknown'
-            END
-            """,
-            s.status,
-            s.status,
-            s.status,
-            s.status
-          )
-      }
-    )
-  end
-
-  defp latest_run_results do
+  # `Portal.Catalog.Verdict.of/2` in SQL, one row per catalog package: the
+  # WHENs are its `cond` clauses, in the same order, over the statuses of the
+  # package's latest run and its `native_components` basis. A package with no
+  # run, or a run with no results, is `none`. `assumed_basis` is the basis
+  # half alone, for `assumed_excluded`.
+  #
+  # Grouped by `p.id`, the primary key, so the package's own columns can be
+  # read in the select without being grouped by.
+  defp bucket_query do
     latest =
       from(r in LatestRun.query(),
         select: %{id: r.id, package_id: r.package_id}
       )
 
-    from(s in "catalog_system_results", join: r in subquery(latest), on: r.id == s.run_id)
+    from(p in "catalog_packages",
+      left_join: r in subquery(latest),
+      on: r.package_id == p.id,
+      left_join: s in "catalog_system_results",
+      on: s.run_id == r.id,
+      group_by: p.id,
+      select: %{
+        package_id: p.id,
+        assumed_basis:
+          fragment(
+            "coalesce(?->>'compatibility_basis', '') IN ('pure_elixir', 'registry_deps')",
+            p.native_components
+          ),
+        bucket:
+          fragment(
+            """
+            CASE
+              WHEN count(?) = 0 THEN 'none'
+              WHEN bool_and(? = 'skipped') THEN 'not_checked'
+              WHEN coalesce(?->>'compatibility_basis', '') IN ('pure_elixir', 'registry_deps')
+                THEN 'assumed'
+              WHEN bool_and(? = 'pass') THEN 'compatible'
+              ELSE 'issues'
+            END
+            """,
+            s.status,
+            s.status,
+            p.native_components,
+            s.status
+          )
+      }
+    )
   end
 
   defp apply_kind_filter(query, nil), do: query
@@ -240,18 +290,24 @@ defmodule Portal.Catalog.Browse do
   defp apply_kind_filter(query, :pure), do: where(query, [p], ^assumed_clause())
 
   defp apply_verdict_filter(query, nil), do: query
-  defp apply_verdict_filter(query, :assumed), do: where(query, [p], ^assumed_clause())
 
-  # Ecto only allows a pinned dynamic to stand alone at the top of a
-  # `where`, not mixed inline with `and`/`or`: the combination has to be
-  # built as its own `dynamic/2` first, which is then pinned alone.
-  defp apply_verdict_filter(query, :compatible) do
-    where(query, [p, vb], ^dynamic([p, vb], ^not_assumed_clause() and vb.bucket == "pass"))
+  defp apply_verdict_filter(query, :compatible),
+    do: where_id_in(query, verdict_buckets().compatible)
+
+  defp apply_verdict_filter(query, :issues), do: where_id_in(query, verdict_buckets().issues)
+
+  # By basis rather than by id: assumed packages are most of the catalog,
+  # far too many ids to bind. The few with an assumed basis but another
+  # verdict are taken back out.
+  defp apply_verdict_filter(query, :assumed) do
+    excluded = verdict_buckets().assumed_excluded
+
+    query
+    |> where(^assumed_clause())
+    |> where([p], p.id not in type(^excluded, {:array, Ecto.UUID}))
   end
 
-  defp apply_verdict_filter(query, :issues) do
-    where(query, [p, vb], ^dynamic([p, vb], ^not_assumed_clause() and vb.bucket == "fail"))
-  end
+  defp where_id_in(query, ids), do: where(query, [p], p.id in type(^ids, {:array, Ecto.UUID}))
 
   defp nif_language_clause(lang) do
     dynamic([p], fragment("lower(?->>'nif_language') = ?", p.native_components, ^lang))
@@ -265,19 +321,6 @@ defmodule Portal.Catalog.Browse do
       [p],
       fragment(
         "coalesce(?->>'compatibility_basis', '') IN ('pure_elixir', 'registry_deps')",
-        p.native_components
-      )
-    )
-  end
-
-  # The negation, as its own fragment rather than `not(^assumed_clause())`:
-  # Ecto only allows a pinned dynamic at the top level of a `where`, not
-  # nested inside `not(...)`.
-  defp not_assumed_clause do
-    dynamic(
-      [p],
-      fragment(
-        "coalesce(?->>'compatibility_basis', '') NOT IN ('pure_elixir', 'registry_deps')",
         p.native_components
       )
     )
@@ -335,14 +378,12 @@ defmodule Portal.Catalog.Browse do
   defp card(row, systems_by_package) do
     systems = Map.get(systems_by_package, row.package_id, %{})
     statuses = Map.values(systems)
-    {summary, summary_status} = summarize(statuses)
 
     %{
       name: row.name,
       description: row.description,
       version: row.latest_version && "v#{row.latest_version}",
-      summary: summary,
-      summary_status: summary_status,
+      verdict: Verdict.of(statuses, Verdict.basis(row.native_components)),
       statuses: statuses,
       systems: systems,
       native: row.native_components,
@@ -358,6 +399,7 @@ defmodule Portal.Catalog.Browse do
       version: nil,
       summary: summary,
       summary_status: summary_status,
+      verdict: nil,
       statuses: [],
       systems: %{},
       native: nil,
@@ -386,20 +428,5 @@ defmodule Portal.Catalog.Browse do
     |> Repo.all()
     |> Enum.group_by(&elem(&1, 0), fn {_, pkg, status} -> {pkg, status} end)
     |> Map.new(fn {id, pairs} -> {id, Map.new(pairs)} end)
-  end
-
-  defp summarize(statuses) do
-    cond do
-      statuses == [] -> {"not run", "skipped"}
-      "error" in statuses -> {tally(statuses), "error"}
-      "fail" in statuses -> {tally(statuses), "fail"}
-      Enum.all?(statuses, &(&1 == "pass")) -> {tally(statuses), "pass"}
-      true -> {tally(statuses), "skipped"}
-    end
-  end
-
-  defp tally(statuses) do
-    pass = Enum.count(statuses, &(&1 == "pass"))
-    "#{pass}/#{length(statuses)} pass"
   end
 end

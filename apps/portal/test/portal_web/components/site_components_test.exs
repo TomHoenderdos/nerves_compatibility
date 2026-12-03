@@ -147,6 +147,46 @@ defmodule PortalWeb.SiteComponentsTest do
     test "nothing for nil" do
       assert render_component(&kind_tag/1, native: nil) == ""
     end
+
+    # The shapes the worker really writes: `port_languages` is always there,
+    # an empty list when the package ships no port program
+    # (`NccWorker.NativeLang`), beside the basis.
+    test "an empty port_languages is not a port: the basis decides" do
+      tag = fn basis ->
+        render_component(&kind_tag/1,
+          native: %{"port_languages" => [], "compatibility_basis" => basis}
+        )
+      end
+
+      assert tag.("firmware") =~ "native deps"
+      assert tag.("pure_elixir") =~ "pure Elixir"
+      assert tag.("registry_deps") =~ "pure Elixir"
+      refute tag.("firmware") =~ "port"
+      refute tag.("pure_elixir") =~ "port"
+    end
+
+    test "a port beside a firmware basis" do
+      assert render_component(&kind_tag/1,
+               native: %{"port_languages" => ["c"], "compatibility_basis" => "firmware"}
+             ) =~ ">port<"
+    end
+
+    test "a NIF beside an empty port_languages" do
+      assert render_component(&kind_tag/1,
+               native: %{
+                 "nif_language" => "rust",
+                 "port_languages" => [],
+                 "compatibility_basis" => "firmware"
+               }
+             ) =~ "Rust NIF"
+    end
+
+    # Nerves tooling is never built; the "Native deps" filter (basis
+    # `firmware`) does not list it, so its row carries no kind either.
+    test "nothing for Nerves tooling" do
+      assert render_component(&kind_tag/1, native: %{"compatibility_basis" => "nerves_tooling"}) ==
+               ""
+    end
   end
 
   describe "board_card/1" do

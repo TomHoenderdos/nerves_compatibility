@@ -5,6 +5,7 @@ defmodule PortalWeb.IndexLive do
 
   alias Portal.Catalog.BoardOrder
   alias Portal.Catalog.Browse
+  alias Portal.Catalog.Verdict
 
   # The catalog was ~2,500 packages. Streaming all of them rendered a 3.6 MB
   # document, and because the search form is `phx-change`, every keystroke sent
@@ -42,9 +43,9 @@ defmodule PortalWeb.IndexLive do
      )
      # Independent of the search box and the current filter selection: how
      # many packages each verdict chip would match overall (with an empty
-     # search and no kind filter), so every chip's count is visible at once
-     # and always agrees with what clicking it shows (`Browse.verdict_counts/0`,
-     # Ruling R11; cached there the way `package_status_counts/0` is).
+     # search and no kind filter), so every chip's count is visible at once.
+     # `Browse.verdict_counts/0` derives them from the same cached buckets
+     # the filter reads, so a count always agrees with what clicking it shows.
      |> assign(:verdict_counts, Browse.verdict_counts())}
   end
 
@@ -238,26 +239,30 @@ defmodule PortalWeb.IndexLive do
     """
   end
 
-  # One ledger row: a catalog package's board grid, "Builds" score and verdict,
-  # or a placeholder's status pill (Ruling R2), or an assumed-compatible
-  # package's "no native code" tag in the grid's place (no Nerves board to
-  # build for a pure-Elixir or registry-assessed package).
+  # One ledger row, in one of four shapes (`row_shape/1`):
+  #
+  #   * `:grid`, a built package: its board grid, "Builds" score and verdict.
+  #   * `:placeholder`, a name with a queued or failed first build and no
+  #     catalog row: only a status pill, since it has no run to grid.
+  #   * `:assumed`, a pure-Elixir or registry-assessed package: a "no native
+  #     code" line in the grid's place, since there is no Nerves board to
+  #     build it for.
+  #   * `:tooling`, Nerves tooling (`Portal.Catalog.ToolingSkip`), never
+  #     built: one "not checked" line, and no kind.
+  #
+  # The pill is the card's `Portal.Catalog.Verdict`, the same rule the
+  # verdict filter sorts by.
   attr :id, :string, required: true
   attr :item, :map, required: true
 
   defp package_row(assigns) do
-    assumed? = pure_elixir?(assigns.item.native)
-
-    cells =
-      if assigns.item.placeholder? or assumed?,
-        do: [],
-        else: BoardOrder.cells(assigns.item.systems)
-
+    shape = row_shape(assigns.item)
+    cells = if shape == :grid, do: BoardOrder.cells(assigns.item.systems), else: []
     {passing, built} = if cells == [], do: {0, 0}, else: BoardOrder.score(cells)
 
     assigns =
       assigns
-      |> assign(:assumed?, assumed?)
+      |> assign(:shape, shape)
       |> assign(:cells, cells)
       |> assign(:passing, passing)
       |> assign(:built, built)
@@ -274,20 +279,22 @@ defmodule PortalWeb.IndexLive do
       </div>
       <span class="n-prow__kind"><.kind_tag native={@item.native} /></span>
       <span class="n-prow__grid">
-        <%= cond do %>
-          <% @item.placeholder? -> %>
-          <% @assumed? -> %>
+        <%= case @shape do %>
+          <% :placeholder -> %>
+          <% :assumed -> %>
             <span class="n-assumed">no native code · no firmware build needed</span>
-          <% true -> %>
+          <% :tooling -> %>
+            <span class="n-assumed n-assumed--neutral">Nerves tooling · not checked</span>
+          <% :grid -> %>
             <.target_grid cells={@cells} bar_label={"#{@passing} of #{@built} boards build"} />
         <% end %>
       </span>
       <span class="n-prow__builds">{if @built > 0, do: "#{@passing}/#{@built}"}</span>
       <span class="n-prow__verdict">
-        <%= if @item.placeholder? do %>
+        <%= if @shape == :placeholder do %>
           <.status_pill status={placeholder_status(@item)} label={placeholder_label(@item)} />
         <% else %>
-          <.verdict_pill verdict={verdict_for(@item, @assumed?)} />
+          <.verdict_pill verdict={pill_verdict(@item.verdict)} />
         <% end %>
       </span>
       <span class="n-prow__checked">{@checked}</span>
@@ -351,26 +358,31 @@ defmodule PortalWeb.IndexLive do
 
   # -- row helpers -------------------------------------------------------------
 
-  # Ruling R2: a placeholder's pill comes from its `summary_status` ("queued"
-  # or "error"), not from a board grid it has no run to compute.
+  # A placeholder's pill comes from its `summary_status` ("queued" or
+  # "error"): it has no run, so there is no verdict or board grid to read.
   defp placeholder_status(%{summary_status: "error"}), do: "fail"
   defp placeholder_status(_item), do: "unknown"
 
   defp placeholder_label(%{summary_status: "error"}), do: "build failed"
   defp placeholder_label(_item), do: "in queue"
 
-  # Pure Elixir and registry-assessed packages are assumed compatible without
-  # a firmware build, the same basis values `kind_tag/1` reads as "pure
-  # Elixir".
-  defp pure_elixir?(native) when is_map(native),
-    do: native["compatibility_basis"] in ["pure_elixir", "registry_deps"]
+  # The row's layout comes from the package's basis, so a package with no
+  # boards to build never draws an empty grid, whatever its verdict.
+  defp row_shape(%{placeholder?: true}), do: :placeholder
 
-  defp pure_elixir?(_native), do: false
+  defp row_shape(item) do
+    basis = Verdict.basis(item.native)
 
-  defp verdict_for(_item, true), do: :assumed
-  defp verdict_for(%{summary_status: "pass"}, false), do: :compatible
-  defp verdict_for(%{summary_status: status}, false) when status in ["fail", "error"], do: :issues
-  defp verdict_for(_item, false), do: :not_checked
+    cond do
+      Verdict.assumed_basis?(basis) -> :assumed
+      basis == "nerves_tooling" -> :tooling
+      true -> :grid
+    end
+  end
+
+  # A package with no results yet has nothing checked: the pill says so.
+  defp pill_verdict(:none), do: :not_checked
+  defp pill_verdict(verdict), do: verdict
 
   defp format_checked(nil), do: nil
   defp format_checked(%DateTime{} = dt), do: Calendar.strftime(dt, "%-d %b")

@@ -275,10 +275,7 @@ defmodule Portal.Catalog do
     %{
       counts: compute_package_status_counts(),
       clusters: compute_failure_clusters(cluster_limit),
-      native: native_breakdown(),
       rates: compute_pass_rate_per_system(),
-      recent_pass: recent_runs(:pass, recent_limit),
-      recent_fail: recent_runs(:fail, recent_limit),
       recent: recent_results(recent_limit),
       last_run: iso8601(last_finished_at())
     }
@@ -307,7 +304,10 @@ defmodule Portal.Catalog do
   (`latest_results/0`, each package's `LatestRun`-picked run): a partial
   run's systems carried forward from an earlier run are included, exactly as
   they are there. Each entry's `statuses` is keyed by `system_pkg` alone (no
-  `@version`), ready for `Portal.Catalog.BoardOrder.cells/1`.
+  `@version`), ready for `Portal.Catalog.BoardOrder.cells/1`, and `basis` is
+  the package's `native_components` `compatibility_basis` (`nil` when it has
+  none), which `Portal.Catalog.Verdict` needs and which tells an assessment
+  or Nerves tooling, with no boards to grid, from a firmware build.
 
   A package whose latest run has not finished has no sensible recency --
   `LatestRun` still picks the open run as "the latest" so status counts see
@@ -319,7 +319,8 @@ defmodule Portal.Catalog do
             package: String.t(),
             version: String.t(),
             finished_at: DateTime.t(),
-            statuses: %{String.t() => String.t()}
+            statuses: %{String.t() => String.t()},
+            basis: String.t() | nil
           }
         ]
   def recent_results(limit) do
@@ -348,17 +349,25 @@ defmodule Portal.Catalog do
       |> Enum.group_by(&elem(&1, 0), fn {_, system_pkg, status} -> {system_pkg, status} end)
       |> Map.new(fn {package_id, pairs} -> {package_id, Map.new(pairs)} end)
 
-    names =
-      from(p in "catalog_packages", where: p.id in ^package_ids, select: {p.id, p.name})
+    packages =
+      from(p in "catalog_packages",
+        where: p.id in ^package_ids,
+        select:
+          {p.id,
+           %{name: p.name, basis: fragment("?->>'compatibility_basis'", p.native_components)}}
+      )
       |> Repo.all()
       |> Map.new()
 
     Enum.map(runs, fn run ->
+      package = Map.fetch!(packages, run.package_id)
+
       %{
-        package: Map.fetch!(names, run.package_id),
+        package: package.name,
         version: run.version,
         finished_at: run.finished_at,
-        statuses: Map.get(statuses_by_package, run.package_id, %{})
+        statuses: Map.get(statuses_by_package, run.package_id, %{}),
+        basis: package.basis
       }
     end)
   end
