@@ -662,13 +662,23 @@ defmodule Portal.HostNative.OriginCheckTest do
       assert fetch_local(c, "https://origin.test/a.tar.gz") ==
                {:ok, :crypto.hash(:sha256, "") |> Base.encode16(case: :lower)}
 
-      # The server's certificate names no other.test: the check fails.
-      spawn_link(fn ->
+      # The server's certificate names no other.test: the check fails. The
+      # server would answer 200 with a body (fix round 2, N2), so a client that
+      # skipped the name check would get an archive, not an error.
+      spawn(fn ->
         {:ok, socket} = :ssl.transport_accept(c.listen)
-        _ = :ssl.handshake(socket)
+
+        with {:ok, socket} <- :ssl.handshake(socket),
+             {:ok, _head} <- :ssl.recv(socket, 0) do
+          :ssl.send(
+            socket,
+            "HTTP/1.1 200 OK\r\ncontent-length: 5\r\nconnection: close\r\n\r\nbytes"
+          )
+        end
       end)
 
-      assert {:error, _} = fetch_local(c, "https://other.test/a.tar.gz")
+      assert {:error, reason} = fetch_local(c, "https://other.test/a.tar.gz")
+      assert inspect(reason) =~ ~r/hostname_check_failed|bad_cert/, inspect(reason)
     end
   end
 end
