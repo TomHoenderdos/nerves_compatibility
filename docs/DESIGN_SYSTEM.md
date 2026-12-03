@@ -105,7 +105,7 @@ Tooling green is not a category on our sites, because green means pass.
 |---|---|---|---|---|---|---|
 | `pass` | quiet | `#e3f1e6` | `#2e6b4a` | `#9cc8ab` | ✓ | 5.4:1 |
 | `fail` | loud | `#b8432b` (solid) | `#ffffff` | none | ✕ | 5.4:1 |
-| `fail` (pill on sheet) | | `#fbe6e0` | `#a5361f` | `#e8a593` | ✕ | 5.6:1 |
+| `fail` tint (callouts, triple tags; not pills) | | `#fbe6e0` | `#a5361f` | `#e8a593` | ✕ | 5.6:1 |
 | `error` | medium | `#f8ead3` | `#8a5a1c` | dashed `#d2a462` | ! | 5.0:1 |
 | `skipped` | flat | `--tag` | `--pencil-2` | none | – | 5.7:1 |
 | `unknown` / queued | outline | none | `--pencil-2` | dotted `--rule-2` | ? | 6.9:1 |
