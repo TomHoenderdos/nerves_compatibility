@@ -279,6 +279,7 @@ defmodule Portal.Catalog do
       rates: pass_rate_per_system(),
       recent_pass: recent_runs(:pass, recent_limit),
       recent_fail: recent_runs(:fail, recent_limit),
+      recent: recent_results(recent_limit),
       last_run: iso8601(last_finished_at())
     }
   end
@@ -297,6 +298,69 @@ defmodule Portal.Catalog do
       [] ->
         nil
     end
+  end
+
+  @doc """
+  The `limit` packages whose latest results were built most recently.
+
+  Built from the same latest-results source as `latest_system_results/1`
+  (`latest_results/0`, each package's `LatestRun`-picked run): a partial
+  run's systems carried forward from an earlier run are included, exactly as
+  they are there. Each entry's `statuses` is keyed by `system_pkg` alone (no
+  `@version`), ready for `Portal.Catalog.BoardOrder.cells/1`.
+
+  A package whose latest run has not finished has no sensible recency --
+  `LatestRun` still picks the open run as "the latest" so status counts see
+  it (`finished_at` is `nil`, Postgres's `DESC` sorts it first) -- so it is
+  left out here, as it is from `recent_runs/2`.
+  """
+  @spec recent_results(pos_integer()) :: [
+          %{
+            package: String.t(),
+            version: String.t(),
+            finished_at: DateTime.t(),
+            statuses: %{String.t() => String.t()}
+          }
+        ]
+  def recent_results(limit) do
+    runs =
+      from([_s, r] in latest_results(),
+        where: not is_nil(r.finished_at),
+        group_by: [r.package_id, r.version_tested, r.finished_at],
+        order_by: [desc: r.finished_at, asc: r.package_id],
+        limit: ^limit,
+        select: %{
+          package_id: r.package_id,
+          version: r.version_tested,
+          finished_at: type(r.finished_at, :utc_datetime_usec)
+        }
+      )
+      |> Repo.all()
+
+    package_ids = Enum.map(runs, & &1.package_id)
+
+    statuses_by_package =
+      from([s, r] in latest_results(),
+        where: r.package_id in ^package_ids,
+        select: {r.package_id, s.system_pkg, s.status}
+      )
+      |> Repo.all()
+      |> Enum.group_by(&elem(&1, 0), fn {_, system_pkg, status} -> {system_pkg, status} end)
+      |> Map.new(fn {package_id, pairs} -> {package_id, Map.new(pairs)} end)
+
+    names =
+      from(p in "catalog_packages", where: p.id in ^package_ids, select: {p.id, p.name})
+      |> Repo.all()
+      |> Map.new()
+
+    Enum.map(runs, fn run ->
+      %{
+        package: Map.fetch!(names, run.package_id),
+        version: run.version,
+        finished_at: run.finished_at,
+        statuses: Map.get(statuses_by_package, run.package_id, %{})
+      }
+    end)
   end
 
   @doc """
