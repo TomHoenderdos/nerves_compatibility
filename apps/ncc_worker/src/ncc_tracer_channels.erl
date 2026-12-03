@@ -762,6 +762,13 @@ specific('Elixir.Mix.Project', F, Args)
         F =:= manifest_path orelse F =:= consolidation_path orelse F =:= deps_config orelse
         F =:= config), length(Args) =< 1 ->
     {mix_state, #{'fun' => atom_to_binary(F)}};
+%% An HTTP request's URL (B1: the archive a host-native downloader fetched,
+%% which the portal fetches again). Never its headers or body.
+specific(httpc, request, [Url]) -> {network, http_url(Url)};
+specific(httpc, request, [Url, Profile]) when is_atom(Profile); is_pid(Profile) ->
+    {network, http_url(Url)};
+specific(httpc, request, [_Method, Request | _]) when is_tuple(Request), tuple_size(Request) >= 2 ->
+    {network, http_url(element(1, Request))};
 specific(os, putenv, [Name, Value]) -> {env_write, (env_value(Value))#{name => chars(Name)}};
 specific(os, unsetenv, [Name]) -> {env_write, (written(error))#{name => chars(Name)}};
 specific(_M, _F, _Args) -> unknown.
@@ -780,6 +787,14 @@ mix_table_call({Pos, Kind}, Args) when is_integer(Pos) ->
         _ -> unknown
     end;
 mix_table_call(none, _Args) -> unknown.
+
+%% A request URL of at most 2048 bytes as text; anything else is no URL.
+http_url(Url) when is_list(Url); is_binary(Url) ->
+    case chars(Url) of
+        B when is_binary(B), byte_size(B) =< 2048 -> #{url => B};
+        _ -> #{}
+    end;
+http_url(_Url) -> #{}.
 
 %% code:where_is_file/1 of a module's beam or an application's .app, by
 %% its bare file name, is a probe of that module or application; of any

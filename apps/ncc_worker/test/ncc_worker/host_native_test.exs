@@ -10,7 +10,12 @@ defmodule NccWorker.HostNativeTest do
   end
 
   @toolchain %{elixir: "1.20.5", erlang: "28", mix: "1.20.5", nerves_bootstrap: "absent"}
-  @facts [otp_full: "28.5.0.2", nif_version: "2.17", glibc: "2.36"]
+  @facts [
+    otp_full: "28.5.0.2",
+    nif_version: "2.17",
+    glibc: "2.36",
+    system_architecture: "aarch64-unknown-linux-gnu"
+  ]
   @pass %{
     status: :pass,
     reason: nil,
@@ -20,6 +25,27 @@ defmodule NccWorker.HostNativeTest do
     manager: "mix"
   }
   @nif "priv/gpio_nif.so"
+  @archive_name "libsample-v1.0.0-nif-2.17-aarch64-unknown-linux-gnu.so.tar.gz"
+  @url "https://github.com/x/sample/releases/download/v1.0.0/" <> @archive_name
+
+  # B1: what a downloader's trace records: its reads of the triple and the
+  # NIF version as system_info inputs, and the URL it fetched.
+  @exact %{
+    @pass
+    | observations: %{
+        "trace_stats" => %{"judge_compile" => "finished"},
+        "selection_urls" => ["https://example.org/other", @url]
+      },
+      compile_inputs: [
+        %{"kind" => "mix_target", "value" => "host"},
+        %{
+          "kind" => "system_info",
+          "key" => "system_architecture",
+          "value" => "aarch64-unknown-linux-gnu"
+        },
+        %{"kind" => "system_info", "key" => "nif_version", "value" => "2.17"}
+      ]
+  }
 
   defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
@@ -61,7 +87,7 @@ defmodule NccWorker.HostNativeTest do
     nif = File.read!(Path.join([__DIR__, "..", "fixture", "circuits_gpio-2.1.3", @nif]))
     cache = Path.join(dir, "cache/rustler_precompiled/precompiled_nifs")
     File.mkdir_p!(cache)
-    name = "libsample-v1.0.0-nif-2.17-aarch64-unknown-linux-gnu.so.tar.gz"
+    name = @archive_name
     archive = tar(Path.join(cache, name), [{~c"libsample.so", nif}], [:compressed])
     {cache, name, archive}
   end
@@ -148,10 +174,22 @@ defmodule NccWorker.HostNativeTest do
       ctx =
         project(dir, "circuits_gpio-2.1.3", %{"checksum-Elixir.Sample.Native.exs" => checksum})
 
-      build = build(ctx, "aarch64-linux-gnu", @pass, cache_dirs: [Path.join(dir, "cache")])
+      build = build(ctx, "aarch64-linux-gnu", @exact, cache_dirs: [Path.join(dir, "cache")])
       assert %{status: "pass", reason: nil, triple: "aarch64-linux-gnu", libc: "glibc"} = build
       assert %{otp: "28", otp_full: "28.5.0.2", nif_version: "2.17", glibc: "2.36"} = build
-      assert build.compile_inputs == @pass.compile_inputs
+      assert build.compile_inputs == @exact.compile_inputs
+      assert build.system_architecture == "aarch64-unknown-linux-gnu"
+
+      assert build.selection == %{
+               "downloader" => "rustler_precompiled",
+               "archive" => name,
+               "archive_sha256" => sha(archive),
+               "nif" => "2.17",
+               "target" => "aarch64-unknown-linux-gnu",
+               "variant" => nil,
+               "url" => @url
+             }
+
       assert is_integer(build.judge_revision)
 
       assert [%{"path" => @nif, "machine" => "aarch64", "class" => 64} = native] =
@@ -177,8 +215,46 @@ defmodule NccWorker.HostNativeTest do
              ]
 
       # The archive is nowhere the run's compile could have left it.
-      assert %{status: "skipped", reason: reason} = build(ctx, "aarch64-linux-gnu", @pass)
+      assert %{status: "skipped", reason: reason} = build(ctx, "aarch64-linux-gnu", @exact)
       assert reason == "native file not verified against the package's checksum file: " <> @nif
+    end
+
+    # B1: a build is published only with the record a client matches it by
+    # exactly: the one archive, its URL, and the downloader's reads of the
+    # triple and the NIF version with this VM's values.
+    test "a downloader's NIF without the exact-origin record is refused", %{tmp_dir: dir} do
+      {_cache, name, archive} = archive(dir)
+      checksum = ~s(%{"#{name}" => "sha256:#{sha(archive)}"}\n)
+
+      ctx =
+        project(dir, "circuits_gpio-2.1.3", %{"checksum-Elixir.Sample.Native.exs" => checksum})
+
+      cache = [cache_dirs: [Path.join(dir, "cache")]]
+      inputs = @exact.compile_inputs
+      no_key = fn key -> %{@exact | compile_inputs: Enum.reject(inputs, &(&1["key"] == key))} end
+
+      urls = fn list ->
+        %{@exact | observations: Map.put(@exact.observations, "selection_urls", list)}
+      end
+
+      for {verdict, opts, reason} <- [
+            {no_key.("system_architecture"), [], "records no system_architecture read"},
+            {@pass, [], "no download URL of the selected archive"},
+            {no_key.("nif_version"), [], "records no nif_version read"},
+            {urls.([]), [], "no download URL of the selected archive"},
+            {urls.(["http://github.com/x/" <> name]), [],
+             "no download URL of the selected archive"},
+            {%{@exact | observations: Map.delete(@exact.observations, "selection_urls")}, [],
+             "no download URL of the selected archive"},
+            {@exact, [nif_version: "2.18"], "records a nif_version read that is not its VM's"},
+            {@exact, [system_architecture: "aarch64-redhat-linux-gnu"],
+             "records a system_architecture read that is not its VM's"}
+          ] do
+        assert %{status: "skipped", reason: got, selection: nil, file_manifest: nil} =
+                 build(ctx, "aarch64-linux-gnu", verdict, cache ++ opts)
+
+        assert got == "no exact origin: " <> reason, inspect({reason, got})
+      end
     end
 
     # The ELF rules and the origin check read priv; a native file the
@@ -191,7 +267,7 @@ defmodule NccWorker.HostNativeTest do
       File.write!(Path.join([ctx.project, "_build/host/lib/sample/ebin/libextra.so"]), nif)
 
       assert %{status: "skipped", reason: reason, file_manifest: nil} =
-               build(ctx, "aarch64-linux-gnu", @pass, cache_dirs: [Path.join(dir, "cache")])
+               build(ctx, "aarch64-linux-gnu", @exact, cache_dirs: [Path.join(dir, "cache")])
 
       assert reason == "ships a native file outside priv (ebin/libextra.so)"
     end
@@ -239,7 +315,7 @@ defmodule NccWorker.HostNativeTest do
 
       trace = fn _project, "sample", _paths, opts ->
         send(test_pid, {:trace_opts, Keyword.take(opts, [:target, :host_native])})
-        %{host: %{status: :pass, error: nil}, verdict: @pass}
+        %{host: %{status: :pass, error: nil}, verdict: @exact}
       end
 
       input = %{
@@ -295,6 +371,8 @@ defmodule NccWorker.HostNativeTest do
       json = paths.output_dir |> Path.join("result.json") |> File.read!() |> JSON.decode!()
       assert %{"scope" => "host_native", "host_native_build" => written} = json
       assert %{"status" => "pass", "origins" => [%{"archive" => ^name}]} = written
+      assert %{"selection" => %{"archive" => ^name, "url" => @url}} = written
+      assert written["system_architecture"] == "aarch64-unknown-linux-gnu"
       refute Map.has_key?(json, "host_native_archives")
     end
   end

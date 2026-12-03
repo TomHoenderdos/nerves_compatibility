@@ -88,6 +88,17 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
           end
 
           def download_or_reuse_nif_file(opts, name) do
+            # The real tool's download_nif_artifact/1: inets is not started
+            # here, so the request fails; the trace records its URL.
+            url = String.to_charlist("https://example.invalid/v0.1.0/" <> name <> ".tar.gz")
+
+            _ =
+              try do
+                :httpc.request(:get, {url, [{~c"authorization", ~c"Bearer x"}]}, [], [])
+              catch
+                _, _ -> :error
+              end
+
             priv = Path.join(Mix.Project.app_path(), "priv/native")
             File.mkdir_p!(priv)
             File.write!(Path.join(priv, name), :crypto.hash(:sha256, name))
@@ -156,6 +167,13 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
       "rustler_precompiled" => tool(tgz),
       "rustler" => @rustler,
       "fx_nif" => nif("fx_nif", ""),
+      # The package's own read of the triple, beside the tool's.
+      "fx_nif_arch" =>
+        nif(
+          "fx_nif_arch",
+          "",
+          "  @arch :erlang.system_info(:system_architecture)\n  def arch, do: @arch\n"
+        ),
       # A variant fun the tool runs: the package's own code reading the host.
       "fx_nif_cpu" => nif("fx_nif_cpu", ",\n    variant: fn -> :os.version() end"),
       # Variant funs that tail-call a read: the package's reads.
@@ -199,7 +217,7 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
     }
   end
 
-  @apps ~w(rustler rustler_precompiled fx_nif fx_nif_cpu fx_nif_venv fx_nif_vfile
+  @apps ~w(rustler rustler_precompiled fx_nif fx_nif_arch fx_nif_cpu fx_nif_venv fx_nif_vfile
            fx_nif_force fx_nif_peek fx_nif_twice fx_rustler fx_unpack)
 
   setup_all do
@@ -255,12 +273,32 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
     assert Enum.any?(v.compile_inputs, &match?(%{"kind" => "env", "name" => "TARGET_ARCH"}, &1))
     assert Compatibility.CompileInputs.validate(v.compile_inputs) == {:ok, v.compile_inputs}
 
+    # B1: the tool's own reads of the target triple and the NIF version are
+    # system_info inputs valued with what the compile's VM returned, and
+    # the URL it fetched the archive from is recorded, never its headers.
+    arch = List.to_string(:erlang.system_info(:system_architecture))
+    nif = List.to_string(:erlang.system_info(:nif_version))
+
+    assert %{"kind" => "system_info", "key" => "system_architecture", "value" => arch} in v.compile_inputs
+
+    assert %{"kind" => "system_info", "key" => "nif_version", "value" => nif} in v.compile_inputs
+
+    url = "https://example.invalid/v0.1.0/libfx_nif-nif-#{nif}-#{arch}.so.tar.gz"
+    assert v.observations["selection_urls"] == [url]
+    refute inspect(v.observations) =~ "Bearer"
+
     # Rustler's macro the expander called for the tool's quote, and the
     # ram_file driver its unpack opened, are the tool's.
     built = Enum.map(v.observations["native_build"], & &1["mfa"])
     assert "Rustler.MACRO-__using__/2" in built, inspect(built)
     assert "erlang:open_port/2" in built, inspect(built)
     assert File.regular?(Path.join(ctx.proj, "_build/host/lib/fx_nif/priv/native/libfx_tar.so"))
+  end
+
+  test "the package's own read of the triple is no system_info input: it refuses", ctx do
+    v = verdict(ctx, "fx_nif_arch", target: "host", host_native: true)
+    assert %{status: :skip, compile_inputs: nil, reason: reason} = v
+    assert reason =~ "system_info/1 (system_architecture)", reason
   end
 
   test "a firmware target's verdict and the toolchain judge refuse the same trace", ctx do

@@ -53,6 +53,12 @@ defmodule NccWorker.Portability.CompileInputs do
   compile's, from the tracer's start line); without a known one it is
   `config_unrecorded`.
 
+  A host-native build's native tool's own read of a `system_info` key it
+  picks the downloaded archive by (B1: a `native_build` observation marked
+  `selection`) is one `system_info` item per key, valued with what the
+  traced compile's VM returned (`build/5`'s `system_info:` option, the
+  tracer's start line); without a known value it is `config_unrecorded`.
+
   A compile-time read of the OS type (`os_type_reads`, `Events`) is one
   `os_type` item, valued with the `[family, name]` `build/5` is given (the
   traced compile's, from the tracer's start line). It carries `name` unless
@@ -145,6 +151,7 @@ defmodule NccWorker.Portability.CompileInputs do
         if(all?, do: [@env_all], else: []) ++
           endian_inputs(decided, endian) ++
           os_type_inputs(decided, os_type) ++
+          system_info_inputs(decided, Keyword.get(opts, :system_info, %{})) ++
           target_inputs(decided, Keyword.get(opts, :target)) ++ config_inputs
       ) ++
       target_probe_inputs(
@@ -278,6 +285,23 @@ defmodule NccWorker.Portability.CompileInputs do
       not Enum.any?(decided, &match?({_owner, {:observe, "endian_reads", _}}, &1)) -> []
       endian in ["little", "big"] -> [%{"kind" => "endian", "value" => endian}]
       true -> [@unrecorded]
+    end
+  end
+
+  # B1: every `system_info` key a native tool's own read picked the archive
+  # by (a `native_build` observation marked `selection`) is one
+  # `system_info` item, valued with what the traced compile's VM returned
+  # (`system_info`, the tracer's start line), in the keys' order. A key
+  # whose value is not known records `config_unrecorded`: never nothing.
+  defp system_info_inputs(decided, system_info) do
+    read = for {_owner, {:observe, "native_build", %{"selection" => key}}} <- decided, do: key
+
+    for key <- CompileInputs.system_info_keys(), key in read do
+      value = system_info[key]
+
+      if CompileInputs.system_info_value?(value),
+        do: %{"kind" => "system_info", "key" => key, "value" => value},
+        else: @unrecorded
     end
   end
 

@@ -233,6 +233,54 @@ defmodule NccWorker.Portability.CompileInputsTest do
     end
   end
 
+  describe "a downloader's system_info reads (B1)" do
+    defp selection(key, owner \\ "pkg"),
+      do:
+        {owner,
+         {:observe, "native_build",
+          %{"mfa" => "erlang:system_info/1", "selection" => key, "vm" => "main"}}}
+
+    @values %{
+      "system_architecture" => "x86_64-pc-linux-gnu",
+      "nif_version" => "2.18",
+      "wordsize" => "8"
+    }
+
+    test "each key read is one item with the traced VM's value, in the keys' order" do
+      decided = [
+        selection("nif_version"),
+        selection("system_architecture", "dep"),
+        selection("nif_version"),
+        {"pkg", {:observe, "native_build", %{"mfa" => "erlang:system_info/1"}}}
+      ]
+
+      assert CompileInputs.build(decided, [], nil, nil, system_info: @values) == [
+               %{
+                 "kind" => "system_info",
+                 "key" => "system_architecture",
+                 "value" => "x86_64-pc-linux-gnu"
+               },
+               %{"kind" => "system_info", "key" => "nif_version", "value" => "2.18"}
+             ]
+
+      assert CompileInputs.build([], [], nil, nil, system_info: @values) == []
+    end
+
+    # Fail closed: an input the build cannot state is one no client matches.
+    test "a read without a known value records config_unrecorded, never nothing" do
+      for values <- [
+            %{},
+            %{"nif_version" => nil},
+            %{"nif_version" => ""},
+            %{"nif_version" => "2 18"}
+          ] do
+        assert CompileInputs.build([selection("nif_version")], [], nil, nil, system_info: values) ==
+                 [%{"kind" => "config_unrecorded"}],
+               inspect(values)
+      end
+    end
+  end
+
   describe "the byte order" do
     test "a read records one endian item with the builder's byte order" do
       decided = [endian_read(), endian_read("dep"), endian_read(:outside)]

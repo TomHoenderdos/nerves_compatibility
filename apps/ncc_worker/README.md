@@ -1778,6 +1778,16 @@ build's `deps`, and a NIF package's optional dependency is rustler, which almost
   `native file not verified against the package's checksum file: <path>`. The archive is archived by SHA-256 too.
 - no file outside priv is ELF (`ships a native file outside priv (<path>)`): a beam can `load_nif` from ebin, and
   only priv's files are judged above;
+- B1, exact origin (judge revision 43): the native files come from exactly one archive, whose name a downloader makes
+  (`Compatibility.NifSelection.parse/1`: rustler_precompiled's `lib<crate>-v<version>-nif-<nif>-<target>[--<variant>].so.tar.gz`,
+  elixir_make's `<app>-nif-<nif>-<target>-<version>.tar.gz`); the trace saw exactly one plain `https` URL ending in
+  that name fetched in the package's own window (the tracer records an `httpc:request` URL, never its headers;
+  `selection_urls` in the observations); and the compile inputs hold the downloader's own reads of
+  `system_architecture` and `nif_version` as `system_info` items with exactly this VM's values (the tracer's start
+  line). Else `no exact origin: <why>`. In host-native mode cc_precompiler (0.1.10 to 0.1.11) is set apart like
+  rustler_precompiled (its `TARGET_ARCH`, `TARGET_OS`, `TARGET_ABI` reads stay `compile_inputs`), and elixir_make's
+  (0.7.8 to 0.10.1) `ElixirMake.Artefact.verify_and_decompress/4` ram_file unpack passes as rustler_precompiled's does;
+  a native tool's `system_info` read of `system_architecture`, `nif_version` or `wordsize` is a `system_info` item;
 - a package whose tarball ships no checksum file compiled its ELF files in the run, and those are refused:
   `native file compiled in the run, not a checksum-pinned download: <path>`. Nothing checks what its build assumed of
   the builder's CPU (`-march=native`, `-mavx2`, `-mcpu=native` give SIGILL on an older CPU), its run paths, or what it
@@ -1787,8 +1797,10 @@ build's `deps`, and a NIF package's optional dependency is rustler, which almost
 `package_checksum`, `declared`, `compile_env`, `compile_env_rule`, `compile_inputs`, `portability_rule`,
 `judge_revision`, `manager`, `compile_observations`, `file_manifest`) plus `triple`, `libc` ("glibc"), `glibc` (the
 builder's, informational), `otp_full`, `nif_version`, `native_files` (each ELF file's `path`, `sha256`, `size`,
-`class`, `machine`, `soname`, `needed`, `needs`) and `origins` (`path`, `checksum_file`, `archive`,
-`archive_sha256`). `scope` is `host_native` and `systems` is empty.
+`class`, `machine`, `soname`, `needed`, `needs`), `origins` (`path`, `checksum_file`, `archive`,
+`archive_sha256`), `system_architecture` (the VM's raw `:erlang.system_info(:system_architecture)`) and `selection`
+(`downloader`, `archive`, `archive_sha256`, `nif`, `target`, `variant`, `url`; nil unless it passed). `scope` is
+`host_native` and `systems` is empty.
 
 ## Egress probe
 

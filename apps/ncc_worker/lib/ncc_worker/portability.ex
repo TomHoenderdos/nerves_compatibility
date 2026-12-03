@@ -247,6 +247,13 @@ defmodule NccWorker.Portability do
     "varied_reads" => 50,
     "probe_inputs" => 64
   }
+  # B1: a native tool's own `system_info` reads that pick the archive in a
+  # host-native build (rustler_precompiled's target and NIF version,
+  # cc_precompiler's target, elixir_make's NIF version). Each stays set
+  # apart (`native_build`), marked with its key, and is recorded as a
+  # `system_info` compile input valued with what the compile's VM returned
+  # (the tracer's start line), which a client compares exactly.
+  @selection_keys Compatibility.CompileInputs.system_info_keys()
   @max_refusals 100
   @max_problems 20
   @integrity "compile-time tracing or system flag: "
@@ -1361,6 +1368,10 @@ defmodule NccWorker.Portability do
     rebar_inputs = Enum.uniq(package_inputs ++ Enum.flat_map(deps, &elem(&1, 1).inputs))
     endian = endian_of(report)
     os_type = os_type_of(report)
+    system_info = system_info_of(report)
+
+    input_opts =
+      [system_info: system_info] ++ Keyword.take(opts, [:roots, :target, :probe_inputs])
 
     {native_output, native_causes} =
       if target(opts), do: native_output(ctx, scope), else: {nil, nil}
@@ -1372,13 +1383,7 @@ defmodule NccWorker.Portability do
       decided: decided,
       config: config,
       inputs:
-        CompileInputs.build(
-          decided,
-          config.inputs ++ rebar_inputs,
-          endian,
-          os_type,
-          Keyword.take(opts, [:roots, :target, :probe_inputs])
-        ),
+        CompileInputs.build(decided, config.inputs ++ rebar_inputs, endian, os_type, input_opts),
       # S10 fix round 1: the package's in-memory modules (`DefinedModules`).
       defined_modules: DefinedModules.of(ctx, report.ending),
       # S10: the inputs with the waived probes, for a refused proof.
@@ -1389,7 +1394,7 @@ defmodule NccWorker.Portability do
             config.inputs ++ rebar_inputs,
             endian,
             os_type,
-            Keyword.take(opts, [:roots, :target, :probe_inputs])
+            input_opts
           ),
       trace_problems:
         trace_problems(report, ctx) ++
@@ -1398,7 +1403,8 @@ defmodule NccWorker.Portability do
           libs.problems ++
           config.problems ++
           version.problems ++
-          endian_problems(decided, endian) ++ os_type_problems(decided, os_type),
+          endian_problems(decided, endian) ++
+          os_type_problems(decided, os_type) ++ system_info_problems(decided, system_info),
       libs: libs,
       plugins: plugin_record(ctx, scope),
       package_window: window_problem(report, ctx.package),
@@ -1595,6 +1601,32 @@ defmodule NccWorker.Portability do
 
   defp os_type_value(%{"os_type" => os_type}), do: os_type
   defp os_type_value(_start), do: nil
+
+  # B1: what each `system_info` key a downloader picks the archive by
+  # (`@selection_keys`) returned in the traced compile, the one every VM's
+  # start line names, else nil, as for the byte order.
+  defp system_info_of(%Report{start: start, children: children}) do
+    starts = [start | Enum.map(children || %{}, fn {_app, child} -> child.start end)]
+
+    Map.new(@selection_keys, fn key ->
+      case starts |> Enum.map(&start_value(&1, key)) |> Enum.uniq() do
+        [value] when is_binary(value) -> {key, value}
+        _ -> {key, nil}
+      end
+    end)
+  end
+
+  defp start_value(%{} = start, key), do: start[key]
+  defp start_value(_start, _key), do: nil
+
+  # A selection read the build cannot value is could-not-judge, as a byte
+  # order read is: its item would be `config_unrecorded`, a miss for all.
+  defp system_info_problems(decided, system_info) do
+    for {_owner, {:observe, "native_build", %{"selection" => key}}} <- decided,
+        not Compatibility.CompileInputs.system_info_value?(system_info[key]),
+        uniq: true,
+        do: "system_info #{key} read but not recorded by the tracer"
+  end
 
   defp os_type_problems(decided, os_type) do
     read? = Enum.any?(decided, &match?({_owner, {:observe, "os_type_reads", _}}, &1))
@@ -1974,7 +2006,12 @@ defmodule NccWorker.Portability do
   # and writes the NIF into the package's priv, all of which the build's
   # triple, NIF version and `Compatibility.NifOrigin` check cover. A package
   # fun it runs (a variant's CPU probe) is the package's and is not set apart.
-  @host_native_tools ["rustler_precompiled"]
+  # Judge revision 43 (B1): cc_precompiler too, the precompiler elixir_make
+  # calls to pick the archive (`current_target/0` reads the `TARGET_*`
+  # variables, then `system_architecture`; `all_supported_targets/1` the
+  # package's own config), in its reviewed releases only
+  # (`@side_tool_versions`); its `TARGET_*` reads stay inputs.
+  @host_native_tools ["rustler_precompiled", "cc_precompiler"]
 
   # The tool's entry points a host-native package's own code calls: `use
   # RustlerPrecompiled` expands the macro and calls `__using__/2` from the
@@ -2012,7 +2049,13 @@ defmodule NccWorker.Portability do
   # and opens no port. Unpacking a cached archive instead spawns
   # `raw_file_io_inflate`, whose read of the archive no tool frame owns, so
   # a build that reuses a cached archive stays refused.
-  @reviewed_unpacks [{"Elixir.RustlerPrecompiled", "download_or_reuse_nif_file", 2}]
+  # Judge revision 43 (B1): elixir_make's `verify_and_decompress/4` (0.7.8
+  # to 0.10.1) unpacks the archive it read whole into memory the same way,
+  # always: a cached archive is read with `File.read/1` too.
+  @reviewed_unpacks [
+    {"Elixir.RustlerPrecompiled", "download_or_reuse_nif_file", 2},
+    {"Elixir.ElixirMake.Artefact", "verify_and_decompress", 4}
+  ]
   @ram_file_port ~s({spawn,"ram_file_drv"})
 
   # What a host-native tool's own frame may read of the machine and still be
@@ -2049,8 +2092,23 @@ defmodule NccWorker.Portability do
   # host's own triple.
   defp host_native?(opts), do: target(opts) != nil and Keyword.get(opts, :host_native) == true
 
-  defp tools(opts),
-    do: if(host_native?(opts), do: @native_tools ++ @host_native_tools, else: @native_tools)
+  defp tools(opts, ctx),
+    do:
+      if(host_native?(opts),
+        do: @native_tools ++ reviewed_host_tools(ctx),
+        else: @native_tools
+      )
+
+  # The host-native tools set apart in this closure: rustler_precompiled
+  # whatever its release, as before; cc_precompiler only in a reviewed
+  # release (`@side_tool_versions`), else its reads stay the package's.
+  defp reviewed_host_tools(ctx),
+    do: Enum.filter(@host_native_tools, &(&1 == "rustler_precompiled" or reviewed_tool?(ctx, &1)))
+
+  defp reviewed_tool?(%Context{hex: {_home, releases}}, tool) when is_map(releases),
+    do: reviewed_release?(tool, Map.get(releases, tool))
+
+  defp reviewed_tool?(_ctx, _tool), do: false
 
   # --- a natively built dependency's native side ------------------------------
 
@@ -2157,13 +2215,15 @@ defmodule NccWorker.Portability do
   # A tool in the closure that is not traced so sets nothing apart.
   defp target_mode(opts, ctx, scope, native) do
     if target(opts) do
-      tools = tool_modules(ctx, scope, native, tools(opts))
+      tools = tool_modules(ctx, scope, native, tools(opts, ctx))
       host_native = host_native?(opts)
       entries = if host_native, do: @host_native_entries, else: MapSet.new()
 
+      # B1: a reviewed elixir_make release counts here too, so that its
+      # unpack's ram_file port is held as a reviewed one (`@reviewed_unpacks`).
       host_tools =
         if host_native and MapSet.size(tools) > 0,
-          do: traced_tool_modules(ctx, scope, @host_native_tools),
+          do: traced_tool_modules(ctx, scope, reviewed_host_tools(ctx) ++ unpacking_tools(ctx)),
           else: MapSet.new()
 
       expanded =
@@ -2183,6 +2243,9 @@ defmodule NccWorker.Portability do
       }
     end
   end
+
+  defp unpacking_tools(ctx),
+    do: if(reviewed_tool?(ctx, "elixir_make"), do: ["elixir_make"], else: [])
 
   defp tool_modules(ctx, scope, native, tools) do
     if Enum.any?(tools, &(MapSet.member?(scope, &1) and &1 not in native)),
@@ -2312,9 +2375,23 @@ defmodule NccWorker.Portability do
         decision
 
       true ->
-        native_build(event, vm)
+        event |> native_build(vm) |> selection_read(event, mode)
     end
   end
+
+  # B1: in a host-native build, a tool's own read of a `system_info` key a
+  # downloader picks the archive by is marked with its key.
+  defp selection_read({:observe, "native_build", item}, event, %{host_native: true}) do
+    case event do
+      %{"mfa" => "erlang:system_info/1", "arg" => %{"key" => key}} when key in @selection_keys ->
+        {:observe, "native_build", Map.put(item, "selection", key)}
+
+      _ ->
+        {:observe, "native_build", item}
+    end
+  end
+
+  defp selection_read(decision, _event, _mode), do: decision
 
   # A native tool's own event that keeps the decision it had instead of being
   # set apart: a host-native tool's read of the env that overrides its
@@ -2324,10 +2401,24 @@ defmodule NccWorker.Portability do
       (host_tool?(event, mode) and tool_env_input?(event)) or
         unreviewed_host_read?(event, mode) or tool_config_read?(event, mode)
 
-  defp native_build(event, vm),
-    do:
-      {:observe, "native_build",
-       %{"mfa" => event["mfa"], "module" => user_module(event), "ts" => event["ts"], "vm" => vm}}
+  # B1: a request's URL (the tracer records it, never the headers) stays on
+  # the item, for the build's selection (`selection_urls`).
+  defp native_build(event, vm) do
+    item = %{
+      "mfa" => event["mfa"],
+      "module" => user_module(event),
+      "ts" => event["ts"],
+      "vm" => vm
+    }
+
+    case event do
+      %{"channel" => "network", "arg" => %{"url" => url}} when is_binary(url) ->
+        {:observe, "native_build", Map.put(item, "url", url)}
+
+      _ ->
+        {:observe, "native_build", item}
+    end
+  end
 
   # The tool's own code (its frame is the topmost one that is not the
   # toolchain's), or Mix's task runner calling into it with no package frame
@@ -4282,6 +4373,30 @@ defmodule NccWorker.Portability do
       "rebar3_plugins" => rebar3_plugins(facts),
       "problems" => problems |> Enum.uniq() |> Enum.take(@max_problems)
     })
+    |> put_selection_urls(facts)
+  end
+
+  defp put_selection_urls(observations, %{host_native: true} = facts),
+    do: Map.put(observations, "selection_urls", selection_urls(facts))
+
+  defp put_selection_urls(observations, _facts), do: observations
+
+  # B1: the URLs a native tool fetched in the package's own window (its
+  # downloader's archive among them), each once, sorted, at most 16; the
+  # build's selection names the one ending in its archive.
+  @max_selection_urls 16
+
+  defp selection_urls(%{decided: decided, ctx: ctx}) do
+    package = ctx.package
+
+    decided
+    |> Enum.flat_map(fn
+      {^package, {:observe, "native_build", %{"url" => url}}} when is_binary(url) -> [url]
+      _ -> []
+    end)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.take(@max_selection_urls)
   end
 
   # The dependencies whose reviewed guarded-module refusals were waived

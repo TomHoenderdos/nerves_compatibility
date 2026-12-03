@@ -2810,6 +2810,12 @@ start_line(Role, App, Depth) ->
       %% The OS type a compile-time os:type/0 read returns here, as
       %% [Family, Name]: the judge records it as a compile input too.
       os_type => os_type_bin(),
+      %% What a host-native downloader's own system_info reads return here
+      %% (B1): the judge records each such read as a system_info compile
+      %% input with this value, which a client compares byte for byte.
+      system_architecture => bin(erlang:system_info(system_architecture)),
+      nif_version => bin(erlang:system_info(nif_version)),
+      wordsize => integer_to_binary(erlang:system_info(wordsize)),
       %% The scheduler count this VM runs with: a differential build's
       %% variant shows by it that its `+S` took (NccWorker.Portability.Differential).
       schedulers_online => erlang:system_info(schedulers_online),

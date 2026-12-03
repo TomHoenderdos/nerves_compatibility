@@ -29,12 +29,22 @@ defmodule NccWorker.HostNative do
       refused (`Compatibility.NifOrigin.compiled_refusal/1`): nothing checks
       the CPU features its build flags assumed of the builder.
 
+  B1 (exact-origin builds): a pass also names the one archive its native
+  files came from as `selection` (`Compatibility.NifSelection`: the archive,
+  its sum, what its name says the downloader picked, and the one `https`
+  URL the trace saw it fetched from), records the VM's
+  `system_architecture`, and its compile inputs hold the downloader's
+  reads of `system_architecture` and `nif_version` as `system_info` items
+  with exactly this VM's values (`NifSelection.check/1`). A build without
+  that record is refused ("no exact origin: ..."): a client takes host-native
+  builds by default only by it.
+
   The beams and the native files ship as one build, so the pair is
   consistent by construction. `native_files` records each ELF file's facts
   for the record; the portal recomputes them from the archived blobs.
   """
 
-  alias Compatibility.{Elf, HostTriple, NifOrigin}
+  alias Compatibility.{Elf, HostTriple, NifOrigin, NifSelection}
   alias Compatibility.Portability, as: Reasons
   alias Compatibility.StaticPriv, as: Rules
   alias NccWorker.{AppFile, BeamScan, DepsLock, HexCache, Portability, Worker}
@@ -66,14 +76,21 @@ defmodule NccWorker.HostNative do
 
   @doc """
   What this VM's build is for besides its triple: the full OTP version
-  (`releases/<major>/OTP_VERSION`), the NIF version and the builder's glibc
-  (`getconf GNU_LIBC_VERSION`, informational; nil when unknown).
+  (`releases/<major>/OTP_VERSION`), the NIF version, the raw system
+  architecture (B1) and the builder's glibc (`getconf GNU_LIBC_VERSION`,
+  informational; nil when unknown).
   """
-  @spec facts() :: %{otp_full: String.t() | nil, nif_version: String.t(), glibc: String.t() | nil}
+  @spec facts() :: %{
+          otp_full: String.t() | nil,
+          nif_version: String.t(),
+          system_architecture: String.t(),
+          glibc: String.t() | nil
+        }
   def facts do
     %{
       otp_full: otp_full(),
       nif_version: List.to_string(:erlang.system_info(:nif_version)),
+      system_architecture: List.to_string(:erlang.system_info(:system_architecture)),
       glibc: glibc()
     }
   end
@@ -105,7 +122,8 @@ defmodule NccWorker.HostNative do
   The run's `host_native_build` from its host compile (`host_result`), the
   package's host build under `<project_dir>/_build/host/lib/<package>`, and
   the trace's verdict (`portability`, nil when there was none). Options:
-  `triple:` (required), `otp_full:`, `nif_version:`, `glibc:` (`facts/0`),
+  `triple:` (required), `otp_full:`, `nif_version:`, `system_architecture:`,
+  `glibc:` (`facts/0`),
   `hex_home:` (the Hex cache holding the package's tarball, default
   `HEX_HOME`), `cache_dirs:` (where downloaded archives are looked for,
   default `cache_dirs/0`) and the run's judge options for
@@ -126,6 +144,8 @@ defmodule NccWorker.HostNative do
       otp: toolchain.erlang,
       otp_full: opts[:otp_full],
       nif_version: opts[:nif_version],
+      system_architecture: opts[:system_architecture],
+      selection: nil,
       deps_lock: nil,
       package_checksum: nil,
       declared: nil,
@@ -185,8 +205,16 @@ defmodule NccWorker.HostNative do
            {:ok, manifest, natives} <-
              priv_rules(app_dir, project_dir, package, scan, tarball, build.triple),
            :ok <- outside_priv(app_dir, manifest),
-           {:ok, origins, archives} <- origins(natives, tarball, opts) do
-        {:ok, %{manifest: manifest, natives: natives, origins: origins, archives: archives}}
+           {:ok, origins, archives} <- origins(natives, tarball, opts),
+           {:ok, selection} <- exact(build, origins, verdict) do
+        {:ok,
+         %{
+           manifest: manifest,
+           natives: natives,
+           origins: origins,
+           archives: archives,
+           selection: selection
+         }}
       end
 
     case Worker.combine(rule_of(static), verdict) do
@@ -199,7 +227,8 @@ defmodule NccWorker.HostNative do
           compile_inputs: verdict.compile_inputs,
           file_manifest: passed.manifest,
           native_files: passed.natives,
-          origins: passed.origins
+          origins: passed.origins,
+          selection: passed.selection
         })
         |> Map.put(:archives, passed.archives)
 
@@ -207,6 +236,30 @@ defmodule NccWorker.HostNative do
         %{build | status: "skipped", reason: reason}
     end
   end
+
+  # B1: the one archive the origins name and the URL the trace saw it
+  # fetched from, checked with the build's own facts and the trace's
+  # system_info inputs (`NifSelection.check/1`). Only a passing trace has
+  # inputs to check; a refused one keeps its own reason.
+  defp exact(build, origins, %{status: :pass} = verdict) do
+    urls = get_in(verdict, [:observations, "selection_urls"]) || []
+
+    with {:ok, selection} <- NifSelection.of(origins, List.wrap(urls)),
+         :ok <-
+           NifSelection.check(%{
+             "selection" => selection,
+             "origins" => origins,
+             "compile_inputs" => verdict.compile_inputs,
+             "nif_version" => build.nif_version,
+             "system_architecture" => build.system_architecture
+           }) do
+      {:ok, selection}
+    else
+      {:error, reason} -> {:skip, "no exact origin: " <> reason}
+    end
+  end
+
+  defp exact(_build, _origins, _verdict), do: {:ok, nil}
 
   defp rule_of({:ok, _passed}), do: :ok
   defp rule_of({:skip, _reason} = skip), do: skip

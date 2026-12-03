@@ -330,8 +330,11 @@ defmodule NccWorker.Worker do
           # `needs`) and `origins` (each downloaded native file's `path`,
           # `checksum_file`, `archive`, `archive_sha256`; `[]` for a
           # package that compiled its own), the last three nil unless it
-          # passed. `host_native_archives`, the archives' local paths for
-          # `NccWorker.FileArchiver`, is never written.
+          # passed. B1: `system_architecture` (the VM's raw one) and
+          # `selection` (`Compatibility.NifSelection`: `downloader`,
+          # `archive`, `archive_sha256`, `nif`, `target`, `variant`, `url`;
+          # nil unless it passed). `host_native_archives`, the archives'
+          # local paths for `NccWorker.FileArchiver`, is never written.
           optional(:host_native_build) => map(),
           optional(:host_native_archives) => [{String.t(), map()}],
           # Only for a run whose selection was `pure_elixir`: whether its host

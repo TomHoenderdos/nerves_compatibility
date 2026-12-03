@@ -757,6 +757,49 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
                mjudge(ctx, [read], @host_native)
     end
 
+    # B1: the NIF version elixir_make picks the archive by is a system_info
+    # input of a host-native build, valued with the traced VM's own.
+    test "its NIF version read is a system_info input only in a host-native build", ctx do
+      read = make_event(35, "os_identity", "erlang:system_info/1", %{"key" => "nif_version"})
+      report = make_report(ctx.proj, [read], %{entries: %{}, truncated: false})
+      report = %{report | start: Map.put(report.start, "nif_version", "2.18")}
+
+      judge =
+        &Portability.judge(
+          ctx.proj,
+          "pkg",
+          &1,
+          ["elixir_make"],
+          [built_check: false, nif_waiver: false] ++ ctx.make_hex ++ &2
+        )
+
+      assert %{status: :pass, compile_inputs: inputs} = judge.(report, @host_native)
+      assert inputs == [%{"kind" => "system_info", "key" => "nif_version", "value" => "2.18"}]
+
+      # A firmware target's trace sets it apart and records nothing.
+      assert %{status: :pass, compile_inputs: []} = judge.(report, target: "host")
+
+      # Without the value the trace cannot say what the read returned.
+      unvalued = %{report | start: Map.delete(report.start, "nif_version")}
+      assert %{status: :skip, observations: obs} = judge.(unvalued, @host_native)
+      assert "system_info nif_version read but not recorded by the tracer" in obs["problems"]
+    end
+
+    test "the URLs it fetched in the package's own window are the selection's", ctx do
+      url = "https://example.org/v1/pkg-nif-2.16-x86_64-linux-gnu-1.0.0.tar.gz"
+      fetch = make_event(35, "network", "httpc:request/4", %{"url" => url})
+      elsewhere = %{fetch | "ts" => 15, "arg" => %{"url" => "https://example.org/dep.tar.gz"}}
+
+      assert %{status: :pass, observations: obs} =
+               mjudge(ctx, [fetch, elsewhere, %{fetch | "ts" => 36}], @host_native)
+
+      assert obs["selection_urls"] == [url]
+      assert Enum.any?(obs["native_build"], &(&1["url"] == url))
+
+      # Only a host-native verdict names them.
+      refute Map.has_key?(mjudge(ctx, [fetch], target: "host").observations, "selection_urls")
+    end
+
     test "its read of the force-build config is a compile_env item", ctx do
       # `config :elixir_make, :force_build, pkg: true` makes the user's own
       # compile build from source; served the download instead, that user
@@ -794,6 +837,6 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
 
   test "the tools a host-native build sets apart" do
     assert Portability.native_tools() == ["elixir_make"]
-    assert Portability.host_native_tools() == ["rustler_precompiled"]
+    assert Portability.host_native_tools() == ["rustler_precompiled", "cc_precompiler"]
   end
 end
