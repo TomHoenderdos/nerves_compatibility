@@ -1,21 +1,21 @@
 <Layouts.site flash={@flash} current_user={@current_user}>
-  <div class="mx-auto max-w-md px-4 py-10 sm:px-6 lg:px-8">
-    <section class="space-y-8">
-      <PortalWeb.UI.page_header kicker="Account" title="Create account">
-        <:subtitle>
-          Passwords are stored with Argon2 hashing. Hex.pm owner verification can be connected after registration.
-        </:subtitle>
-      </PortalWeb.UI.page_header>
+  <div class="n-wrap">
+    <section class="n-section--tight">
+      <div class="n-auth-wrap flex flex-col gap-8">
+        <div class="flex flex-col gap-3 text-center">
+          <span class="n-eyebrow">Account</span>
+          <h1 class="n-h3">Create account</h1>
+          <p class="n-panel-desc">
+            Passwords are stored with Argon2 hashing. Hex.pm owner verification can be connected after registration.
+          </p>
+        </div>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-6">
-          <form method="post" action={~p"/register"} class="space-y-4">
+        <section class="n-ink-card n-panel">
+          <form method="post" action={~p"/register"} class="n-form">
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
 
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">Username</span>
-              </span>
+            <div class="n-form-field">
+              <span class="n-form-label">Username</span>
               <input
                 id="username"
                 name="username"
@@ -23,19 +23,15 @@
                 autocomplete="username"
                 required
                 pattern="[a-zA-Z0-9_][a-zA-Z0-9_.-]{2,39}"
-                class="input input-bordered w-full font-mono"
+                class="n-input"
               />
-              <span class="label">
-                <span class="label-text-alt text-base-content/60">
-                  3–40 characters: letters, digits, <code>_</code>, <code>.</code>, <code>-</code>.
-                </span>
+              <span class="n-hint">
+                3–40 characters: letters, digits, <code>_</code>, <code>.</code>, <code>-</code>.
               </span>
             </div>
 
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">Password</span>
-              </span>
+            <div class="n-form-field">
+              <span class="n-form-label">Password</span>
               <input
                 id="password"
                 name="password"
@@ -43,26 +39,21 @@
                 autocomplete="new-password"
                 minlength="12"
                 required
-                class="input input-bordered w-full"
+                class="n-input"
               />
-              <span class="label">
-                <span class="label-text-alt text-base-content/60">At least 12 characters.</span>
-              </span>
+              <span class="n-hint">At least 12 characters.</span>
             </div>
 
-            <button type="submit" class="btn btn-primary w-full">
+            <button type="submit" class="n-btn n-btn--block">
               <.icon name="hero-user-plus-mini" class="size-5" /> Create account
             </button>
           </form>
 
-          <p class="text-sm leading-6 text-base-content/70">
-            Already have an account? <a
-              href={~p"/login"}
-              class="font-semibold text-primary hover:underline"
-            >Login</a>.
+          <p class="n-panel-desc">
+            Already have an account? <a href={~p"/login"}>Login</a>.
           </p>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
   </div>
 </Layouts.site>

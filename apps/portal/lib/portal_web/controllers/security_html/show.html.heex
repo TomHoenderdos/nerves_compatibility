@@ -1,76 +1,73 @@
 <Layouts.site flash={@flash} current_user={@current_user}>
-  <div class="mx-auto max-w-2xl px-4 py-10 sm:px-6 lg:px-8">
-    <section class="space-y-8">
-      <PortalWeb.UI.page_header kicker="Account" title="Security">
-        <:subtitle>
-          Passkeys sign you in without a password and cannot be phished.
-          An authenticator app adds a second step to password sign-ins.
-        </:subtitle>
-      </PortalWeb.UI.page_header>
+  <div class="n-wrap">
+    <section class="n-section--tight">
+      <div class="mx-auto flex max-w-2xl flex-col gap-8">
+        <div class="flex flex-col gap-3">
+          <span class="n-eyebrow">Account</span>
+          <h1 class="n-h2">Security</h1>
+          <p class="n-lede">
+            Passkeys sign you in without a password and cannot be phished.
+            An authenticator app adds a second step to password sign-ins.
+          </p>
+        </div>
 
-      <div :if={@current_user.is_admin and not @admin_satisfied} class="alert alert-warning">
-        <.icon name="hero-shield-exclamation-mini" class="size-5" />
-        <span>
-          Admin accounts need a passkey to reach <code>/admin</code>.
-          An authenticator app does not substitute: a passkey cannot be phished, and a code can.
-        </span>
-      </div>
+        <div :if={@current_user.is_admin and not @admin_satisfied} class="n-notice n-notice--warn">
+          <.icon name="hero-shield-exclamation-mini" class="n-notice__icon" />
+          <span>
+            Admin accounts need a passkey to reach <code class="n-inline-code">/admin</code>.
+            An authenticator app does not substitute: a passkey cannot be phished, and a code can.
+          </span>
+        </div>
 
-      <%!-- Enrolled, but this session was not opened with the passkey. Without
-      this, an admin who signs in with a password is redirected here with no
-      explanation: the banner above does not fire, because they *do* hold a
-      passkey. --%>
-      <div
-        :if={@current_user.is_admin and @admin_satisfied and @login_method != :passkey}
-        class="alert alert-warning"
-      >
-        <.icon name="hero-finger-print-mini" class="size-5" />
-        <span>
-          <code>/admin</code>
-          needs a session you opened with your passkey, not just an account that has one.
-          <.link href={~p"/logout"} method="post" class="link font-semibold">
-            Sign out
-          </.link>
-          and choose "Sign in with a passkey".
-        </span>
-      </div>
+        <%!-- Enrolled, but this session was not opened with the passkey. Without
+        this, an admin who signs in with a password is redirected here with no
+        explanation: the banner above does not fire, because they *do* hold a
+        passkey. --%>
+        <div
+          :if={@current_user.is_admin and @admin_satisfied and @login_method != :passkey}
+          class="n-notice n-notice--warn"
+        >
+          <.icon name="hero-finger-print-mini" class="n-notice__icon" />
+          <span>
+            <code class="n-inline-code">/admin</code>
+            needs a session you opened with your passkey, not just an account that has one.
+            <.link href={~p"/logout"} method="post">
+              Sign out
+            </.link>
+            and choose "Sign in with a passkey".
+          </span>
+        </div>
 
-      <div :if={@enrolled and @recovery_remaining == 0} class="alert alert-error">
-        <.icon name="hero-lifebuoy-mini" class="size-5" />
-        <span>
-          You have no recovery codes. Generate a set now, before you lose the device.
-        </span>
-      </div>
+        <div :if={@enrolled and @recovery_remaining == 0} class="n-notice n-notice--danger">
+          <.icon name="hero-lifebuoy-mini" class="n-notice__icon" />
+          <span>
+            You have no recovery codes. Generate a set now, before you lose the device.
+          </span>
+        </div>
 
-      <div
-        :if={@enrolled and @recovery_remaining > 0 and @recovery_low}
-        class="alert alert-warning"
-      >
-        <.icon name="hero-lifebuoy-mini" class="size-5" />
-        <span>{@recovery_remaining} recovery codes left. Generate a fresh set.</span>
-      </div>
+        <div
+          :if={@enrolled and @recovery_remaining > 0 and @recovery_low}
+          class="n-notice n-notice--warn"
+        >
+          <.icon name="hero-lifebuoy-mini" class="n-notice__icon" />
+          <span>{@recovery_remaining} recovery codes left. Generate a fresh set.</span>
+        </div>
 
-      <section
-        :if={@new_recovery_codes}
-        class="card border-2 border-primary bg-base-100 shadow-sm"
-      >
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Your recovery codes</h2>
-          <p class="text-sm leading-6 text-base-content/70">
+        <section :if={@new_recovery_codes} class="n-ink-card n-panel">
+          <h2 class="n-panel-title">Your recovery codes</h2>
+          <p class="n-panel-desc">
             Save these now. Each works once, and this page will not show them again.
           </p>
-          <ul id="new-recovery-codes" class="grid grid-cols-2 gap-2 font-mono text-sm">
-            <li :for={code <- @new_recovery_codes} class="rounded bg-base-200 px-3 py-2">
+          <ul id="new-recovery-codes" class="n-code-grid">
+            <li :for={code <- @new_recovery_codes}>
               {code}
             </li>
           </ul>
-        </div>
-      </section>
+        </section>
 
-      <section :if={not @reauth_fresh} class="card border border-warning bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Confirm it is you</h2>
-          <p class="text-sm leading-6 text-base-content/70">
+        <section :if={not @reauth_fresh} class="n-card n-panel">
+          <h2 class="n-panel-title">Confirm it is you</h2>
+          <p class="n-panel-desc">
             Changing sign-in settings needs a confirmation, good for {@window_minutes} minutes.
           </p>
 
@@ -79,7 +76,7 @@
             id="reauth-password-form"
             method="post"
             action={~p"/settings/security/reauth"}
-            class="space-y-3"
+            class="n-form"
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
             <input type="hidden" name="method" value="password" />
@@ -90,9 +87,9 @@
               autocomplete="current-password"
               required
               placeholder="Password"
-              class="input input-bordered w-full"
+              class="n-input"
             />
-            <button type="submit" class="btn btn-primary w-full">Confirm</button>
+            <button type="submit" class="n-btn n-btn--block">Confirm</button>
           </form>
 
           <form
@@ -100,7 +97,7 @@
             id="reauth-totp-form"
             method="post"
             action={~p"/settings/security/reauth"}
-            class="space-y-3"
+            class="n-form"
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
             <input type="hidden" name="method" value="totp" />
@@ -111,16 +108,16 @@
               autocomplete="one-time-code"
               required
               placeholder="Six-digit code"
-              class="input input-bordered w-full font-mono"
+              class="n-input"
             />
-            <button type="submit" class="btn btn-primary w-full">Confirm</button>
+            <button type="submit" class="n-btn n-btn--block">Confirm</button>
           </form>
 
-          <div :if={:passkey in @accepted_methods} data-passkey-block class="space-y-2">
-            <button id="passkey-reauth" type="button" class="btn btn-outline w-full">
+          <div :if={:passkey in @accepted_methods} data-passkey-block class="flex flex-col gap-2">
+            <button id="passkey-reauth" type="button" class="n-btn n-btn--ghost n-btn--block">
               <.icon name="hero-finger-print-mini" class="size-5" /> Confirm with a passkey
             </button>
-            <p id="passkey-reauth-status" class="text-sm text-error" aria-live="polite"></p>
+            <p id="passkey-reauth-status" class="n-hint n-hint--danger" aria-live="polite"></p>
           </div>
 
           <form
@@ -128,7 +125,7 @@
             id="reauth-recovery-form"
             method="post"
             action={~p"/settings/security/reauth"}
-            class="space-y-3"
+            class="n-form"
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
             <input type="hidden" name="method" value="recovery_code" />
@@ -138,9 +135,11 @@
               inputmode="text"
               required
               placeholder="Recovery code"
-              class="input input-bordered w-full font-mono"
+              class="n-input"
             />
-            <button type="submit" class="btn btn-outline w-full">Use a recovery code</button>
+            <button type="submit" class="n-btn n-btn--ghost n-btn--block">
+              Use a recovery code
+            </button>
           </form>
 
           <form
@@ -149,81 +148,74 @@
             action={~p"/settings/providers/#{provider}/confirm"}
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <button type="submit" class="btn btn-outline w-full">
+            <button type="submit" class="n-btn n-btn--ghost n-btn--block">
               Confirm with {if provider == :hex, do: "Hex.pm", else: "GitHub"}
             </button>
           </form>
-        </div>
-      </section>
+        </section>
 
-      <section id="sign-in-methods" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Sign-in methods</h2>
+        <section id="sign-in-methods" class="n-card n-panel">
+          <h2 class="n-panel-title">Sign-in methods</h2>
 
-          <div class="flex items-center justify-between gap-3">
-            <span>Password</span>
-            <span class="text-sm text-base-content/70">
-              {if @current_user.password_set, do: "Set", else: "Not set"}
-            </span>
-          </div>
+          <div class="n-rows">
+            <div>
+              <span>Password</span>
+              <span class="n-hint">
+                {if @current_user.password_set, do: "Set", else: "Not set"}
+              </span>
+            </div>
 
-          <div
-            :for={
-              {provider, label, linked, name} <- [
-                {:hex, "Hex.pm", @hex_linked, @current_user.hex_username},
-                {:github, "GitHub", @github_linked, @current_user.github_username}
-              ]
-            }
-            id={"sign-in-#{provider}"}
-            class="flex items-center justify-between gap-3"
-          >
-            <span>
-              {label}
-              <span :if={linked} class="font-mono text-sm text-base-content/70">{name}</span>
-            </span>
-            <form
-              :if={@reauth_fresh}
-              method="post"
-              action={
-                if linked,
-                  do: ~p"/settings/providers/#{provider}/unlink",
-                  else: ~p"/settings/providers/#{provider}/link"
+            <div
+              :for={
+                {provider, label, linked, name} <- [
+                  {:hex, "Hex.pm", @hex_linked, @current_user.hex_username},
+                  {:github, "GitHub", @github_linked, @current_user.github_username}
+                ]
               }
+              id={"sign-in-#{provider}"}
             >
-              <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-              <button
-                type="submit"
-                class="btn btn-sm btn-outline whitespace-nowrap"
-                disabled={linked and @ways_in -- [provider] == []}
+              <span>
+                {label}
+                <span :if={linked} class="n-table__mono n-table__dim">{name}</span>
+              </span>
+              <form
+                :if={@reauth_fresh}
+                method="post"
+                action={
+                  if linked,
+                    do: ~p"/settings/providers/#{provider}/unlink",
+                    else: ~p"/settings/providers/#{provider}/link"
+                }
               >
-                {if linked, do: "Unlink #{label}", else: "Link #{label}"}
-              </button>
-            </form>
-            <span :if={not @reauth_fresh} class="text-sm text-base-content/60">
-              {if linked, do: "Linked", else: "Not linked"}
-            </span>
+                <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+                <button
+                  type="submit"
+                  class="n-btn n-btn--ghost n-btn--sm"
+                  disabled={linked and @ways_in -- [provider] == []}
+                >
+                  {if linked, do: "Unlink #{label}", else: "Link #{label}"}
+                </button>
+              </form>
+              <span :if={not @reauth_fresh} class="n-hint">
+                {if linked, do: "Linked", else: "Not linked"}
+              </span>
+            </div>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Passkeys</h2>
+        <section class="n-card n-panel">
+          <h2 class="n-panel-title">Passkeys</h2>
 
-          <p :if={@passkeys == []} class="text-sm leading-6 text-base-content/70">
+          <p :if={@passkeys == []} class="n-panel-desc">
             No passkeys yet. A passkey is a key held by this device or your password manager,
             unlocked with a fingerprint, face or PIN.
           </p>
 
-          <ul :if={@passkeys != []} id="passkeys" class="divide-y divide-base-300">
-            <li
-              :for={passkey <- @passkeys}
-              id={"passkey-#{passkey.id}"}
-              class="flex items-center justify-between gap-4 py-3"
-            >
+          <ul :if={@passkeys != []} id="passkeys" class="n-rows">
+            <li :for={passkey <- @passkeys} id={"passkey-#{passkey.id}"}>
               <div>
-                <p class="font-semibold">{passkey.nickname}</p>
-                <p class="text-sm text-base-content/60">
+                <p class="n-form-label">{passkey.nickname}</p>
+                <p class="n-hint">
                   Added {Calendar.strftime(passkey.inserted_at, "%Y-%m-%d")}
                   <span :if={passkey.last_used_at}>
                     · last used {Calendar.strftime(passkey.last_used_at, "%Y-%m-%d")}
@@ -236,31 +228,31 @@
                 action={~p"/settings/security/passkeys/#{passkey.id}/delete"}
               >
                 <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-                <button type="submit" class="btn btn-sm btn-ghost text-error">Remove</button>
+                <button type="submit" class="n-btn n-btn--ghost n-btn--sm n-btn--danger">
+                  Remove
+                </button>
               </form>
             </li>
           </ul>
 
-          <div :if={@reauth_fresh} data-passkey-block class="space-y-3">
+          <div :if={@reauth_fresh} data-passkey-block class="flex flex-col gap-3">
             <input
               id="passkey-nickname"
               placeholder="Name this device"
               maxlength="60"
-              class="input input-bordered w-full"
+              class="n-input"
             />
-            <button id="passkey-register" type="button" class="btn btn-primary w-full">
+            <button id="passkey-register" type="button" class="n-btn n-btn--block">
               <.icon name="hero-plus-mini" class="size-5" /> Add a passkey
             </button>
-            <p id="passkey-register-status" class="text-sm text-error" aria-live="polite"></p>
+            <p id="passkey-register-status" class="n-hint n-hint--danger" aria-live="polite"></p>
           </div>
-        </div>
-      </section>
+        </section>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Authenticator app</h2>
+        <section class="n-card n-panel">
+          <h2 class="n-panel-title">Authenticator app</h2>
 
-          <p class="text-sm leading-6 text-base-content/70">
+          <p class="n-panel-desc">
             <span :if={@totp_confirmed}>Enabled. Password sign-ins ask for a code.</span>
             <span :if={not @totp_confirmed}>
               Not set up. An app such as 1Password, Aegis or Google Authenticator generates
@@ -268,8 +260,8 @@
             </span>
           </p>
 
-          <div :if={@totp_uri} class="space-y-3">
-            <p class="text-sm leading-6 text-base-content/70">
+          <div :if={@totp_uri} class="flex flex-col gap-3">
+            <p class="n-panel-desc">
               Scan this with your authenticator app, then confirm one code to finish.
             </p>
 
@@ -277,19 +269,16 @@
               id="totp-qr"
               role="img"
               aria-label="QR code for this authenticator enrolment"
-              class="flex justify-center rounded-lg bg-white p-4"
+              class="n-qr-box"
             >
               {totp_qr(@totp_uri)}
             </div>
 
-            <div :if={@totp_secret} class="space-y-1">
-              <p class="text-sm leading-6 text-base-content/70">
+            <div :if={@totp_secret} class="flex flex-col gap-1">
+              <p class="n-panel-desc">
                 Can't scan? Enter this key by hand instead.
               </p>
-              <p
-                id="totp-manual-key"
-                class="select-all break-all rounded bg-base-200 p-3 font-mono text-sm tracking-wider"
-              >
+              <p id="totp-manual-key" class="n-key-box">
                 {totp_manual_key(@totp_secret)}
               </p>
             </div>
@@ -297,7 +286,7 @@
               id="totp-confirm-form"
               method="post"
               action={~p"/settings/security/totp/confirm"}
-              class="space-y-3"
+              class="n-form"
             >
               <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
               <input
@@ -307,9 +296,9 @@
                 autocomplete="one-time-code"
                 required
                 placeholder="Six-digit code"
-                class="input input-bordered w-full font-mono"
+                class="n-input"
               />
-              <button type="submit" class="btn btn-primary w-full">Confirm</button>
+              <button type="submit" class="n-btn n-btn--block">Confirm</button>
             </form>
           </div>
 
@@ -319,7 +308,7 @@
             action={~p"/settings/security/totp/start"}
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <button type="submit" class="btn btn-outline w-full">Set up an app</button>
+            <button type="submit" class="n-btn n-btn--ghost n-btn--block">Set up an app</button>
           </form>
 
           <form
@@ -328,53 +317,47 @@
             action={~p"/settings/security/totp/delete"}
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <button type="submit" class="btn btn-ghost w-full text-error">Remove the app</button>
+            <button type="submit" class="n-btn n-btn--ghost n-btn--block n-btn--danger">
+              Remove the app
+            </button>
           </form>
-        </div>
-      </section>
+        </section>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Recovery codes</h2>
-          <p class="text-sm leading-6 text-base-content/70">
+        <section class="n-card n-panel">
+          <h2 class="n-panel-title">Recovery codes</h2>
+          <p class="n-panel-desc">
             {@recovery_remaining} unused codes. Each one works once, and gets you back in when
             every other factor is gone.
           </p>
 
-          <form
-            :if={@reauth_fresh}
-            method="post"
-            action={~p"/settings/security/recovery-codes"}
-          >
+          <form :if={@reauth_fresh} method="post" action={~p"/settings/security/recovery-codes"}>
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <button type="submit" class="btn btn-outline w-full">
+            <button type="submit" class="n-btn n-btn--ghost n-btn--block">
               <.icon name="hero-lifebuoy-mini" class="size-5" /> Generate new codes
             </button>
           </form>
 
-          <p :if={@recovery_remaining > 0} class="text-sm text-base-content/60">
+          <p :if={@recovery_remaining > 0} class="n-hint">
             Generating replaces every existing code.
           </p>
-        </div>
-      </section>
+        </section>
 
-      <section id="sessions" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Sessions</h2>
-          <p class="text-sm leading-6 text-base-content/70">
+        <section id="sessions" class="n-card n-panel">
+          <h2 class="n-panel-title">Sessions</h2>
+          <p class="n-panel-desc">
             Signs this account out of every other browser and device. This one stays signed in.
             Changing your password or removing a passkey does the same.
           </p>
 
           <form method="post" action={~p"/settings/security/sign-out-everywhere"}>
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <button type="submit" class="btn btn-outline w-full">
+            <button type="submit" class="n-btn n-btn--ghost n-btn--block">
               <.icon name="hero-arrow-right-start-on-rectangle-mini" class="size-5" />
               Sign out everywhere else
             </button>
           </form>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
   </div>
 </Layouts.site>
