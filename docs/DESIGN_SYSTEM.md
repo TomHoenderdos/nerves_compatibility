@@ -302,7 +302,7 @@ The canvas has a wireframe for each page marked ✓.
 
 | Page | Today | New | |
 |---|---|---|---|
-| `/` | Stat cards, three tiles, two recent lists | Short hero (title, search, four counters), then latest results with target grids next to the top failure causes, then pass rate per board, then three small link cards | ✓ |
+| `/` | Stat cards, three tiles, two recent lists | Short hero (title, search, four counters), then latest results with target grids (full width), then pass rate per board ("By target"), then the top failure causes ("Why builds fail", with each cause's text, a share bar, failures and packages), then three small link cards | ✓ |
 | `/packages` | Search + two-column cards, infinite scroll | Search + filter chips (verdict, kind, target) + one ledger table with a target grid per row; "Load more" | ✓ |
 | `/packages/:name` | Stat cards, verdict box, result table with raw sizes, badge snippets | Same parts and order as today: title, links, owners, one stat card (version, last run, checks, memory), a tinted verdict box with "what it means", then the result table (Target / check, Status, Result, View log) as an ink-card ledger with filter chips. Then failure cause + log excerpt, then badge `.cmd` rows | ✓ |
 | `/packages/:name/log/:system` | Numbered `<pre>` with a filter | `--night` log panel, failing line highlighted, filter field, "jump to error" | later |
