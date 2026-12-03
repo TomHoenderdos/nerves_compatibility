@@ -44,7 +44,12 @@ marked **NCC**.
 5. **Mono for data, sans for prose, hand for asides.** Package names, versions,
    targets, sizes and run ids are mono. Sentences are Nunito Sans. Caveat is
    for one short aside per section at most, never for data or controls.
-6. **Accessible as drawn.** Text meets WCAG AA (4.5:1) at its size. Status
+6. **A tool first.** The compatibility pages are a tool, not a brochure. The
+   first data (a results table) shows on the first screen at 1440×900. The
+   hero stays short (about 450px with the header). The look stays the same as
+   nerves-project.org; only the amount of presentation goes down. The
+   precompiled landing page may use more space, because it sells.
+7. **Accessible as drawn.** Text meets WCAG AA (4.5:1) at its size. Status
    never depends on colour alone: each status mark has a glyph and a text label
    nearby. Touch targets are 44px or more on phones.
 
@@ -179,7 +184,10 @@ Every component below exists on nerves-project.org unless marked **NCC**.
 
 - **Site header** (`.site-header`): logo + nav left, GitHub + divider + one
   primary button right, 80px high, not sticky. Active link: 800 weight, blue,
-  2px underline. Under 720px a burger opens an ink-card menu.
+  2px underline. Nav items never shrink. Below 1360px the GitHub link shows
+  only its icon (the word stays for screen readers) and the divider goes.
+  Below 1200px a burger opens an ink-card menu. These steps keep the left and
+  right groups apart at every width.
 - **Site footer** (`.site-footer`): `--paper-deep`, brand blurb + four link
   columns with mono headings, legal line, "Elixir ❤ Embedded" in Caveat.
 - **Buttons**: `.btn` primary blue with a 2px bottom edge; `.btn--ghost` with a
@@ -203,7 +211,9 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   grouped by architecture: host, arm32 (rpi, rpi0, rpi2, rpi3, rpi3a, bbb,
   trellis), arm64 (rpi0_2, rpi4, rpi5, qemu_aarch64), riscv64 (mangopi_mq_pro),
   x86_64. A thin rule separates the groups. The order is the same on every
-  page, so a column always means the same board.
+  page, so a column always means the same board. Labels above the columns:
+  `host`, `arm32`, `arm64`, `rv`, `x86`, mono 10px, 13px apart (the 7px group
+  gap plus two 3px cell gaps), so each label sits over its group.
 - **Target tile** (NCC): on the package page, one tile per target with name,
   architecture tag, system version, status pill, firmware size, and for a
   failure the failure class and "View log".
@@ -250,7 +260,7 @@ The canvas has a wireframe for each page marked ✓.
 
 | Page | Today | New | |
 |---|---|---|---|
-| `/` | Stat cards, three tiles, two recent lists | Hero with package search, real counters, the target board (pass rate per target), recent results as ledger tables, top failure causes, request-a-scan band | ✓ |
+| `/` | Stat cards, three tiles, two recent lists | Short hero (title, search, four counters), then latest results with target grids next to the top failure causes, then pass rate per board, then three small link cards | ✓ |
 | `/packages` | Search + two-column cards, infinite scroll | Search + filter chips (verdict, kind, target) + one ledger table with a target grid per row; "Load more" | ✓ |
 | `/packages/:name` | Stat cards, verdict box, result table with raw sizes, badge snippets | Verdict ink card, target tiles grouped by architecture, failure class + log excerpt, notebook "what it means", badge `.cmd` rows | ✓ |
 | `/packages/:name/log/:system` | Numbered `<pre>` with a filter | `--night` log panel, failing line highlighted, filter field, "jump to error" | later |
@@ -297,8 +307,9 @@ Argus findings stay admin-only.
 - **Layout.** One `Layouts.app` for every public page, including the
   controller pages that render `site_nav` themselves today, and a new footer.
   `/precompiled` moves onto the same root layout with its own header variant.
-- **Logo.** Use the official Nerves mark as nerves-project.org serves it
-  (`/img/nerves.svg`), with the trademark line from their footer.
+- **Logo.** Use the official Nerves logo as nerves-project.org serves it
+  (`/img/nerves.svg`, shown at 140×30), with "compatibility" in Caveat 700
+  25px next to it, and the trademark line from their footer.
 - **Order of work.** (1) tokens, fonts, header and footer; (2) the three main
   pages; (3) the other public pages; (4) `/precompiled`; (5) admin.
   Each step ships alone, behind no flag, because the pages keep their data
@@ -309,8 +320,8 @@ Argus findings stay admin-only.
 ## 11. Open questions
 
 1. Light only (as nerves-project.org), or keep a dark theme?
-2. May we use the official Nerves mark and wordmark on both sites, or only on
-   compatibility?
+2. ~~May we use the official Nerves logo?~~ Yes on compatibility (review
+   feedback, 2026-12-03). Precompiled keeps its own mark.
 3. Header nav: is "Failures" (one page for clusters and top failing) the
    right merge?
 4. Do we add the filters on `/packages` (verdict, kind, target) in the same
