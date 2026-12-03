@@ -17,6 +17,13 @@ defmodule Portal.Catalog.Browse do
   for a package can find it before (or after a failed) first build.
 
   Entries are the card fields minus `href`: links are the web layer's to build.
+
+  A card also carries `systems` (`%{system_pkg => status}`, the latest run's
+  system results keyed without `@version`, for `Portal.Catalog.BoardOrder`),
+  `native` (the package's `native_components` map, or `nil`) and `checked_at`
+  (the package's `last_run_at`), which the `/packages` board grid, kind tag
+  and "Checked" column render. A placeholder has none of a real run, so all
+  three are empty (`%{}`, `nil`, `nil`).
   """
 
   import Ecto.Query
@@ -71,6 +78,8 @@ defmodule Portal.Catalog.Browse do
           package_id: type(p.id, Ecto.UUID),
           description: p.description,
           latest_version: p.latest_version,
+          native_components: p.native_components,
+          checked_at: type(p.last_run_at, :utc_datetime),
           request_status: type(fragment("NULL"), :string)
         }
       )
@@ -107,26 +116,29 @@ defmodule Portal.Catalog.Browse do
         package_id: type(fragment("NULL"), Ecto.UUID),
         description: type(fragment("NULL"), :string),
         latest_version: type(fragment("NULL"), :string),
+        native_components: type(fragment("NULL"), :map),
+        checked_at: type(fragment("NULL"), :utc_datetime),
         request_status: r.status
       }
     )
   end
 
   defp cards(rows) do
-    statuses = statuses_by_package(for %{package_id: id} <- rows, id, do: id)
-    Enum.map(rows, &card(&1, statuses))
+    systems = systems_by_package(for %{package_id: id} <- rows, id, do: id)
+    Enum.map(rows, &card(&1, systems))
   end
 
-  defp card(%{request_status: "error", name: name}, _statuses) do
+  defp card(%{request_status: "error", name: name}, _systems) do
     placeholder(name, "First scan failed.", "build failed", "error")
   end
 
-  defp card(%{request_status: status, name: name}, _statuses) when is_binary(status) do
+  defp card(%{request_status: status, name: name}, _systems) when is_binary(status) do
     placeholder(name, "Awaiting first scan.", "in queue", "queued")
   end
 
-  defp card(row, statuses) do
-    statuses = Map.get(statuses, row.package_id, [])
+  defp card(row, systems_by_package) do
+    systems = Map.get(systems_by_package, row.package_id, %{})
+    statuses = Map.values(systems)
     {summary, summary_status} = summarize(statuses)
 
     %{
@@ -136,6 +148,9 @@ defmodule Portal.Catalog.Browse do
       summary: summary,
       summary_status: summary_status,
       statuses: statuses,
+      systems: systems,
+      native: row.native_components,
+      checked_at: row.checked_at,
       placeholder?: false
     }
   end
@@ -148,15 +163,19 @@ defmodule Portal.Catalog.Browse do
       summary: summary,
       summary_status: summary_status,
       statuses: [],
+      systems: %{},
+      native: nil,
+      checked_at: nil,
       placeholder?: true
     }
   end
 
   # The system statuses of each package's latest run, for the packages on the
-  # page only. Same latest-run rule as `Portal.Catalog` (`LatestRun`).
-  defp statuses_by_package([]), do: %{}
+  # page only, keyed by `system_pkg` without `@version`. Same latest-run rule
+  # as `Portal.Catalog` (`LatestRun`).
+  defp systems_by_package([]), do: %{}
 
-  defp statuses_by_package(package_ids) do
+  defp systems_by_package(package_ids) do
     latest =
       from([r] in LatestRun.query(),
         where: r.package_id in type(^package_ids, {:array, Ecto.UUID}),
@@ -166,15 +185,11 @@ defmodule Portal.Catalog.Browse do
     from(s in "catalog_system_results",
       join: r in subquery(latest),
       on: r.id == s.run_id,
-      select: {type(r.package_id, Ecto.UUID), s.system_pkg, s.system_version, s.status}
+      select: {type(r.package_id, Ecto.UUID), s.system_pkg, s.status}
     )
     |> Repo.all()
-    |> Enum.group_by(&elem(&1, 0), fn {_, pkg, version, status} ->
-      {"#{pkg}@#{version}", status}
-    end)
-    # Keyed by system the way `latest_by_pkg_json/0` keys `systems`, so the dots
-    # come out in the order and number they did when the card was built from it.
-    |> Map.new(fn {id, systems} -> {id, systems |> Map.new() |> Map.values()} end)
+    |> Enum.group_by(&elem(&1, 0), fn {_, pkg, status} -> {pkg, status} end)
+    |> Map.new(fn {id, pairs} -> {id, Map.new(pairs)} end)
   end
 
   defp summarize(statuses) do

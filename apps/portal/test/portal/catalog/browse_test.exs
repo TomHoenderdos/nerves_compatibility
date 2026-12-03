@@ -46,6 +46,9 @@ defmodule Portal.Catalog.BrowseTest do
              summary: "1/2 pass",
              summary_status: "fail",
              statuses: ["pass", "fail"],
+             systems: %{"nerves_system_rpi4" => "pass", "nerves_system_x86_64" => "fail"},
+             native: nil,
+             checked_at: ~U[2026-07-05 10:00:00Z],
              placeholder?: false
            }
   end
