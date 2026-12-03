@@ -1,11 +1,11 @@
 /* Nerves look: forms, narrow auth pages, settings/security sections and the
-   API docs page (Task 11). Everything here is scoped under `.n-site`, same
-   as site.css, and reuses its tokens only: --ink, --paper, --sheet, --card,
+   API docs page. Everything here is scoped under `.n-site`, same as
+   site.css, and reuses its tokens only: --ink, --paper, --sheet, --card,
    --line, --rule-2, --muted, --pencil, --blue, --sky, --sky-tint, --err-bg,
    --err-ink, --err-bd, --fail-bg, --fail-ink, --app-text, --system-text,
    --mono, --sans. See docs/DESIGN_SYSTEM.md §3, §4, §6.
-   site.css itself is owned by another task running in parallel: nothing in
-   this file duplicates or overrides a rule there. */
+   The shared components (`.n-btn`, `.n-chip`, `.n-input`, ...) live in
+   site.css; this file builds on them. */
 
 /* ---------------------------------------------------------------------- */
 /* Narrow auth pages: one ink card centred under the header               */
@@ -126,7 +126,7 @@
   border-top: 1px solid var(--line);
 }
 
-@media (min-width: 640px) {
+@media (min-width: 720px) {
   .n-site .n-form-footer {
     flex-direction: row;
     align-items: center;

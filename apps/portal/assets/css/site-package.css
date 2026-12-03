@@ -311,6 +311,11 @@
   color: var(--fail-ink);
 }
 
+/* An error is our build's, not the package's: amber, like its pill. */
+.n-pkg-row__title--error {
+  color: var(--err-ink);
+}
+
 .n-pkg-row__detail {
   font-size: 14px;
   line-height: 20px;
@@ -343,12 +348,24 @@
   color: var(--muted);
 }
 
+/* The phone copy of a failing row's log link, under the target name. */
+.n-pkg-row__log-sm {
+  display: none;
+}
+
 @media (max-width: 719.98px) {
   .n-pkg-table th:nth-child(3),
   .n-pkg-table th:nth-child(4),
   .n-pkg-table td:nth-child(3),
   .n-pkg-table td:nth-child(4) {
     display: none;
+  }
+
+  .n-pkg-row__log-sm {
+    display: inline-flex;
+    margin-top: 6px;
+    font-size: 14px;
+    line-height: 18px;
   }
 }
 
@@ -405,16 +422,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-}
-
-.n-tag--error {
-  background: var(--fail);
-  color: #fff;
-}
-
-.n-tag--warning {
-  background: var(--err-bg);
-  color: var(--err-ink);
 }
 
 .n-pkg-argus__finding-title {
@@ -560,59 +567,10 @@
   background: #fff;
 }
 
-/* The log panel: paper text on `--night`. The muted header and link
-   colours are the "Terminal / log" values for dark grounds
-   (docs/DESIGN_SYSTEM.md), not page tokens: `--muted` fails on `--night`. */
-.n-pkg-why__log {
-  min-width: 0;
-  background: var(--night);
-  color: var(--paper);
-  font: 400 13px/21px var(--mono);
-}
-
-.n-pkg-why__log-head {
-  display: flex;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 18px;
-  border-bottom: 1px solid #2f4b58;
-  font-size: 12px;
-  color: #9fb3bd;
-}
-
-.n-pkg-why__log-head > span {
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-/* Two classes so it outranks `.n-site a` / `.n-site a:hover`, whose blue
-   would vanish on the dark ground. */
-.n-pkg-why__log .n-pkg-why__full,
-.n-pkg-why__log .n-pkg-why__full:hover {
-  flex-shrink: 0;
-  color: #8fd0e3;
-  font-weight: 700;
-  white-space: nowrap;
-}
-
-.n-pkg-why__lines {
-  padding: 12px 0 14px;
-}
-
-.n-pkg-why__ln {
-  min-height: 21px;
-  padding: 0 18px;
-}
-
-.n-pkg-why__ln > span {
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.n-pkg-why__ln.is-hit {
-  background: rgba(184, 67, 43, 0.3);
-  border-left: 3px solid var(--fail);
-  padding-left: 15px;
+/* The log panel (`.n-log`, site.css) fills its column edge to edge; the
+   card's own rounded corners clip it. */
+.n-pkg-why__card > .n-log {
+  border-radius: 0;
 }
 
 @media (max-width: 1023.98px) {
@@ -770,10 +728,13 @@
   color: var(--fail-ink);
 }
 
+/* Log text: no ligatures, like `.n-log` (site.css), so `==>` and `!=`
+   read as the characters the log holds. */
 .n-bp__summary-pre {
   margin: 4px 0 0;
   overflow-x: auto;
   font: 400 12px/19px var(--mono);
+  font-variant-ligatures: none;
   color: var(--ink);
   white-space: pre-wrap;
 }
@@ -789,6 +750,7 @@
   margin: 0;
   padding: 16px;
   font: 400 12px/19px var(--mono);
+  font-variant-ligatures: none;
   color: #f4efe4;
   background: var(--night);
 }

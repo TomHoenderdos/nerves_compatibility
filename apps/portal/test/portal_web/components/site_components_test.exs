@@ -16,8 +16,18 @@ defmodule PortalWeb.SiteComponentsTest do
       assert LazyHTML.query(doc, ".n-grid__gap") |> Enum.count() == 4
 
       rpi4 = Enum.find(cells, &(&1.name == "rpi4"))
-      assert html =~ ~s(aria-label="rpi4: pass")
       assert html =~ ~s(data-tip="#{rpi4.tip}")
+    end
+
+    # A screen reader hears the tooltip's words, not the status atom.
+    test "each mark's aria-label says its status in words" do
+      cells = BoardOrder.cells(%{"nerves_system_rpi4" => "pass", "nerves_system_bbb" => "fail"})
+      html = render_component(&target_grid/1, cells: cells, bar_label: "1 of 2 boards build")
+
+      assert html =~ ~s(aria-label="rpi4: builds")
+      assert html =~ ~s(aria-label="bbb: fails")
+      assert html =~ ~s(aria-label="rpi: not built in this run")
+      refute html =~ ~s(: not_built")
     end
 
     test "the status bar carries the given aria-label and one segment per built board" do
@@ -49,11 +59,14 @@ defmodule PortalWeb.SiteComponentsTest do
       assert html =~ "width:18px"
       assert html =~ "width:144px"
       assert html =~ "width:81px"
-      assert html =~ "host"
-      assert html =~ "arm32"
-      assert html =~ "arm64"
-      assert html =~ "rv"
-      assert html =~ "x86"
+
+      labels =
+        html
+        |> LazyHTML.from_fragment()
+        |> LazyHTML.query(".n-grid-header > *")
+        |> Enum.map(&(&1 |> LazyHTML.text() |> String.trim()))
+
+      assert labels == ["host", "arm32", "arm64", "rv", "x86"]
     end
   end
 
@@ -65,6 +78,14 @@ defmodule PortalWeb.SiteComponentsTest do
       assert html =~ "builds"
       assert html =~ "not built"
       assert html =~ "Tap a package to see each board."
+    end
+
+    test "names the groups the way the grid header does" do
+      html = render_component(&grid_legend/1, id: "board-legend")
+
+      assert html =~ "One square per board: host, 7 × arm32, 4 × arm64, rv, x86."
+      refute html =~ "riscv64"
+      refute html =~ "x86_64"
     end
   end
 
@@ -261,6 +282,28 @@ defmodule PortalWeb.SiteComponentsTest do
       refute log_hit?("Compiling 3 files (.ex)", pattern)
       refute log_hit?("cannot execute binary file: Exec format error", pattern)
       refute log_hit?("", pattern)
+    end
+  end
+
+  describe "mark_first_hit/1" do
+    test "marks only the first line that names an error" do
+      lines = ["==> foo", "error: one", "** (Mix) two", "fwup: three"]
+
+      assert mark_first_hit(lines) == [
+               {"==> foo", false},
+               {"error: one", true},
+               {"** (Mix) two", false},
+               {"fwup: three", false}
+             ]
+    end
+
+    test "marks nothing when no line names an error" do
+      assert mark_first_hit(["Compiling 3 files (.ex)", ""]) == [
+               {"Compiling 3 files (.ex)", false},
+               {"", false}
+             ]
+
+      assert mark_first_hit([]) == []
     end
   end
 

@@ -2,9 +2,8 @@
    `.n-site` (see `site.css`); classes prefixed `n-home-` because this
    markup is page-specific rather than a shared component. The board card
    (`.n-boards`, `.n-board*`) is shared with `/stats` and lives in
-   `site.css`. Ported from the `Home.dc.html` canvas; see
-   docs/DESIGN_SYSTEM.md section 6 for the shared pieces (target grid,
-   legend, pills, board card) this page only consumes. */
+   `site.css`; see docs/DESIGN_SYSTEM.md section 6 for the shared pieces
+   (target grid, legend, pills, board card) this page only consumes. */
 
 /* ---------------------------------------------------------------------- */
 /* Section rhythm                                                         */

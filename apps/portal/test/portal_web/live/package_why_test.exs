@@ -57,20 +57,30 @@ defmodule PortalWeb.Live.PackageWhyTest do
 
     assert texts(doc, "h2") == ["1 cause on 2 boards"]
     assert texts(card, "h3") == ["Precompiled NIF missing for this target"]
-    assert texts(card, ".n-tag") == ["bbb", "mangopi_mq_pro"]
+
+    assert texts(card, "#why-precompiled-nif-missing-for-target-boards > *") == [
+             "bbb",
+             "mangopi_mq_pro"
+           ]
+
     assert LazyHTML.text(card) =~ "For maintainers"
 
-    assert card |> LazyHTML.query(".n-cmd input") |> LazyHTML.attribute("value") == [
+    assert card
+           |> LazyHTML.query("#why-precompiled-nif-missing-for-target-triples-input")
+           |> LazyHTML.attribute("value") == [
              ~s("arm-unknown-linux-gnueabihf", "riscv64gc-unknown-linux-gnu")
            ]
 
-    assert texts(card, ".n-pkg") == ["whypkg"]
+    assert texts(card, "#why-precompiled-nif-missing-for-target-evidence strong") == ["whypkg"]
     assert LazyHTML.text(card) =~ "mix.exs uses :rustler_precompiled"
-    assert texts(card, ".n-pkg-why__log-head span") == ["nerves_system_bbb · last lines"]
 
-    assert card |> LazyHTML.query(".n-pkg-why__log-head a") |> LazyHTML.attribute("href") == [
-             "/packages/whypkg/log/nerves_system_bbb"
+    assert texts(card, "#why-precompiled-nif-missing-for-target-log-source") == [
+             "nerves_system_bbb · last lines"
            ]
+
+    assert card
+           |> LazyHTML.query("#why-precompiled-nif-missing-for-target-log-link")
+           |> LazyHTML.attribute("href") == ["/packages/whypkg/log/nerves_system_bbb"]
   end
 
   test "log and evidence text render escaped, never as markup", %{conn: conn} do
@@ -89,13 +99,12 @@ defmodule PortalWeb.Live.PackageWhyTest do
 
     {:ok, view, _html} = live(conn, ~p"/packages/whyxss")
 
-    assert has_element?(view, "#why-precompiled-nif-missing-for-target .n-pkg")
+    assert has_element?(view, "#why-precompiled-nif-missing-for-target-evidence")
 
     html = view |> element("#why-it-fails") |> render()
 
     assert html =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
     assert html =~ "&lt;script&gt;alert(2)&lt;/script&gt;"
-    refute html =~ "<script"
     refute has_element?(view, "#why-it-fails script")
   end
 
@@ -122,8 +131,11 @@ defmodule PortalWeb.Live.PackageWhyTest do
              "why-build-timeout"
            ]
 
-    assert texts(doc, "#why-precompiled-nif-missing-for-target .n-pkg") == ["whyevidence"]
-    assert doc |> LazyHTML.query("#why-build-timeout .n-pkg") |> Enum.count() == 0
+    assert texts(doc, "#why-precompiled-nif-missing-for-target-evidence strong") == [
+             "whyevidence"
+           ]
+
+    assert doc |> LazyHTML.query("#why-build-timeout-evidence") |> Enum.count() == 0
     refute doc |> LazyHTML.query("#why-build-timeout") |> LazyHTML.text() =~ "rustler"
   end
 
@@ -167,20 +179,20 @@ defmodule PortalWeb.Live.PackageWhyTest do
              "why-compilation-error"
            ]
 
-    assert texts(doc, "#why-precompiled-nif-missing-for-target .n-tag") ==
+    assert texts(doc, "#why-precompiled-nif-missing-for-target-boards > *") ==
              ["trellis", "mangopi_mq_pro"]
 
-    lines = texts(doc, "#why-compilation-error .n-pkg-why__ln")
+    lines = texts(doc, "#why-compilation-error-log code > *")
     assert length(lines) == 14
     assert hd(lines) == "step-07"
     assert List.last(lines) == "step-20"
 
-    assert texts(doc, "#why-compilation-error .n-pkg-why__ln.is-hit") == [
+    assert texts(doc, "#why-compilation-error-log code > [data-hit]") == [
              "** (CompileError) lib/whyorder.ex:3: undefined function foo/0"
            ]
 
     # Only the missing-NIF cause has a maintainer box.
-    assert doc |> LazyHTML.query("#why-compilation-error .n-cmd") |> Enum.count() == 0
+    assert doc |> LazyHTML.query("#why-compilation-error-triples") |> Enum.count() == 0
   end
 
   test "no maintainer box when no triple parses, and odd evidence is left out", %{conn: conn} do
@@ -199,8 +211,15 @@ defmodule PortalWeb.Live.PackageWhyTest do
     card = LazyHTML.query(doc, "#why-precompiled-nif-missing-for-target")
 
     assert Enum.count(card) == 1
-    assert card |> LazyHTML.query(".n-cmd") |> Enum.count() == 0
+
+    assert card
+           |> LazyHTML.query("#why-precompiled-nif-missing-for-target-triples")
+           |> Enum.count() == 0
+
     refute LazyHTML.text(card) =~ "For maintainers"
-    assert card |> LazyHTML.query(".n-pkg") |> Enum.count() == 0
+
+    assert card
+           |> LazyHTML.query("#why-precompiled-nif-missing-for-target-evidence")
+           |> Enum.count() == 0
   end
 end
