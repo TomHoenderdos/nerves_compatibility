@@ -109,10 +109,10 @@ defmodule NccWorker.HostNativeTest do
     # whatever flags reach the build.
     test "the revision never counts native_side", %{tmp_dir: dir} do
       ctx = project(dir, "circuits_gpio-2.1.3")
-      assert build(ctx, "aarch64-linux-gnu").judge_revision == 37
+      assert build(ctx, "aarch64-linux-gnu").judge_revision == 39
 
       flagged = build(ctx, "aarch64-linux-gnu", @pass, makefile_rule2: true, native_side: true)
-      assert flagged.judge_revision == 38
+      assert flagged.judge_revision == 40
 
       assert flagged.judge_revision ==
                NccWorker.Portability.judge_revision(makefile_rule2: true, target: "host")

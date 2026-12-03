@@ -426,8 +426,46 @@ defmodule NccWorker.Portability do
   # 2.5.0's `@elixir_version`, path_glob 0.2.0's `System.version() >=
   # "1.11"`; spandex_datadog 1.4.0, version_tasks 0.12.0, serum 1.5.1 and
   # croma 0.13.0 keep their refusal (bumped by two while `makefile_rule2`
-  # exists).
-  @judge_revision 37
+  # exists). 39 (S24, base of 39 to 42: `native_side` adds two, so every
+  # combination of the two flags is its own revision): a passing trace of
+  # a reviewed native release under test (`ReviewedNative`, pinned by
+  # outer checksum: file_system 0.1.5 to 1.1.1, zoneinfo 0.1.9) that shows
+  # no native step could have run unrecorded (`native_clean`: its reviewed
+  # closure, its mix.exs module the one Mix compiled, no package write to
+  # Mix's state (its table by name or id, or a call that gives the id) or
+  # Mix.ProjectStack, module defined twice, first loaded before its own
+  # app's window, in two builds or under a reserved name, load from outside
+  # the closure's ebins (S23's load recording) or deferred code (a timer, a
+  # handler, a telemetry handler, a replaced process state) before its
+  # window closed, no compiler option write that installed a hook and no
+  # window open or close up to then with a hook in force, a package process
+  # alive or a telemetry handler attached, no `foreign_loads` and Mix's
+  # state table the one patterned, mix or rebar3 as its verified tarball
+  # gives, no reviewed rebar3 hook, no
+  # `native_build` observation, mapped library or build-path read of its
+  # own or in its window, every beam from its own sources, its tree its
+  # tarball's before and after the compile) clears its native heuristics
+  # in the static rule; a tarball with no `build_tools` is held to the manager
+  # its root files give (`NativeBuild.manager/2`: dbus, eministat); a doc
+  # file, and with `native_side` an `.erl`/`.hrl` of a package with no
+  # transform, is skipped by its path before the size cap, and the
+  # package's own files are scanned up to 64 MiB in a bounded process
+  # (sheldon, geas, phosphor_live_view); `Mix.Project.manifest_path/0,1`
+  # and `consolidation_path/0,1` are traced as build-path reads; a read of
+  # Mix's state table whole (`:ets.tab2list/1`, `select`, `foldl`, ...),
+  # by name or id, is a target read; and
+  # file_system 0.1.5 to 1.1.1's `mix.exs` `:os.type()` read is dropped in
+  # a dependent's build, in file_system's own window only, when
+  # file_system is natively built, its tree is its tarball's before and
+  # after the compile, its mix.exs module is the one Mix compiled, Mix's
+  # alias runner is the frame right under `file_system/1`, and no package
+  # changed Mix or the compiler, compiled, loaded or left code to run before
+  # that window closed, as above (`ReviewedHostReads`), so the dependent
+  # records no `os_type` item; and oban's revision-31 drop holds only under
+  # the same rule and for reads whose stack starts in `Oban.Testing`'s own
+  # module body (a dependency's global compiler tracer, armed from a timer,
+  # can run `Config.new([])` in oban's window and stash the node name).
+  @judge_revision 39
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on

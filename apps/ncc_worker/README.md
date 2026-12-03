@@ -957,6 +957,27 @@ loads other code under any module the Elixir install or OTP ships fails `foreign
 a fake `Float`, `Version.Parser` and `:erl_tar`, and the sleepers, a fake `Version.Parser` copied into the
 consolidated dir after Mix wrote it).
 
+Revision 39 (S24), 42 with `NCC_JUDGE_MAKEFILE_RULE2=1` and `NCC_JUDGE_NATIVE_SIDE=1` (the flags add one and two, so
+each combination is its own revision; the next refinement bumps the base by four): a passing trace that shows no
+native step ran clears the static native heuristics of a reviewed native release under test (`native_clean`, above:
+file_system 0.1.5 to 1.1.1 and zoneinfo 0.1.9, pinned by outer checksum); a Hex tarball with no `build_tools` is held
+to the manager its own root files give
+(dbus, eministat); a doc file, and with `native_side` an Erlang source of a package with no transform, is skipped by
+its path before the target scan's size cap, and the package's own files are scanned up to 64 MiB in a bounded process
+(sheldon, geas, phosphor_live_view); `Mix.Project.manifest_path` and `consolidation_path` are traced as build-path
+reads; package writes to Mix's state (its table by name or by its id, and the calls that give the id, and
+Mix.ProjectStack's writers) and deferred code (timers, handlers, a replaced process state) are observed, and a read of
+its table whole is a target read; and file_system's reviewed `mix.exs` `:os.type()` read is dropped in a dependent's
+build, in file_system's own window, for the module Mix compiled and with Mix's alias runner right under
+`file_system/1`, with no package write to Mix's state, module defined twice (or first loaded before its own app's
+window, in two builds, or created under a reserved name), load from outside the closure's ebins or deferred code before
+that window closed (a nested compile alone is not one: postgrex's own `Module.create/3`), no compiler option write that
+installed a hook, no window open or close up to then with a hook in force, a package process alive or a telemetry
+handler attached, no `foreign_loads` and Mix's state table the one patterned, so the dependent records no
+`os_type` item (`NccWorker.Portability.ReviewedHostReads`). oban's revision-31 drop now holds only under the same rule
+and for reads whose stack starts in `Oban.Testing`'s own module body. Rows judged without `native_side` are told
+apart by revision: 39, 40 and below 39 with `trace_stats.native_side` absent or `"off"`.
+
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package
 natively built in the trace (`NccWorker.NativeBuild.split/4`), as it does not in the static rules. Elixir 1.20's

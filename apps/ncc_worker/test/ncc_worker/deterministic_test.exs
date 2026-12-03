@@ -165,7 +165,7 @@ defmodule NccWorker.DeterministicTest do
     build = result.toolchain_build
     sibling = result.deterministic_build
     assert %{status: "pass", reason: nil, erl_compiler_options: ["deterministic"]} = sibling
-    assert sibling.judge_revision == 37
+    assert sibling.judge_revision == 39
     assert sibling.deps_lock == build.deps_lock
     assert sibling.compile_env == build.compile_env
 
@@ -196,7 +196,7 @@ defmodule NccWorker.DeterministicTest do
              reason: "the build without the option did not pass",
              erl_compiler_options: ["deterministic"],
              file_manifest: nil,
-             judge_revision: 37
+             judge_revision: 39
            } = result.deterministic_build
   end
 
@@ -212,8 +212,8 @@ defmodule NccWorker.DeterministicTest do
     assert {:ok, result} = run(proj, input, paths, opts)
     assert_received {:sibling, "sample", sibling_opts}
     assert sibling_opts[:makefile_rule2] == true and sibling_opts[:native_side] == true
-    assert result.toolchain_build.judge_revision == 40
-    assert %{status: "pass", judge_revision: 40} = result.deterministic_build
+    assert result.toolchain_build.judge_revision == 42
+    assert %{status: "pass", judge_revision: 42} = result.deterministic_build
 
     {proj, input, paths} = toolchain_run(Path.join(dir, "skip"))
     input = Map.put(input, :judge, judge)
@@ -222,8 +222,8 @@ defmodule NccWorker.DeterministicTest do
     opts = [host_trace: host_trace(self(), refused), deterministic_trace: never]
 
     assert {:ok, result} = run(proj, input, paths, opts)
-    assert result.toolchain_build.judge_revision == 40
-    assert %{status: "skipped", judge_revision: 40} = result.deterministic_build
+    assert result.toolchain_build.judge_revision == 42
+    assert %{status: "skipped", judge_revision: 42} = result.deterministic_build
   end
 
   test "a build whose own compile reads or sets the variable gets no sibling" do

@@ -233,7 +233,7 @@ defmodule NccWorker.ToolchainModeTest do
 
       for verdict <- [@traced_pass, @refused, @not_judged, @unfinished, nil] do
         build = Worker.toolchain_build(project, "sample", passing_host(), @toolchain, verdict)
-        assert build.judge_revision == 37, inspect(verdict)
+        assert build.judge_revision == 39, inspect(verdict)
         assert build.judge_revision == Portability.judge_revision()
       end
 
@@ -361,9 +361,9 @@ defmodule NccWorker.ToolchainModeTest do
           makefile_rule2: true
         )
 
-      assert %{judge_revision: 38, manager: "mix"} = build
-      assert Portability.judge_revision(makefile_rule2: true) == 38
-      assert Portability.judge_revision(makefile_rule2: "true") == 37
+      assert %{judge_revision: 40, manager: "mix"} = build
+      assert Portability.judge_revision(makefile_rule2: true) == 40
+      assert Portability.judge_revision(makefile_rule2: "true") == 39
 
       unfinished = Map.put(@unfinished, :manager, "rebar3")
 
@@ -1140,9 +1140,9 @@ defmodule NccWorker.ToolchainModeTest do
   test "NCC_INPUT.judge.makefile_rule2 reaches the compile and the revision only when true",
        %{tmp_dir: dir} do
     for {judge, want, revision} <- [
-          {%{makefile_rule2: true}, true, 38},
-          {%{makefile_rule2: "yes"}, false, 37},
-          {nil, false, 37}
+          {%{makefile_rule2: true}, true, 40},
+          {%{makefile_rule2: "yes"}, false, 39},
+          {nil, false, 39}
         ] do
       parent = self()
       sub = Path.join(dir, "case#{System.unique_integer([:positive])}")
@@ -1733,17 +1733,17 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-      assert result.toolchain_build.judge_revision == 37
+      assert result.toolchain_build.judge_revision == 39
     end
   end
 
   test "NCC_INPUT.judge.native_side reaches the compile only when true, and adds two",
        %{tmp_dir: dir} do
     for {judge, want, revision} <- [
-          {%{native_side: true}, true, 39},
-          {%{native_side: "yes"}, false, 37},
-          {%{makefile_rule2: true}, false, 38},
-          {nil, false, 37}
+          {%{native_side: true}, true, 41},
+          {%{native_side: "yes"}, false, 39},
+          {%{makefile_rule2: true}, false, 40},
+          {nil, false, 39}
         ] do
       parent = self()
       sub = Path.join(dir, "case#{System.unique_integer([:positive])}")
@@ -1784,7 +1784,7 @@ defmodule NccWorker.ToolchainModeTest do
              )
 
     assert_received {:flags, [makefile_rule2: true, native_side: true]}
-    assert result.toolchain_build.judge_revision == 40
+    assert result.toolchain_build.judge_revision == 42
 
     assert Portability.judge_revision(makefile_rule2: true, native_side: true) ==
              result.toolchain_build.judge_revision
@@ -1810,10 +1810,10 @@ defmodule NccWorker.ToolchainModeTest do
              )
 
     assert %{status: "skipped", reason: "pins not reproduced: " <> _} = result.toolchain_build
-    assert result.toolchain_build.judge_revision == 40
+    assert result.toolchain_build.judge_revision == 42
 
     assert Worker.world_skipped_build(@toolchain, "x", makefile_rule2: true, native_side: true).judge_revision ==
-             40
+             42
   end
 
   test "NCC_INPUT.judge.differential reaches the compile only when true, with no revision bump",
@@ -1838,7 +1838,7 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-      assert result.toolchain_build.judge_revision == 37
+      assert result.toolchain_build.judge_revision == 39
     end
   end
 
@@ -1890,7 +1890,7 @@ defmodule NccWorker.ToolchainModeTest do
                Worker.toolchain_project(proj, input, paths, @toolchain, host_trace: host_trace)
 
       assert_received {:flag, ^want}
-      assert result.toolchain_build.judge_revision == 37
+      assert result.toolchain_build.judge_revision == 39
     end
   end
 
