@@ -31,6 +31,7 @@ defmodule Portal.Catalog.Warmup do
   require Logger
 
   alias Portal.Catalog
+  alias Portal.Catalog.Browse
 
   @doc false
   def child_spec(_opts) do
@@ -63,15 +64,21 @@ defmodule Portal.Catalog.Warmup do
     Enum.each(keys, fn {label, fun} -> warm_one(label, fun) end)
   end
 
-  # The keys whose cold computation is the one a visitor would notice, with the
-  # arguments their pages pass: `DashboardLive` asks for `dashboard(5, 10)`,
-  # `FailureClustersLive` for `failure_clusters(50)`, `StatsLive` for the
-  # status counts, `pass_rate_per_system/0` (its board cards) and
-  # `stats_json/0`, `/api/packages` for `latest_by_pkg_json/0` -- the slowest
-  # of them, a whole-catalog fold.
-  defp keys do
+  @doc """
+  The keys whose cold computation is the one a visitor would notice, with the
+  arguments their pages pass: `DashboardLive` asks for `dashboard(5, 10)`,
+  `IndexLive` (`/packages`) for `Portal.Catalog.Browse.verdict_buckets/0`
+  (its chip counts at mount, and the verdict filter on every filtered page),
+  `FailureClustersLive` for `failure_clusters(50)`, `StatsLive` for the
+  status counts, `pass_rate_per_system/0` (its board cards) and
+  `stats_json/0`, `/api/packages` for `latest_by_pkg_json/0` -- the slowest
+  of them, a whole-catalog fold.
+  """
+  @spec keys() :: [{String.t(), (-> term())}]
+  def keys do
     [
       {"dashboard", fn -> Catalog.dashboard(5, 10) end},
+      {"browse_verdict_buckets", &Browse.verdict_buckets/0},
       {"package_status_counts", &Catalog.package_status_counts/0},
       {"failure_clusters", fn -> Catalog.failure_clusters(50) end},
       {"pass_rate_per_system", &Catalog.pass_rate_per_system/0},

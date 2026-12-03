@@ -35,6 +35,13 @@ defmodule Portal.Catalog.WarmupTest do
     assert Warmup.warm() == :ok
   end
 
+  # `/packages` reads its chip counts at mount and the verdict filter's
+  # buckets on every filtered page: both come from one cache entry, which
+  # the first visitor after a deploy would otherwise compute cold.
+  test "the /packages verdict buckets are warmed" do
+    assert "browse_verdict_buckets" in Enum.map(Warmup.keys(), &elem(&1, 0))
+  end
+
   # `Portal.Catalog.Cache` re-raises a failed computation in its caller with
   # `:erlang.raise/3`, which can be an exit or a throw as well as an exception.
   # Any of them must cost one key, not the rest of the warm-up.

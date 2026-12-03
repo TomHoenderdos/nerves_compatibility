@@ -43,8 +43,7 @@ defmodule Portal.Catalog.BrowseTest do
              name: "cardpkg",
              description: "about cardpkg",
              version: "v1.0.0",
-             summary: "1/2 pass",
-             summary_status: "fail",
+             verdict: :issues,
              statuses: ["pass", "fail"],
              systems: %{"nerves_system_rpi4" => "pass", "nerves_system_x86_64" => "fail"},
              native: nil,
@@ -53,10 +52,10 @@ defmodule Portal.Catalog.BrowseTest do
            }
   end
 
-  test "a package with no run is not run" do
+  test "a package with no run has no verdict to show" do
     package_fixture("norun")
 
-    assert {[%{summary: "not run", summary_status: "skipped", statuses: []}], 1} =
+    assert {[%{verdict: :none, statuses: []}], 1} =
              Browse.page("", 0, 60, %{verdict: nil, kind: nil})
   end
 
@@ -69,7 +68,7 @@ defmodule Portal.Catalog.BrowseTest do
       "nerves_system_rpi4" => %{"status" => "fail", "system_version" => "1.0.0"}
     })
 
-    assert {[%{summary: "1/1 pass", summary_status: "pass", statuses: ["pass"]}], 1} =
+    assert {[%{verdict: :compatible, statuses: ["pass"]}], 1} =
              Browse.page("", 0, 60, %{verdict: nil, kind: nil})
   end
 
@@ -89,6 +88,7 @@ defmodule Portal.Catalog.BrowseTest do
                description: "First scan failed.",
                summary: "build failed",
                summary_status: "error",
+               verdict: nil,
                version: nil,
                statuses: []
              },
