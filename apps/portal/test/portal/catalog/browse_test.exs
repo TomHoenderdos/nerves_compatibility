@@ -37,7 +37,7 @@ defmodule Portal.Catalog.BrowseTest do
       "nerves_system_x86_64" => %{"status" => "fail", "system_version" => "1.0.0"}
     })
 
-    assert {[card], 1} = Browse.page("", 0, 60)
+    assert {[card], 1} = Browse.page("", 0, 60, %{verdict: nil, kind: nil})
 
     assert card == %{
              name: "cardpkg",
@@ -57,7 +57,7 @@ defmodule Portal.Catalog.BrowseTest do
     package_fixture("norun")
 
     assert {[%{summary: "not run", summary_status: "skipped", statuses: []}], 1} =
-             Browse.page("", 0, 60)
+             Browse.page("", 0, 60, %{verdict: nil, kind: nil})
   end
 
   test "a card shows the newest of several runs, whatever order they arrived in" do
@@ -70,7 +70,7 @@ defmodule Portal.Catalog.BrowseTest do
     })
 
     assert {[%{summary: "1/1 pass", summary_status: "pass", statuses: ["pass"]}], 1} =
-             Browse.page("", 0, 60)
+             Browse.page("", 0, 60, %{verdict: nil, kind: nil})
   end
 
   test "placeholders keep their wording and yield to catalog packages" do
@@ -79,7 +79,7 @@ defmodule Portal.Catalog.BrowseTest do
     request_fixture("both")
     package_fixture("both")
 
-    {entries, 3} = Browse.page("", 0, 60)
+    {entries, 3} = Browse.page("", 0, 60, %{verdict: nil, kind: nil})
 
     assert [
              %{name: "both", placeholder?: false},
@@ -111,16 +111,22 @@ defmodule Portal.Catalog.BrowseTest do
 
     # Byte order, as the old `Enum.sort_by(& &1.name)` had it: uppercase before
     # underscore before lowercase. A locale collation would put "Zed" last.
-    assert names(Browse.page("", 0, 60)) == ["Zed", "_under", "a_req", "b_pkg", "c_req"]
+    assert names(Browse.page("", 0, 60, %{verdict: nil, kind: nil})) == [
+             "Zed",
+             "_under",
+             "a_req",
+             "b_pkg",
+             "c_req"
+           ]
   end
 
   test "paging continues where the previous page ended and counts the whole set" do
     for i <- 1..5, do: package_fixture("pkg#{i}")
     for i <- 6..9, do: request_fixture("pkg#{i}")
 
-    assert {first, 9} = Browse.page("", 0, 4)
-    assert {second, 9} = Browse.page("", 4, 4)
-    assert {third, 9} = Browse.page("", 8, 4)
+    assert {first, 9} = Browse.page("", 0, 4, %{verdict: nil, kind: nil})
+    assert {second, 9} = Browse.page("", 4, 4, %{verdict: nil, kind: nil})
+    assert {third, 9} = Browse.page("", 8, 4, %{verdict: nil, kind: nil})
 
     assert Enum.map(first ++ second ++ third, & &1.name) == Enum.map(1..9, &"pkg#{&1}")
   end
@@ -130,7 +136,7 @@ defmodule Portal.Catalog.BrowseTest do
     package_fixture("jason")
     request_fixture("circuits_i2c")
 
-    assert {entries, 2} = Browse.page("CIRC", 0, 60)
+    assert {entries, 2} = Browse.page("CIRC", 0, 60, %{verdict: nil, kind: nil})
     assert Enum.map(entries, & &1.name) == ["circuits_gpio", "circuits_i2c"]
   end
 
@@ -142,9 +148,9 @@ defmodule Portal.Catalog.BrowseTest do
     package_fixture("back\\slash")
     package_fixture("backXslash")
 
-    assert names(Browse.page("_", 0, 60)) == ["has_under"]
-    assert names(Browse.page("%", 0, 60)) == ["has%percent"]
-    assert names(Browse.page("\\", 0, 60)) == ["back\\slash"]
-    assert {[], 0} = Browse.page("absent", 0, 60)
+    assert names(Browse.page("_", 0, 60, %{verdict: nil, kind: nil})) == ["has_under"]
+    assert names(Browse.page("%", 0, 60, %{verdict: nil, kind: nil})) == ["has%percent"]
+    assert names(Browse.page("\\", 0, 60, %{verdict: nil, kind: nil})) == ["back\\slash"]
+    assert {[], 0} = Browse.page("absent", 0, 60, %{verdict: nil, kind: nil})
   end
 end
