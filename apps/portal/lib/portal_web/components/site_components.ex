@@ -1,0 +1,268 @@
+defmodule PortalWeb.SiteComponents do
+  @moduledoc """
+  Shared pieces every target grid and ledger table on the public pages is
+  built from: the grid header, the target grid (squares on wide screens, a
+  status bar when stacked), the legend, status/verdict pills, the kind tag
+  and the copy-command box. `docs/DESIGN_SYSTEM.md` section 6 and the CSS in
+  `apps/portal/assets/css/site.css` (`.n-mk*`, `.n-grid*`, `.n-bar`,
+  `.n-seg*`, `.n-legend*`, `.n-tip*`, `.n-pill*`, `.n-cmd*`) are its visual
+  half. Not imported into `PortalWeb.html_helpers/0`: pages that use it
+  `alias PortalWeb.SiteComponents` or `import` it directly, the way
+  `PortalWeb.SiteHeader` and `PortalWeb.SiteFooter` are kept out too.
+  """
+
+  use Phoenix.Component
+
+  alias Portal.Catalog.BoardOrder
+
+  @doc """
+  The group labels row above a target grid: one span per group
+  (`Portal.Catalog.BoardOrder.groups/0`), each wide enough to sit over its
+  boards (`size * 18 + (size - 1) * 3` px, 13px gap between groups).
+  """
+  def grid_header(assigns) do
+    assigns = assign(assigns, :groups, BoardOrder.groups())
+
+    ~H"""
+    <span class="n-grid-header">
+      <%= for g <- @groups do %>
+        <span
+          class="n-tip n-tip--label"
+          data-tip={g.tip}
+          style={"width:#{g.size * 18 + (g.size - 1) * 3}px"}
+        >
+          {g.label}
+        </span>
+      <% end %>
+    </span>
+    """
+  end
+
+  @doc """
+  One row of status marks, one per board in `BoardOrder` order, plus the
+  equivalent status bar CSS shows instead below 960px. `cells` is the result
+  of `BoardOrder.cells/1`; `bar_label` is the bar's `aria-label` (e.g.
+  "4 of 9 boards build"), computed by the caller from `BoardOrder.score/1`.
+  """
+  attr :cells, :list, required: true
+  attr :bar_label, :string, required: true
+
+  def target_grid(assigns) do
+    assigns =
+      assign(
+        assigns,
+        :built_cells,
+        Enum.reject(assigns.cells, &(&1.status in [:not_built, :unknown]))
+      )
+
+    ~H"""
+    <span class="n-grid">
+      <%= for cell <- @cells do %>
+        <span :if={cell.first_in_group?} class="n-grid__gap"></span>
+        <span
+          class={["n-mk", "n-mk--#{cell.status}", "n-tip"]}
+          role="img"
+          aria-label={"#{cell.name}: #{cell.status}"}
+          data-tip={cell.tip}
+        >{mark_glyph(cell.status)}</span>
+      <% end %>
+    </span>
+    <span class="n-bar" role="img" aria-label={@bar_label}>
+      <%= for cell <- @built_cells do %>
+        <span class={"n-seg n-seg--#{cell.status}"}></span>
+      <% end %>
+    </span>
+    """
+  end
+
+  @doc """
+  The legend row above a target grid or ledger table: squares and glyphs on
+  wide screens, bar swatches and a line about tapping a package once the
+  grid stacks into a bar below 960px.
+  """
+  attr :id, :string, required: true
+
+  def grid_legend(assigns) do
+    ~H"""
+    <div id={@id} class="n-legend">
+      <span class="n-lab" style="color: var(--ink)">Targets</span>
+      <span class="n-legend__item n-legend__for-grid">
+        <span class="n-mk n-mk--pass" aria-hidden="true">✓</span>builds
+      </span>
+      <span class="n-legend__item n-legend__for-grid">
+        <span class="n-mk n-mk--fail" aria-hidden="true">✕</span>fails
+      </span>
+      <span class="n-legend__item n-legend__for-grid">
+        <span class="n-mk n-mk--skipped" aria-hidden="true">–</span>skipped
+      </span>
+      <span class="n-legend__item n-legend__for-grid">
+        <span class="n-mk n-mk--not_built" aria-hidden="true"></span>not built
+      </span>
+      <span class="n-legend__for-grid" style="color: var(--muted)">
+        One square per board: host, 7 × arm32, 4 × arm64, riscv64, x86_64.
+      </span>
+      <span class="n-legend__item n-legend__for-bar">
+        <span class="n-legend__sw n-seg--pass" aria-hidden="true"></span>builds
+      </span>
+      <span class="n-legend__item n-legend__for-bar">
+        <span class="n-legend__sw n-seg--fail" aria-hidden="true"></span>fails
+      </span>
+      <span class="n-legend__item n-legend__for-bar">
+        <span class="n-legend__sw n-seg--skipped" aria-hidden="true"></span>skipped
+      </span>
+      <span class="n-legend__for-bar" style="color: var(--muted)">Tap a package to see each board.</span>
+    </div>
+    """
+  end
+
+  @doc """
+  A status pill: the glyph `status` maps to, and either its default word or
+  `label` (Ruling R2 — Task 5 renders `in queue` for an `unknown` status and
+  `build failed` for a `fail`, the glyph still coming from `status`).
+  """
+  attr :status, :any, required: true
+  attr :label, :string, default: nil
+
+  def status_pill(assigns) do
+    status = normalize_status(assigns.status)
+
+    assigns =
+      assigns
+      |> assign(:pill_status, status)
+      |> assign(:pill_word, assigns.label || status_word(status))
+
+    ~H"""
+    <span class={["n-pill", "n-pill--#{@pill_status}"]}>{mark_glyph(@pill_status)} {@pill_word}</span>
+    """
+  end
+
+  @doc "A package verdict pill: compatible, issues, assumed compatible, or not checked yet."
+  attr :verdict, :atom, required: true
+
+  def verdict_pill(assigns) do
+    assigns = assign(assigns, :verdict_style, verdict_style(assigns.verdict))
+
+    ~H"""
+    <span class={["n-pill", "n-pill--#{@verdict_style}"]}>{verdict_glyph(@verdict)} {verdict_word(
+      @verdict
+    )}</span>
+    """
+  end
+
+  @doc """
+  The package kind tag: the NIF language, "port", "pure Elixir" or
+  "native deps", from a package's `native_components` map (or `nil`, for
+  which it renders nothing).
+  """
+  attr :native, :any, required: true
+
+  def kind_tag(assigns) do
+    assigns = assign(assigns, :kind_label, kind_label(assigns.native))
+
+    ~H"""
+    <span :if={@kind_label} class="n-tag">{@kind_label}</span>
+    """
+  end
+
+  @doc """
+  A copyable command: a readonly input holding `value` (it scrolls sideways
+  rather than ellipsising) and a copy button carrying `hook`, a LiveView
+  hook name a page's own JS wires up.
+  """
+  attr :id, :string, required: true
+  attr :value, :string, required: true
+  attr :label, :string, required: true
+  attr :hook, :string, default: "PortalWeb.PackageLive.CopyToClipboard"
+
+  def cmd(assigns) do
+    ~H"""
+    <div id={@id} class="n-cmd">
+      <input
+        id={"#{@id}-input"}
+        type="text"
+        class="n-cmd__input"
+        value={@value}
+        readonly
+        aria-label={@label}
+      />
+      <button
+        id={"#{@id}-copy"}
+        type="button"
+        class="n-cmd__copy"
+        phx-hook={@hook}
+        data-copy-target={"#{@id}-input"}
+        aria-label={@label}
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M5.5 5.5h7v8h-7z" fill="none" stroke="currentColor" stroke-width="1.4" />
+          <path d="M3.5 3.5h7v2h-6v6h-2z" fill="currentColor" />
+        </svg>
+      </button>
+    </div>
+    """
+  end
+
+  # Status mark / pill glyph, shared by `target_grid/1` and `status_pill/1`.
+  defp mark_glyph(:pass), do: "✓"
+  defp mark_glyph(:fail), do: "✕"
+  defp mark_glyph(:error), do: "!"
+  defp mark_glyph(:skipped), do: "–"
+  defp mark_glyph(:unknown), do: "?"
+  defp mark_glyph(:not_built), do: ""
+
+  defp normalize_status(status) when status in [:pass, :fail, :error, :skipped], do: status
+
+  defp normalize_status(status) do
+    case to_string(status) do
+      "pass" -> :pass
+      "fail" -> :fail
+      "error" -> :error
+      "skipped" -> :skipped
+      _ -> :unknown
+    end
+  end
+
+  defp status_word(:pass), do: "pass"
+  defp status_word(:fail), do: "fail"
+  defp status_word(:error), do: "error"
+  defp status_word(:skipped), do: "skipped"
+  defp status_word(:unknown), do: "not checked"
+
+  defp verdict_style(:compatible), do: "pass"
+  defp verdict_style(:issues), do: "fail"
+  defp verdict_style(:assumed), do: "assumed"
+  defp verdict_style(:not_checked), do: "unknown"
+
+  defp verdict_glyph(:compatible), do: "✓"
+  defp verdict_glyph(:issues), do: "✕"
+  defp verdict_glyph(:assumed), do: "✓"
+  defp verdict_glyph(:not_checked), do: "?"
+
+  defp verdict_word(:compatible), do: "compatible"
+  defp verdict_word(:issues), do: "issues"
+  defp verdict_word(:assumed), do: "assumed"
+  defp verdict_word(:not_checked), do: "not checked"
+
+  defp kind_label(nil), do: nil
+
+  defp kind_label(native) when is_map(native) do
+    cond do
+      label = nif_label(native["nif_language"]) -> label
+      Map.has_key?(native, "port_languages") -> "port"
+      native["compatibility_basis"] in ["pure_elixir", "registry_deps"] -> "pure Elixir"
+      Map.has_key?(native, "compatibility_basis") -> "native deps"
+      true -> nil
+    end
+  end
+
+  defp nif_label(lang) when is_binary(lang) do
+    case String.downcase(lang) do
+      "c" -> "C NIF"
+      "rust" -> "Rust NIF"
+      "zig" -> "Zig NIF"
+      _ -> nil
+    end
+  end
+
+  defp nif_label(_), do: nil
+end

@@ -493,6 +493,41 @@
   }
 }
 
+.n-cmd__input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+}
+
+.n-cmd__input:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.n-cmd__copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 32px;
+  height: 32px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--pencil-2);
+  cursor: pointer;
+}
+
+.n-cmd__copy:hover {
+  background: var(--paper-deep);
+  color: var(--ink);
+}
+
 .n-field {
   display: flex;
   align-items: center;
@@ -820,3 +855,273 @@
   font: 600 22px/20px var(--hand);
   color: var(--blue);
 }
+
+/* ---------------------------------------------------------------------- */
+/* Tooltips (`.n-tip`, ported from `.tip`/`.thl`)                         */
+/* ---------------------------------------------------------------------- */
+
+/* `position: relative; z-index: 1` so a tooltip-carrying cell sits above a
+   row-wide link overlay (a ledger row's `::after`, added by a later task). */
+.n-tip {
+  position: relative;
+  z-index: 1;
+}
+
+.n-tip--label {
+  cursor: help;
+  text-decoration: underline dotted 1px;
+  text-underline-offset: 3px;
+}
+
+.n-tip:hover::after {
+  content: attr(data-tip);
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 9px);
+  transform: translateX(-50%);
+  padding: 6px 9px;
+  border-radius: 7px;
+  background: var(--ink);
+  color: var(--paper);
+  font: 500 12px/16px var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+  white-space: nowrap;
+  pointer-events: none;
+  z-index: 10;
+  box-shadow: 0 4px 12px rgba(38, 34, 31, .18);
+}
+
+.n-tip:hover::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 3px);
+  transform: translateX(-50%);
+  border: 6px solid transparent;
+  border-top-color: var(--ink);
+  border-bottom: 0;
+  pointer-events: none;
+  z-index: 10;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Status marks (`.n-mk`, ported from `.mk`)                              */
+/* ---------------------------------------------------------------------- */
+
+.n-mk {
+  display: inline-grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  font: 700 11px/1 var(--mono);
+  flex-shrink: 0;
+}
+
+.n-mk--pass {
+  background: var(--pass-bg);
+  color: var(--pass-ink);
+  box-shadow: inset 0 0 0 1px var(--pass-bd);
+}
+
+.n-mk--fail {
+  background: var(--fail);
+  color: #fff;
+}
+
+.n-mk--error {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  box-shadow: inset 0 0 0 1px var(--err-bd);
+}
+
+.n-mk--skipped {
+  background: var(--tag);
+  color: var(--pencil-2);
+}
+
+.n-mk--not_built {
+  background: transparent;
+  color: var(--faint);
+  box-shadow: inset 0 0 0 1px var(--rule-2);
+}
+
+.n-mk--unknown {
+  background: transparent;
+  color: var(--pencil-2);
+  border: 1px dotted var(--rule-2);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Target grid header, grid, status bar (`.n-grid-header`, `.n-grid`,     */
+/* `.n-bar`/`.n-seg`, ported from the inline header row, `.g14` and       */
+/* `.sbar`/`.sg-*`)                                                        */
+/* ---------------------------------------------------------------------- */
+
+.n-grid-header {
+  display: flex;
+  gap: 13px;
+  font: 500 10px/12px var(--mono);
+  color: var(--muted);
+}
+
+.n-grid-header .n-tip {
+  text-align: center;
+  white-space: nowrap;
+}
+
+.n-grid {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.n-grid__gap {
+  width: 7px;
+  flex-shrink: 0;
+}
+
+.n-bar {
+  display: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 75%;
+}
+
+.n-seg {
+  display: block;
+  flex: 1 1 0;
+  max-width: 44px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.n-seg--pass {
+  background: var(--pass-seg);
+}
+
+.n-seg--fail {
+  background: var(--fail);
+}
+
+.n-seg--error {
+  background: var(--err-seg);
+}
+
+.n-seg--skipped {
+  background: var(--skip-seg);
+}
+
+@media (max-width: 959.98px) {
+  .n-grid {
+    display: none;
+  }
+
+  .n-bar {
+    display: flex;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Legend (`.n-legend`, ported from `.legend`)                           */
+/* ---------------------------------------------------------------------- */
+
+.n-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--pencil);
+}
+
+.n-legend__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.n-legend__sw {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 8px;
+  border-radius: 999px;
+}
+
+.n-legend__for-bar {
+  display: none;
+}
+
+@media (max-width: 959.98px) {
+  .n-legend {
+    padding: 12px 16px;
+  }
+
+  .n-legend__for-grid {
+    display: none;
+  }
+
+  .n-legend__for-bar {
+    display: inline-flex;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Pills (`.n-pill`, ported from `.pill`)                                 */
+/* ---------------------------------------------------------------------- */
+
+.n-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px 3px 8px;
+  border-radius: 999px;
+  font: 800 12px/16px var(--sans);
+  white-space: nowrap;
+  border: 1.5px solid transparent;
+}
+
+.n-pill--pass {
+  background: var(--pass-bg);
+  color: var(--pass-ink);
+  border-color: var(--pass-bd);
+}
+
+.n-pill--fail {
+  background: var(--fail);
+  color: #fff;
+  border-color: var(--fail);
+}
+
+.n-pill--error {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border: 1.5px dashed var(--err-bd);
+}
+
+.n-pill--skipped {
+  background: var(--tag);
+  color: var(--pencil-2);
+}
+
+.n-pill--unknown {
+  background: transparent;
+  color: var(--pencil-2);
+  border: 1.5px dotted var(--rule-2);
+}
+
+.n-pill--assumed {
+  background: var(--pass-bg);
+  color: var(--pass-ink);
+  border: 1.5px dashed var(--pass-bd);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Kind tag reuses `.n-tag` (defined above, under Chips/tags).            */
+/* ---------------------------------------------------------------------- */
