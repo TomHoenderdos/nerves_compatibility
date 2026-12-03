@@ -2,11 +2,13 @@ defmodule PortalWeb.SiteComponents do
   @moduledoc """
   Shared pieces every target grid and ledger table on the public pages is
   built from: the grid header, the target grid (squares on wide screens, a
-  status bar when stacked), the legend, status/verdict pills, the kind tag
-  and the copy-command box. `docs/DESIGN_SYSTEM.md` section 6 and the CSS in
-  `apps/portal/assets/css/site.css` (`.n-mk*`, `.n-grid*`, `.n-bar`,
-  `.n-seg*`, `.n-legend*`, `.n-tip*`, `.n-pill*`, `.n-cmd*`) are its visual
-  half. Not imported into `PortalWeb.html_helpers/0`: pages that use it
+  status bar when stacked), the legend, status/verdict pills, the kind tag,
+  the board pass-rate card and the copy-command box, plus the rule that
+  marks a line in a `--night` log panel. `docs/DESIGN_SYSTEM.md` section 6
+  and the CSS in `apps/portal/assets/css/site.css` (`.n-mk*`, `.n-grid*`,
+  `.n-bar`, `.n-seg*`, `.n-legend*`, `.n-tip*`, `.n-pill*`, `.n-board*`,
+  `.n-log*`, `.n-cmd*`) are its visual half. Not imported into
+  `PortalWeb.html_helpers/0`: pages that use it
   `alias PortalWeb.SiteComponents` or `import` it directly, the way
   `PortalWeb.SiteHeader` and `PortalWeb.SiteFooter` are kept out too.
   """
@@ -14,6 +16,7 @@ defmodule PortalWeb.SiteComponents do
   use Phoenix.Component
 
   alias Portal.Catalog.BoardOrder
+  alias PortalWeb.PrecompiledHomeHTML
 
   @doc """
   The group labels row above a target grid: one span per group
@@ -119,9 +122,12 @@ defmodule PortalWeb.SiteComponents do
   A status pill: the glyph `status` maps to, and either its default word or
   `label` (Ruling R2 — Task 5 renders `in queue` for an `unknown` status and
   `build failed` for a `fail`, the glyph still coming from `status`).
+  Global attributes pass through: a pill whose `label` is not a word (a
+  count such as `3/9`) takes `role="img"` and an `aria-label` that says it.
   """
   attr :status, :any, required: true
   attr :label, :string, default: nil
+  attr :rest, :global
 
   def status_pill(assigns) do
     status = normalize_status(assigns.status)
@@ -132,7 +138,7 @@ defmodule PortalWeb.SiteComponents do
       |> assign(:pill_word, assigns.label || status_word(status))
 
     ~H"""
-    <span class={["n-pill", "n-pill--#{@pill_status}"]}>{mark_glyph(@pill_status)} {@pill_word}</span>
+    <span class={["n-pill", "n-pill--#{@pill_status}"]} {@rest}>{mark_glyph(@pill_status)} {@pill_word}</span>
     """
   end
 
@@ -163,6 +169,128 @@ defmodule PortalWeb.SiteComponents do
     <span :if={@kind_label} class="n-tag">{@kind_label}</span>
     """
   end
+
+  @doc """
+  The board cards for `rates` (`Portal.Catalog.pass_rate_per_system/0`): one
+  map per board `BoardOrder` knows, in board order, except host, each with
+  its rate. A board with no rate (nothing built for it yet) has no card, the
+  same way a target grid shows `not_built` rather than a phantom 0%; a
+  system `BoardOrder` does not know (a retired board, `forced@...`) never
+  gets one.
+
+  `arch` is `BoardOrder.groups/0`'s short label ("arm32", "arm64", "rv",
+  "x86"), not the group atom stringified: `:riscv64` and `:x86_64` would
+  otherwise print as "riscv64" and "x86_64".
+  """
+  @spec board_cards([map()]) :: [map()]
+  def board_cards(rates) do
+    by_pkg = Map.new(rates, &{&1.system_pkg, &1})
+    arch_labels = Map.new(BoardOrder.groups(), &{&1.group, &1.label})
+
+    for board <- BoardOrder.boards(),
+        board.group != :host,
+        rate = Map.get(by_pkg, board.system_pkg) do
+      %{
+        system_pkg: board.system_pkg,
+        name: board.name,
+        arch: Map.fetch!(arch_labels, board.group),
+        pass: rate.pass,
+        total: rate.total,
+        rate: rate.rate
+      }
+    end
+  end
+
+  @doc """
+  One board's pass-rate card: the bare board name (`mangopi_mq_pro`; the
+  full system name would wrap in a narrow card), its arch label, the rate,
+  a bar and "N of M pass". `board` is one of `board_cards/1`; `id` is the
+  page's own (`home-board-<system_pkg>`, `stats-board-<system_pkg>`).
+  """
+  attr :id, :string, required: true
+  attr :board, :map, required: true
+
+  def board_card(assigns) do
+    assigns = assign(assigns, :pct, PrecompiledHomeHTML.percent(assigns.board.rate * 100))
+
+    ~H"""
+    <div id={@id} class="n-card n-board">
+      <span class="n-board__head">
+        <span class="n-board__name">{@board.name}</span>
+        <span class="n-board__arch">{@board.arch}</span>
+      </span>
+      <span class="n-board__pct">{@pct}</span>
+      <span class="n-board__track" role="img" aria-label={"#{@board.name}: #{@pct} pass"}>
+        <span class="n-board__fill" style={"width: #{@pct}"}></span>
+      </span>
+      <span class="n-board__of">
+        {PrecompiledHomeHTML.delimit(@board.pass)} of {PrecompiledHomeHTML.delimit(@board.total)} pass
+      </span>
+    </div>
+    """
+  end
+
+  @doc """
+  The two chips that switch between the failure pages: by cause
+  (`/failure_clusters`) and by package (`/failing`), until the two become
+  one Failures page (`docs/DESIGN_SYSTEM.md` section 8). The header's
+  "Failures" link opens the first; this is how a visitor finds the second.
+  """
+  attr :active, :atom, required: true, values: [:clusters, :failing]
+
+  def failures_switch(assigns) do
+    ~H"""
+    <nav id="failures-switch" class="n-switch" aria-label="Failures">
+      <a
+        href="/failure_clusters"
+        class={["n-chip", @active == :clusters && "is-on"]}
+        aria-current={@active == :clusters && "page"}
+      >
+        By cause
+      </a>
+      <a
+        href="/failing"
+        class={["n-chip", @active == :failing && "is-on"]}
+        aria-current={@active == :failing && "page"}
+      >
+        By package
+      </a>
+    </nav>
+    """
+  end
+
+  @doc """
+  When the newest build finished, as the KPI cards print it:
+  `3 Dec 2026 · 10:00 UTC` from an ISO 8601 string, `n/a` when nothing has
+  run, the string itself when it does not parse.
+  """
+  @spec last_run_label(String.t() | nil) :: String.t()
+  def last_run_label(nil), do: "n/a"
+
+  def last_run_label(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, dt, _offset} -> Calendar.strftime(dt, "%-d %b %Y · %H:%M UTC")
+      _ -> iso
+    end
+  end
+
+  @doc """
+  The pattern `log_hit?/2` matches with: the three literals of
+  `~r/\\*\\* \\(|error:|fwup:/` (an exception, an `error:` and a `fwup:`
+  line), compiled once. Build it once per log and pass it to every line's
+  `log_hit?/2`: rebuilt per line from the list, 16,000 lines took 31 ms
+  against 1.6 ms. A runtime value, so it cannot be a module attribute.
+  """
+  @spec log_hit_pattern() :: :binary.cp()
+  def log_hit_pattern, do: :binary.compile_pattern(["** (", "error:", "fwup:"])
+
+  @doc """
+  Whether a log line names an error, by `pattern` from `log_hit_pattern/0`.
+  A `--night` log panel (`.n-log`, `site.css`) marks such a line with
+  `data-hit`.
+  """
+  @spec log_hit?(String.t(), :binary.cp()) :: boolean()
+  def log_hit?(line, pattern), do: String.contains?(line, pattern)
 
   @doc """
   A copyable command: a readonly input holding `value` (it scrolls sideways

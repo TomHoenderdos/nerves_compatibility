@@ -78,6 +78,20 @@ defmodule PortalWeb.SiteComponentsTest do
       assert render_component(&status_pill/1, status: :whatever) =~ "? not checked"
     end
 
+    test "global attributes reach the pill, so a count label can say what it means" do
+      html =
+        render_component(&status_pill/1,
+          status: :fail,
+          label: "3/9",
+          role: "img",
+          "aria-label": "3 of 9 targets fail"
+        )
+
+      assert html =~ ~s(role="img")
+      assert html =~ ~s(aria-label="3 of 9 targets fail")
+      assert html =~ "✕ 3/9"
+    end
+
     test "a label replaces the default word while the glyph still comes from status" do
       html = render_component(&status_pill/1, status: "unknown", label: "in queue")
       assert html =~ "?"
@@ -132,6 +146,81 @@ defmodule PortalWeb.SiteComponentsTest do
 
     test "nothing for nil" do
       assert render_component(&kind_tag/1, native: nil) == ""
+    end
+  end
+
+  describe "board_card/1" do
+    test "renders the board name, its arch label, the pass rate and counts under the given id" do
+      board = %{
+        system_pkg: "nerves_system_x86_64",
+        name: "x86_64",
+        arch: "x86",
+        pass: 1234,
+        total: 2000,
+        rate: 0.617
+      }
+
+      html = render_component(&board_card/1, id: "stats-board-nerves_system_x86_64", board: board)
+      doc = LazyHTML.from_fragment(html)
+
+      assert LazyHTML.query(doc, "#stats-board-nerves_system_x86_64.n-board") |> Enum.count() ==
+               1
+
+      assert doc |> LazyHTML.query(".n-board__name") |> LazyHTML.text() == "x86_64"
+      assert doc |> LazyHTML.query(".n-board__arch") |> LazyHTML.text() == "x86"
+      assert doc |> LazyHTML.query(".n-board__pct") |> LazyHTML.text() == "61.7%"
+      assert html =~ "1,234 of 2,000 pass"
+      assert html =~ ~s(aria-label="x86_64: 61.7% pass")
+    end
+  end
+
+  describe "board_cards/1" do
+    # The arch label is `BoardOrder.groups/0`'s short label, never the group
+    # atom stringified ("riscv64", "x86_64" instead of "rv", "x86").
+    test "pairs each board with its rate in board order, without host or unknown systems" do
+      rate = fn pkg -> %{system_pkg: pkg, pass: 1, total: 2, rate: 0.5} end
+
+      rates =
+        Enum.map(
+          ~w(nerves_system_x86_64 host nerves_system_bbb nerves_system_grisp2
+             nerves_system_mangopi_mq_pro nerves_system_rpi),
+          rate
+        )
+
+      cards = board_cards(rates)
+
+      assert Enum.map(cards, & &1.system_pkg) == [
+               "nerves_system_rpi",
+               "nerves_system_bbb",
+               "nerves_system_mangopi_mq_pro",
+               "nerves_system_x86_64"
+             ]
+
+      assert Enum.map(cards, & &1.arch) == ["arm32", "arm32", "rv", "x86"]
+      assert Enum.map(cards, & &1.name) == ["rpi", "bbb", "mangopi_mq_pro", "x86_64"]
+    end
+  end
+
+  describe "last_run_label/1" do
+    test "formats an ISO 8601 time, says n/a for none and passes anything else through" do
+      assert last_run_label("2026-12-03T10:05:00Z") == "3 Dec 2026 · 10:05 UTC"
+      assert last_run_label(nil) == "n/a"
+      assert last_run_label("soon") == "soon"
+    end
+  end
+
+  describe "log_hit?/2" do
+    test "matches an exception, an error: line and a fwup line, and nothing else" do
+      pattern = log_hit_pattern()
+
+      assert log_hit?("** (Mix) Could not compile dependency :foo", pattern)
+      assert log_hit?("lib/foo.ex:3: error: undefined function bar/0", pattern)
+      assert log_hit?("fwup: file size assertion failed", pattern)
+
+      refute log_hit?("==> foo", pattern)
+      refute log_hit?("Compiling 3 files (.ex)", pattern)
+      refute log_hit?("cannot execute binary file: Exec format error", pattern)
+      refute log_hit?("", pattern)
     end
   end
 

@@ -88,7 +88,7 @@ defmodule PortalWeb.DashboardLive do
                 <span>pass, some boards skipped</span>
               </div>
             </div>
-            <div class="n-home-lastrun">last run {format_last_run(@last_run)}</div>
+            <div class="n-home-lastrun">last run {last_run_label(@last_run)}</div>
           </div>
         </div>
       </section>
@@ -132,8 +132,12 @@ defmodule PortalWeb.DashboardLive do
             </p>
           </div>
 
-          <div class="n-home-boards">
-            <.board_card :for={board <- @board_cards} board={board} />
+          <div class="n-boards">
+            <.board_card
+              :for={board <- @board_cards}
+              id={"home-board-#{board.system_pkg}"}
+              board={board}
+            />
           </div>
         </div>
       </section>
@@ -269,67 +273,6 @@ defmodule PortalWeb.DashboardLive do
     else
       Calendar.strftime(dt, "%-d %b")
     end
-  end
-
-  defp format_last_run(nil), do: "n/a"
-
-  defp format_last_run(iso) when is_binary(iso) do
-    case DateTime.from_iso8601(iso) do
-      {:ok, dt, _offset} ->
-        Calendar.strftime(dt, "%-d %b %Y") <> " · " <> Calendar.strftime(dt, "%H:%M") <> " UTC"
-
-      _ ->
-        iso
-    end
-  end
-
-  # Every board `BoardOrder` knows, in board order, except host -- each
-  # paired with its `pass_rate_per_system/0` entry when the catalog has one.
-  # A board with no result yet (nothing has been built for it) has no card,
-  # the same way a target grid shows `not_built` rather than a phantom 0%.
-  #
-  # The arch label is `BoardOrder.groups/0`'s own short label ("arm32",
-  # "arm64", "rv", "x86"), not the group atom stringified: `:riscv64` and
-  # `:x86_64` would otherwise print as "riscv64" and "x86_64" instead of the
-  # spec's "rv" and "x86".
-  defp board_cards(rates) do
-    by_pkg = Map.new(rates, &{&1.system_pkg, &1})
-    arch_labels = Map.new(BoardOrder.groups(), &{&1.group, &1.label})
-
-    for board <- BoardOrder.boards(),
-        board.group != :host,
-        rate = Map.get(by_pkg, board.system_pkg) do
-      %{
-        system_pkg: board.system_pkg,
-        name: board.name,
-        arch: Map.fetch!(arch_labels, board.group),
-        pass: rate.pass,
-        total: rate.total,
-        rate: rate.rate
-      }
-    end
-  end
-
-  attr :board, :map, required: true
-
-  defp board_card(assigns) do
-    assigns = assign(assigns, :pct, pct(assigns.board.rate))
-
-    ~H"""
-    <div id={"home-board-#{@board.system_pkg}"} class="n-card n-home-board">
-      <span class="n-home-board__head">
-        <span class="n-home-board__name">{@board.name}</span>
-        <span class="n-home-board__arch">{@board.arch}</span>
-      </span>
-      <span class="n-home-board__pct">{@pct}</span>
-      <span class="n-home-board__track" role="img" aria-label={"#{@board.name}: #{@pct} pass"}>
-        <span class="n-home-board__fill" style={"width: #{@pct}"}></span>
-      </span>
-      <span class="n-home-board__of">
-        {PrecompiledHomeHTML.delimit(@board.pass)} of {PrecompiledHomeHTML.delimit(@board.total)} pass
-      </span>
-    </div>
-    """
   end
 
   attr :cluster, :map, required: true

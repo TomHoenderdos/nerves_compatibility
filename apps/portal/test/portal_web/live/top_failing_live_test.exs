@@ -97,6 +97,32 @@ defmodule PortalWeb.TopFailingLiveTest do
     assert order(render(view), ["old_giant", "rising"]) == ["old_giant", "rising"]
   end
 
+  test "rank by is a pair of chips, the target a select, the rows a ledger table",
+       %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/failing?sort=all")
+
+    assert has_element?(
+             view,
+             "#top-failing-filters label.n-chip.is-on input[name='sort'][value='all'][checked]"
+           )
+
+    refute has_element?(view, "#top-failing-filters label.n-chip.is-on input[value='recent']")
+    assert has_element?(view, "#top-failing-filters select.n-select[name='system']")
+
+    # Error versus fail by glyph and words, not by colour alone.
+    assert has_element?(view, "#top-failing-table tr", "rising")
+    assert has_element?(view, "#top-failing-table .n-pill--fail", "1/1")
+
+    assert has_element?(
+             view,
+             ~s(#top-failing-table .n-pill--fail[role="img"][aria-label="1 of 1 targets fail"])
+           )
+
+    # The two failure pages link to each other.
+    assert has_element?(view, "#failures-switch a.is-on[href='/failing']")
+    assert has_element?(view, "#failures-switch a[href='/failure_clusters']")
+  end
+
   test "bogus params fall back to defaults", %{conn: conn} do
     {:ok, _view, html} = live(conn, ~p"/failing?sort=bogus&system=")
 

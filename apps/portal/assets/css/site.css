@@ -441,6 +441,29 @@
   white-space: nowrap;
 }
 
+/* A chip or tag that is a link keeps its own colours: `.n-site a` (blue,
+   underlined on hover) is more specific than `.n-chip` or `.n-tag` alone,
+   where in the canvases the bare `a` rule loses to `.chip`. */
+.n-site a.n-chip,
+.n-site a.n-chip:hover {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.n-site a.n-chip.is-on {
+  color: var(--paper);
+}
+
+.n-site a.n-tag {
+  color: var(--pencil);
+}
+
+.n-site a.n-tag:hover {
+  color: var(--ink);
+  background: var(--rule);
+  text-decoration: none;
+}
+
 .n-bchip {
   display: inline-block;
   padding: 6px 11px;
@@ -1126,3 +1149,166 @@
 /* ---------------------------------------------------------------------- */
 /* Kind tag reuses `.n-tag` (defined above, under Chips/tags).            */
 /* ---------------------------------------------------------------------- */
+
+/* ---------------------------------------------------------------------- */
+/* Board pass-rate card (`.n-board`, `SiteComponents.board_card/1`)      */
+/* ---------------------------------------------------------------------- */
+
+/* Shared by the home page's "By target" band and `/stats`, in board order
+   (`PortalWeb.SiteComponents.board_cards/1`). Ported from the
+   `Home.dc.html` canvas. */
+
+.n-boards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 14px;
+}
+
+.n-board {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  color: var(--ink);
+  background: var(--card);
+}
+
+.n-board__head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+}
+
+.n-board__name {
+  font: 600 14px/18px var(--mono);
+}
+
+.n-board__arch {
+  font: 400 11px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-board__pct {
+  font: 900 28px/32px var(--sans);
+  letter-spacing: -0.03em;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-board__track {
+  display: flex;
+  height: 6px;
+  border-radius: 3px;
+  overflow: hidden;
+  background: var(--fail-bd);
+}
+
+.n-board__fill {
+  display: block;
+  height: 6px;
+  background: var(--pass-seg);
+}
+
+.n-board__of {
+  font: 400 11px/16px var(--mono);
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Log panel (`.n-log`): build logs and log excerpts on `--night`         */
+/* ---------------------------------------------------------------------- */
+
+/* One panel for the log page and the failure-cluster samples
+   (docs/DESIGN_SYSTEM.md, "Terminal / log"). Paper text, mono 13/20, line
+   numbers in #9fb3bd (5.7:1 on --night; --muted is too dark there). A line
+   never wraps and is never cut: the body scrolls sideways inside the
+   panel, and `code` is as wide as the longest line so a marked row's tint
+   runs the whole scroll width.
+
+   A line that names an error (`PortalWeb.SiteComponents.log_hit?/2`)
+   carries `data-hit`: a 3px --fail bar and a tinted row. An attribute, not
+   a class, because a LiveView sends it per line as a dynamic: absent, it
+   costs a few bytes on each of up to ~16,000 unmarked lines, where a
+   dynamic `class` would resend the class name on every one. */
+
+/* No ligatures: JetBrains Mono would draw a log's `==>` as one arrow and
+   `==` as one bar, so the text on screen would not be the text in the log. */
+.n-log {
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--night);
+  color: var(--paper);
+  font: 400 13px/20px var(--mono);
+  font-variant-ligatures: none;
+}
+
+.n-log__head {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 10px 18px;
+  border-bottom: 1px solid #2f4b58;
+  font-size: 12px;
+  line-height: 16px;
+  color: #9fb3bd;
+}
+
+.n-log__body {
+  overflow-x: auto;
+  padding: 12px 0 14px;
+  font: inherit;
+  color: inherit;
+}
+
+.n-log__body > code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  font: inherit;
+}
+
+/* `min-height`, so an empty line keeps its row where it has no number. */
+.n-log__ln {
+  display: block;
+  min-height: 20px;
+  padding: 0 18px;
+  white-space: pre;
+}
+
+.n-log__ln:target {
+  outline: 2px solid var(--sky);
+  outline-offset: -2px;
+  scroll-margin-top: 30vh;
+}
+
+/* #8fd0e3, 7.3:1 on --night. */
+.n-log__head a {
+  color: #8fd0e3;
+  font-weight: 700;
+}
+
+.n-log__head a:hover {
+  color: var(--paper);
+}
+
+/* `--n-log-no` is the width of the widest line number (the log page sets
+   it from its line count), so the text column never shifts. */
+.n-log__no {
+  display: inline-block;
+  min-width: var(--n-log-no, 3ch);
+  margin-right: 16px;
+  text-align: right;
+  color: #9fb3bd;
+  user-select: none;
+}
+
+.n-log__ln[data-hit] {
+  padding-left: 15px;
+  border-left: 3px solid var(--fail);
+  background: rgba(184, 67, 43, 0.3);
+}
+
+.n-log__ln[data-hit] .n-log__no {
+  color: var(--paper);
+}

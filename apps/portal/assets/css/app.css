@@ -111,6 +111,9 @@
 @import "./site-packages.css";
 @import "./site-package.css";
 
+/* The build log, failure and stats pages; shared pieces stay in `site.css`. */
+@import "./site-pages.css";
+
 /* Add variants based on LiveView classes */
 @custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
 @custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);

@@ -1,10 +1,10 @@
 /* The home page (`/`), in the nerves-project.org look. Scoped under
    `.n-site` (see `site.css`); classes prefixed `n-home-` because this
-   markup is page-specific rather than a shared component -- a later task
-   extracts the board card, and when it does its CSS moves out of this file
-   with it. Ported from the `Home.dc.html` canvas; see docs/DESIGN_SYSTEM.md
-   section 6 for the shared pieces (target grid, legend, pills) this page
-   only consumes. */
+   markup is page-specific rather than a shared component. The board card
+   (`.n-boards`, `.n-board*`) is shared with `/stats` and lives in
+   `site.css`. Ported from the `Home.dc.html` canvas; see
+   docs/DESIGN_SYSTEM.md section 6 for the shared pieces (target grid,
+   legend, pills, board card) this page only consumes. */
 
 /* ---------------------------------------------------------------------- */
 /* Section rhythm                                                         */
@@ -275,66 +275,6 @@
   padding: 12px 22px;
   border-top: 1px solid var(--line);
   background: var(--paper);
-}
-
-/* ---------------------------------------------------------------------- */
-/* By target (board cards)                                                */
-/* ---------------------------------------------------------------------- */
-
-.n-home-boards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 14px;
-}
-
-.n-home-board {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  color: var(--ink);
-  background: var(--card);
-}
-
-.n-home-board__head {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  gap: 8px;
-}
-
-.n-home-board__name {
-  font: 600 14px/18px var(--mono);
-}
-
-.n-home-board__arch {
-  font: 400 11px/16px var(--mono);
-  color: var(--muted);
-}
-
-.n-home-board__pct {
-  font: 900 28px/32px var(--sans);
-  letter-spacing: -0.03em;
-  font-variant-numeric: tabular-nums;
-}
-
-.n-home-board__track {
-  display: flex;
-  height: 6px;
-  border-radius: 3px;
-  overflow: hidden;
-  background: var(--fail-bd);
-}
-
-.n-home-board__fill {
-  display: block;
-  height: 6px;
-  background: var(--pass-seg);
-}
-
-.n-home-board__of {
-  font: 400 11px/16px var(--mono);
-  color: var(--muted);
 }
 
 /* ---------------------------------------------------------------------- */
