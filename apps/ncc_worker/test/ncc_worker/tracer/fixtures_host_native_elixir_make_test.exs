@@ -234,15 +234,17 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
 
   test "an unreviewed cc_precompiler or elixir_make release is not set apart", ctx do
     for {app, version} <- [{"cc_precompiler", "0.1.9"}, {"elixir_make", "0.10.2"}] do
-      releases =
-        Map.new(@apps, &release(ctx.home, ctx.proj, &1, Map.put(@reviewed, app, version)))
+      # A Hex cache of its own: a tarball written again has new member
+      # times, and so another checksum than the one the other tests verify.
+      home = ctx.home <> "-" <> app
+      releases = Map.new(@apps, &release(home, ctx.proj, &1, Map.put(@reviewed, app, version)))
 
       v =
         TracerFixtures.judge(ctx.proj, "fx_cc", ctx.traced, @apps,
           target: "host",
           host_native: true,
           releases: releases,
-          hex_home: ctx.home
+          hex_home: home
         )
 
       assert %{status: :skip, compile_inputs: nil} = v, app
