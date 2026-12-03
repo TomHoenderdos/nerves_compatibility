@@ -46,6 +46,8 @@ defmodule PortalWeb.SiteComponents do
   equivalent status bar CSS shows instead below 960px. `cells` is the result
   of `BoardOrder.cells/1`; `bar_label` is the bar's `aria-label` (e.g.
   "4 of 9 boards build"), computed by the caller from `BoardOrder.score/1`.
+  Each mark's `aria-label` names the board and its status in the tooltip's
+  words (`BoardOrder.status_word/1`): "rpi: not built in this run".
   """
   attr :cells, :list, required: true
   attr :bar_label, :string, required: true
@@ -65,7 +67,7 @@ defmodule PortalWeb.SiteComponents do
         <span
           class={["n-mk", "n-mk--#{cell.status}", "n-tip"]}
           role="img"
-          aria-label={"#{cell.name}: #{cell.status}"}
+          aria-label={"#{cell.name}: #{BoardOrder.status_word(cell.status)}"}
           data-tip={cell.tip}
         >{mark_glyph(cell.status)}</span>
       <% end %>
@@ -102,7 +104,7 @@ defmodule PortalWeb.SiteComponents do
         <span class="n-mk n-mk--not_built" aria-hidden="true"></span>not built
       </span>
       <span class="n-legend__for-grid" style="color: var(--muted)">
-        One square per board: host, 7 × arm32, 4 × arm64, riscv64, x86_64.
+        One square per board: host, 7 × arm32, 4 × arm64, rv, x86.
       </span>
       <span class="n-legend__item n-legend__for-bar">
         <span class="n-legend__sw n-seg--pass" aria-hidden="true"></span>builds
@@ -120,8 +122,9 @@ defmodule PortalWeb.SiteComponents do
 
   @doc """
   A status pill: the glyph `status` maps to, and either its default word or
-  `label` (Ruling R2 — Task 5 renders `in queue` for an `unknown` status and
-  `build failed` for a `fail`, the glyph still coming from `status`).
+  `label` (a /packages placeholder row says `in queue` for an `unknown`
+  status and `build failed` for a `fail`, the glyph still coming from
+  `status`).
   Global attributes pass through: a pill whose `label` is not a word (a
   count such as `3/9`) takes `role="img"` and an `aria-label` that says it.
   """

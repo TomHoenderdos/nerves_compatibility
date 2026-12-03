@@ -33,6 +33,29 @@ defmodule Portal.Catalog.BoardOrderTest do
     assert hd(cells).tip == "host build · not built in this run"
   end
 
+  # The tooltip names the group the way the grid header does ("rv", "x86"),
+  # not by its atom ("riscv64", "x86_64").
+  test "tooltips use the header's group labels" do
+    cells =
+      BoardOrder.cells(%{
+        "nerves_system_mangopi_mq_pro" => "fail",
+        "nerves_system_x86_64" => "pass"
+      })
+
+    assert Enum.find(cells, &(&1.name == "mangopi_mq_pro")).tip == "mangopi_mq_pro · rv · fails"
+    assert Enum.find(cells, &(&1.name == "x86_64")).tip == "x86_64 · x86 · builds"
+    assert Enum.find(cells, &(&1.name == "rpi4")).tip == "rpi4 · arm64 · not built in this run"
+  end
+
+  test "status_word/1 says what a status means, in the tooltip's words" do
+    assert BoardOrder.status_word(:pass) == "builds"
+    assert BoardOrder.status_word(:fail) == "fails"
+    assert BoardOrder.status_word(:error) == "our build errored"
+    assert BoardOrder.status_word(:skipped) == "skipped"
+    assert BoardOrder.status_word(:unknown) == "not checked yet"
+    assert BoardOrder.status_word(:not_built) == "not built in this run"
+  end
+
   test "score counts Nerves boards that were built" do
     cells =
       BoardOrder.cells(%{

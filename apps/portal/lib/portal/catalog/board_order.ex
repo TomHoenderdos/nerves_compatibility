@@ -111,6 +111,18 @@ defmodule Portal.Catalog.BoardOrder do
     not_built: "not built in this run"
   }
 
-  defp tip("host", :host, status), do: "host build · " <> @words[status]
-  defp tip(name, group, status), do: "#{name} · #{group} · #{@words[status]}"
+  @group_labels Map.new(@groups, fn {group, {label, _tip}} -> {group, label} end)
+
+  @doc """
+  What a cell's status means, in the words its tooltip uses ("builds",
+  "not built in this run"): a mark's `aria-label` says the same.
+  """
+  @spec status_word(status()) :: String.t()
+  def status_word(status), do: Map.fetch!(@words, status)
+
+  # The group by the header's label ("rv", "x86"), not its atom.
+  defp tip("host", :host, status), do: "host build · " <> status_word(status)
+
+  defp tip(name, group, status),
+    do: "#{name} · #{Map.fetch!(@group_labels, group)} · #{status_word(status)}"
 end
