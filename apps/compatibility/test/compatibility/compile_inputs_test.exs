@@ -327,6 +327,41 @@ defmodule Compatibility.CompileInputsTest do
     end
   end
 
+  @arch %{
+    "kind" => "system_info",
+    "key" => "system_architecture",
+    "value" => "x86_64-pc-linux-gnu"
+  }
+
+  test "a system_info item is accepted in its exact shape and needs a check" do
+    nif = %{@arch | "key" => "nif_version", "value" => "2.18"}
+    word = %{@arch | "key" => "wordsize", "value" => "8"}
+    assert CompileInputs.validate([@arch, nif, word]) == {:ok, [@arch, nif, word]}
+    assert CompileInputs.needs_check?([@arch])
+    assert CompileInputs.system_info_keys() == ["system_architecture", "nif_version", "wordsize"]
+  end
+
+  test "a malformed system_info item is malformed" do
+    for bad <- [
+          Map.put(@arch, "extra", 1),
+          Map.delete(@arch, "value"),
+          Map.delete(@arch, "key"),
+          %{@arch | "key" => "otp_release"},
+          %{@arch | "key" => "c_compiler_used"},
+          %{@arch | "key" => :system_architecture},
+          %{@arch | "value" => ""},
+          %{@arch | "value" => String.duplicate("a", 129)},
+          %{@arch | "value" => "x86_64\npc"},
+          %{@arch | "value" => "x86_64 pc"},
+          %{@arch | "value" => ~c"x86_64-pc-linux-gnu"},
+          %{@arch | "value" => nil}
+        ] do
+      assert CompileInputs.validate([bad]) == :error, inspect(bad)
+    end
+
+    assert {:ok, _} = CompileInputs.validate([%{@arch | "value" => String.duplicate("a", 128)}])
+  end
+
   test "the shared cap holds 320 items" do
     item = fn i -> %{@host | "name" => "V#{i}"} end
     assert {:ok, _} = CompileInputs.validate(for(i <- 1..320, do: item.(i)))

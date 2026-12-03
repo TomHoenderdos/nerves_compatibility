@@ -81,6 +81,14 @@ defmodule Compatibility.CompileInputs do
       the same for an installed OTP or Elixir application that no closure
       application lists, so the builder's pruned path never held it. A client
       misses when the application is installed on its side.
+    * `%{"kind" => "system_info", "key", "value"}` (B1, host-native builds):
+      a native build tool's own read of `:erlang.system_info(key)` that picks
+      the downloaded NIF archive (rustler_precompiled's and cc_precompiler's
+      target triple, the NIF version): `key` is `system_architecture`,
+      `nif_version` or `wordsize`, `value` what the traced compile's VM
+      returned, as a string (1 to 128 printable ASCII bytes, no space). A
+      client compares `to_string(:erlang.system_info(key))` of its own VM,
+      byte for byte; a device misses.
 
   An env item's `value` is a recorded value (`Compatibility.RecordedValue`: base64url ETF
   of `:error` or `{:ok, binary}`) or `"unrecordable"`, which matches nothing.
@@ -111,6 +119,8 @@ defmodule Compatibility.CompileInputs do
   # and an application name.
   @module_name ~r/\A[A-Za-z_][A-Za-z0-9_.@]{0,254}\z/
   @app_name ~r/\A[a-z][a-z0-9_]{0,254}\z/
+  @system_info_keys ["system_architecture", "nif_version", "wordsize"]
+  @system_info_value ~r/\A[\x21-\x7E]{1,128}\z/
 
   @doc "The value of an item whose value was not recorded: it matches nothing."
   @spec unrecordable() :: String.t()
@@ -223,6 +233,10 @@ defmodule Compatibility.CompileInputs do
        when of in ["app", "otp_app"],
        do: map_size(item) == 4 and app_name?(name)
 
+  defp item?(%{"kind" => "system_info", "key" => key, "value" => value} = item)
+       when key in @system_info_keys,
+       do: map_size(item) == 3 and system_info_value?(value)
+
   defp item?(_item), do: false
 
   # A `config_all` item's entries: a list of `%{"key", "value"}`, each key a
@@ -256,6 +270,15 @@ defmodule Compatibility.CompileInputs do
   end
 
   defp declared?(_declared, _definers), do: false
+
+  @doc "The `:erlang.system_info/1` keys a `system_info` item may carry, in that order."
+  @spec system_info_keys() :: [String.t()]
+  def system_info_keys, do: @system_info_keys
+
+  @doc "Whether `value` may stand as a `system_info` item's value."
+  @spec system_info_value?(term()) :: boolean()
+  def system_info_value?(value) when is_binary(value), do: Regex.match?(@system_info_value, value)
+  def system_info_value?(_value), do: false
 
   @doc "The most `probe` items a build records; more record `config_unrecorded`."
   @spec max_probe_items() :: pos_integer()
