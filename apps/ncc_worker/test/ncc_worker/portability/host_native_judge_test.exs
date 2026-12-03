@@ -831,6 +831,21 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
 
       # Only a host-native verdict names them.
       refute Map.has_key?(mjudge(ctx, [fetch], target: "host").observations, "selection_urls")
+
+      # F13: a URL the tracer stripped of a query, fragment or userinfo is
+      # never a download URL (its plain form may not be the one fetched).
+      stripped = %{fetch | "arg" => %{"url" => url, "url_stripped" => true}}
+      assert %{observations: %{"selection_urls" => []}} = mjudge(ctx, [stripped], @host_native)
+
+      # At most 16, each once, sorted.
+      many =
+        for i <- 1..20,
+            do: %{fetch | "arg" => %{"url" => "https://example.org/#{100 + i}"}}
+
+      assert %{observations: %{"selection_urls" => urls}} =
+               mjudge(ctx, many ++ many, @host_native)
+
+      assert urls == Enum.map(101..116, &"https://example.org/#{&1}")
     end
 
     test "its read of the force-build config is a compile_env item", ctx do

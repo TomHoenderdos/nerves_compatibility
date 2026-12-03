@@ -2446,6 +2446,10 @@ defmodule NccWorker.Portability do
     }
 
     case event do
+      %{"channel" => "network", "arg" => %{"url" => url, "url_stripped" => true}}
+      when is_binary(url) ->
+        {:observe, "native_build", Map.merge(item, %{"url" => url, "url_stripped" => true})}
+
       %{"channel" => "network", "arg" => %{"url" => url}} when is_binary(url) ->
         {:observe, "native_build", Map.put(item, "url", url)}
 
@@ -4442,6 +4446,7 @@ defmodule NccWorker.Portability do
 
     decided
     |> Enum.flat_map(fn
+      {_owner, {:observe, "native_build", %{"url_stripped" => true}}} -> []
       {^package, {:observe, "native_build", %{"url" => url}}} when is_binary(url) -> [url]
       _ -> []
     end)

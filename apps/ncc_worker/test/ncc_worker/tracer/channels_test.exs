@@ -1138,4 +1138,42 @@ defmodule NccWorker.Tracer.ChannelsTest do
       end
     end
   end
+
+  # B1: an HTTP request's URL, for the build's selection: scheme, host, port
+  # and path only (F13: a query, fragment or userinfo can hold a token and
+  # is never recorded; such a URL is marked stripped), at most 2048 bytes,
+  # never the headers.
+  test "an httpc request records its plain URL, never its headers or a token" do
+    url = "https://github.com/x/y/releases/download/v1/a.tar.gz"
+    headers = [{~c"authorization", ~c"Bearer secret"}]
+
+    for args <- [
+          [String.to_charlist(url)],
+          [url, :default],
+          [:get, {String.to_charlist(url), headers}, [], []],
+          [:get, {String.to_charlist(url), headers}, [], [], :default]
+        ] do
+      assert {:network, arg} = classify(:httpc, :request, args)
+      assert arg == %{url: url}, inspect(args)
+    end
+
+    for {raw, plain} <- [
+          {url <> "?token=secret", url},
+          {url <> "#frag", url},
+          {"https://user:secret@github.com/x/a.tar.gz", "https://github.com/x/a.tar.gz"},
+          {"https://github.com:8443/a.tar.gz?X-Amz-Signature=abc",
+           "https://github.com:8443/a.tar.gz"}
+        ] do
+      assert {:network, %{url: ^plain, url_stripped: true} = arg} =
+               classify(:httpc, :request, [:get, {String.to_charlist(raw), []}, [], []])
+
+      refute inspect(arg) =~ "secret", raw
+    end
+
+    long = "https://github.com/" <> String.duplicate("a", 2049)
+    assert {:network, %{}} = classify(:httpc, :request, [long])
+    assert {:network, arg} = classify(:httpc, :request, [long])
+    refute Map.has_key?(arg, :url)
+    assert {:network, %{}} = classify(:httpc, :request, ["not a url"])
+  end
 end

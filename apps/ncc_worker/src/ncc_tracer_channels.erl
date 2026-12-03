@@ -788,13 +788,30 @@ mix_table_call({Pos, Kind}, Args) when is_integer(Pos) ->
     end;
 mix_table_call(none, _Args) -> unknown.
 
-%% A request URL of at most 2048 bytes as text; anything else is no URL.
+%% A request URL of at most 2048 bytes as text, its scheme, host, port and
+%% path only: a query, a fragment or userinfo can hold a token and is never
+%% recorded, and a URL that had one is marked stripped (B1 never takes it as
+%% a download URL). Anything else is no URL.
 http_url(Url) when is_list(Url); is_binary(Url) ->
     case chars(Url) of
-        B when is_binary(B), byte_size(B) =< 2048 -> #{url => B};
+        B when is_binary(B), byte_size(B) =< 2048 -> plain_url(B);
         _ -> #{}
     end;
 http_url(_Url) -> #{}.
+
+plain_url(B) ->
+    case uri_string:parse(B) of
+        #{scheme := _, host := _} = U ->
+            case uri_string:recompose(maps:with([scheme, host, port, path], U)) of
+                P when is_binary(P) ->
+                    case maps:size(maps:with([query, fragment, userinfo], U)) of
+                        0 -> #{url => P};
+                        _ -> #{url => P, url_stripped => true}
+                    end;
+                _ -> #{}
+            end;
+        _ -> #{}
+    end.
 
 %% code:where_is_file/1 of a module's beam or an application's .app, by
 %% its bare file name, is a probe of that module or application; of any
