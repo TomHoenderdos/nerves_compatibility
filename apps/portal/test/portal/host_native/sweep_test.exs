@@ -175,6 +175,57 @@ defmodule Portal.HostNative.SweepTest do
       assert length(mine) == 3
     end
 
+    # A builder that still ran a worker from before B1 (judge revision below
+    # 43) passes without a selection, which ingest refuses: that row is built
+    # again once a day, so the identity is not lost until a new worker
+    # builds it. Any other refusal stands.
+    test "a refusal for a missing selection is built again after a day" do
+      name = unique("hn")
+      run!(name, "1.0.0", [declared("rustler_precompiled")])
+      downloads!(name, 10_000_000)
+      package = Package |> Ash.Query.filter(name == ^name) |> Ash.read_one!(domain: Catalog)
+
+      rows =
+        for {toolchain, reason} <- [
+              {"1.20/29", "refused at ingest: no exact origin: records no selection"},
+              {"1.19/28", "refused at ingest: no exact origin: records no nif_version read"}
+            ] do
+          Catalog.HostNativeBuild
+          |> Ash.Changeset.for_create(:upsert, %{
+            package_id: package.id,
+            version: "1.0.0",
+            toolchain: toolchain,
+            triple: "x86_64-linux-gnu",
+            builder_version: 2,
+            status: :fail,
+            reason: reason
+          })
+          |> Ash.create!(domain: Catalog)
+        end
+
+      # Not within the day.
+      assert :ok = perform_job(HostNativeSweep, %{})
+      mine = Enum.filter(queued(), &(elem(&1, 0) == name))
+      refute Enum.any?(mine, &match?({_, _, _, "x86_64-linux-gnu", _}, &1))
+
+      for row <- rows do
+        Portal.Repo.query!(
+          "UPDATE catalog_host_native_builds SET updated_at = now() - interval '2 days' WHERE id = $1",
+          [Ecto.UUID.dump!(row.id)]
+        )
+      end
+
+      Portal.Repo.query!(
+        "DELETE FROM oban_jobs WHERE worker = 'Portal.Workers.HostNativeBuild'",
+        []
+      )
+
+      assert :ok = perform_job(HostNativeSweep, %{})
+      mine = Enum.filter(queued(), &(elem(&1, 0) == name))
+      assert Enum.any?(mine, &match?({_, _, "1.20/29", "x86_64-linux-gnu", _}, &1))
+      refute Enum.any?(mine, &match?({_, _, "1.19/28", "x86_64-linux-gnu", _}, &1))
+    end
+
     test "at most max_per_run builds a run, the most downloaded first" do
       Application.put_env(:portal, HostNativeSweep, enabled: true, max_per_run: 4)
       top = unique("top")

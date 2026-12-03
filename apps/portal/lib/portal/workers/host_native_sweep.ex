@@ -10,8 +10,11 @@ defmodule Portal.Workers.HostNativeSweep do
 
   An identity (package, version, toolchain, triple, current
   `Portal.HostNative.builder_version/0`) with a row is not queued again,
-  unless the row is an `error` older than a week; one already queued is
-  not either (`Portal.Workers.HostNativeBuild`'s uniqueness). A row of an
+  unless the row is an `error` older than a week, or a refusal for a
+  missing selection older than a day (a builder still running a worker from
+  before judge revision 43, which records no selection: the next build, on
+  a new worker, records it); one already queued is not either
+  (`Portal.Workers.HostNativeBuild`'s uniqueness). A row of an
   older builder version is rebuilt: bumping the builder version rebuilds
   every package once. A run that finds `max_per_run` or more host-native
   builds still waiting queues nothing.
@@ -35,6 +38,8 @@ defmodule Portal.Workers.HostNativeSweep do
   alias Portal.HostNative.Selector
 
   @retry_errors_after_days 7
+  @retry_unselected_after_days 1
+  @unselected "refused at ingest: no exact origin: records no selection"
   @waiting ["available", "scheduled", "retryable"]
 
   @impl Oban.Worker
@@ -116,16 +121,21 @@ defmodule Portal.Workers.HostNativeSweep do
   end
 
   # Every identity of the current builder version whose row stands: any but
-  # an error older than a week.
+  # an error older than a week and a missing-selection refusal older than a
+  # day.
   defp built do
-    cutoff = DateTime.add(DateTime.utc_now(), -@retry_errors_after_days * 86_400, :second)
+    now = DateTime.utc_now()
+    errors = DateTime.add(now, -@retry_errors_after_days * 86_400, :second)
+    unselected = DateTime.add(now, -@retry_unselected_after_days * 86_400, :second)
 
     from(h in "catalog_host_native_builds",
       join: p in "catalog_packages",
       on: p.id == h.package_id,
       where:
         h.builder_version == ^HostNative.builder_version() and
-          (h.status != "error" or h.updated_at > ^cutoff),
+          (h.status != "error" or h.updated_at > ^errors) and
+          (h.status != "fail" or is_nil(h.reason) or h.reason != @unselected or
+             h.updated_at > ^unselected),
       select: {p.name, h.version, h.toolchain, h.triple}
     )
     |> Portal.Repo.all()
