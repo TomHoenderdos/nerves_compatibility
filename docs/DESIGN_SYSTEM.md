@@ -214,11 +214,15 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   page, so a column always means the same board. Labels above the columns:
   `host`, `arm32`, `arm64`, `rv`, `x86`, mono 10px, 13px apart (the 7px group
   gap plus two 3px cell gaps), so each label sits over its group.
-- **Result table** (NCC): on the package page, the table the live site has
-  today, kept column for column: Target / check (system, version, "from the
-  <date> build" when carried), Status, Firmware size, Run (run id, arch). It
-  uses the ledger table style. A failed row adds the failure class and
-  "View log" under the version.
+- **Result table** (NCC): on the package page, one row per target in the
+  ledger table style. Columns: Target / check (system and version), Status,
+  Result (failure class in plain words, then one plain sentence; "Firmware
+  builds" for a pass), and View log at the far right. No run id, firmware
+  size or per-row "from the <date> build" in the rows: visitors and owners
+  do not act on them. A single line under the table names the date of the
+  oldest failing result with a "Request a new scan" link, and gives the run
+  id in small mono text. Target triples such as `arm-unknown-linux-gnueabihf`
+  appear only in "Why it fails", with a plain explanation next to them.
 - **Ledger table** (NCC, based on `.code-cat__row`): rows on `--sheet` with 1px
   row rules, mono first column, hover tint `rgba(38,34,31,.035)`, header in mono
   uppercase 12 `--muted`. Wide tables scroll inside their card on phones, or
@@ -264,7 +268,7 @@ The canvas has a wireframe for each page marked ✓.
 |---|---|---|---|
 | `/` | Stat cards, three tiles, two recent lists | Short hero (title, search, four counters), then latest results with target grids next to the top failure causes, then pass rate per board, then three small link cards | ✓ |
 | `/packages` | Search + two-column cards, infinite scroll | Search + filter chips (verdict, kind, target) + one ledger table with a target grid per row; "Load more" | ✓ |
-| `/packages/:name` | Stat cards, verdict box, result table with raw sizes, badge snippets | Same parts and order as today: title, links, owners, one stat card (version, last run, checks, memory), a tinted verdict box with "what it means", then today's result table (Target / check, Status, Firmware size, Run) as an ink-card ledger with filter chips, sizes in MB and the failure class under "View log". Then failure cause + log excerpt, then badge `.cmd` rows | ✓ |
+| `/packages/:name` | Stat cards, verdict box, result table with raw sizes, badge snippets | Same parts and order as today: title, links, owners, one stat card (version, last run, checks, memory), a tinted verdict box with "what it means", then the result table (Target / check, Status, Result, View log) as an ink-card ledger with filter chips. Then failure cause + log excerpt, then badge `.cmd` rows | ✓ |
 | `/packages/:name/log/:system` | Numbered `<pre>` with a filter | `--night` log panel, failing line highlighted, filter field, "jump to error" | later |
 | `/failure_clusters`, `/failing` | Two pages | One "Failures" page with two chips: by cause, by package | later |
 | `/stats` | Stat cards + table | Target board + ledger table | later |
