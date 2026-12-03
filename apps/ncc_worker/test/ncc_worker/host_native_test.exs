@@ -36,15 +36,19 @@ defmodule NccWorker.HostNativeTest do
         "trace_stats" => %{"judge_compile" => "finished"},
         "selection_urls" => ["https://example.org/other", @url]
       },
-      compile_inputs: [
-        %{"kind" => "mix_target", "value" => "host"},
-        %{
-          "kind" => "system_info",
-          "key" => "system_architecture",
-          "value" => "aarch64-unknown-linux-gnu"
-        },
-        %{"kind" => "system_info", "key" => "nif_version", "value" => "2.17"}
-      ]
+      compile_inputs:
+        for name <- ~w(TARGET_ABI TARGET_ARCH TARGET_OS TARGET_VENDOR) do
+          %{"kind" => "env", "name" => name, "value" => "g3cFZXJyb3I", "set_by" => "host"}
+        end ++
+          [
+            %{"kind" => "mix_target", "value" => "host"},
+            %{
+              "kind" => "system_info",
+              "key" => "system_architecture",
+              "value" => "aarch64-unknown-linux-gnu"
+            },
+            %{"kind" => "system_info", "key" => "nif_version", "value" => "2.17"}
+          ]
   }
 
   defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)

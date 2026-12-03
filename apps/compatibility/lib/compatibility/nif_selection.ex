@@ -27,7 +27,9 @@ defmodule Compatibility.NifSelection do
   serves it by default: a well-formed selection whose fields its archive
   name makes, the archive and sum every origin names, and exactly one
   `system_info` compile input each for `system_architecture` and
-  `nif_version` whose values are the build's own (`Compatibility.CompileInputs`).
+  `nif_version` whose values are the build's own (`Compatibility.CompileInputs`),
+  and an `env` item recorded unset for each `TARGET_*` variable the downloader
+  overrides its target by (`target_variables/1`).
   """
 
   alias Compatibility.CompileInputs
@@ -184,8 +186,36 @@ defmodule Compatibility.NifSelection do
          :ok <- origins(selection, build["origins"]),
          {:ok, arch} <- read(build["compile_inputs"], "system_architecture"),
          {:ok, nif} <- read(build["compile_inputs"], "nif_version"),
-         :ok <- own("nif_version", nif, build["nif_version"]) do
-      own("system_architecture", arch, build["system_architecture"])
+         :ok <- own("nif_version", nif, build["nif_version"]),
+         :ok <- own("system_architecture", arch, build["system_architecture"]) do
+      targets(selection["downloader"], build["compile_inputs"])
+    end
+  end
+
+  # F9: the variables the downloader overrides its target by, each read and
+  # recorded unset on the builder (a host value of `:error`): a build whose
+  # record lacks one could have missed a user who sets it.
+  @unset :error |> :erlang.term_to_binary([:deterministic]) |> Base.url_encode64(padding: false)
+  @targets %{
+    "rustler_precompiled" => ~w(TARGET_ARCH TARGET_VENDOR TARGET_OS TARGET_ABI),
+    "elixir_make" => ~w(TARGET_ARCH TARGET_OS TARGET_ABI)
+  }
+
+  @doc "The `TARGET_*` variables a downloader's exact record must hold unset."
+  @spec target_variables(String.t()) :: [String.t()]
+  def target_variables(downloader), do: Map.get(@targets, downloader, [])
+
+  defp targets(downloader, inputs) do
+    unset =
+      for %{"kind" => "env", "name" => name, "value" => @unset, "set_by" => "host"} = item <-
+            inputs,
+          map_size(item) == 4,
+          into: MapSet.new(),
+          do: name
+
+    case Enum.find(target_variables(downloader), &(not MapSet.member?(unset, &1))) do
+      nil -> :ok
+      name -> {:error, "records no unset #{name} read"}
     end
   end
 

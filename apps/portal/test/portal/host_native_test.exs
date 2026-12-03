@@ -26,6 +26,15 @@ defmodule Portal.HostNativeTest do
     %{"kind" => "system_info", "key" => "system_architecture", "value" => @arch},
     %{"kind" => "system_info", "key" => "nif_version", "value" => "2.18"}
   ]
+  # F9: rustler_precompiled's target overrides, read and recorded unset.
+  @targets for name <- ~w(TARGET_ABI TARGET_ARCH TARGET_OS TARGET_VENDOR),
+               do: %{
+                 "kind" => "env",
+                 "name" => name,
+                 "value" => "g3cFZXJyb3I",
+                 "set_by" => "host"
+               }
+  @record @targets ++ @system_info
 
   defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
   defp unique, do: "hnpkg_#{System.unique_integer([:positive])}"
@@ -95,7 +104,7 @@ defmodule Portal.HostNativeTest do
         "package_checksum" => sha(tarball),
         "compile_env" => [],
         "compile_env_rule" => 1,
-        "compile_inputs" => @system_info,
+        "compile_inputs" => @record,
         "judge_revision" => 19,
         "manager" => "mix",
         "origins" => origins,
@@ -231,9 +240,12 @@ defmodule Portal.HostNativeTest do
              "selects an archive its origins do not name"},
             {&Map.put(&1, "origins", [origin, %{origin | "archive" => other}]),
              "selects an archive its origins do not name"},
-            {&Map.put(&1, "compile_inputs", tl(@system_info)),
+            {&Map.put(&1, "compile_inputs", @targets ++ tl(@system_info)),
              "records no system_architecture read"},
-            {&Map.put(&1, "compile_inputs", [hd(@system_info)]), "records no nif_version read"},
+            {&Map.put(&1, "compile_inputs", @targets ++ [hd(@system_info)]),
+             "records no nif_version read"},
+            {&Map.put(&1, "compile_inputs", tl(@targets) ++ @system_info),
+             "records no unset TARGET_ABI read"},
             {&Map.put(&1, "nif_version", "2.17"),
              "records a nif_version read that is not its VM's"},
             {&Map.put(&1, "system_architecture", "aarch64-redhat-linux-gnu"),
@@ -397,13 +409,13 @@ defmodule Portal.HostNativeTest do
       result =
         result(name, tarball, origins)
         |> put_in(["host_native_build", "compile_observations"], %{"declared_absent" => [record]})
-        |> put_in(["host_native_build", "compile_inputs"], [item | @system_info])
+        |> put_in(["host_native_build", "compile_inputs"], [item | @record])
 
       assert {:ok, %{status: :pass, compile_inputs: [stored | system_info]}} =
                Ingest.ingest(result, opts(name, files_dir(blobs), tarball))
 
       assert stored == Map.delete(item, "declared")
-      assert system_info == @system_info
+      assert system_info == @record
     end
 
     test "a result naming another triple than the job is refused whole" do
@@ -487,7 +499,7 @@ defmodule Portal.HostNativeTest do
       # B1: the exact-origin record a client takes the build by by default.
       assert %{"exact" => true, "system_architecture" => @arch} = build
       assert build["selection"] == selection(build["origins"])
-      assert build["compile_inputs"] == @system_info
+      assert build["compile_inputs"] == @record
 
       assert build["elf"]["needs"]["libc.so.6"] == ["GLIBC_2.17"]
       assert priv["sha256"] == sha(nif())
@@ -715,9 +727,9 @@ defmodule Portal.HostNativeTest do
 
       # A record whose system_info reads are not the row's own.
       for inputs <- [
-            tl(@system_info),
-            [hd(@system_info)],
-            [hd(@system_info), %{hd(tl(@system_info)) | "value" => "2.17"}]
+            @targets ++ tl(@system_info),
+            @targets ++ [hd(@system_info)],
+            @targets ++ [hd(@system_info), %{hd(tl(@system_info)) | "value" => "2.17"}]
           ] do
         Portal.Repo.query!(
           "UPDATE catalog_host_native_builds SET compile_inputs = $2 WHERE id = $1",
@@ -732,7 +744,7 @@ defmodule Portal.HostNativeTest do
 
       Portal.Repo.query!(
         "UPDATE catalog_host_native_builds SET compile_inputs = $2 WHERE id = $1",
-        [id, @system_info]
+        [id, @record]
       )
 
       assert [_] = HostNative.served(row.package_id, name)

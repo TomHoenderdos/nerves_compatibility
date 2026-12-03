@@ -181,11 +181,18 @@ defmodule Compatibility.NifSelectionTest do
       "url" => @rp_url
     }
 
-    @inputs [
-      %{"kind" => "env", "name" => "TARGET_ARCH", "value" => "g3cFZXJyb3I", "set_by" => "host"},
-      %{"kind" => "system_info", "key" => "nif_version", "value" => "2.18"},
-      %{"kind" => "system_info", "key" => "system_architecture", "value" => "x86_64-pc-linux-gnu"}
-    ]
+    @unset "g3cFZXJyb3I"
+    @inputs (for name <- ~w(TARGET_ABI TARGET_ARCH TARGET_OS TARGET_VENDOR) do
+               %{"kind" => "env", "name" => name, "value" => @unset, "set_by" => "host"}
+             end) ++
+              [
+                %{"kind" => "system_info", "key" => "nif_version", "value" => "2.18"},
+                %{
+                  "kind" => "system_info",
+                  "key" => "system_architecture",
+                  "value" => "x86_64-pc-linux-gnu"
+                }
+              ]
 
     defp build(overrides \\ %{}) do
       Map.merge(
@@ -203,6 +210,64 @@ defmodule Compatibility.NifSelectionTest do
     test "a selection that names the origins' archive and the VM it ran on" do
       assert NifSelection.check(build()) == :ok
       assert NifSelection.exact?(build())
+    end
+
+    # F9: the variables the downloader picks the target by must have been
+    # read and recorded unset: rustler_precompiled's four, elixir_make's
+    # precompiler's three. A missing item is no exact record.
+    test "the downloader's TARGET_* reads, present and unset" do
+      set =
+        Base.url_encode64(:erlang.term_to_binary({:ok, "x86_64"}, [:deterministic]),
+          padding: false
+        )
+
+      drop = fn name -> Enum.reject(@inputs, &(&1["name"] == name)) end
+
+      for name <- ~w(TARGET_ARCH TARGET_VENDOR TARGET_OS TARGET_ABI) do
+        assert NifSelection.check(build(%{"compile_inputs" => drop.(name)})) ==
+                 {:error, "records no unset #{name} read"}
+
+        set_one = Enum.map(@inputs, &if(&1["name"] == name, do: %{&1 | "value" => set}, else: &1))
+
+        assert NifSelection.check(build(%{"compile_inputs" => set_one})) ==
+                 {:error, "records no unset #{name} read"}
+
+        built =
+          Enum.map(
+            @inputs,
+            &if(&1["name"] == name,
+              do: Map.merge(&1, %{"set_by" => "build", "inputs" => "recorded"}),
+              else: &1
+            )
+          )
+
+        assert NifSelection.check(build(%{"compile_inputs" => built})) ==
+                 {:error, "records no unset #{name} read"}
+      end
+
+      # elixir_make's precompiler reads no TARGET_VENDOR.
+      em = "lazy_html-nif-2.16-x86_64-linux-gnu-0.1.16.tar.gz"
+
+      em_build =
+        build(%{
+          "selection" => %{
+            @selection
+            | "downloader" => "elixir_make",
+              "archive" => em,
+              "target" => "x86_64-linux-gnu",
+              "url" => "https://github.com/x/lazy_html/releases/download/v0.1.16/" <> em
+          },
+          "origins" => [origin("priv/lazy_html_nif.so", em)],
+          "compile_inputs" => drop.("TARGET_VENDOR")
+        })
+
+      assert NifSelection.check(em_build) == :ok
+
+      assert NifSelection.check(%{
+               em_build
+               | "compile_inputs" => drop.("TARGET_VENDOR") -- [hd(@inputs)]
+             }) ==
+               {:error, "records no unset TARGET_ABI read"}
     end
 
     test "every part is checked" do
