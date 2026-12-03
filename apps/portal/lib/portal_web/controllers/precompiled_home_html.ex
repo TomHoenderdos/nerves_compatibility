@@ -40,33 +40,39 @@ defmodule PortalWeb.PrecompiledHomeHTML do
   @doc "A measurement date: `~D[2026-11-29]` is `\"29 Nov 2026\"`."
   def measured_on(date), do: Calendar.strftime(date, "%-d %b %Y")
 
-  @doc "The mark: a bolt on a tile, for the header and the footer."
-  attr :size, :integer, required: true
+  @doc """
+  The precompiled mark (`docs/design/precompiled-mark.svg`): two filled
+  paths, dark under light, for the header and the footer. `height` sets the
+  rendered height in pixels; width follows the mark's own aspect ratio.
+  """
+  attr :height, :integer, default: 30
 
   def mark(assigns) do
+    assigns = assign(assigns, :width, round(assigns.height * 472 / 659))
+
     ~H"""
-    <svg width={@size} height={@size} viewBox="0 0 24 24" aria-hidden="true">
-      <rect x="2" y="2" width="20" height="20" rx="5" fill="#42a7c6" />
+    <svg width={@width} height={@height} viewBox="36 1 472 659" aria-hidden="true">
       <path
-        d="M13 5.5 6.9 13.4h4.8l-.7 5.1 6.1-7.9h-4.8z"
-        fill="#062530"
-        stroke="#062530"
-        stroke-width="1"
-        stroke-linejoin="round"
+        fill="#023641"
+        d="M333.2 3L482.2 3A18 18 0 0 1 496.6 31.8L332 252L300 346L105 619L204.2 397L56.7 397A18 18 0 0 1 42.3 368.2L304.4 17.5A36 36 0 0 1 333.2 3Z"
+      />
+      <path
+        fill="#17a5c4"
+        d="M258.3 251.5L488.2 251.5A18 18 0 0 1 500.9 282.3L129.5 650A18 18 0 0 1 100.3 630.2L105 619L300 346L181.8 346L258.3 251.5Z"
       />
     </svg>
     """
   end
 
   @doc """
-  The favicon as a `data:` URL for `<link rel="icon">`: the bolt alone, which
-  stays readable at tab size where the tile would shrink it.
+  The favicon as a `data:` URL for `<link rel="icon">`: the mark alone, which
+  stays readable at tab size.
   """
   def favicon do
     svg =
-      ~s(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">) <>
-        ~s(<path d="M13.5 2.5 4.5 14h7l-1 7.5 9-11.5h-7z" fill="#42a7c6" ) <>
-        ~s(stroke="#42a7c6" stroke-width="1.5" stroke-linejoin="round"/></svg>)
+      ~s(<svg xmlns="http://www.w3.org/2000/svg" viewBox="36 1 472 659">) <>
+        ~s(<path fill="#023641" d="M333.2 3L482.2 3A18 18 0 0 1 496.6 31.8L332 252L300 346L105 619L204.2 397L56.7 397A18 18 0 0 1 42.3 368.2L304.4 17.5A36 36 0 0 1 333.2 3Z"/>) <>
+        ~s(<path fill="#17a5c4" d="M258.3 251.5L488.2 251.5A18 18 0 0 1 500.9 282.3L129.5 650A18 18 0 0 1 100.3 630.2L105 619L300 346L181.8 346L258.3 251.5Z"/></svg>)
 
     "data:image/svg+xml," <> URI.encode(svg, &URI.char_unreserved?/1)
   end
