@@ -2120,9 +2120,8 @@ defmodule NccWorker.Portability do
     if host_native?(opts) do
       ReviewedDownloaders.apps()
       |> Enum.filter(&MapSet.member?(scope, &1))
-      |> Enum.find_value(fn app ->
-        if downloader_review(ctx, opts, app) == nil, do: "#{app} #{locked_version(ctx, app)}"
-      end)
+      |> Enum.find(&(downloader_review(ctx, opts, &1) == nil))
+      |> then(&(&1 && "#{&1} #{locked_version(ctx, &1)}"))
     end
   end
 

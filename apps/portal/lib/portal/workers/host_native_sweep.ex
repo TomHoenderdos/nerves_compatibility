@@ -52,17 +52,19 @@ defmodule Portal.Workers.HostNativeSweep do
         :ok
 
       true ->
-        room = room(max_per_run())
-
-        if Enum.all?(room, fn {_queue, n} -> n <= 0 end) do
-          Logger.info("host-native sweep: every queue holds its waiting builds, queueing none")
-        else
-          queued = sweep(max_per_run(), room)
-          Logger.info("host-native sweep: queued #{queued} builds")
-        end
-
-        :ok
+        run(room(max_per_run()))
     end
+  end
+
+  defp run(room) do
+    if Enum.all?(room, fn {_queue, n} -> n <= 0 end) do
+      Logger.info("host-native sweep: every queue holds its waiting builds, queueing none")
+    else
+      queued = sweep(max_per_run(), room)
+      Logger.info("host-native sweep: queued #{queued} builds")
+    end
+
+    :ok
   end
 
   @doc "Whether the sweep runs (`enabled:`, default false)."
