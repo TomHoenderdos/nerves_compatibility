@@ -547,6 +547,15 @@
 /* Site header                                                            */
 /* ---------------------------------------------------------------------- */
 
+/* The anchor for `.n-header.is-open .n-nav`'s `position: absolute` below
+   (ported from nerves-site/main.split.css, whose `.site-header` carries the
+   same rule at line 149). Without it the open mobile menu positions itself
+   against the page instead of the header bar. */
+.n-header {
+  position: relative;
+  z-index: 20;
+}
+
 .n-header__bar {
   display: flex;
   align-items: center;
