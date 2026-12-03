@@ -246,7 +246,8 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   uppercase 12 `--muted`. A table with the target grid (330px) turns into
   stacked rows below 960px: name and verdict on the first line, and on the
   second a **status bar** in place of the grid, as in production today: one
-  rounded 8px segment per built target (no labels, no glyphs), `#3f8b60`
+  rounded 8px segment per built target (no labels, no glyphs; the bar is
+  at most 75% of the row wide), `#3f8b60`
   builds, `#b8432b` fails, `#9f6e30` error, `#8a847b` skipped, with an
   `aria-label` such as "4 of 9 boards build". The whole row links to the
   package page (the name link's `::after` covers the row), where the
