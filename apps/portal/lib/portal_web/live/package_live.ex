@@ -39,8 +39,7 @@ defmodule PortalWeb.PackageLive do
            systems |> footer_failure_date(package.last_run_at) |> format_date()
          )
          |> assign(:verdict, verdict(systems))
-         |> assign(:failure_groups, failure_groups(systems))
-         |> assign(:evidence, evidence(package))
+         |> assign(:failure_groups, failure_groups(systems, evidence(package)))
          |> assign(:badge_alt, @badge_alt)
          |> assign(:hex_url, "https://hex.pm/packages/#{name}")
          |> assign(:docs_url, "https://hexdocs.pm/#{name}")
@@ -419,7 +418,7 @@ defmodule PortalWeb.PackageLive do
 
       <%!--
       Built only from stored data: one card per failure category among the
-      failed and errored rows (`failure_groups/1`). Log lines, evidence and
+      failed and errored rows (`failure_groups/2`). Log lines, evidence and
       triples are untrusted build output, so they reach the page through
       HEEx interpolation only.
       --%>
@@ -434,12 +433,7 @@ defmodule PortalWeb.PackageLive do
               grouped by failure category · log from the first board in each group
             </span>
           </div>
-          <.why_card
-            :for={group <- @failure_groups}
-            group={group}
-            name={@name}
-            evidence={@evidence}
-          />
+          <.why_card :for={group <- @failure_groups} group={group} name={@name} />
         </div>
       </section>
 
@@ -643,7 +637,6 @@ defmodule PortalWeb.PackageLive do
 
   attr :group, :map, required: true
   attr :name, :string, required: true
-  attr :evidence, :list, required: true
 
   # One "Why it fails" cause: what it means and where it hit on the left, the
   # first board's last log lines on the right. Each log line's text sits in a
@@ -663,8 +656,8 @@ defmodule PortalWeb.PackageLive do
           </div>
         </div>
         <p class="n-pkg-why__text">{@group.hint}</p>
-        <p :if={@evidence != []} class="n-pkg-why__text">
-          <strong class="n-pkg">{@name}</strong> · {Enum.join(@evidence, " · ")}
+        <p :if={@group.evidence != []} class="n-pkg-why__text">
+          <strong class="n-pkg">{@name}</strong> · {Enum.join(@group.evidence, " · ")}
         </p>
         <div :if={@group.triples != []} class="n-pkg-why__maint">
           <span class="n-lab">For maintainers</span>
@@ -954,8 +947,10 @@ defmodule PortalWeb.PackageLive do
   # category. Groups, and the boards inside each, follow the board order every
   # target grid uses (`BoardOrder`; a board it does not list comes after, by
   # name). A row without a category counts as "Other / unclassified", the
-  # title `failure_summary/2` gives it.
-  defp failure_groups(systems) do
+  # title `failure_summary/2` gives it. The package's `evidence` lines (what
+  # native code it carries) go on the missing-NIF card only, as the approved
+  # design has it: there they explain the cause, on other cards they do not.
+  defp failure_groups(systems, evidence) do
     boards =
       BoardOrder.boards()
       |> Enum.with_index()
@@ -980,6 +975,7 @@ defmodule PortalWeb.PackageLive do
         title: summary.title,
         hint: summary.hint,
         boards: Enum.map(rows, &board_name(boards, &1.system_pkg)),
+        evidence: if(category == @missing_nif_category, do: evidence, else: []),
         triples: missing_triples(category, rows),
         log: log_excerpt(rows)
       }

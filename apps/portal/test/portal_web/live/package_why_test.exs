@@ -74,13 +74,14 @@ defmodule PortalWeb.Live.PackageWhyTest do
   end
 
   test "log and evidence text render escaped, never as markup", %{conn: conn} do
+    # A missing-NIF log, so the card is the one that shows the evidence line.
     ingest!(
       "whyxss",
       %{
         "host" => %{"status" => "pass"},
         "nerves_system_rpi4" => %{
           "status" => "fail",
-          "log_tail" => "building\n<script>alert(1)</script>\ndone"
+          "log_tail" => "building\n<script>alert(1)</script>\n" <> @arm_log
         }
       },
       %{"evidence" => ["<script>alert(2)</script>"]}
@@ -88,12 +89,42 @@ defmodule PortalWeb.Live.PackageWhyTest do
 
     {:ok, view, _html} = live(conn, ~p"/packages/whyxss")
 
+    assert has_element?(view, "#why-precompiled-nif-missing-for-target .n-pkg")
+
     html = view |> element("#why-it-fails") |> render()
 
     assert html =~ "&lt;script&gt;alert(1)&lt;/script&gt;"
     assert html =~ "&lt;script&gt;alert(2)&lt;/script&gt;"
     refute html =~ "<script"
     refute has_element?(view, "#why-it-fails script")
+  end
+
+  test "the evidence line shows on the missing-NIF card only", %{conn: conn} do
+    ingest!(
+      "whyevidence",
+      %{
+        "host" => %{"status" => "pass"},
+        "nerves_system_bbb" => %{"status" => "fail", "log_tail" => @arm_log},
+        "nerves_system_x86_64" => %{
+          "status" => "fail",
+          "log_tail" => "Compiling 3 files (.ex)\nexceeded the 3600s wall-clock limit"
+        }
+      },
+      %{"evidence" => ["mix.exs uses :rustler_precompiled"]}
+    )
+
+    {:ok, view, _html} = live(conn, ~p"/packages/whyevidence")
+
+    doc = why(view)
+
+    assert doc |> LazyHTML.query("article") |> LazyHTML.attribute("id") == [
+             "why-precompiled-nif-missing-for-target",
+             "why-build-timeout"
+           ]
+
+    assert texts(doc, "#why-precompiled-nif-missing-for-target .n-pkg") == ["whyevidence"]
+    assert doc |> LazyHTML.query("#why-build-timeout .n-pkg") |> Enum.count() == 0
+    refute doc |> LazyHTML.query("#why-build-timeout") |> LazyHTML.text() =~ "rustler"
   end
 
   test "a package with only passes has no Why it fails section", %{conn: conn} do

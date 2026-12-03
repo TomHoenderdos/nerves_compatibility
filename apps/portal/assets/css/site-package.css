@@ -611,7 +611,7 @@
 
 .n-pkg-why__ln.is-hit {
   background: rgba(184, 67, 43, 0.3);
-  border-left: 3px solid var(--heart);
+  border-left: 3px solid var(--fail);
   padding-left: 15px;
 }
 
