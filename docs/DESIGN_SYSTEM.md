@@ -269,7 +269,7 @@ the mark and in the voice.
 
 | | Compatibility | Precompiled |
 |---|---|---|
-| Mark | Nerves mark + "compatibility" | Its own bolt mark + "precompiled" |
+| Mark | Nerves logo + "compatibility" | Two-piece bolt (`docs/design/precompiled-mark.svg`) + "PRECOMPILED" |
 | Primary action | Search a package | Get started |
 | Audience | Nerves users | Any Elixir project (not Nerves only) |
 | Header links | Packages, Failures, Stats, API, Precompiled | Docs ↗, Packages, Discord ↗, GitHub ↗ |
@@ -331,6 +331,14 @@ Argus findings stay admin-only.
 - **Layout.** One `Layouts.app` for every public page, including the
   controller pages that render `site_nav` themselves today, and a new footer.
   `/precompiled` moves onto the same root layout with its own header variant.
+- **Precompiled logo** (chosen 2026-12-03). Mark: `docs/design/precompiled-mark.svg`,
+  two filled paths, dark `#023641` under light `#17a5c4`; the dark piece's
+  left and right edges are parallel; sharp corners use an 18-unit arc and the
+  wide top-left corner a 36-unit arc so all corners look equally round. On
+  `--night`, the dark piece turns `#d9eaf0`. Wordmark: "PRECOMPILED" in
+  Saira Semi Condensed 800, tracked 0.42em, `#24272a`, beside the mark at
+  30px high. Convert the wordmark to outlines before it ships, so the logo
+  does not wait for a font (Saira is OFL). Favicon: the mark alone.
 - **Logo.** Use the official Nerves logo as nerves-project.org serves it
   (`/img/nerves.svg`, shown at 140×30), with "compatibility" in Caveat 700
   25px next to it, and the trademark line from their footer.
