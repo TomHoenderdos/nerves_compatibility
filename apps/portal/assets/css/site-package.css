@@ -311,6 +311,11 @@
   color: var(--fail-ink);
 }
 
+/* An error is our build's, not the package's: amber, like its pill. */
+.n-pkg-row__title--error {
+  color: var(--err-ink);
+}
+
 .n-pkg-row__detail {
   font-size: 14px;
   line-height: 20px;
@@ -343,12 +348,24 @@
   color: var(--muted);
 }
 
+/* The phone copy of a failing row's log link, under the target name. */
+.n-pkg-row__log-sm {
+  display: none;
+}
+
 @media (max-width: 719.98px) {
   .n-pkg-table th:nth-child(3),
   .n-pkg-table th:nth-child(4),
   .n-pkg-table td:nth-child(3),
   .n-pkg-table td:nth-child(4) {
     display: none;
+  }
+
+  .n-pkg-row__log-sm {
+    display: inline-flex;
+    margin-top: 6px;
+    font-size: 14px;
+    line-height: 18px;
   }
 }
 

@@ -55,15 +55,32 @@ defmodule PortalWeb.IndexFiltersTest do
     request_fixture("queued_req")
   end
 
-  test "the verdict and kind groups render as chip groups with aria-pressed", %{conn: conn} do
+  # The chips are links, where `aria-pressed` is not a supported state: the
+  # active one in each group carries `aria-current="true"` instead.
+  test "the verdict and kind groups render as chip groups, the active chip aria-current", %{
+    conn: conn
+  } do
     seed()
 
     {:ok, view, _html} = live(conn, ~p"/packages")
 
     assert has_element?(view, "div[role=group][aria-label=Verdict]")
     assert has_element?(view, "div[role=group][aria-label=Kind]")
-    assert has_element?(view, ~s(a[aria-pressed="true"]), "All")
-    assert has_element?(view, ~s(a[href^="/packages?verdict=compatible"][aria-pressed="false"]))
+    assert has_element?(view, ~s(div[aria-label=Verdict] a[aria-current="true"]), "All")
+    assert has_element?(view, ~s(div[aria-label=Kind] a[aria-current="true"]), "Any kind")
+    refute has_element?(view, ~s(a[href^="/packages?verdict=compatible"][aria-current]))
+    refute has_element?(view, "a[aria-pressed]")
+  end
+
+  # `/` focuses the search field (a colocated hook on the form, ignored
+  # while typing in a field or with Ctrl/Alt/Meta); the input names the
+  # shortcut for assistive technology, the hint beside it for the eye.
+  test "the search field carries the / shortcut hook and says so", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/packages")
+
+    assert has_element?(view, ~s(form#package-search[phx-hook="PortalWeb.IndexLive.SlashFocus"]))
+    assert has_element?(view, ~s(#package-search input#q[aria-keyshortcuts="/"]))
+    assert has_element?(view, ~s(#package-search kbd[aria-hidden="true"]), "/")
   end
 
   test "clicking Compatible narrows the stream and patches the URL", %{conn: conn} do
@@ -74,6 +91,8 @@ defmodule PortalWeb.IndexFiltersTest do
     html = view |> element(~s(a[href^="/packages?verdict=compatible"])) |> render_click()
 
     assert_patch(view, ~p"/packages?verdict=compatible")
+    assert has_element?(view, ~s(a[href^="/packages?verdict=compatible"][aria-current="true"]))
+    refute has_element?(view, ~s(div[aria-label=Verdict] a[href="/packages"][aria-current]))
     assert html =~ ~s(id="package-compat_c")
     refute html =~ ~s(id="package-issue_rust")
     refute html =~ ~s(id="package-assumed_pure")

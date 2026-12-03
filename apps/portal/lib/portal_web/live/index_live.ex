@@ -139,7 +139,12 @@ defmodule PortalWeb.IndexLive do
             </p>
           </div>
 
-          <form id="package-search" phx-change="search" class="n-packages__search">
+          <form
+            id="package-search"
+            phx-change="search"
+            phx-hook=".SlashFocus"
+            class="n-packages__search"
+          >
             <label for="q" class="sr-only">Search packages</label>
             <div class="n-field">
               <svg width="20" height="20" viewBox="0 0 20 20" aria-hidden="true">
@@ -153,17 +158,44 @@ defmodule PortalWeb.IndexLive do
                 type="search"
                 phx-debounce="200"
                 placeholder="Search packages by name"
+                aria-keyshortcuts="/"
               />
-              <span class="n-kbd">/</span>
+              <kbd class="n-kbd" aria-hidden="true">/</kbd>
             </div>
           </form>
+          <script :type={Phoenix.LiveView.ColocatedHook} name=".SlashFocus">
+            // `/` focuses the search field, as the hint beside it says (and
+            // keeps Firefox from opening its quick find). Not while the visitor
+            // is typing in a field, and not with Ctrl, Alt or Meta held: those
+            // are other shortcuts. Shift is allowed, because some keyboard
+            // layouts need it to type `/` at all.
+            export default {
+              mounted() {
+                this.onKey = e => {
+                  if (e.key !== "/" || e.ctrlKey || e.altKey || e.metaKey) return
+                  if (e.defaultPrevented || e.isComposing) return
+                  const t = e.target
+                  if (t instanceof Element && (t.matches("input, textarea, select") || t.isContentEditable)) return
+                  const input = this.el.querySelector("input[type=search]")
+                  if (!input) return
+                  e.preventDefault()
+                  input.focus()
+                  input.select()
+                }
+                window.addEventListener("keydown", this.onKey)
+              },
+              destroyed() {
+                window.removeEventListener("keydown", this.onKey)
+              }
+            }
+          </script>
 
           <div class="n-filters">
             <div class="n-fgroup" role="group" aria-label="Verdict">
               <.link
                 :for={chip <- verdict_chips(@q, @filters, @verdict_counts)}
                 patch={chip.href}
-                aria-pressed={chip.pressed}
+                aria-current={chip.active? && "true"}
                 class={["n-chip", chip.active? && "is-on"]}
               >
                 {chip.label} <span class="n-chip__n">{delimit(chip.count)}</span>
@@ -174,7 +206,7 @@ defmodule PortalWeb.IndexLive do
               <.link
                 :for={chip <- kind_chips(@q, @filters)}
                 patch={chip.href}
-                aria-pressed={chip.pressed}
+                aria-current={chip.active? && "true"}
                 class={["n-chip", chip.active? && "is-on"]}
               >
                 {chip.label}
@@ -330,7 +362,6 @@ defmodule PortalWeb.IndexLive do
         label: label,
         count: Map.fetch!(counts, count_key),
         href: filter_path(q, %{filters | verdict: id}),
-        pressed: to_string(active?),
         active?: active?
       }
     end
@@ -343,7 +374,6 @@ defmodule PortalWeb.IndexLive do
       %{
         label: label,
         href: filter_path(q, %{filters | kind: id}),
-        pressed: to_string(active?),
         active?: active?
       }
     end

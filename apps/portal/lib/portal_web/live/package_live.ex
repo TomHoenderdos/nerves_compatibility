@@ -349,7 +349,7 @@ defmodule PortalWeb.PackageLive do
               class={["n-chip", @row_filter == :all && "is-on"]}
               phx-click="filter_rows"
               phx-value-filter="all"
-              aria-pressed={@row_filter == :all}
+              aria-pressed={to_string(@row_filter == :all)}
             >
               All {length(@systems)}
             </button>
@@ -358,7 +358,7 @@ defmodule PortalWeb.PackageLive do
               class={["n-chip", @row_filter == :failing && "is-on"]}
               phx-click="filter_rows"
               phx-value-filter="failing"
-              aria-pressed={@row_filter == :failing}
+              aria-pressed={to_string(@row_filter == :failing)}
             >
               Failing {Enum.count(@systems, &failing?/1)}
             </button>
@@ -367,7 +367,7 @@ defmodule PortalWeb.PackageLive do
               class={["n-chip", @row_filter == :passing && "is-on"]}
               phx-click="filter_rows"
               phx-value-filter="passing"
-              aria-pressed={@row_filter == :passing}
+              aria-pressed={to_string(@row_filter == :passing)}
             >
               Passing {length(@systems) - Enum.count(@systems, &failing?/1)}
             </button>
@@ -393,11 +393,29 @@ defmodule PortalWeb.PackageLive do
                 <td>
                   <div class="n-pkg-row__sys">{system_label(system.system_pkg)}</div>
                   <div :if={sub_line(system)} class="n-pkg-row__sub">{sub_line(system)}</div>
+                  <%!-- The Log column's link again, shown only below 720px,
+                       where the Result and Log columns are hidden. --%>
+                  <.link
+                    :if={system.status in ["fail", "error"]}
+                    id={"log-link-sm-#{dom_id(system.system_pkg)}"}
+                    navigate={~p"/packages/#{@name}/log/#{system.system_pkg}"}
+                    class="n-arrow n-pkg-row__log-sm"
+                  >
+                    View log →
+                  </.link>
                 </td>
                 <td><SiteComponents.status_pill status={system.status} /></td>
                 <td class="n-pkg-row__result">
                   <% {result_title, result_detail} = result_text(system) %>
-                  <span :if={result_title} class="n-pkg-row__title">{result_title}</span>
+                  <span
+                    :if={result_title}
+                    class={[
+                      "n-pkg-row__title",
+                      system.status == "error" && "n-pkg-row__title--error"
+                    ]}
+                  >
+                    {result_title}
+                  </span>
                   <span class="n-pkg-row__detail">{result_detail}</span>
                 </td>
                 <td class="n-pkg-table__log">
