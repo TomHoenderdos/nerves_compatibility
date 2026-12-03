@@ -3,7 +3,9 @@ defmodule PortalWeb.PackageLive do
 
   alias Portal.Catalog
   alias Portal.Catalog.Architecture
+  alias Portal.Catalog.BoardOrder
   alias Portal.Catalog.FindingTriage
+  alias Portal.Catalog.TargetTriples
   alias PortalWeb.Plugs.RequireAdmin
   alias PortalWeb.SiteComponents
 
@@ -37,6 +39,7 @@ defmodule PortalWeb.PackageLive do
            systems |> footer_failure_date(package.last_run_at) |> format_date()
          )
          |> assign(:verdict, verdict(systems))
+         |> assign(:failure_groups, failure_groups(systems, evidence(package)))
          |> assign(:badge_alt, @badge_alt)
          |> assign(:hex_url, "https://hex.pm/packages/#{name}")
          |> assign(:docs_url, "https://hexdocs.pm/#{name}")
@@ -421,6 +424,27 @@ defmodule PortalWeb.PackageLive do
         </div>
       </section>
 
+      <%!--
+      Built only from stored data: one card per failure category among the
+      failed and errored rows (`failure_groups/2`). Log lines, evidence and
+      triples are untrusted build output, so they reach the page through
+      HEEx interpolation only.
+      --%>
+      <section :if={@failure_groups != []} id="why-it-fails" class="n-pkg-why">
+        <div class="n-wrap n-pkg-why__wrap">
+          <div class="n-pkg-why__head">
+            <div class="n-pkg-why__heading">
+              <span class="n-eyebrow">Why it fails</span>
+              <h2 class="n-pkg-why__h2">{why_heading(@failure_groups)}</h2>
+            </div>
+            <span class="n-pkg-why__note">
+              grouped by failure category · log from the first board in each group
+            </span>
+          </div>
+          <.why_card :for={group <- @failure_groups} group={group} name={@name} />
+        </div>
+      </section>
+
       <section :if={@argus} id="argus" class="n-wrap n-section--tight">
         <div class="n-card n-pkg-argus">
           <div>
@@ -616,6 +640,65 @@ defmodule PortalWeb.PackageLive do
         </ul>
       </details>
     </li>
+    """
+  end
+
+  attr :group, :map, required: true
+  attr :name, :string, required: true
+
+  # One "Why it fails" cause: what it means and where it hit on the left, the
+  # first board's last log lines on the right. Each log line's text sits in a
+  # `<span>` so only the log's own whitespace is kept (`white-space: pre-wrap`
+  # is on the span, not the line).
+  defp why_card(assigns) do
+    ~H"""
+    <article
+      id={"why-#{@group.slug}"}
+      class={["n-card n-pkg-why__card", is_nil(@group.log) && "n-pkg-why__card--nolog"]}
+    >
+      <div class="n-pkg-why__body">
+        <div class="n-pkg-why__cause">
+          <h3 class="n-pkg-why__title">{@group.title}</h3>
+          <div class="n-pkg-why__boards">
+            <span :for={board <- @group.boards} class="n-tag">{board}</span>
+          </div>
+        </div>
+        <p class="n-pkg-why__text">{@group.hint}</p>
+        <p :if={@group.evidence != []} class="n-pkg-why__text">
+          <strong class="n-pkg">{@name}</strong> · {Enum.join(@group.evidence, " · ")}
+        </p>
+        <div :if={@group.triples != []} class="n-pkg-why__maint">
+          <span class="n-lab">For maintainers</span>
+          <span class="n-pkg-why__maint-text">
+            Add these to the <code>targets:</code> list of RustlerPrecompiled:
+          </span>
+          <SiteComponents.cmd
+            id={"why-#{@group.slug}-triples"}
+            value={triples_line(@group.triples)}
+            label="Copy the missing target triples"
+          />
+        </div>
+      </div>
+      <div :if={@group.log} class="n-pkg-why__log">
+        <div class="n-pkg-why__log-head">
+          <span>{@group.log.system_pkg} · last lines</span>
+          <.link
+            navigate={~p"/packages/#{@name}/log/#{@group.log.system_pkg}"}
+            class="n-pkg-why__full"
+          >
+            Full log →
+          </.link>
+        </div>
+        <div class="n-pkg-why__lines">
+          <div
+            :for={line <- @group.log.lines}
+            class={["n-pkg-why__ln", line.hit? && "is-hit"]}
+          >
+            <span>{line.text}</span>
+          </div>
+        </div>
+      </div>
+    </article>
     """
   end
 
@@ -870,6 +953,119 @@ defmodule PortalWeb.PackageLive do
 
   defp format_date(nil), do: nil
   defp format_date(%DateTime{} = dt), do: Calendar.strftime(dt, "%b %-d, %Y")
+
+  @other_category "Other / unclassified"
+  @missing_nif_category "Precompiled NIF missing for target"
+  @log_excerpt_lines 14
+  @log_hit ~r/\*\* \(|error:|fwup:/
+
+  # "Why it fails": the failed and errored rows, one group per failure
+  # category. Groups, and the boards inside each, follow the board order every
+  # target grid uses (`BoardOrder`; a board it does not list comes after, by
+  # name). A row without a category counts as "Other / unclassified", the
+  # title `failure_summary/2` gives it. The package's `evidence` lines (what
+  # native code it carries) go on the missing-NIF card only, as the approved
+  # design has it: there they explain the cause, on other cards they do not.
+  defp failure_groups(systems, evidence) do
+    boards =
+      BoardOrder.boards()
+      |> Enum.with_index()
+      |> Map.new(fn {board, index} -> {board.system_pkg, {index, board.name}} end)
+
+    failing =
+      systems
+      |> Enum.filter(&failing?/1)
+      |> Enum.sort_by(&board_rank(boards, &1.system_pkg))
+
+    failing
+    |> Enum.map(&failure_category/1)
+    |> Enum.uniq()
+    |> Enum.map(fn category ->
+      rows = Enum.filter(failing, &(failure_category(&1) == category))
+
+      summary =
+        Catalog.failure_summary(category, Architecture.label(hd(rows).system_pkg))
+
+      %{
+        slug: slug(category),
+        title: summary.title,
+        hint: summary.hint,
+        boards: Enum.map(rows, &board_name(boards, &1.system_pkg)),
+        evidence: if(category == @missing_nif_category, do: evidence, else: []),
+        triples: missing_triples(category, rows),
+        log: log_excerpt(rows)
+      }
+    end)
+  end
+
+  defp failure_category(system), do: system.failure_category || @other_category
+
+  defp board_rank(boards, pkg) do
+    case boards do
+      %{^pkg => {index, _name}} -> {0, index}
+      _ -> {1, pkg}
+    end
+  end
+
+  defp board_name(boards, pkg) do
+    case boards do
+      %{^pkg => {_index, name}} -> name
+      _ -> String.replace_prefix(pkg, "nerves_system_", "")
+    end
+  end
+
+  defp slug(category) do
+    category
+    |> String.downcase()
+    |> String.replace(~r/[^a-z0-9]+/, "-")
+    |> String.trim("-")
+  end
+
+  defp missing_triples(@missing_nif_category, rows),
+    do: rows |> Enum.map(& &1.log_tail) |> TargetTriples.missing()
+
+  defp missing_triples(_category, _rows), do: []
+
+  # The last lines of the first board in the group that has a stored log, with
+  # the first line that reads like the error marked. `nil` when none has one.
+  defp log_excerpt(rows) do
+    Enum.find_value(rows, fn
+      %{system_pkg: pkg, log_tail: tail} when is_binary(tail) ->
+        case tail |> String.trim_trailing() |> String.split(["\r\n", "\n"]) do
+          [""] -> nil
+          lines -> %{system_pkg: pkg, lines: mark_hit(Enum.take(lines, -@log_excerpt_lines))}
+        end
+
+      _row ->
+        nil
+    end)
+  end
+
+  defp mark_hit(lines) do
+    hit = Enum.find_index(lines, &Regex.match?(@log_hit, &1))
+
+    lines
+    |> Enum.with_index()
+    |> Enum.map(fn {text, index} -> %{text: text, hit?: index == hit} end)
+  end
+
+  defp triples_line(triples), do: Enum.map_join(triples, ", ", &~s("#{&1}"))
+
+  defp why_heading(groups) do
+    boards = groups |> Enum.map(&length(&1.boards)) |> Enum.sum()
+    "#{count_noun(length(groups), "cause")} on #{count_noun(boards, "board")}"
+  end
+
+  defp count_noun(1, noun), do: "1 #{noun}"
+  defp count_noun(count, noun), do: "#{count} #{noun}s"
+
+  # `native_components` is the worker's stored detection blob, written by
+  # whichever worker version built the run, so `evidence` is narrowed to its
+  # strings here; anything that is not a list of them gives no line.
+  defp evidence(%{native_components: %{"evidence" => lines}}) when is_list(lines),
+    do: Enum.filter(lines, &(is_binary(&1) and &1 != ""))
+
+  defp evidence(_package), do: []
 
   defp dom_id(value), do: value |> String.replace("_", "-") |> String.replace("@", "-")
 

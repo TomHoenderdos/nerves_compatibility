@@ -1,9 +1,10 @@
 /* Package detail page (`/packages/:name`): head, stats, verdict, result
-   table, badge and the build-progress card. Scoped under `.n-site` the same
-   way `site.css` is: classes are prefixed `n-pkg-` (page-specific pieces) or
-   `n-bp-` (the shared `PortalWeb.BuildProgress` card), relying on the color
-   tokens `.n-site` defines rather than repeating them. See
-   docs/DESIGN_SYSTEM.md, "Result table". */
+   table, "Why it fails", badge and the build-progress card. Scoped under
+   `.n-site` the same way `site.css` is: classes are prefixed `n-pkg-`
+   (page-specific pieces) or `n-bp-` (the shared `PortalWeb.BuildProgress`
+   card), relying on the color tokens `.n-site` defines rather than
+   repeating them; `.n-pkg` alone is the design system's package-name style.
+   See docs/DESIGN_SYSTEM.md, "Result table" and "Why it fails". */
 
 /* ---------------------------------------------------------------------- */
 /* Back link, head                                                         */
@@ -441,6 +442,183 @@
   cursor: pointer;
   font-size: 12px;
   color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Why it fails                                                            */
+/* ---------------------------------------------------------------------- */
+
+/* A package name inside running text: bold mono with a faint sky underline
+   (docs/DESIGN_SYSTEM.md). Not one of the `n-pkg-*` page pieces. */
+.n-pkg {
+  font: 700 0.94em var(--mono);
+  color: var(--ink);
+  text-decoration: underline 2px rgba(66, 167, 198, 0.55);
+  text-underline-offset: 4px;
+}
+
+.n-pkg-why {
+  padding-block: 64px;
+  background: var(--sheet);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.n-pkg-why__wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+.n-pkg-why__head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.n-pkg-why__heading {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.n-pkg-why__h2 {
+  font: 900 30px/36px var(--sans);
+  letter-spacing: -0.02em;
+}
+
+.n-pkg-why__note {
+  font: 400 12px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-pkg-why__card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  overflow: hidden;
+  background: var(--card);
+}
+
+.n-pkg-why__card--nolog {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.n-pkg-why__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: 24px;
+}
+
+.n-pkg-why__cause {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.n-pkg-why__title {
+  font: 900 20px/26px var(--sans);
+}
+
+.n-pkg-why__boards {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.n-pkg-why__text {
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--pencil);
+  overflow-wrap: anywhere;
+}
+
+.n-pkg-why__maint {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: auto;
+  padding: 14px 16px;
+  background: var(--paper);
+  border-radius: 12px;
+}
+
+.n-pkg-why__maint-text {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--pencil);
+}
+
+.n-pkg-why__maint-text code {
+  font: 600 13px var(--mono);
+}
+
+.n-pkg-why__maint .n-cmd {
+  background: #fff;
+}
+
+/* The log panel: paper text on `--night`. The muted header and link
+   colours are the "Terminal / log" values for dark grounds
+   (docs/DESIGN_SYSTEM.md), not page tokens: `--muted` fails on `--night`. */
+.n-pkg-why__log {
+  min-width: 0;
+  background: var(--night);
+  color: var(--paper);
+  font: 400 13px/21px var(--mono);
+}
+
+.n-pkg-why__log-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  border-bottom: 1px solid #2f4b58;
+  font-size: 12px;
+  color: #9fb3bd;
+}
+
+.n-pkg-why__log-head > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Two classes so it outranks `.n-site a` / `.n-site a:hover`, whose blue
+   would vanish on the dark ground. */
+.n-pkg-why__log .n-pkg-why__full,
+.n-pkg-why__log .n-pkg-why__full:hover {
+  flex-shrink: 0;
+  color: #8fd0e3;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.n-pkg-why__lines {
+  padding: 12px 0 14px;
+}
+
+.n-pkg-why__ln {
+  min-height: 21px;
+  padding: 0 18px;
+}
+
+.n-pkg-why__ln > span {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.n-pkg-why__ln.is-hit {
+  background: rgba(184, 67, 43, 0.3);
+  border-left: 3px solid var(--fail);
+  padding-left: 15px;
+}
+
+@media (max-width: 1023.98px) {
+  .n-pkg-why__card {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 /* ---------------------------------------------------------------------- */
