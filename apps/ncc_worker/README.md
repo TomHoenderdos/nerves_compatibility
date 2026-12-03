@@ -1778,7 +1778,7 @@ build's `deps`, and a NIF package's optional dependency is rustler, which almost
   `native file not verified against the package's checksum file: <path>`. The archive is archived by SHA-256 too.
 - no file outside priv is ELF (`ships a native file outside priv (<path>)`): a beam can `load_nif` from ebin, and
   only priv's files are judged above;
-- B1, exact origin (judge revision 43): the native files come from exactly one archive, whose name a downloader makes
+- B1, exact origin (no judge revision of its own: it changes host-native verdicts only, which `Portal.HostNative`'s builder version 2 keys): the native files come from exactly one archive, whose name a downloader makes
   (`Compatibility.NifSelection.parse/1`: rustler_precompiled's `lib<crate>-v<version>-nif-<nif>-<target>[--<variant>].so.tar.gz`,
   elixir_make's `<app>-nif-<nif>-<target>-<version>.tar.gz`); the trace saw exactly one plain `https` URL ending in
   that name fetched in the package's own window (the tracer records an `httpc:request` URL, never its headers;

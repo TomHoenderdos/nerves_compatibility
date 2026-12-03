@@ -27,6 +27,9 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
             _force = Keyword.get(Application.get_env(:elixir_make, :force_build, []), app, false)
             {:nif, precompiler} = config[:make_precompiler]
             nif = "\#{:erlang.system_info(:nif_version)}"
+            # A source the review lists, and a variable no review lists.
+            _ = System.get_env("ELIXIR_MAKE_CACHE_DIR")
+            _ = System.get_env("ELIXIR_MAKE_FX_NEW")
             {:ok, target} = precompiler.current_target()
             _ = precompiler.all_supported_targets(:fetch)
             name = "\#{app}-nif-\#{nif}-\#{target}-\#{config[:version]}.tar.gz"
@@ -157,7 +160,24 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
     home = Path.join(root, "hex")
     releases = Map.new(@apps, &release(home, proj, &1, @reviewed))
     traced = TracerFixtures.trace(proj, @apps, native: @apps)
-    %{proj: proj, traced: traced, home: home, hex: [releases: releases, hex_home: home]}
+
+    %{
+      proj: proj,
+      traced: traced,
+      home: home,
+      hex: [releases: releases, hex_home: home, reviewed_downloaders: table(releases)]
+    }
+  end
+
+  # The stand-ins' releases pinned as reviewed, with elixir_make 0.10.1's and
+  # cc_precompiler 0.1.11's own variable lists (`ReviewedDownloaders`).
+  defp table(releases) do
+    real = NccWorker.Portability.ReviewedDownloaders.reviewed()
+
+    Map.new(["elixir_make", "cc_precompiler"], fn app ->
+      review = List.last(real[app])
+      {app, [%{review | version: releases[app].version, checksum: releases[app].checksum}]}
+    end)
   end
 
   # A `.tar.gz` of one member, as a downloaded NIF archive is.
@@ -184,6 +204,31 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
     TracerFixtures.hex_release(home, app, Map.keys(contents), contents, meta)
   end
 
+  # B1 F6: what a toolchain trace and a firmware target's trace decide must
+  # be what they decided before B1 (the pins below are main's verdicts on
+  # these traces, run there); B1 changes host-native verdicts only.
+  defp parity(ctx) do
+    for app <- @apps, {mode, opts} <- [toolchain: [], firmware: [target: "host"]], into: %{} do
+      v = verdict(ctx, app, opts)
+      root = ctx.proj |> Path.dirname() |> Path.dirname()
+
+      clean =
+        &(&1
+          |> String.replace(ctx.proj, "<proj>")
+          |> String.replace(root, "<root>")
+          |> String.replace(~r/elixir_compiler_\d+/, "elixir_compiler_N"))
+
+      {{app, mode},
+       %{
+         status: v.status,
+         reason: v.reason && clean.(v.reason),
+         compile_inputs: v.compile_inputs,
+         compile_env: v.compile_env,
+         refusals: v.observations["refusals"] |> Enum.map(&clean.(&1["reason"])) |> Enum.sort()
+       }}
+    end
+  end
+
   defp verdict(ctx, app, opts),
     do: TracerFixtures.judge(ctx.proj, app, ctx.traced, @apps, opts ++ ctx.hex)
 
@@ -201,10 +246,13 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
 
     # cc_precompiler's reads of the variables that override its target stay
     # inputs, recorded unset.
-    for name <- ~w(TARGET_ARCH TARGET_OS TARGET_ABI) do
+    for name <- ~w(TARGET_ARCH TARGET_OS TARGET_ABI ELIXIR_MAKE_FX_NEW) do
       assert Enum.any?(v.compile_inputs, &match?(%{"kind" => "env", "name" => ^name}, &1)),
              name
     end
+
+    # A source elixir_make's review lists is set apart.
+    refute Enum.any?(v.compile_inputs, &(&1["name"] == "ELIXIR_MAKE_CACHE_DIR"))
 
     # elixir_make's force-build config read is a compile_env item.
     assert Enum.any?(v.compile_env, &match?(%{app: "elixir_make", path: ["force_build"]}, &1)),
@@ -232,22 +280,27 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
     assert %{status: :skip, compile_inputs: nil} = verdict(ctx, "fx_cc", [])
   end
 
-  test "an unreviewed cc_precompiler or elixir_make release is not set apart", ctx do
-    for {app, version} <- [{"cc_precompiler", "0.1.9"}, {"elixir_make", "0.10.2"}] do
-      # A Hex cache of its own: a tarball written again has new member
-      # times, and so another checksum than the one the other tests verify.
-      home = ctx.home <> "-" <> app
-      releases = Map.new(@apps, &release(home, ctx.proj, &1, Map.put(@reviewed, app, version)))
+  # F4: a release no review pins (another version, or the same version with
+  # another outer checksum) is refused, never set apart.
+  test "an unreviewed cc_precompiler or elixir_make release is refused", ctx do
+    table = ctx.hex[:reviewed_downloaders]
+
+    for {app, version} <- [{"cc_precompiler", "0.1.11"}, {"elixir_make", "0.10.1"}] do
+      opts = Keyword.put(ctx.hex, :reviewed_downloaders, Map.put(table, app, []))
 
       v =
-        TracerFixtures.judge(ctx.proj, "fx_cc", ctx.traced, @apps,
-          target: "host",
-          host_native: true,
-          releases: releases,
-          hex_home: home
+        TracerFixtures.judge(
+          ctx.proj,
+          "fx_cc",
+          ctx.traced,
+          @apps,
+          [target: "host", host_native: true] ++ opts
         )
 
-      assert %{status: :skip, compile_inputs: nil} = v, app
+      assert %{status: :skip, compile_inputs: nil, reason: reason} = v, app
+
+      assert reason ==
+               "host-native build with a downloader release no review pins: #{app} #{version}"
     end
   end
 
@@ -264,5 +317,51 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
 
     assert Enum.any?(reasons, &(&1 =~ "erlang:open_port/2 via ram_file:ll_open/3")),
            inspect(reasons, printable_limit: 200)
+  end
+
+  # A canonical text of a term: maps as key-sorted lists, so its digest is
+  # the same on any OTP.
+  defp canonical(%{} = map),
+    do: map |> Enum.map(fn {k, v} -> {canonical(k), canonical(v)} end) |> Enum.sort()
+
+  defp canonical(list) when is_list(list), do: Enum.map(list, &canonical/1)
+  defp canonical({a, b}), do: {canonical(a), canonical(b)}
+  defp canonical(other), do: other
+
+  defp digest(term),
+    do:
+      :crypto.hash(
+        :sha256,
+        inspect(canonical(term), limit: :infinity, printable_limit: :infinity)
+      )
+      |> Base.encode16(case: :lower)
+
+  # B1 F6, the proof that B1 needs no judge revision: these traces judged in
+  # toolchain mode and as a firmware target give exactly the verdicts main
+  # (209d8c36, S24) gives them, every field and refusal included (the digest
+  # was computed there and here from the same traces); only a host-native
+  # verdict changes, which `Portal.HostNative`'s builder version keys.
+  @tag :mode_parity
+  test "toolchain and firmware verdicts are main's", ctx do
+    parity = parity(ctx)
+
+    cc =
+      "compile-time host read: erlang:system_info/1 (system_architecture) in " <>
+        "CCPrecompiler.current_target/1 (lib/cc_precompiler.ex:13)"
+
+    em = "calls natively built dependency at compile time: Mix.Tasks.Compile.ElixirMake.run/1"
+    tools = %{"elixir_make" => {:pass, nil}, "cc_precompiler" => {:pass, nil}}
+    packages = ~w(fx_cc fx_cc_arch fx_cc_peek)
+
+    expected = %{
+      toolchain: Map.merge(tools, Map.new(packages, &{&1, {:skip, em}})),
+      firmware: Map.merge(tools, Map.new(packages, &{&1, {:skip, cc}}))
+    }
+
+    for {{app, mode}, v} <- parity do
+      assert {v.status, v.reason} == expected[mode][app], inspect({app, mode, v.reason})
+    end
+
+    assert digest(parity) == "c935c59f6f15ca3bf5f6dc39639e3ff9879ee004722adff0e44af4c0b867f3dd"
   end
 end

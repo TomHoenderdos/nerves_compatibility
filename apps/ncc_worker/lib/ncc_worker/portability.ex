@@ -197,6 +197,7 @@ defmodule NccWorker.Portability do
     Rebar,
     RebarPlugins,
     Relocate,
+    ReviewedDownloaders,
     ReviewedHostReads,
     ReviewedNative,
     ReviewedScripts,
@@ -1417,6 +1418,7 @@ defmodule NccWorker.Portability do
       native_output: native_output,
       native_causes: native_causes,
       host_native: host_native,
+      unreviewed_downloader: unreviewed_downloader(ctx, scope, opts),
       clean_flags: [
         rule2: makefile_rule2?(opts),
         side: native_side?(opts),
@@ -2006,11 +2008,13 @@ defmodule NccWorker.Portability do
   # and writes the NIF into the package's priv, all of which the build's
   # triple, NIF version and `Compatibility.NifOrigin` check cover. A package
   # fun it runs (a variant's CPU probe) is the package's and is not set apart.
-  # Judge revision 43 (B1): cc_precompiler too, the precompiler elixir_make
-  # calls to pick the archive (`current_target/0` reads the `TARGET_*`
-  # variables, then `system_architecture`; `all_supported_targets/1` the
-  # package's own config), in its reviewed releases only
-  # (`@side_tool_versions`); its `TARGET_*` reads stay inputs.
+  # B1: cc_precompiler too, the precompiler elixir_make calls to pick the
+  # archive (`current_target/0` reads the `TARGET_*` variables, then
+  # `system_architecture`; `all_supported_targets/1` the package's own
+  # config). In a host-native build every downloader, elixir_make included,
+  # is set apart only in a release `ReviewedDownloaders` pins by its outer
+  # checksum, and a closure that locks any other release of one is refused
+  # (`unreviewed_downloader/3`).
   @host_native_tools ["rustler_precompiled", "cc_precompiler"]
 
   # The tool's entry points a host-native package's own code calls: `use
@@ -2049,9 +2053,9 @@ defmodule NccWorker.Portability do
   # and opens no port. Unpacking a cached archive instead spawns
   # `raw_file_io_inflate`, whose read of the archive no tool frame owns, so
   # a build that reuses a cached archive stays refused.
-  # Judge revision 43 (B1): elixir_make's `verify_and_decompress/4` (0.7.8
-  # to 0.10.1) unpacks the archive it read whole into memory the same way,
-  # always: a cached archive is read with `File.read/1` too.
+  # B1: elixir_make's `verify_and_decompress/4` (its reviewed releases)
+  # unpacks the archive it read whole into memory the same way, always: a
+  # cached archive is read with `File.read/1` too.
   @reviewed_unpacks [
     {"Elixir.RustlerPrecompiled", "download_or_reuse_nif_file", 2},
     {"Elixir.ElixirMake.Artefact", "verify_and_decompress", 4}
@@ -2060,7 +2064,12 @@ defmodule NccWorker.Portability do
 
   # What a host-native tool's own frame may read of the machine and still be
   # set apart: the target triple, the NIF version and the OTP release it
-  # picks the archive by, and the OS type. Any other OS identity read or a
+  # picks the archive by, and the OS type. B1 records the first two (and the
+  # word size) as `system_info` inputs (`selection_read/3`); the OS type is
+  # not one: on glibc Linux, the only host-native triples (phase 1), the
+  # downloaders read it only to tell unix from win32 and darwin, which the
+  # exact `system_architecture` compare decides. Phase 2 (darwin) must not
+  # inherit that: there `system_architecture` carries the kernel version. Any other OS identity read or a
   # program run from its frame (but `@reviewed_unpacks`' ram_file port)
   # keeps its refusal: a package fun the tool runs that tail-calls one (a
   # variant's CPU probe ending in `:os.version/0`) leaves the tool's frame
@@ -2069,14 +2078,11 @@ defmodule NccWorker.Portability do
 
   @tool_never_writes ["env_write", "config_write"]
 
-  # The env a host-native tool reads that overrides the triple it picks the
-  # NIF by: rustler_precompiled's `maybe_override_with_env_vars/2` (set for
-  # a cross build, Nerves's or by hand). Each read is the `compile_inputs`
-  # item a package's own read is (unset on a builder, so a client that sets
-  # one misses), not set apart. Its other env reads (proxies, cache dirs,
-  # CA certs, the IP family) choose only how the checksum-pinned archive is
-  # fetched.
-  @tool_env_inputs ~w(TARGET_ARCH TARGET_VENDOR TARGET_OS TARGET_ABI)
+  # B1 (F4): a host-native tool's env read is the `compile_inputs` item a
+  # package's own read is (unset on a builder, so a client that sets one
+  # misses), unless its release's review lists the variable as a source
+  # (`ReviewedDownloaders`: a cache dir, a proxy, a CA file, the IP family,
+  # which choose only where the checksum-pinned archive comes from).
 
   @doc "The native build tools whose activity a firmware target's trace sets apart."
   @spec native_tools() :: [String.t()]
@@ -2092,23 +2098,38 @@ defmodule NccWorker.Portability do
   # host's own triple.
   defp host_native?(opts), do: target(opts) != nil and Keyword.get(opts, :host_native) == true
 
+  # The tools a target trace sets apart: elixir_make, and in a host-native
+  # build (B1) only the downloaders `ReviewedDownloaders` pins, elixir_make
+  # included. A toolchain or firmware trace is unchanged.
   defp tools(opts, ctx),
     do:
       if(host_native?(opts),
-        do: @native_tools ++ reviewed_host_tools(ctx),
+        do: Enum.filter(@native_tools ++ @host_native_tools, &downloader_review(ctx, opts, &1)),
         else: @native_tools
       )
 
-  # The host-native tools set apart in this closure: rustler_precompiled
-  # whatever its release, as before; cc_precompiler only in a reviewed
-  # release (`@side_tool_versions`), else its reads stay the package's.
-  defp reviewed_host_tools(ctx),
-    do: Enum.filter(@host_native_tools, &(&1 == "rustler_precompiled" or reviewed_tool?(ctx, &1)))
+  # The review of the closure's locked release of a downloader app, or nil.
+  defp downloader_review(%Context{hex: {_home, releases}}, opts, app) when is_map(releases),
+    do: ReviewedDownloaders.release(app, Map.get(releases, app), opts[:reviewed_downloaders])
 
-  defp reviewed_tool?(%Context{hex: {_home, releases}}, tool) when is_map(releases),
-    do: reviewed_release?(tool, Map.get(releases, tool))
+  defp downloader_review(_ctx, _opts, _app), do: nil
 
-  defp reviewed_tool?(_ctx, _tool), do: false
+  # B1 (F4), host-native builds only: the first downloader app in the
+  # closure whose locked release no review pins, as `app version`, or nil.
+  defp unreviewed_downloader(ctx, scope, opts) do
+    if host_native?(opts) do
+      ReviewedDownloaders.apps()
+      |> Enum.filter(&MapSet.member?(scope, &1))
+      |> Enum.find_value(fn app ->
+        if downloader_review(ctx, opts, app) == nil, do: "#{app} #{locked_version(ctx, app)}"
+      end)
+    end
+  end
+
+  defp locked_version(%Context{hex: {_home, releases}}, app) when is_map(releases),
+    do: get_in(releases, [app, :version]) || "unknown"
+
+  defp locked_version(_ctx, _app), do: "unknown"
 
   # --- a natively built dependency's native side ------------------------------
 
@@ -2219,11 +2240,14 @@ defmodule NccWorker.Portability do
       host_native = host_native?(opts)
       entries = if host_native, do: @host_native_entries, else: MapSet.new()
 
-      # B1: a reviewed elixir_make release counts here too, so that its
-      # unpack's ram_file port is held as a reviewed one (`@reviewed_unpacks`).
+      # B1: every reviewed downloader, elixir_make included, so that its
+      # unpack's ram_file port is held as a reviewed one (`@reviewed_unpacks`)
+      # and its env reads follow its review (`env_sources`).
+      host_apps = if host_native, do: tools(opts, ctx), else: []
+
       host_tools =
         if host_native and MapSet.size(tools) > 0,
-          do: traced_tool_modules(ctx, scope, reviewed_host_tools(ctx) ++ unpacking_tools(ctx)),
+          do: traced_tool_modules(ctx, scope, host_apps),
           else: MapSet.new()
 
       expanded =
@@ -2235,6 +2259,7 @@ defmodule NccWorker.Portability do
         tool_modules: tools,
         entries: entries,
         host_tools: host_tools,
+        env_sources: env_sources(ctx, scope, opts, host_apps, host_tools),
         expanded: expanded,
         host_native: host_native,
         # Stream S12: a firmware target whose inputs are recorded keeps the
@@ -2244,8 +2269,17 @@ defmodule NccWorker.Portability do
     end
   end
 
-  defp unpacking_tools(ctx),
-    do: if(reviewed_tool?(ctx, "elixir_make"), do: ["elixir_make"], else: [])
+  # Each set-apart downloader module's source variables, from its release's
+  # review: `%{module => MapSet}`.
+  defp env_sources(ctx, scope, opts, apps, host_tools) do
+    for app <- apps,
+        MapSet.member?(scope, app),
+        review = downloader_review(ctx, opts, app),
+        module <- Context.app_modules(ctx, app),
+        MapSet.member?(host_tools, module),
+        into: %{},
+        do: {module, MapSet.new(review.env_sources)}
+  end
 
   defp tool_modules(ctx, scope, native, tools) do
     if Enum.any?(tools, &(MapSet.member?(scope, &1) and &1 not in native)),
@@ -2398,7 +2432,7 @@ defmodule NccWorker.Portability do
   # triple, an unreviewed host read, and in a host-native build a config read.
   defp kept?(event, mode),
     do:
-      (host_tool?(event, mode) and tool_env_input?(event)) or
+      (host_tool?(event, mode) and tool_env_input?(event, mode)) or
         unreviewed_host_read?(event, mode) or tool_config_read?(event, mode)
 
   # B1: a request's URL (the tracer records it, never the headers) stays on
@@ -2550,10 +2584,19 @@ defmodule NccWorker.Portability do
 
   defp reviewed_unpack?(_event), do: false
 
-  defp tool_env_input?(%{"channel" => "env", "arg" => %{"name" => name}}),
-    do: name in @tool_env_inputs
+  # B1 (F4): a host tool's env read stays an input unless its review lists
+  # the variable as a source; a read of the whole env stays `env_all`.
+  defp tool_env_input?(%{"channel" => "env"} = event, mode) do
+    module = user_module(event) || mfa_module(event["mfa"])
+    sources = Map.get(Map.get(mode, :env_sources, %{}), module, MapSet.new())
 
-  defp tool_env_input?(_event), do: false
+    case event do
+      %{"arg" => %{"name" => name}} when is_binary(name) -> not MapSet.member?(sources, name)
+      _ -> true
+    end
+  end
+
+  defp tool_env_input?(_event, _mode), do: false
 
   defp reviewed_host_read?(%{"mfa" => "os:type/0"}), do: true
 
@@ -4192,6 +4235,7 @@ defmodule NccWorker.Portability do
       Enum.find_value(
         [
           fn -> if facts.trace_problems != [], do: Reasons.could_not_judge() end,
+          fn -> unreviewed_downloader_reason(facts) end,
           fn -> facts.manager_mismatch end,
           fn -> facts.tree_refusal end,
           fn -> any_refusal(facts.decided) end,
@@ -4209,6 +4253,13 @@ defmodule NccWorker.Portability do
       true -> {nil, nil}
     end
   end
+
+  # B1 (F4): a host-native build refuses a closure whose downloader release
+  # no review pins; nil in every other mode (`unreviewed_downloader/3`).
+  defp unreviewed_downloader_reason(%{unreviewed_downloader: app}) when is_binary(app),
+    do: "host-native build with a downloader release no review pins: " <> app
+
+  defp unreviewed_downloader_reason(_facts), do: nil
 
   # S12 fix round 1 (review W3): a refused firmware trace keeps no compile
   # input, so a probe it kept as an observation (`probe_inputs`) is the

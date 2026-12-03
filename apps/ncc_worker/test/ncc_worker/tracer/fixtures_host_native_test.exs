@@ -56,6 +56,10 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
             _ = System.get_env("RUSTLER_PRECOMPILED_FORCE_BUILD_ALL")
             # The real tool's maybe_override_with_env_vars/2: overrides the triple.
             _ = System.get_env("TARGET_ARCH")
+            # A source the review lists (its proxy), and a variable no review
+            # lists (F4: an unreviewed override).
+            _ = System.get_env("HTTPS_PROXY")
+            _ = System.get_env("FX_TOOL_NEW_OVERRIDE")
             arch = List.to_string(:erlang.system_info(:system_architecture))
             nif = List.to_string(:erlang.system_info(:nif_version))
 
@@ -232,7 +236,23 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
     home = Path.join(root, "hex")
     releases = Map.new(@apps, &release(home, proj, &1))
     traced = TracerFixtures.trace(proj, @apps, native: @apps)
-    %{proj: proj, traced: traced, hex: [releases: releases, hex_home: home]}
+
+    # The stand-in tool's release pinned as reviewed, with rustler_precompiled
+    # 0.10.1's own source variables (`ReviewedDownloaders`).
+    tool = releases["rustler_precompiled"]
+
+    [real | _] =
+      Enum.reverse(NccWorker.Portability.ReviewedDownloaders.reviewed()["rustler_precompiled"])
+
+    reviewed = %{
+      "rustler_precompiled" => [%{real | version: tool.version, checksum: tool.checksum}]
+    }
+
+    %{
+      proj: proj,
+      traced: traced,
+      hex: [releases: releases, hex_home: home, reviewed_downloaders: reviewed]
+    }
   end
 
   # A `.tar.gz` of one member, as a downloaded NIF archive is.
@@ -258,6 +278,31 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
     TracerFixtures.hex_release(home, app, Map.keys(contents), contents)
   end
 
+  # B1 F6: what a toolchain trace and a firmware target's trace decide must
+  # be what they decided before B1 (the pins below are main's verdicts on
+  # these traces, run there); B1 changes host-native verdicts only.
+  defp parity(ctx) do
+    for app <- @apps, {mode, opts} <- [toolchain: [], firmware: [target: "host"]], into: %{} do
+      v = verdict(ctx, app, opts)
+      root = ctx.proj |> Path.dirname() |> Path.dirname()
+
+      clean =
+        &(&1
+          |> String.replace(ctx.proj, "<proj>")
+          |> String.replace(root, "<root>")
+          |> String.replace(~r/elixir_compiler_\d+/, "elixir_compiler_N"))
+
+      {{app, mode},
+       %{
+         status: v.status,
+         reason: v.reason && clean.(v.reason),
+         compile_inputs: v.compile_inputs,
+         compile_env: v.compile_env,
+         refusals: v.observations["refusals"] |> Enum.map(&clean.(&1["reason"])) |> Enum.sort()
+       }}
+    end
+  end
+
   defp verdict(ctx, app, opts),
     do: TracerFixtures.judge(ctx.proj, app, ctx.traced, @apps, opts ++ ctx.hex)
 
@@ -268,9 +313,15 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
     assert %{status: :pass} = v, inspect(v.observations, pretty: true)
 
     assert Enum.any?(v.compile_inputs, &match?(%{"kind" => "env", "name" => "FX_NIF_BUILD"}, &1))
-    refute Enum.any?(v.compile_inputs, &(&1["name"] == "RUSTLER_PRECOMPILED_FORCE_BUILD_ALL"))
-    # The tool's read of an env var that overrides its triple is an input.
-    assert Enum.any?(v.compile_inputs, &match?(%{"kind" => "env", "name" => "TARGET_ARCH"}, &1))
+    # F4: every variable the reviewed tool's frame reads is an input, but the
+    # sources its review lists: the triple's override, the force flag, and
+    # one no review names.
+    names = for %{"kind" => "env", "name" => name} <- v.compile_inputs, do: name
+
+    for name <- ~w(TARGET_ARCH RUSTLER_PRECOMPILED_FORCE_BUILD_ALL FX_TOOL_NEW_OVERRIDE),
+        do: assert(name in names, inspect({name, names}))
+
+    refute "HTTPS_PROXY" in names
     assert Compatibility.CompileInputs.validate(v.compile_inputs) == {:ok, v.compile_inputs}
 
     # B1: the tool's own reads of the target triple and the NIF version are
@@ -293,6 +344,28 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
     assert "Rustler.MACRO-__using__/2" in built, inspect(built)
     assert "erlang:open_port/2" in built, inspect(built)
     assert File.regular?(Path.join(ctx.proj, "_build/host/lib/fx_nif/priv/native/libfx_tar.so"))
+  end
+
+  # F4: only a reviewed release of the downloader is set apart.
+  test "an unreviewed rustler_precompiled release is refused", ctx do
+    for table <- [%{}, %{"rustler_precompiled" => []}] do
+      opts = Keyword.put(ctx.hex, :reviewed_downloaders, table)
+
+      v =
+        TracerFixtures.judge(
+          ctx.proj,
+          "fx_nif",
+          ctx.traced,
+          @apps,
+          [target: "host", host_native: true] ++ opts
+        )
+
+      assert %{status: :skip, compile_inputs: nil, reason: reason} = v
+
+      assert reason ==
+               "host-native build with a downloader release no review pins: " <>
+                 "rustler_precompiled 0.1.0"
+    end
   end
 
   test "the package's own read of the triple is no system_info input: it refuses", ctx do
@@ -356,5 +429,62 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
       assert Enum.any?(reasons, &(&1 =~ "erlang:open_port/2 via ram_file:ll_open/3")),
              inspect({app, reasons}, printable_limit: 200)
     end
+  end
+
+  # A canonical text of a term: maps as key-sorted lists, so its digest is
+  # the same on any OTP.
+  defp canonical(%{} = map),
+    do: map |> Enum.map(fn {k, v} -> {canonical(k), canonical(v)} end) |> Enum.sort()
+
+  defp canonical(list) when is_list(list), do: Enum.map(list, &canonical/1)
+  defp canonical({a, b}), do: {canonical(a), canonical(b)}
+  defp canonical(other), do: other
+
+  defp digest(term),
+    do:
+      :crypto.hash(
+        :sha256,
+        inspect(canonical(term), limit: :infinity, printable_limit: :infinity)
+      )
+      |> Base.encode16(case: :lower)
+
+  # B1 F6, the proof that B1 needs no judge revision: these traces judged in
+  # toolchain mode and as a firmware target give exactly the verdicts main
+  # (209d8c36, S24) gives them, every field and refusal included (the digest
+  # was computed there and here from the same traces); only a host-native
+  # verdict changes, which `Portal.HostNative`'s builder version keys.
+  @tag :mode_parity
+  test "toolchain and firmware verdicts are main's", ctx do
+    parity = parity(ctx)
+
+    rp = "calls natively built dependency at compile time: RustlerPrecompiled.MACRO-__using__/2"
+
+    unpack =
+      "compile-time host read: file:open/2 (an in-memory file) via erl_tar:open1/4 in " <>
+        "elixir_compiler_N.__MODULE__/1 (lib/fx_unpack.ex:2)"
+
+    expected =
+      for mode <- [:toolchain, :firmware], into: %{} do
+        {mode,
+         %{
+           "rustler" => {:pass, nil},
+           "rustler_precompiled" => {:pass, nil},
+           "fx_rustler" =>
+             {:skip, "calls natively built dependency at compile time: Rustler.MACRO-__using__/2"},
+           "fx_unpack" => {:skip, unpack}
+         }
+         |> Map.merge(
+           Map.new(
+             ~w(fx_nif fx_nif_arch fx_nif_cpu fx_nif_force fx_nif_peek fx_nif_twice fx_nif_venv fx_nif_vfile),
+             &{&1, {:skip, rp}}
+           )
+         )}
+      end
+
+    for {{app, mode}, v} <- parity do
+      assert {v.status, v.reason} == expected[mode][app], inspect({app, mode, v.reason})
+    end
+
+    assert digest(parity) == "e0c3e7911728aea186def6796c46ee176b4c3a7c6af388477e1a61205aa388b7"
   end
 end

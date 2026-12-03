@@ -78,6 +78,17 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
     }
   end
 
+  # B1 (F4): the fixture releases of `apps` pinned as reviewed, with the
+  # newest real review's variable lists (`ReviewedDownloaders`).
+  defp reviewed(releases, apps) do
+    real = NccWorker.Portability.ReviewedDownloaders.reviewed()
+
+    Map.new(apps, fn app ->
+      review = List.last(real[app])
+      {app, [%{review | version: releases[app].version, checksum: releases[app].checksum}]}
+    end)
+  end
+
   defp judge(proj, report, opts),
     do:
       Portability.judge(proj, "pkg", report, [], [built_check: false, nif_waiver: false] ++ opts)
@@ -326,7 +337,13 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
           NccWorker.TracerFixtures.hex_release(home, app, Map.keys(contents), contents)
         end
 
-      %{hex: [releases: releases, hex_home: home]}
+      %{
+        hex: [
+          releases: releases,
+          hex_home: home,
+          reviewed_downloaders: reviewed(releases, ["rustler_precompiled"])
+        ]
+      }
     end
 
     defp tools_report(proj, events) do
@@ -567,11 +584,19 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
 
       assert reason =~ path
 
-      # The same reads from the tool's own code (its download) stay set apart.
-      for event <- [env, file] do
-        assert %{status: :pass, compile_inputs: []} =
-                 tjudge(ctx, [tool_fun(34), %{event | "user" => @download}], @host_native)
-      end
+      # The same file read from the tool's own code (its download) stays set
+      # apart. B1 (F4): its env read is an input unless the release's review
+      # lists the variable as a source (a proxy), which is set apart.
+      assert %{status: :pass, compile_inputs: []} =
+               tjudge(ctx, [tool_fun(34), %{file | "user" => @download}], @host_native)
+
+      assert %{status: :pass, compile_inputs: [%{"kind" => "env", "name" => "FX_LEGACY"}]} =
+               tjudge(ctx, [tool_fun(34), %{env | "user" => @download}], @host_native)
+
+      proxy = %{env | "user" => @download, "arg" => %{"name" => "HTTPS_PROXY"}}
+
+      assert %{status: :pass, compile_inputs: []} =
+               tjudge(ctx, [tool_fun(34), proxy], @host_native)
     end
 
     test "the tool's TARGET_* reads, which override the triple, are inputs", ctx do
@@ -686,7 +711,15 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
       release =
         NccWorker.TracerFixtures.hex_release(home, "elixir_make", Map.keys(contents), contents)
 
-      %{make_hex: [releases: Map.new([release]), hex_home: home]}
+      releases = Map.new([release])
+
+      %{
+        make_hex: [
+          releases: releases,
+          hex_home: home,
+          reviewed_downloaders: reviewed(releases, ["elixir_make"])
+        ]
+      }
     end
 
     defp make_report(proj, events, snapshot) do
