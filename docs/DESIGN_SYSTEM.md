@@ -244,13 +244,16 @@ Every component below exists on nerves-project.org unless marked **NCC**.
 - **Ledger table** (NCC, based on `.code-cat__row`): rows on `--sheet` with 1px
   row rules, mono first column, hover tint `rgba(38,34,31,.035)`, header in mono
   uppercase 12 `--muted`. A table with the target grid (330px) turns into
-  stacked rows below 960px: name and verdict on the first line, the grid on
-  the second. The header row goes, and a row with only the board group
-  labels (host · arm32 · arm64 · rv · x86) takes its place, so the squares
-  keep their meaning. A legend row (✓ builds, ✕ fails, – skipped, empty not
-  built) sits at the top of every table with a target grid, at every width.
-  The first column never overlaps the next one: long names end in "…" and
-  show in full in a `title`.
+  stacked rows below 960px: name and verdict on the first line, and on the
+  second a **status bar** in place of the grid, as in production today: one
+  rounded 8px segment per built target (no labels, no glyphs), `#3f8b60`
+  builds, `#b8432b` fails, `#9f6e30` error, `#8a847b` skipped, with an
+  `aria-label` such as "4 of 9 boards build". The whole row links to the
+  package page (the name link's `::after` covers the row), where the
+  per-board table lives. A legend row sits at the top of the table at every
+  width: squares and glyphs on wide screens, bar swatches and "Tap a package
+  to see each board" when stacked. The first column never overlaps the next
+  one: long names end in "…" and show in full in a `title`.
 - **Search field** (NCC): white, 2px ink border, radius 12, 56px high in the
   hero, 44px elsewhere, search glyph left, `/` key hint right. Focus: 2px sky
   outline.
