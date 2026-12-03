@@ -3205,6 +3205,9 @@ defmodule Portal.Catalog do
     "Build timeout" =>
       {"Build timeout",
        "The build was still running when it hit the wall-clock limit and was stopped. Usually a package that compiles a large native library from source for every target."},
+    "Too big for the root partition" =>
+      {"Too big for the root partition",
+       "The root filesystem is larger than the partition the Nerves system reserves for it. The code builds; a custom system with a larger root partition fixes it."},
     "Other / unclassified" =>
       {"Other / unclassified",
        "Build failures that don't match a known pattern. See the representative log for the specific cause."}

@@ -60,4 +60,14 @@ defmodule Portal.Catalog.FailureClassifierTest do
              "error" => message
            }) == Portal.Catalog.BuildTimeout.category()
   end
+
+  test "fwup size assertion is its own class" do
+    sys = %{
+      "status" => "fail",
+      "log_tail" =>
+        "** (Mix) fwup failed (exit 1):\nfwup: file size assertion failed on '/work/proj/_build/qemu_aarch64/nerves/images/x.rootfs'. Size is 57475072 bytes. It must be <= 52428800 bytes (102400 blocks)"
+    }
+
+    assert FC.classify(sys) == "Too big for the root partition"
+  end
 end

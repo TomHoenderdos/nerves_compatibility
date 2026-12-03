@@ -11,6 +11,7 @@ defmodule Portal.Catalog.FailureClassifier do
   # The text is `Portal.Catalog.BuildTimeout.message/1`'s.
   @rules [
     {"Build timeout", ~r/exceeded the \d+s wall-clock limit/},
+    {"Too big for the root partition", ~r/file size assertion failed/},
     {"NIF built for wrong architecture",
      ~r/wrong ELF class|cannot execute binary|invalid ELF header|Exec format error|incompatible architecture/i},
     {"Precompiled NIF missing for target",
