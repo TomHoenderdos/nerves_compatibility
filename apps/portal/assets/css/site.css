@@ -2,7 +2,8 @@
    Everything here is scoped under `.n-site` (the wrapper `Layouts.site/1`
    renders) so admin pages (daisyUI, dark mode, Cinder) are untouched.
    Classes are prefixed `n-`, named after nerves-project.org's own classes.
-   See docs/DESIGN_SYSTEM.md. Later tasks add their own blocks below. */
+   See docs/DESIGN_SYSTEM.md. The page files (`site-home.css`,
+   `site-packages.css`, ...) build on the components here. */
 
 /* ---------------------------------------------------------------------- */
 /* Fonts: self-hosted woff2, no Google Fonts request.                     */
@@ -126,15 +127,23 @@
 }
 
 /* The content width every `.n-wrap` uses. `wide` on `Layouts.site/1` widens
-   it from the default 1248px to 1440px for the whole page at once, which is
-   how the home and packages canvases widen their header, sections and
-   footer together. */
+   it from the default 1248px to 1440px for the whole page at once, so the
+   header, the sections and the footer of a wide page (home, packages) stay
+   aligned with each other. */
 .n-site {
   --content: 1248px;
 }
 
 .n-site.n-site--wide {
   --content: 1440px;
+}
+
+/* The page around `.n-site` is light too: a dark OS or `phx:theme=dark`
+   (the admin toggle) would otherwise give a public page a dark root
+   `color-scheme` (scrollbars, overscroll) and background. */
+html:has(.n-site) {
+  color-scheme: light;
+  background: #f4efe4;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -145,21 +154,28 @@
   box-sizing: border-box;
 }
 
-.n-site h1, .n-site h2, .n-site h3, .n-site p, .n-site ul, .n-site pre {
+/* The element rules are defaults every class overrides. `:where()` drops
+   `.n-site` from their specificity: `a` is (0,0,1) and `a:hover` (0,1,1),
+   so any component class (`.n-btn`, `.n-pname`, `.n-header__gh`, ...)
+   keeps its own colour and margins. Written as `.n-site a`, the scope
+   alone would outrank one class: a blue `.n-btn` link drew blue text on
+   its blue face. These files compile unlayered, so specificity decides. */
+:where(.n-site) h1, :where(.n-site) h2, :where(.n-site) h3,
+:where(.n-site) p, :where(.n-site) ul, :where(.n-site) pre {
   margin: 0;
 }
 
-.n-site ul {
+:where(.n-site) ul {
   padding: 0;
   list-style: none;
 }
 
-.n-site a {
+:where(.n-site) a {
   color: var(--blue);
   text-decoration: none;
 }
 
-.n-site a:hover {
+:where(.n-site) a:hover {
   color: var(--blue-dark);
   text-decoration: underline;
   text-underline-offset: 3px;
@@ -209,7 +225,9 @@
   flex-wrap: wrap;
 }
 
-.n-section-head > :last-child {
+/* The aside text beside a section title. `:where()` keeps it a default:
+   a page's own class on that aside (`.n-packages__aside`) wins. */
+:where(.n-section-head > :last-child) {
   max-width: 420px;
   font-size: 16px;
   line-height: 25px;
@@ -366,6 +384,13 @@
   border-radius: 10px;
 }
 
+/* Keeps the white face: `.n-btn:hover` alone would turn it blue. */
+.n-btn--ink:hover {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+
 .n-btn--sm {
   min-height: 40px;
   padding: 9px 18px;
@@ -431,6 +456,30 @@
   box-shadow: 3px 3px 0 var(--blue);
 }
 
+/* A chip that holds a radio (the "Rank by" picker on /failing): the radio stays
+   for the form and the keyboard, out of sight; the chip shows the choice
+   (`is-on`) and the focus ring. The chip anchors it, so focusing it never
+   scrolls the page somewhere else. */
+.n-chip:has(.n-chip__radio) {
+  position: relative;
+}
+
+.n-chip__radio {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.n-chip:has(.n-chip__radio:focus-visible) {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
 .n-tag {
   display: inline-block;
   padding: 3px 8px;
@@ -441,27 +490,23 @@
   white-space: nowrap;
 }
 
-/* A chip or tag that is a link keeps its own colours: `.n-site a` (blue,
-   underlined on hover) is more specific than `.n-chip` or `.n-tag` alone,
-   where in the canvases the bare `a` rule loses to `.chip`. */
-.n-site a.n-chip,
-.n-site a.n-chip:hover {
-  color: var(--ink);
-  text-decoration: none;
-}
-
-.n-site a.n-chip.is-on {
-  color: var(--paper);
-}
-
-.n-site a.n-tag {
-  color: var(--pencil);
-}
-
-.n-site a.n-tag:hover {
+/* A tag that is a link (a package on /failure_clusters) darkens on hover
+   instead of taking the link underline. */
+a.n-tag:hover {
   color: var(--ink);
   background: var(--rule);
   text-decoration: none;
+}
+
+/* Severity tags (the package page's OTP analysis findings). */
+.n-tag--error {
+  background: var(--fail);
+  color: #fff;
+}
+
+.n-tag--warning {
+  background: var(--err-bg);
+  color: var(--err-ink);
 }
 
 .n-bchip {
@@ -605,10 +650,9 @@
 /* Site header                                                            */
 /* ---------------------------------------------------------------------- */
 
-/* The anchor for `.n-header.is-open .n-nav`'s `position: absolute` below
-   (ported from nerves-site/main.split.css, whose `.site-header` carries the
-   same rule at line 149). Without it the open mobile menu positions itself
-   against the page instead of the header bar. */
+/* The anchor for `.n-header.is-open .n-nav`'s `position: absolute` below.
+   Without it the open mobile menu positions itself against the page
+   instead of the header bar. */
 .n-header {
   position: relative;
   z-index: 20;
@@ -708,6 +752,36 @@
   cursor: pointer;
 }
 
+/* Like a nav link, so the "Log out" button and the links beside it hover
+   alike. */
+.n-header__signin:hover {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+/* The account links and GitHub inside the nav: only in the open burger
+   panel (below 1200px), where `.n-header__right` hides its own copies. */
+.n-nav__account {
+  display: none;
+}
+
+.n-nav__account button {
+  width: 100%;
+  padding: 12px 14px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--ink);
+  font: 600 17px/20px var(--sans);
+  text-align: left;
+  cursor: pointer;
+}
+
+.n-nav__account button:hover {
+  background: var(--sheet);
+  color: var(--blue);
+}
+
 .n-header__burger {
   display: none;
   place-items: center;
@@ -782,6 +856,14 @@
   .n-header.is-open .n-nav a.is-on {
     text-decoration: none;
     background: var(--sky-tint);
+  }
+
+  .n-header.is-open .n-nav__account {
+    display: flex;
+    flex-direction: column;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
   }
 }
 
@@ -884,7 +966,8 @@
 /* ---------------------------------------------------------------------- */
 
 /* `position: relative; z-index: 1` so a tooltip-carrying cell sits above a
-   row-wide link overlay (a ledger row's `::after`, added by a later task). */
+   row-wide link overlay (a ledger row's `::after`: `.n-pname`,
+   `.n-home-row__name`). */
 .n-tip {
   position: relative;
   z-index: 1;
@@ -1155,8 +1238,7 @@
 /* ---------------------------------------------------------------------- */
 
 /* Shared by the home page's "By target" band and `/stats`, in board order
-   (`PortalWeb.SiteComponents.board_cards/1`). Ported from the
-   `Home.dc.html` canvas. */
+   (`PortalWeb.SiteComponents.board_cards/1`). */
 
 .n-boards {
   display: grid;

@@ -37,6 +37,42 @@ defmodule PortalWeb.SiteLayoutTest do
     refute html =~ "theme-toggle"
   end
 
+  # Below 1200px the header's right-hand links are hidden and the burger
+  # opens `#site-nav` as a panel, so the account links and GitHub have to
+  # be in that panel too, or a phone visitor cannot sign in or out.
+  describe "the menu panel (#site-nav)" do
+    test "carries Sign in and GitHub for a signed-out visitor" do
+      doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: nil}))
+      github = Application.fetch_env!(:portal, :repo_url)
+
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/login"])) |> Enum.count() == 1
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="#{github}"])) |> Enum.count() == 1
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/settings"])) |> Enum.count() == 0
+      assert LazyHTML.query(doc, ~s(#site-nav form[action="/logout"])) |> Enum.count() == 0
+    end
+
+    test "carries Settings, Log out and Admin for a signed-in admin" do
+      admin = %Portal.Accounts.User{is_admin: true}
+      doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: admin}))
+
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/settings"])) |> Enum.count() == 1
+
+      assert LazyHTML.query(doc, ~s(#site-nav form[action="/logout"] button[type="submit"]))
+             |> Enum.count() == 1
+
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/admin"])) |> Enum.count() == 1
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/login"])) |> Enum.count() == 0
+    end
+
+    test "leaves Admin out for a signed-in visitor who is not an admin" do
+      user = %Portal.Accounts.User{is_admin: false}
+      doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: user}))
+
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/settings"])) |> Enum.count() == 1
+      assert LazyHTML.query(doc, ~s(#site-nav a[href="/admin"])) |> Enum.count() == 0
+    end
+  end
+
   test "admin link only for admins" do
     refute render_site(%{active: nil, current_user: nil}) =~ ~s(href="/admin")
   end

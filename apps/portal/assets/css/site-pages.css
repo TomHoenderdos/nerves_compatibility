@@ -213,29 +213,6 @@
   font-size: 15px;
 }
 
-/* The radio inside a chip: kept for the form and the keyboard, out of
-   sight; the chip shows the choice (`is-on`) and the focus ring. The chip
-   anchors it, so focusing it never scrolls the page somewhere else. */
-.n-chip:has(.n-chip__radio) {
-  position: relative;
-}
-
-.n-chip__radio {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 1px;
-  height: 1px;
-  margin: 0;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.n-chip:has(.n-chip__radio:focus-visible) {
-  outline: 2px solid var(--sky);
-  outline-offset: 2px;
-}
-
 .n-failing__note {
   font-size: 15px;
   line-height: 22px;

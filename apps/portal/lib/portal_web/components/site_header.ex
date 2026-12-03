@@ -45,6 +45,24 @@ defmodule PortalWeb.SiteHeader do
             >
               {label}
             </a>
+            <%!-- The right-hand group again, for the burger panel: below
+                 1200px `.n-header__right` hides these links, and this copy
+                 only shows while the panel is open (`.n-nav__account`). --%>
+            <div class="n-nav__account">
+              <a href={@github_url}>GitHub</a>
+              <%= if @current_user do %>
+                <a href="/settings" aria-current={if @active == :settings, do: "page"}>
+                  Settings
+                </a>
+                <form method="post" action="/logout">
+                  <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+                  <button type="submit">Log out</button>
+                </form>
+                <a :if={Portal.Accounts.admin?(@current_user)} href="/admin">Admin</a>
+              <% else %>
+                <a href="/login">Sign in</a>
+              <% end %>
+            </div>
           </nav>
         </div>
 

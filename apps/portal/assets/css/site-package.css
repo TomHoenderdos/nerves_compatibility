@@ -407,16 +407,6 @@
   gap: 8px;
 }
 
-.n-tag--error {
-  background: var(--fail);
-  color: #fff;
-}
-
-.n-tag--warning {
-  background: var(--err-bg);
-  color: var(--err-ink);
-}
-
 .n-pkg-argus__finding-title {
   font-weight: 700;
 }
