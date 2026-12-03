@@ -186,12 +186,14 @@ config :portal, Oban,
        # Off by default and while the `host_native_enabled` setting is off;
        # `NCC_HOST_NATIVE_SWEEP=1` turns it on. Rows only; carries `:maintenance`.
        {"43 * * * *", Portal.Workers.HostNativeSweep},
-       # Daily at 05:57, a minute no other entry here uses: fetch the upstream
-       # archive of each served exact-origin host-native build again and
-       # revoke its builds when it changed or is gone
+       # Hourly at :57, a minute no other entry here uses: fetch the upstream
+       # archives of served exact-origin host-native builds that are due
+       # again (daily for elixir_make, weekly for the others, hourly after a
+       # failed attempt) and revoke an archive's builds on a second failed
+       # check an hour or more after the first
        # (`Portal.Workers.HostNativeOriginCheck`). HTTP to third parties, so
        # `:intake`, the web host's queue.
-       {"57 5 * * *", Portal.Workers.HostNativeOriginCheck}
+       {"57 * * * *", Portal.Workers.HostNativeOriginCheck}
      ]}
   ]
 
@@ -221,11 +223,12 @@ config :portal, Portal.Workers.LogRetention, budget_bytes: 2 * 1024 * 1024 * 102
 # actually rebuilt. See `Portal.Workers.UpdateCheck`.
 config :portal, Portal.Workers.UpdateCheck, enabled: true
 
-# B1 host-native builds: the hourly sweep that queues them is off until
-# `NCC_HOST_NATIVE_SWEEP=1` (after client 0.11.0 is published), at most
-# `max_per_run` builds a run; the daily origin re-check of served builds is
-# on (`NCC_HOST_NATIVE_ORIGIN_CHECK=0` turns it off), at most `max_per_run`
-# builds a run. Both do nothing while the `host_native_enabled` setting is off.
+# B1 host-native builds: the hourly sweep that queues them is off by default
+# (`NCC_HOST_NATIVE_SWEEP=1` turns it on), each architecture's queue taking
+# builds until `max_per_run` wait there; the hourly origin re-check of served
+# builds is on (`NCC_HOST_NATIVE_ORIGIN_CHECK=0` turns it off), at most
+# `max_per_run` archives a run. Both do nothing while the `host_native_enabled`
+# setting is off.
 config :portal, Portal.Workers.HostNativeSweep, enabled: false, max_per_run: 20
 config :portal, Portal.Workers.HostNativeOriginCheck, enabled: true, max_per_run: 50
 

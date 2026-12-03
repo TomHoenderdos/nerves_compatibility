@@ -842,19 +842,32 @@ What it lists:
   `archive_sha256`, what its name says the downloader picked (`nif`, `target`, `variant` or
   null) and the plain `https` `url` it was fetched from. Its `compile_inputs` hold `system_info`
   items (`kind`, `key`, `value`) for the downloader's own reads of `system_architecture` and
-  `nif_version` (and `wordsize` when read), the values the builder's VM returned, beside the
-  `env` items for every `TARGET_*`, force-build, legacy and mirror variable it read (recorded
-  unset) and the `compile_env` items for its force-build and variant config. The portal serves
-  only builds with this record, checked at ingest (`Compatibility.NifSelection.check/1`), and
-  fetches each served archive again from `url` once a week: another sum, a 404 or a 410 revokes
-  every build of it. Client 0.11.0 takes such a build without the opt-in when, beyond the rules
-  above, each `system_info` value equals `to_string(:erlang.system_info(key))` of its own VM
-  byte for byte (`system_info_differs`, "built where {0} is {1}, this VM has {2}"), the NIF
-  version equals its own (`nif_version_differs`, "built for NIF {0}, this VM has {1}") and every
-  origin names `selection`'s archive; the user's own compile then selects the same archive,
-  whose sum its own checksum file pins, so the installed files are the ones it would extract. A
-  build without `exact` (none is served today) is taken only with `host_native: true`, and is
-  ABI-compatible with what the host would compile, not byte-identical to it.
+  `nif_version` (and `wordsize` when read), the values the builder's VM returned; `env` items
+  recorded unset for the `TARGET_*` variables the downloader overrides its target by
+  (`TARGET_ARCH`, `TARGET_VENDOR`, `TARGET_OS`, `TARGET_ABI` for rustler_precompiled, the same
+  without `TARGET_VENDOR` for elixir_make's cc_precompiler) and for every other variable the
+  downloader or the package read, force-build and legacy-CPU ones included; and the
+  `compile_env` items for its force-build and variant config. Only reviewed downloader releases
+  are built, each pinned by its outer checksum (rustler_precompiled 0.8.2, 0.9.0 and 0.10.1,
+  elixir_make 0.10.1, cc_precompiler 0.1.10 and 0.1.11); a variable such a release reads only to
+  choose where the archive comes from (a cache dir, a proxy, a CA file) is no input. The portal
+  serves only builds with this record, checked at ingest (`Compatibility.NifSelection.check/1`),
+  and fetches each served archive again from `url`: an elixir_make archive at least daily, any
+  other at least weekly, an archive whose last attempt failed again after an hour. A build is
+  revoked, with every build of its archive, on a second failed check at least an hour after the
+  first (another sum, a 404 or a 410, an empty body); any other failure (a timeout, a 5xx) is
+  retried. Client 0.11.0 takes such a build without the opt-in when, beyond the rules above (the
+  Elixir rule every host build has included: the same major.minor, the running patch no older
+  than the build's), each `system_info` value equals `to_string(:erlang.system_info(key))` of
+  its own VM byte for byte (`system_info_differs`, "built where {0} is {1}, this VM has {2}"),
+  the NIF version equals its own (`nif_version_differs`, "built for NIF {0}, this VM has
+  {1}"), each `TARGET_*` item is present and unset here too, and every origin names
+  `selection`'s archive; the user's own compile then selects the same archive, whose sum its own
+  checksum file pins, so the installed files are the ones it would extract. A client from 0.7.2
+  to 0.10.x with `host_native: true` reads these builds but never takes one: it does not know the
+  `system_info` item kind and treats the entry as malformed. A build without `exact` (none is
+  served today) is taken only with `host_native: true`, and is ABI-compatible with what the host
+  would compile, not byte-identical to it.
 - `versions[v].deterministic` — deterministic siblings: toolchain, pinned and firmware target builds
   compiled again, in the same run and on the same toolchain and lock, with
   `ERL_COMPILER_OPTIONS=deterministic`, read only by a
