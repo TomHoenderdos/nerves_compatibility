@@ -224,6 +224,28 @@ defmodule PortalWeb.SiteComponentsTest do
     end
   end
 
+  describe "mark_first_hit/1" do
+    test "marks only the first line that names an error" do
+      lines = ["==> foo", "error: one", "** (Mix) two", "fwup: three"]
+
+      assert mark_first_hit(lines) == [
+               {"==> foo", false},
+               {"error: one", true},
+               {"** (Mix) two", false},
+               {"fwup: three", false}
+             ]
+    end
+
+    test "marks nothing when no line names an error" do
+      assert mark_first_hit(["Compiling 3 files (.ex)", ""]) == [
+               {"Compiling 3 files (.ex)", false},
+               {"", false}
+             ]
+
+      assert mark_first_hit([]) == []
+    end
+  end
+
   describe "cmd/1" do
     test "renders a readonly input with the exact value and a button carrying the hook" do
       html =

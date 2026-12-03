@@ -293,6 +293,22 @@ defmodule PortalWeb.SiteComponents do
   def log_hit?(line, pattern), do: String.contains?(line, pattern)
 
   @doc """
+  `{line, marked?}` for each of `lines`, only the first line that names an
+  error (`log_hit?/2`) marked: a log excerpt (the package page's "Why it
+  fails", a failure cluster's sample) points at where it went wrong, where
+  the full log page marks every such line.
+  """
+  @spec mark_first_hit([String.t()]) :: [{String.t(), boolean()}]
+  def mark_first_hit(lines) do
+    pattern = log_hit_pattern()
+    first = Enum.find_index(lines, &log_hit?(&1, pattern))
+
+    lines
+    |> Enum.with_index()
+    |> Enum.map(fn {line, index} -> {line, index == first} end)
+  end
+
+  @doc """
   A copyable command: a readonly input holding `value` (it scrolls sideways
   rather than ellipsising) and a copy button carrying `hook`, a LiveView
   hook name a page's own JS wires up.

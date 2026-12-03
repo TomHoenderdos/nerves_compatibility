@@ -647,9 +647,9 @@ defmodule PortalWeb.PackageLive do
   attr :name, :string, required: true
 
   # One "Why it fails" cause: what it means and where it hit on the left, the
-  # first board's last log lines on the right. Each log line's text sits in a
-  # `<span>` so only the log's own whitespace is kept (`white-space: pre-wrap`
-  # is on the span, not the line).
+  # first board's last log lines on the right, in the site's one log panel
+  # (`.n-log`, wrapping in this narrow column). The lines sit on one template
+  # line inside `<pre>`, so the only whitespace in the panel is the log's own.
   defp why_card(assigns) do
     ~H"""
     <article
@@ -659,12 +659,12 @@ defmodule PortalWeb.PackageLive do
       <div class="n-pkg-why__body">
         <div class="n-pkg-why__cause">
           <h3 class="n-pkg-why__title">{@group.title}</h3>
-          <div class="n-pkg-why__boards">
+          <div id={"why-#{@group.slug}-boards"} class="n-pkg-why__boards">
             <span :for={board <- @group.boards} class="n-tag">{board}</span>
           </div>
         </div>
         <p class="n-pkg-why__text">{@group.hint}</p>
-        <p :if={@group.evidence != []} class="n-pkg-why__text">
+        <p :if={@group.evidence != []} id={"why-#{@group.slug}-evidence"} class="n-pkg-why__text">
           <strong class="n-pkg">{@name}</strong> · {Enum.join(@group.evidence, " · ")}
         </p>
         <div :if={@group.triples != []} class="n-pkg-why__maint">
@@ -679,24 +679,17 @@ defmodule PortalWeb.PackageLive do
           />
         </div>
       </div>
-      <div :if={@group.log} class="n-pkg-why__log">
-        <div class="n-pkg-why__log-head">
-          <span>{@group.log.system_pkg} · last lines</span>
+      <div :if={@group.log} id={"why-#{@group.slug}-log"} class="n-log n-log--wrap">
+        <div class="n-log__head">
+          <span id={"why-#{@group.slug}-log-source"}>{@group.log.system_pkg} · last lines</span>
           <.link
+            id={"why-#{@group.slug}-log-link"}
             navigate={~p"/packages/#{@name}/log/#{@group.log.system_pkg}"}
-            class="n-pkg-why__full"
           >
             Full log →
           </.link>
         </div>
-        <div class="n-pkg-why__lines">
-          <div
-            :for={line <- @group.log.lines}
-            class={["n-pkg-why__ln", line.hit? && "is-hit"]}
-          >
-            <span>{line.text}</span>
-          </div>
-        </div>
+        <pre class="n-log__body"><code><span :for={{text, hit} <- @group.log.lines} class="n-log__ln" data-hit={hit}>{text}</span></code></pre>
       </div>
     </article>
     """
@@ -957,15 +950,14 @@ defmodule PortalWeb.PackageLive do
   @other_category "Other / unclassified"
   @missing_nif_category "Precompiled NIF missing for target"
   @log_excerpt_lines 14
-  @log_hit ~r/\*\* \(|error:|fwup:/
 
   # "Why it fails": the failed and errored rows, one group per failure
   # category. Groups, and the boards inside each, follow the board order every
   # target grid uses (`BoardOrder`; a board it does not list comes after, by
   # name). A row without a category counts as "Other / unclassified", the
   # title `failure_summary/2` gives it. The package's `evidence` lines (what
-  # native code it carries) go on the missing-NIF card only, as the approved
-  # design has it: there they explain the cause, on other cards they do not.
+  # native code it carries) go on the missing-NIF card only: there they
+  # explain the cause, on other cards they do not.
   defp failure_groups(systems, evidence) do
     boards =
       BoardOrder.boards()
@@ -1032,21 +1024,19 @@ defmodule PortalWeb.PackageLive do
     Enum.find_value(rows, fn
       %{system_pkg: pkg, log_tail: tail} when is_binary(tail) ->
         case tail |> String.trim_trailing() |> String.split(["\r\n", "\n"]) do
-          [""] -> nil
-          lines -> %{system_pkg: pkg, lines: mark_hit(Enum.take(lines, -@log_excerpt_lines))}
+          [""] ->
+            nil
+
+          lines ->
+            %{
+              system_pkg: pkg,
+              lines: SiteComponents.mark_first_hit(Enum.take(lines, -@log_excerpt_lines))
+            }
         end
 
       _row ->
         nil
     end)
-  end
-
-  defp mark_hit(lines) do
-    hit = Enum.find_index(lines, &Regex.match?(@log_hit, &1))
-
-    lines
-    |> Enum.with_index()
-    |> Enum.map(fn {text, index} -> %{text: text, hit?: index == hit} end)
   end
 
   defp triples_line(triples), do: Enum.map_join(triples, ", ", &~s("#{&1}"))

@@ -1300,12 +1300,13 @@ a.n-tag:hover {
 /* Log panel (`.n-log`): build logs and log excerpts on `--night`         */
 /* ---------------------------------------------------------------------- */
 
-/* One panel for the log page and the failure-cluster samples
-   (docs/DESIGN_SYSTEM.md, "Terminal / log"). Paper text, mono 13/20, line
-   numbers in #9fb3bd (5.7:1 on --night; --muted is too dark there). A line
-   never wraps and is never cut: the body scrolls sideways inside the
-   panel, and `code` is as wide as the longest line so a marked row's tint
-   runs the whole scroll width.
+/* One panel for the log page, the failure-cluster samples and the package
+   page's "Why it fails" excerpt (docs/DESIGN_SYSTEM.md, "Terminal / log").
+   Paper text, mono 13/20, line numbers in #9fb3bd (5.7:1 on --night;
+   --muted is too dark there). A line never wraps (except in `--wrap`,
+   below) and is never cut: the body scrolls sideways inside the panel,
+   and `code` is as wide as the longest line so a marked row's tint runs
+   the whole scroll width.
 
    A line that names an error (`PortalWeb.SiteComponents.log_hit?/2`)
    carries `data-hit`: a 3px --fail bar and a tinted row. An attribute, not
@@ -1393,4 +1394,16 @@ a.n-tag:hover {
 
 .n-log__ln[data-hit] .n-log__no {
   color: var(--paper);
+}
+
+/* `--wrap`: for a narrow column (the package page's "Why it fails"
+   excerpt), a long line wraps instead of scrolling sideways, still never
+   cut. */
+.n-log--wrap .n-log__body > code {
+  width: auto;
+}
+
+.n-log--wrap .n-log__ln {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
