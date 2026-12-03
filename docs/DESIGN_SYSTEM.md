@@ -305,6 +305,47 @@ The wireframes use real data from the public API and logs of 2026-12-03. The
 (`fwup: file size assertion failed`). It lands in "Unclassified" now. A
 "Firmware too big" class would let the target tile say so.
 
+## 8a. Precompiled docs on the portal
+
+The precompiled guides move from HexDocs onto the portal, in this look, at
+`/precompiled/docs` (Overview = README) and `/precompiled/docs/:guide`
+(`setup`, `nerves`, `device`, `configuration`, `matching`, `trust`,
+`troubleshooting`, `limitations`, `changelog`). The API reference (module
+docs) stays on HexDocs, linked as "API reference ↗".
+
+- **Source.** The released `precompiled` Hex package already ships
+  `README.md`, `CHANGELOG.md` and `guides/` (`package files:` in its
+  `mix.exs`). The portal fetches the newest release's tarball from
+  repo.hex.pm and checks it with `hex_core` (already a portal dependency),
+  so the docs always match a published version and need no extra publish
+  step. Groups and order come from the package's `groups_for_extras`, copied
+  into the portal (Getting started, Reference, Explanation,
+  Troubleshooting).
+- **Rendering.** Earmark for Markdown and Makeup (+ `makeup_elixir`,
+  `makeup_erlang`) for code blocks: the libraries ExDoc uses, pure Elixir, no
+  native build. Render once per version and cache the HTML; a new release
+  replaces it.
+- **Safety.** The text comes from a Hex package, so anyone who can publish
+  it controls it. It is rendered on the portal origin, where admin sessions
+  live. Raw HTML in the Markdown is escaped, links are limited to `http`,
+  `https`, relative and `#` targets, and the existing CSP stays. Read
+  `SECURITY.md` before building it.
+- **Links.** `guide.md` and `guide.md#anchor` become
+  `/precompiled/docs/guide#anchor`; backticked module and function
+  references (`Precompiled.Host.install/2`) link to HexDocs at the same
+  version.
+- **Layout** (canvas board "Precompiled docs"). Left: guide filter, version,
+  grouped guide list, "API reference on HexDocs ↗". Middle: the guide, max
+  760px, code blocks on `--ink` with a language label and a Copy button,
+  previous/next cards, "from the precompiled X.Y.Z Hex package" and "Edit
+  on GitHub ↗". Right: "On this page" from the `h2`s. Under 1200px the right
+  column goes; under 900px the guide list becomes one "Guides" menu at the
+  top.
+- **Header.** "Docs" in the precompiled header becomes an internal link; "Get
+  started" opens Setup.
+- **Later.** Search across the guides (nine pages: a small prebuilt index is
+  enough); docs of older versions only when someone asks.
+
 ## 9. Admin, later
 
 Same tokens and components, with these changes for density:
