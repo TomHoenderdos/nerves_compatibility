@@ -17,7 +17,7 @@ defmodule PortalWeb.ApiDocsHTML do
     ~H"""
     <%= for {kind, text} <- @segments do %>
       <%= if kind == :code do %>
-        <code class="rounded bg-base-200 px-1 py-0.5 font-mono text-[0.85em]">{text}</code>
+        <code class="n-inline-code">{text}</code>
       <% else %>
         {text}
       <% end %>
@@ -52,32 +52,25 @@ defmodule PortalWeb.ApiDocsHTML do
 
   def field_table(assigns) do
     ~H"""
-    <div class="overflow-x-auto rounded-xl border border-base-300">
-      <table id={@id} class="w-full text-left text-sm">
-        <thead class="border-b border-base-300 bg-base-200/60 text-xs uppercase tracking-wide text-base-content/60">
+    <div class="n-table-wrap">
+      <table id={@id} class="n-table">
+        <thead>
           <tr>
-            <th class="px-4 py-2">Field</th>
-            <th class="px-4 py-2">Type</th>
-            <th class="px-4 py-2">Description</th>
+            <th>Field</th>
+            <th>Type</th>
+            <th>Description</th>
           </tr>
         </thead>
-        <tbody class="divide-y divide-base-200">
-          <tr :for={field <- @fields} class="align-top hover:bg-base-200/40">
-            <td class={[
-              "whitespace-nowrap px-4 py-2 font-mono text-base-content",
-              indent(field.depth)
-            ]}>
-              <span :if={field.depth > 0} class="text-base-content/30">└ </span>{field.name}
-              <span
-                :if={field.required}
-                class="ml-1 text-xs font-sans font-semibold text-primary"
-                title="Always present"
-              >
+        <tbody>
+          <tr :for={field <- @fields}>
+            <td class="n-table__mono" style={indent(field.depth)}>
+              <span :if={field.depth > 0} class="n-table__dim">└ </span>{field.name}
+              <span :if={field.required} class="n-required-tag" title="Always present">
                 required
               </span>
             </td>
-            <td class="px-4 py-2 font-mono text-xs text-base-content/70">{field.type}</td>
-            <td class="px-4 py-2 text-base-content/70"><.spec_text text={field.description} /></td>
+            <td class="n-table__mono n-table__dim">{field.type}</td>
+            <td><.spec_text text={field.description} /></td>
           </tr>
         </tbody>
       </table>
@@ -85,24 +78,18 @@ defmodule PortalWeb.ApiDocsHTML do
     """
   end
 
-  # Literal class names, so Tailwind's source scan finds every one.
-  defp indent(0), do: "pl-4"
-  defp indent(1), do: "pl-8"
-  defp indent(2), do: "pl-12"
-  defp indent(3), do: "pl-16"
-  defp indent(4), do: "pl-20"
-  defp indent(_depth), do: "pl-24"
+  # The table's own left padding (16px) plus 16px per nesting level, as an
+  # inline style: a plain CSS class here would tie on specificity with
+  # `.n-table td`'s padding and lose depending on source order.
+  defp indent(depth), do: "padding-left: #{16 + depth * 16}px"
 
-  @doc "Badge colours per HTTP status class."
-  def status_class("2" <> _),
-    do:
-      "bg-emerald-50 text-emerald-700 ring-emerald-100 dark:bg-emerald-500/10 dark:text-emerald-300 dark:ring-emerald-500/20"
+  @doc "Status-pill class per HTTP status class."
+  def status_class("2" <> _), do: "n-status-pill n-status-pill--ok"
+  def status_class("4" <> _), do: "n-status-pill n-status-pill--client"
+  def status_class(_status), do: "n-status-pill n-status-pill--server"
 
-  def status_class("4" <> _),
-    do:
-      "bg-orange-50 text-orange-700 ring-orange-100 dark:bg-orange-500/10 dark:text-orange-300 dark:ring-orange-500/20"
-
-  def status_class(_status),
-    do:
-      "bg-red-50 text-red-700 ring-red-100 dark:bg-red-500/10 dark:text-red-300 dark:ring-red-500/20"
+  @doc "Method-tag class per HTTP verb."
+  def method_class("GET"), do: "n-method n-method--get"
+  def method_class("POST"), do: "n-method n-method--post"
+  def method_class(_method), do: "n-method"
 end

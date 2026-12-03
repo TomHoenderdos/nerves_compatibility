@@ -1,29 +1,29 @@
 <Layouts.site flash={@flash} current_user={@current_user}>
-  <div class="mx-auto max-w-md px-4 py-10 sm:px-6 lg:px-8">
-    <section class="space-y-8">
-      <PortalWeb.UI.page_header kicker="Account" title="Account settings">
-        <:subtitle>
-          Signed in as <span class="font-mono font-semibold text-base-content">{@username}</span>.
-          Update your username or rotate your password below.
-        </:subtitle>
-      </PortalWeb.UI.page_header>
+  <div class="n-wrap">
+    <section class="n-section--tight">
+      <div class="mx-auto flex max-w-2xl flex-col gap-10">
+        <div class="flex flex-col gap-3">
+          <span class="n-eyebrow">Account</span>
+          <h1 class="n-h2">Account settings</h1>
+          <p class="n-lede">
+            Signed in as <span class="n-inline-code">{@username}</span>.
+            Update your username or rotate your password below.
+          </p>
+        </div>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-6">
-          <div class="space-y-1">
-            <h2 class="text-lg font-semibold tracking-tight">Change username</h2>
-            <p class="text-sm leading-6 text-base-content/70">
+        <section class="n-card n-panel">
+          <div class="flex flex-col gap-1">
+            <h2 class="n-panel-title">Change username</h2>
+            <p class="n-panel-desc">
               Your username identifies you on scan requests and admin actions.
             </p>
           </div>
 
-          <form id="username-form" method="post" action={~p"/settings"} class="space-y-4">
+          <form id="username-form" method="post" action={~p"/settings"} class="n-form">
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
 
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">Username</span>
-              </span>
+            <div class="n-form-field">
+              <span class="n-form-label">Username</span>
               <input
                 id="username"
                 name="username"
@@ -31,43 +31,37 @@
                 autocomplete="username"
                 required
                 pattern="[a-zA-Z0-9_][a-zA-Z0-9_.-]{2,39}"
-                class="input input-bordered w-full font-mono"
+                class="n-input"
               />
-              <span class="label">
-                <span class="label-text-alt text-base-content/60">
-                  3–40 characters: letters, digits, <code>_</code>, <code>.</code>, <code>-</code>.
-                </span>
+              <span class="n-hint">
+                3–40 characters: letters, digits, <code>_</code>, <code>.</code>, <code>-</code>.
               </span>
             </div>
 
-            <button type="submit" class="btn btn-primary w-full">
+            <button type="submit" class="n-btn n-btn--block">
               <.icon name="hero-identification-mini" class="size-5" /> Save username
             </button>
           </form>
-        </div>
-      </section>
+        </section>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-4">
-          <h2 class="text-lg font-semibold tracking-tight">Sign-in security</h2>
-          <p class="text-sm leading-6 text-base-content/70">
+        <section class="n-card n-panel">
+          <h2 class="n-panel-title">Sign-in security</h2>
+          <p class="n-panel-desc">
             Passkeys, authenticator apps and recovery codes live on their own page.
           </p>
-          <.link href={~p"/settings/security"} class="btn btn-outline w-full">
+          <.link href={~p"/settings/security"} class="n-btn n-btn--ghost n-btn--block">
             <.icon name="hero-shield-check-mini" class="size-5" /> Manage sign-in security
           </.link>
-        </div>
-      </section>
+        </section>
 
-      <section
-        :if={not @current_user.password_set}
-        id="set-password"
-        class="card border border-base-300 bg-base-100 shadow-sm"
-      >
-        <div class="card-body gap-6">
-          <div class="space-y-1">
-            <h2 class="text-lg font-semibold tracking-tight">Set a password</h2>
-            <p class="text-sm leading-6 text-base-content/70">
+        <section
+          :if={not @current_user.password_set}
+          id="set-password"
+          class="n-card n-panel"
+        >
+          <div class="flex flex-col gap-1">
+            <h2 class="n-panel-title">Set a password</h2>
+            <p class="n-panel-desc">
               You sign in with Hex.pm or GitHub. A password gives you another way in.
               You may be asked to confirm it is you first.
             </p>
@@ -77,13 +71,11 @@
             id="set-password-form"
             method="post"
             action={~p"/settings/password/set"}
-            class="space-y-4"
+            class="n-form"
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">New password</span>
-              </span>
+            <div class="n-form-field">
+              <span class="n-form-label">New password</span>
               <input
                 id="set_new_password"
                 name="new_password"
@@ -91,27 +83,20 @@
                 autocomplete="new-password"
                 minlength="12"
                 required
-                class="input input-bordered w-full"
+                class="n-input"
               />
-              <span class="label">
-                <span class="label-text-alt text-base-content/60">At least 12 characters.</span>
-              </span>
+              <span class="n-hint">At least 12 characters.</span>
             </div>
-            <button type="submit" class="btn btn-primary w-full">
+            <button type="submit" class="n-btn n-btn--block">
               <.icon name="hero-key-mini" class="size-5" /> Set password
             </button>
           </form>
-        </div>
-      </section>
+        </section>
 
-      <section
-        :if={@current_user.password_set}
-        class="card border border-base-300 bg-base-100 shadow-sm"
-      >
-        <div class="card-body gap-6">
-          <div class="space-y-1">
-            <h2 class="text-lg font-semibold tracking-tight">Change password</h2>
-            <p class="text-sm leading-6 text-base-content/70">
+        <section :if={@current_user.password_set} class="n-card n-panel">
+          <div class="flex flex-col gap-1">
+            <h2 class="n-panel-title">Change password</h2>
+            <p class="n-panel-desc">
               Confirm your current password first. New passwords are stored with Argon2 hashing.
             </p>
           </div>
@@ -119,33 +104,32 @@
           <div
             :if={@current_user.password_reset_required}
             id="password-reset-required"
-            class="rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm"
+            class="n-notice n-notice--warn"
           >
-            You signed in with a temporary password from an admin. Choose your own password
-            below; the temporary one is your current password.
+            <.icon name="hero-exclamation-triangle-mini" class="n-notice__icon" />
+            <span>
+              You signed in with a temporary password from an admin. Choose your own password
+              below; the temporary one is your current password.
+            </span>
           </div>
 
-          <form id="password-form" method="post" action={~p"/settings"} class="space-y-4">
+          <form id="password-form" method="post" action={~p"/settings"} class="n-form">
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
 
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">Current password</span>
-              </span>
+            <div class="n-form-field">
+              <span class="n-form-label">Current password</span>
               <input
                 id="current_password"
                 name="current_password"
                 type="password"
                 autocomplete="current-password"
                 required
-                class="input input-bordered w-full"
+                class="n-input"
               />
             </div>
 
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">New password</span>
-              </span>
+            <div class="n-form-field">
+              <span class="n-form-label">New password</span>
               <input
                 id="new_password"
                 name="new_password"
@@ -153,26 +137,21 @@
                 autocomplete="new-password"
                 minlength="12"
                 required
-                class="input input-bordered w-full"
+                class="n-input"
               />
-              <span class="label">
-                <span class="label-text-alt text-base-content/60">At least 12 characters.</span>
-              </span>
+              <span class="n-hint">At least 12 characters.</span>
             </div>
 
-            <button type="submit" class="btn btn-primary w-full">
+            <button type="submit" class="n-btn n-btn--block">
               <.icon name="hero-key-mini" class="size-5" /> Update password
             </button>
           </form>
 
-          <p class="text-sm leading-6 text-base-content/70">
-            Done here? <a
-              href={~p"/request-scan"}
-              class="font-semibold text-primary hover:underline"
-            >Request a scan</a>.
+          <p class="n-panel-desc">
+            Done here? <a href={~p"/request-scan"}>Request a scan</a>.
           </p>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
   </div>
 </Layouts.site>

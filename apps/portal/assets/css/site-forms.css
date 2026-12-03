@@ -1,0 +1,670 @@
+/* Nerves look: forms, narrow auth pages, settings/security sections and the
+   API docs page (Task 11). Everything here is scoped under `.n-site`, same
+   as site.css, and reuses its tokens only: --ink, --paper, --sheet, --card,
+   --line, --rule-2, --muted, --pencil, --blue, --sky, --sky-tint, --err-bg,
+   --err-ink, --err-bd, --fail-bg, --fail-ink, --app-text, --system-text,
+   --mono, --sans. See docs/DESIGN_SYSTEM.md §3, §4, §6.
+   site.css itself is owned by another task running in parallel: nothing in
+   this file duplicates or overrides a rule there. */
+
+/* ---------------------------------------------------------------------- */
+/* Narrow auth pages: one ink card centred under the header               */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-auth-wrap {
+  max-width: 440px;
+  margin-inline: auto;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Panel: the padded body of a .n-card / .n-ink-card used as a form or    */
+/* settings section (those two carry no padding of their own).           */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  padding: 28px;
+}
+
+@media (max-width: 719.98px) {
+  .n-site .n-panel {
+    padding: 22px;
+  }
+}
+
+.n-site .n-panel--tight {
+  gap: 14px;
+}
+
+.n-site .n-panel-title {
+  font: 900 20px/26px var(--sans);
+  color: var(--ink);
+}
+
+.n-site .n-panel-desc {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--pencil);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Forms, fields, labels                                                  */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-form {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.n-site .n-form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.n-site .n-form-label {
+  font: 800 15px/20px var(--sans);
+  color: var(--ink);
+}
+
+.n-site .n-hint {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--muted);
+}
+
+.n-site .n-hint--danger {
+  color: var(--fail-ink);
+}
+
+.n-site .n-hint:empty {
+  display: none;
+}
+
+.n-site .n-hint code,
+.n-site .n-inline-code {
+  font: 500 0.85em var(--mono);
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  padding: 1px 5px;
+}
+
+.n-site .n-input {
+  width: 100%;
+}
+
+.n-site .n-select {
+  height: 44px;
+  width: 100%;
+  padding: 0 36px 0 14px;
+  background: #fff
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20' fill='%234a453f'%3E%3Cpath d='M5.5 7.5l4.5 4.5 4.5-4.5' stroke='%234a453f' stroke-width='1.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")
+    no-repeat right 12px center;
+  background-size: 14px;
+  border: 1.5px solid var(--rule-2);
+  border-radius: 10px;
+  font: 500 15px/20px var(--mono);
+  color: var(--ink);
+  appearance: none;
+}
+
+.n-site .n-select:focus-visible {
+  border-color: var(--ink);
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.n-site .n-form-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+@media (min-width: 640px) {
+  .n-site .n-form-footer {
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}
+
+/* A button that fills its row: one primary action per form. */
+.n-site .n-btn--block {
+  width: 100%;
+}
+
+.n-site .n-btn--danger {
+  color: var(--fail-ink);
+  box-shadow: inset 0 0 0 1.5px var(--fail-ink);
+}
+
+.n-site .n-btn--danger:hover {
+  background: var(--fail-bg);
+  color: var(--fail-ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Radio cards (verification method, request a scan)                      */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-radio-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.n-site .n-radio-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 18px;
+  cursor: pointer;
+  background: var(--sheet);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+  transition: border-color 0.15s ease, background-color 0.15s ease;
+}
+
+.n-site .n-radio-card:hover {
+  border-color: var(--rule-2);
+  background: var(--card);
+}
+
+.n-site .n-radio-card:has(input:checked) {
+  border: 2px solid var(--ink);
+  background: var(--card);
+}
+
+.n-site .n-radio-card__main {
+  display: flex;
+  min-width: 0;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.n-site .n-radio-card__icon {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  color: var(--pencil);
+}
+
+.n-site .n-radio-card:has(input:checked) .n-radio-card__icon {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+
+.n-site .n-radio-card__body {
+  min-width: 0;
+}
+
+.n-site .n-radio-card__title {
+  display: block;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.n-site .n-radio-card__desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 14px;
+  line-height: 21px;
+  color: var(--pencil);
+}
+
+.n-site .n-radio-card__tag {
+  flex-shrink: 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Package picker (request a scan)                                        */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-package-picker__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.n-site .n-package-picker__row .n-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.n-site .n-package-list {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-height: 52px;
+  padding: 12px;
+  background: var(--sheet);
+  border: 1.5px dashed var(--line);
+  border-radius: 12px;
+}
+
+.n-site .n-package-empty {
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.n-site .n-package-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  font: 500 13px/16px var(--mono);
+  color: var(--ink);
+}
+
+.n-site .n-package-chip button {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.n-site .n-package-chip button:hover {
+  color: var(--fail-ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Notices: info (sky-tint) and warning (err-bg) boxes                    */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 18px;
+  border-radius: 12px;
+  border: 1.5px solid transparent;
+  font-size: 15px;
+  line-height: 22px;
+}
+
+.n-site .n-notice strong {
+  font-weight: 800;
+}
+
+.n-site .n-notice a {
+  font-weight: 700;
+  color: inherit;
+  text-decoration: underline;
+}
+
+.n-site .n-notice__icon {
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+}
+
+.n-site .n-notice--info {
+  background: var(--sky-tint);
+  border-color: var(--sky);
+  color: var(--ink);
+}
+
+.n-site .n-notice--warn {
+  background: var(--err-bg);
+  border-color: var(--err-bd);
+  color: var(--err-ink);
+}
+
+.n-site .n-notice--danger {
+  background: var(--fail-bg);
+  border-color: var(--fail-ink);
+  color: var(--fail-ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Code / device-flow boxes (Hex.pm and GitHub device approval)           */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-code-box {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+  background: var(--sky-tint);
+  border: 1.5px solid var(--sky);
+  border-radius: 14px;
+}
+
+.n-site .n-code-box__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.n-site .n-code-box__label {
+  margin: 0 0 4px;
+  font-size: 13px;
+  color: var(--pencil);
+}
+
+.n-site .n-code-box__code {
+  font: 700 22px/28px var(--mono);
+  letter-spacing: 0.06em;
+  color: var(--ink);
+}
+
+.n-site .n-code-box__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.n-site .n-code-box__note {
+  font-size: 15px;
+  line-height: 22px;
+  color: var(--pencil);
+}
+
+.n-site .n-code-display {
+  text-align: center;
+  font: 700 34px/40px var(--mono);
+  letter-spacing: 0.08em;
+  color: var(--ink);
+}
+
+.n-site .n-qr-box {
+  display: flex;
+  justify-content: center;
+  padding: 20px;
+  background: var(--card);
+  border: 1.5px solid var(--line);
+  border-radius: 14px;
+}
+
+.n-site .n-key-box {
+  padding: 12px 14px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 600 14px/20px var(--mono);
+  letter-spacing: 0.03em;
+  color: var(--ink);
+  word-break: break-all;
+}
+
+.n-site .n-code-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.n-site .n-code-grid li {
+  padding: 10px 14px;
+  text-align: center;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 600 14px/20px var(--mono);
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Row lists (sign-in methods, passkeys)                                  */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-rows {
+  display: flex;
+  flex-direction: column;
+}
+
+.n-site .n-rows > * {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-rows > *:last-child {
+  border-bottom: 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Ledger tables (recent requests, API parameter/field tables)            */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-table-wrap {
+  overflow-x: auto;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.n-site .n-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 15px;
+  line-height: 22px;
+  text-align: left;
+}
+
+.n-site .n-table th {
+  padding: 10px 16px;
+  font: 500 12px/16px var(--mono);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-table td {
+  padding: 12px 16px;
+  vertical-align: top;
+  color: var(--ink);
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+
+.n-site .n-table tbody tr:hover {
+  background: rgba(38, 34, 31, 0.035);
+}
+
+.n-site .n-table .n-table__mono {
+  font: 500 13px/18px var(--mono);
+  color: var(--ink);
+}
+
+.n-site .n-table .n-table__dim {
+  color: var(--pencil);
+}
+
+.n-site .n-required-tag {
+  margin-left: 6px;
+  font: 700 11px/14px var(--sans);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--blue);
+}
+
+.n-site .n-docs__payload-title {
+  font: 700 18px/24px var(--mono);
+  color: var(--ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* API docs: two-column layout, method tags, status pills                 */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-docs-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.n-site .n-docs {
+  display: grid;
+  grid-template-columns: 280px minmax(0, 1fr);
+  align-items: start;
+  gap: 48px;
+}
+
+@media (max-width: 1023.98px) {
+  .n-site .n-docs {
+    grid-template-columns: 1fr;
+  }
+}
+
+.n-site .n-docs__toc {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 20px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+@media (min-width: 1024px) {
+  .n-site .n-docs__toc {
+    position: sticky;
+    top: 24px;
+    max-height: calc(100vh - 48px);
+    overflow-y: auto;
+  }
+}
+
+.n-site .n-docs__toc-group a {
+  display: block;
+  padding-bottom: 4px;
+  font-weight: 800;
+  color: var(--ink);
+}
+
+.n-site .n-docs__toc-ops {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.n-site .n-docs__toc-op {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 13px;
+}
+
+.n-site .n-docs__toc-op-path {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font: 500 12.5px/18px var(--mono);
+  color: var(--pencil);
+}
+
+.n-site .n-docs__toc-op:hover .n-docs__toc-op-path {
+  color: var(--blue);
+}
+
+.n-site .n-docs__toc-op-summary {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.n-site .n-docs__main {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 56px;
+}
+
+.n-site .n-docs__op-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.n-site .n-docs__op-path {
+  overflow-wrap: anywhere;
+  font: 600 15px/20px var(--mono);
+  color: var(--ink);
+}
+
+.n-site .n-method {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 9px;
+  background: var(--sheet);
+  border: 1.5px solid var(--line);
+  border-radius: 6px;
+  font: 700 12px/16px var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--ink);
+}
+
+.n-site .n-method--get {
+  color: var(--app-text);
+  background: var(--sky-tint);
+  border-color: var(--app-text);
+}
+
+.n-site .n-method--post {
+  color: var(--system-text);
+  background: var(--err-bg);
+  border-color: var(--system-text);
+}
+
+.n-site .n-status-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  font: 700 12px/18px var(--mono);
+}
+
+.n-site .n-status-pill--ok {
+  color: var(--blue);
+  background: var(--sky-tint);
+  border-color: var(--sky);
+}
+
+.n-site .n-status-pill--client {
+  color: var(--err-ink);
+  background: var(--err-bg);
+  border-color: var(--err-bd);
+}
+
+.n-site .n-status-pill--server {
+  color: var(--fail-ink);
+  background: var(--fail-bg);
+  border-color: var(--fail-ink);
+}

@@ -1,57 +1,49 @@
 <Layouts.site flash={@flash} active={:request_scan} current_user={@current_user}>
-  <div class="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-    <section class="space-y-8">
-      <PortalWeb.UI.page_header
-        kicker="Queue priority requests"
-        title="Request scans for packages"
-      >
-        <:subtitle>
-          Add one or more Hex.pm packages, choose how ownership should be verified, and move accepted requests near the top of the compatibility scan queue.
-        </:subtitle>
-      </PortalWeb.UI.page_header>
+  <div class="n-wrap">
+    <section class="n-section--tight">
+      <div class="mx-auto flex max-w-3xl flex-col gap-10">
+        <div class="flex flex-col gap-3">
+          <span class="n-eyebrow">Queue priority requests</span>
+          <h1 class="n-h2">Request scans for packages</h1>
+          <p class="n-lede">
+            Add one or more Hex.pm packages, choose how ownership should be verified, and move accepted requests near the top of the compatibility scan queue.
+          </p>
+        </div>
 
-      <div
-        :if={@submitted_requests != []}
-        class="rounded-2xl border border-primary/30 bg-primary/5 p-6 shadow-sm"
-      >
-        <h2 class="text-sm font-semibold uppercase tracking-wider text-primary">
-          Requested {length(@submitted_requests)} package(s) — track progress
-        </h2>
-        <ul class="mt-4 divide-y divide-base-200">
-          <li
-            :for={request <- @submitted_requests}
-            class="flex items-center justify-between py-3"
-          >
-            <span class="font-mono text-base-content">{request.package_name}</span>
-            <a
-              href={~p"/packages/#{request.package_name}"}
-              class="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline"
-            >
-              View progress <span aria-hidden="true">→</span>
-            </a>
-          </li>
-        </ul>
-      </div>
+        <div :if={@submitted_requests != []} class="n-card n-panel">
+          <h2 class="n-panel-title">
+            Requested {length(@submitted_requests)} package(s) — track progress
+          </h2>
+          <ul class="n-rows">
+            <li :for={request <- @submitted_requests}>
+              <span class="n-table__mono">{request.package_name}</span>
+              <a href={~p"/packages/#{request.package_name}"} class="n-arrow">
+                View progress <span aria-hidden="true">→</span>
+              </a>
+            </li>
+          </ul>
+        </div>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-6">
-          <div class="rounded-box border border-warning/30 bg-warning/10 p-4 text-sm leading-6 text-base-content/80">
-            <strong>Experimental results:</strong>
-            Compatibility scans can still be wrong.
-            <a
-              href={Application.get_env(:portal, :issues_url)}
-              target="_blank"
-              rel="noopener"
-              class="font-semibold underline"
-            >
-              Open an issue on GitHub
-            </a>
-            if you spot a problem.
+        <section class="n-ink-card n-panel">
+          <div class="n-notice n-notice--info">
+            <.icon name="hero-information-circle-mini" class="n-notice__icon" />
+            <p>
+              <strong>Experimental results:</strong>
+              Compatibility scans can still be wrong.
+              <a
+                href={Application.get_env(:portal, :issues_url)}
+                target="_blank"
+                rel="noopener"
+              >
+                Open an issue on GitHub
+              </a>
+              if you spot a problem.
+            </p>
           </div>
 
-          <div>
-            <h2 class="card-title">1. Add packages</h2>
-            <p class="mt-1 text-sm leading-6 text-base-content/70">
+          <div class="flex flex-col gap-1">
+            <h2 class="n-h3">1. Add packages</h2>
+            <p class="n-panel-desc">
               Search Hex.pm packages or paste several names separated by commas, spaces, or new lines.
             </p>
           </div>
@@ -59,7 +51,7 @@
           <form
             method="post"
             action={~p"/auth/hex/start"}
-            class="space-y-6"
+            class="n-form"
             data-package-picker
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
@@ -70,11 +62,9 @@
               data-package-list-input
             />
 
-            <div class="form-control">
-              <span class="label">
-                <span class="label-text font-semibold">Package names</span>
-              </span>
-              <div class="flex flex-col gap-2 sm:flex-row">
+            <div class="n-form-field">
+              <span class="n-form-label">Package names</span>
+              <div class="n-package-picker__row">
                 <input
                   id="package"
                   name="package"
@@ -82,57 +72,50 @@
                   placeholder="jason, nerves, phoenix"
                   autocomplete="off"
                   list="hex-package-suggestions"
-                  class="input input-bordered input-lg min-w-0 flex-1 font-mono"
+                  class="n-input"
                   data-package-entry
                 />
-                <button type="button" class="btn btn-lg sm:w-28" data-add-package>
+                <button type="button" class="n-btn n-btn--ink" data-add-package>
                   <.icon name="hero-plus-mini" class="size-5" /> Add
                 </button>
               </div>
               <datalist id="hex-package-suggestions"></datalist>
-              <div
-                class={[
-                  "mt-3 flex min-h-12 flex-wrap gap-2 rounded-box border border-base-300 bg-base-200/40 p-3",
-                  @packages == [] && "items-center"
-                ]}
-                data-package-chips
-              >
+              <div class="n-package-list" data-package-chips>
                 <span
                   :if={@packages == []}
-                  class="text-sm text-base-content/60"
+                  class="n-package-empty"
                   data-package-empty
                 >
                   Selected packages will appear here.
                 </span>
                 <span
                   :for={package <- @packages}
-                  class="badge badge-lg gap-2 font-mono"
+                  class="n-package-chip"
                   data-package-chip={package}
                 >
                   {package}
                   <button
                     type="button"
-                    class="text-base-content/60 hover:text-error"
                     data-remove-package={package}
                   >
                     <.icon name="hero-x-mark-mini" class="size-4" />
                   </button>
                 </span>
               </div>
-              <p class="mt-2 text-xs leading-5 text-base-content/60">
+              <p class="n-hint">
                 Duplicates are ignored. The server validates package names again before creating requests.
               </p>
             </div>
 
-            <div>
-              <h2 class="card-title">2. Choose verification</h2>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
+            <div class="flex flex-col gap-1">
+              <h2 class="n-h3">2. Choose verification</h2>
+              <p class="n-panel-desc">
                 Access tokens are used for verification only and are not stored.
               </p>
             </div>
 
-            <fieldset class="grid gap-3" data-verification-methods>
-              <label class="cursor-pointer rounded-box border border-primary/40 bg-primary/5 p-4 transition hover:border-primary/70">
+            <fieldset class="n-radio-group" data-verification-methods>
+              <label class="n-radio-card">
                 <input
                   type="radio"
                   name="verification_method"
@@ -143,23 +126,21 @@
                   data-action={~p"/auth/hex/start"}
                   data-submit-label="Continue with Hex.pm"
                 />
-                <span class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <span class="flex min-w-0 items-start gap-3">
-                    <span class="grid size-10 shrink-0 place-items-center rounded-box bg-primary text-primary-content">
-                      <.icon name="hero-key-mini" class="size-5" />
-                    </span>
-                    <span class="min-w-0">
-                      <span class="block font-semibold">Verify with Hex.pm</span>
-                      <span class="block text-sm leading-6 text-base-content/65">
-                        Highest priority. Requires owner access on every selected Hex.pm package.
-                      </span>
+                <span class="n-radio-card__main">
+                  <span class="n-radio-card__icon">
+                    <.icon name="hero-key-mini" class="size-5" />
+                  </span>
+                  <span class="n-radio-card__body">
+                    <span class="n-radio-card__title">Verify with Hex.pm</span>
+                    <span class="n-radio-card__desc">
+                      Highest priority. Requires owner access on every selected Hex.pm package.
                     </span>
                   </span>
-                  <span class="badge badge-primary w-fit shrink-0">Highest</span>
                 </span>
+                <span class="n-tag n-radio-card__tag">Highest</span>
               </label>
 
-              <label class="cursor-pointer rounded-box border border-base-300 bg-base-200/40 p-4 transition hover:border-secondary/60 hover:bg-base-200">
+              <label class="n-radio-card">
                 <input
                   type="radio"
                   name="verification_method"
@@ -169,23 +150,21 @@
                   data-action={~p"/auth/github/start"}
                   data-submit-label="Continue with GitHub"
                 />
-                <span class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <span class="flex min-w-0 items-start gap-3">
-                    <span class="grid size-10 shrink-0 place-items-center rounded-box border border-base-300 bg-base-100 text-base-content/70">
-                      <.icon name="hero-code-bracket-square-mini" class="size-5" />
-                    </span>
-                    <span class="min-w-0">
-                      <span class="block font-semibold">Verify with GitHub</span>
-                      <span class="block text-sm leading-6 text-base-content/65">
-                        Confirms you have write access to the GitHub repository linked from package metadata. Read-only: the approval grants access to public data only.
-                      </span>
+                <span class="n-radio-card__main">
+                  <span class="n-radio-card__icon">
+                    <.icon name="hero-code-bracket-square-mini" class="size-5" />
+                  </span>
+                  <span class="n-radio-card__body">
+                    <span class="n-radio-card__title">Verify with GitHub</span>
+                    <span class="n-radio-card__desc">
+                      Confirms you have write access to the GitHub repository linked from package metadata. Read-only: the approval grants access to public data only.
                     </span>
                   </span>
-                  <span class="badge badge-secondary w-fit shrink-0">Repository access</span>
                 </span>
+                <span class="n-tag n-radio-card__tag">Repository access</span>
               </label>
 
-              <label class="cursor-pointer rounded-box border border-base-300 bg-base-200/40 p-4 transition hover:border-base-content/30 hover:bg-base-200">
+              <label class="n-radio-card">
                 <input
                   type="radio"
                   name="verification_method"
@@ -195,30 +174,28 @@
                   data-action={~p"/requests/anonymous"}
                   data-submit-label="Request manual review"
                 />
-                <span class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                  <span class="flex min-w-0 items-start gap-3">
-                    <span class="grid size-10 shrink-0 place-items-center rounded-box border border-base-300 bg-base-100 text-base-content/70">
-                      <.icon name="hero-user-circle-mini" class="size-5" />
-                    </span>
-                    <span class="min-w-0">
-                      <span class="block font-semibold">Request manual review</span>
-                      <span class="block text-sm leading-6 text-base-content/65">
-                        No login required. Lower priority and reviewed by a human before queue promotion.
-                      </span>
+                <span class="n-radio-card__main">
+                  <span class="n-radio-card__icon">
+                    <.icon name="hero-user-circle-mini" class="size-5" />
+                  </span>
+                  <span class="n-radio-card__body">
+                    <span class="n-radio-card__title">Request manual review</span>
+                    <span class="n-radio-card__desc">
+                      No login required. Lower priority and reviewed by a human before queue promotion.
                     </span>
                   </span>
-                  <span class="badge badge-outline w-fit shrink-0">Manual review</span>
                 </span>
+                <span class="n-tag n-radio-card__tag">Manual review</span>
               </label>
             </fieldset>
 
-            <div class="flex flex-col gap-3 border-t border-base-300 pt-5 sm:flex-row sm:items-center sm:justify-between">
-              <p class="text-sm leading-6 text-base-content/65">
+            <div class="n-form-footer">
+              <p class="n-hint">
                 Selected packages will be submitted using the verification method above.
               </p>
               <button
                 type="submit"
-                class="btn btn-primary sm:min-w-56"
+                class="n-btn sm:min-w-56"
                 data-verification-submit
                 data-umami-event="scan-request-start"
               >
@@ -229,22 +206,22 @@
 
           <%= if @hex_flow do %>
             <div
-              class="rounded-box border border-primary/30 bg-primary/5 p-4"
+              class="n-code-box"
               data-hex-approval-url={
                 @hex_flow.verification_uri_complete || @hex_flow.verification_uri
               }
               data-hex-device-code={@hex_flow.device_code}
             >
-              <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div class="n-code-box__row">
                 <div>
-                  <p class="text-sm text-base-content/70">Hex.pm code</p>
-                  <p class="font-mono text-lg font-semibold tracking-widest">
+                  <p class="n-code-box__label">Hex.pm code</p>
+                  <p class="n-code-box__code">
                     {@hex_flow.user_code}
                   </p>
                 </div>
-                <div class="flex flex-wrap gap-3">
+                <div class="n-code-box__actions">
                   <a
-                    class="btn btn-secondary"
+                    class="n-btn n-btn--ink"
                     href={@hex_flow.verification_uri_complete || @hex_flow.verification_uri}
                     target="_blank"
                     rel="noopener"
@@ -255,11 +232,11 @@
 
                   <form method="post" action={~p"/auth/hex/complete"}>
                     <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-                    <button type="submit" class="btn btn-primary">I approved it</button>
+                    <button type="submit" class="n-btn">I approved it</button>
                   </form>
                 </div>
               </div>
-              <p class="mt-3 text-sm leading-6 text-base-content/70">
+              <p class="n-code-box__note">
                 Hex.pm does not redirect back after approval. Keep this page open, approve the code in the Hex.pm tab, then return here. One approval verifies every selected package.
               </p>
             </div>
@@ -268,26 +245,26 @@
           <%= if @polling? do %>
             <form method="post" action={~p"/auth/hex/complete"}>
               <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-              <button type="submit" class="btn btn-primary">Check again</button>
+              <button type="submit" class="n-btn">Check again</button>
             </form>
           <% end %>
 
           <%= if @github_flow do %>
             <div
-              class="rounded-box border border-secondary/30 bg-secondary/5 p-4"
+              class="n-code-box"
               data-github-approval-url={@github_flow.verification_uri}
               data-github-device-code={@github_flow.device_code}
             >
-              <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+              <div class="n-code-box__row">
                 <div>
-                  <p class="text-sm text-base-content/70">GitHub code</p>
-                  <p class="font-mono text-lg font-semibold tracking-widest">
+                  <p class="n-code-box__label">GitHub code</p>
+                  <p class="n-code-box__code">
                     {@github_flow.user_code}
                   </p>
                 </div>
-                <div class="flex flex-wrap gap-3">
+                <div class="n-code-box__actions">
                   <a
-                    class="btn btn-secondary"
+                    class="n-btn n-btn--ink"
                     href={@github_flow.verification_uri}
                     target="_blank"
                     rel="noopener"
@@ -298,11 +275,11 @@
 
                   <form method="post" action={~p"/auth/github/complete"}>
                     <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-                    <button type="submit" class="btn btn-primary">I approved it</button>
+                    <button type="submit" class="n-btn">I approved it</button>
                   </form>
                 </div>
               </div>
-              <p class="mt-3 text-sm leading-6 text-base-content/70">
+              <p class="n-code-box__note">
                 GitHub checks the repository linked in each Hex.pm package. One approval verifies every selected package where your account has write access. We never request permission to write to your repositories.
               </p>
             </div>
@@ -311,20 +288,15 @@
           <%= if @github_polling? do %>
             <form method="post" action={~p"/auth/github/complete"}>
               <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-              <button type="submit" class="btn btn-primary">Check GitHub again</button>
+              <button type="submit" class="n-btn">Check GitHub again</button>
             </form>
           <% end %>
-        </div>
-      </section>
+        </section>
 
-      <section
-        :if={@current_user && @recent_requests != []}
-        class="card border border-base-300 bg-base-100 shadow-sm"
-      >
-        <div class="card-body">
-          <h2 class="card-title">Your recent requests</h2>
-          <div class="overflow-x-auto">
-            <table class="table">
+        <section :if={@current_user && @recent_requests != []} class="n-card n-panel">
+          <h2 class="n-panel-title">Your recent requests</h2>
+          <div class="n-table-wrap">
+            <table class="n-table">
               <thead>
                 <tr>
                   <th>Package</th>
@@ -334,10 +306,10 @@
               </thead>
               <tbody>
                 <tr :for={request <- @recent_requests}>
-                  <td class="font-mono">{request.package_name}</td>
+                  <td class="n-table__mono">{request.package_name}</td>
                   <td>{verification_label(request.source)}</td>
                   <td>
-                    <span class="badge badge-outline">
+                    <span class="n-tag">
                       {request_status_label(request.status)}
                     </span>
                   </td>
@@ -345,8 +317,8 @@
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
   </div>
 </Layouts.site>

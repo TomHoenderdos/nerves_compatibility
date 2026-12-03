@@ -34,13 +34,12 @@ export function initPackagePicker() {
 
       selectedPackages.forEach((packageName) => {
         const chip = document.createElement("span");
-        chip.className = "badge badge-lg gap-2 font-mono";
+        chip.className = "n-package-chip";
         chip.dataset.packageChip = packageName;
 
         const label = document.createTextNode(packageName);
         const removeButton = document.createElement("button");
         removeButton.type = "button";
-        removeButton.className = "text-base-content/60 hover:text-error";
         removeButton.dataset.removePackage = packageName;
         removeButton.setAttribute("aria-label", `Remove ${packageName}`);
         removeButton.innerHTML = "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 20 20\" fill=\"currentColor\" class=\"size-4\"><path d=\"M6.28 5.22a.75.75 0 0 0-1.06 1.06L8.94 10l-3.72 3.72a.75.75 0 1 0 1.06 1.06L10 11.06l3.72 3.72a.75.75 0 1 0 1.06-1.06L11.06 10l3.72-3.72a.75.75 0 0 0-1.06-1.06L10 8.94 6.28 5.22Z\" /></svg>";
@@ -67,11 +66,6 @@ export function initPackagePicker() {
 
       packagePicker.action = selected.dataset.action;
       submitButton.textContent = selected.dataset.submitLabel;
-
-      methodInputs.forEach((input) => {
-        input.closest("label").classList.toggle("border-primary/60", input.checked);
-        input.closest("label").classList.toggle("bg-primary/5", input.checked);
-      });
     }
 
     async function fetchHexSuggestions(query) {

@@ -1,49 +1,50 @@
 <Layouts.site flash={@flash} current_user={@current_user}>
-  <div class="mx-auto max-w-md px-4 py-10 sm:px-6 lg:px-8">
-    <section class="space-y-8">
-      <PortalWeb.UI.page_header kicker="Account" title="Choose a username">
-        <:subtitle>
-          {@provider_label} confirmed you as <span class="font-mono">{@suggested}</span>,
-          <%= if @reason == :invalid do %>
-            but that can't be used as a username here.
-          <% else %>
-            but that username is already used here.
-          <% end %>
-          Pick another one for your new account.
-        </:subtitle>
-      </PortalWeb.UI.page_header>
+  <div class="n-wrap">
+    <section class="n-section--tight">
+      <div class="n-auth-wrap flex flex-col gap-8">
+        <div class="flex flex-col gap-3 text-center">
+          <span class="n-eyebrow">Account</span>
+          <h1 class="n-h3">Choose a username</h1>
+          <p class="n-panel-desc">
+            {@provider_label} confirmed you as <span class="n-inline-code">{@suggested}</span>,
+            <%= if @reason == :invalid do %>
+              but that can't be used as a username here.
+            <% else %>
+              but that username is already used here.
+            <% end %>
+            Pick another one for your new account.
+          </p>
+        </div>
 
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body gap-6">
+        <section class="n-ink-card n-panel">
           <form
             id="choose-username-form"
             method="post"
             action={~p"/auth/choose-username"}
-            class="space-y-4"
+            class="n-form"
           >
             <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-            <div class="form-control">
-              <span class="label"><span class="label-text font-semibold">Username</span></span>
+            <div class="n-form-field">
+              <span class="n-form-label">Username</span>
               <input
                 id="username"
                 name="username"
                 value={@username}
                 autocomplete="username"
                 required
-                class="input input-bordered w-full font-mono"
+                class="n-input"
               />
             </div>
-            <button type="submit" class="btn btn-primary w-full">Create account</button>
+            <button type="submit" class="n-btn n-btn--block">Create account</button>
           </form>
 
-          <p class="text-sm leading-6 text-base-content/70">
-            Already have an account here? Sign in with it and link {@provider_label} under <a
-              href={~p"/settings/security"}
-              class="font-semibold text-primary hover:underline"
-            >Settings</a>.
+          <p class="n-panel-desc">
+            Already have an account here? Sign in with it and link {@provider_label} under <a href={
+              ~p"/settings/security"
+            }>Settings</a>.
           </p>
-        </div>
-      </section>
+        </section>
+      </div>
     </section>
   </div>
 </Layouts.site>
