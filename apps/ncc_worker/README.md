@@ -1778,16 +1778,23 @@ build's `deps`, and a NIF package's optional dependency is rustler, which almost
   `native file not verified against the package's checksum file: <path>`. The archive is archived by SHA-256 too.
 - no file outside priv is ELF (`ships a native file outside priv (<path>)`): a beam can `load_nif` from ebin, and
   only priv's files are judged above;
-- B1, exact origin (no judge revision of its own: it changes host-native verdicts only, which `Portal.HostNative`'s builder version 2 keys): the native files come from exactly one archive, whose name a downloader makes
-  (`Compatibility.NifSelection.parse/1`: rustler_precompiled's `lib<crate>-v<version>-nif-<nif>-<target>[--<variant>].so.tar.gz`,
-  elixir_make's `<app>-nif-<nif>-<target>-<version>.tar.gz`); the trace saw exactly one plain `https` URL ending in
-  that name fetched in the package's own window (the tracer records an `httpc:request` URL, never its headers;
-  `selection_urls` in the observations); and the compile inputs hold the downloader's own reads of
-  `system_architecture` and `nif_version` as `system_info` items with exactly this VM's values (the tracer's start
-  line). Else `no exact origin: <why>`. In host-native mode cc_precompiler (0.1.10 to 0.1.11) is set apart like
-  rustler_precompiled (its `TARGET_ARCH`, `TARGET_OS`, `TARGET_ABI` reads stay `compile_inputs`), and elixir_make's
-  (0.7.8 to 0.10.1) `ElixirMake.Artefact.verify_and_decompress/4` ram_file unpack passes as rustler_precompiled's does;
-  a native tool's `system_info` read of `system_architecture`, `nif_version` or `wordsize` is a `system_info` item;
+- B1, exact origin (no judge revision of its own: it changes host-native verdicts only, which `Portal.HostNative`'s
+  builder version 2 keys; toolchain and firmware verdicts are pinned to main's by the tracer fixtures' parity tests):
+  the native files come from exactly one archive, whose name a downloader makes (`Compatibility.NifSelection.parse/1`:
+  rustler_precompiled's `lib<crate>-v<version>-nif-<nif>-<target>[--<variant>].so.tar.gz`, elixir_make's
+  `<app>-nif-<nif>-<target>-<version>.tar.gz`); the trace saw exactly one plain `https` URL ending in that name
+  fetched in the package's own window (the tracer records an `httpc:request` URL's scheme, host, port and path only,
+  never its headers, query, fragment or userinfo, and a URL it had to strip is no download URL; `selection_urls` in
+  the observations); and the compile inputs hold the downloader's own reads of `system_architecture` and
+  `nif_version` as `system_info` items with exactly this VM's values (the tracer's start line) and its `TARGET_*`
+  reads recorded unset. Else `no exact origin: <why>`. In host-native mode the downloaders (rustler_precompiled,
+  elixir_make, cc_precompiler) are set apart only in a release `NccWorker.Portability.ReviewedDownloaders` pins by
+  its outer checksum (rustler_precompiled 0.8.2, 0.9.0, 0.10.1; elixir_make 0.10.1; cc_precompiler 0.1.10, 0.1.11);
+  a closure that locks any other release of one is refused (`host-native build with a downloader release no review
+  pins: <app> <version>`). A set-apart tool's env read is a `compile_inputs` item unless its release's review lists
+  the variable as a source (a cache dir, a proxy, a CA file, the IP family); elixir_make's
+  `ElixirMake.Artefact.verify_and_decompress/4` ram_file unpack passes as rustler_precompiled's does; a tool's
+  `system_info` read of `system_architecture`, `nif_version` or `wordsize` is a `system_info` item;
 - a package whose tarball ships no checksum file compiled its ELF files in the run, and those are refused:
   `native file compiled in the run, not a checksum-pinned download: <path>`. Nothing checks what its build assumed of
   the builder's CPU (`-march=native`, `-mavx2`, `-mcpu=native` give SIGILL on an older CPU), its run paths, or what it
