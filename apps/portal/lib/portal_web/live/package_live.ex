@@ -164,9 +164,15 @@ defmodule PortalWeb.PackageLive do
   defp advance(progress, _stage), do: progress
 
   @impl true
-  def handle_event("filter_rows", %{"filter" => filter}, socket) do
+  def handle_event("filter_rows", %{"filter" => filter}, socket)
+      when filter in ["all", "failing", "passing"] do
     {:noreply, assign(socket, :row_filter, String.to_existing_atom(filter))}
   end
+
+  # An unrecognised value (never sent by this page's own chips, but
+  # `phx-click`/`phx-value-*` are plain client-sendable params) leaves the
+  # current filter in place rather than crashing the LiveView.
+  def handle_event("filter_rows", _params, socket), do: {:noreply, socket}
 
   @impl true
   def render(%{package: nil} = assigns) do
@@ -203,8 +209,10 @@ defmodule PortalWeb.PackageLive do
             <%!--
             Both URLs are derived from the package name rather than stored, because
             hex.pm and hexdocs.pm both mint them that way for every published
-            package. `rel="noopener"` on `target="_blank"`: without it the opened tab
-            gets a live `window.opener` handle back to this one.
+            package. `rel="noopener noreferrer"` on `target="_blank"`: without
+            `noopener` the opened tab gets a live `window.opener` handle back to
+            this one; `noreferrer` also drops the `Referer` header this page's own
+            URL would otherwise send to every external link below.
             --%>
             <div class="n-pkg-head__links">
               <.upstream_link href={@hex_url} label="Hex" />
@@ -222,7 +230,7 @@ defmodule PortalWeb.PackageLive do
                   <span :if={index > 0}>, </span><a
                     href={"https://hex.pm/users/#{owner}"}
                     target="_blank"
-                    rel="noopener"
+                    rel="noopener noreferrer"
                   >{owner}</a>
                 </span>
               </span>
@@ -290,7 +298,7 @@ defmodule PortalWeb.PackageLive do
             <summary>What does Nerves compatibility mean?</summary>
             <div class="n-pkg-verdict__explain">
               <p>
-                <a href="https://nerves-project.org" target="_blank" rel="noopener">
+                <a href="https://nerves-project.org" target="_blank" rel="noopener noreferrer">
                   Nerves
                 </a>
                 builds Elixir firmware for embedded devices such as the Raspberry Pi and
@@ -425,7 +433,7 @@ defmodule PortalWeb.PackageLive do
               Static analysis of the compiled beams, advisory — by <a
                 href="https://hex.pm/packages/argus_beam"
                 target="_blank"
-                rel="noopener"
+                rel="noopener noreferrer"
               >argus_beam {@argus["version"]}</a>.
               It does not affect the compatibility result.
             </p>
@@ -616,7 +624,7 @@ defmodule PortalWeb.PackageLive do
 
   defp upstream_link(assigns) do
     ~H"""
-    <a href={@href} target="_blank" rel="noopener" class="n-btn n-btn--sm n-btn--ghost">
+    <a href={@href} target="_blank" rel="noopener noreferrer" class="n-btn n-btn--sm n-btn--ghost">
       {@label}
       <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
         <path
@@ -807,11 +815,15 @@ defmodule PortalWeb.PackageLive do
     if assessment?(system.system_pkg), do: nil, else: system.system_version
   end
 
-  # The Result column: a failed or errored row gets its failure's title (fail
-  # ink in the template) and one plain sentence from
-  # `Portal.Catalog.failure_summary/2`; a passing row says what it did,
-  # "Compiles on the build machine" for the host and "Firmware builds" for
-  # every other build or assessment.
+  # The Result column (Ruling R7): a failed or errored row gets its
+  # failure's title (fail ink in the template) and one plain sentence from
+  # `Portal.Catalog.failure_summary/2`. A passing firmware row
+  # (`nerves_system_*`) reads "Firmware builds"; a passing row that built
+  # nothing against a target -- the host, or an assessment
+  # (`pure_elixir`/`registry_deps`) -- reads "Compiles on the build
+  # machine". A `skipped` row (e.g. `nerves_tooling`,
+  # `Portal.Catalog.ToolingSkip`) reads "Not built"; anything else
+  # (a status this table doesn't otherwise name) reads "Not checked yet".
   defp result_text(%{status: status} = system) when status in ["fail", "error"] do
     summary =
       Catalog.failure_summary(system.failure_category, Architecture.label(system.system_pkg))
@@ -819,8 +831,12 @@ defmodule PortalWeb.PackageLive do
     {summary.title, summary.short}
   end
 
-  defp result_text(%{system_pkg: "host"}), do: {nil, "Compiles on the build machine"}
-  defp result_text(_system), do: {nil, "Firmware builds"}
+  defp result_text(%{status: "pass", system_pkg: "nerves_system_" <> _}),
+    do: {nil, "Firmware builds"}
+
+  defp result_text(%{status: "pass"}), do: {nil, "Compiles on the build machine"}
+  defp result_text(%{status: "skipped"}), do: {nil, "Not built"}
+  defp result_text(_system), do: {nil, "Not checked yet"}
 
   # The table footer's date: the oldest `carried_at` among the failing or
   # errored rows (the oldest build any of them is still showing), or, when

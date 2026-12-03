@@ -3228,11 +3228,12 @@ defmodule Portal.Catalog do
 
   "Precompiled NIF missing for target" gets a sentence naming the target's
   architecture (`arch`, as `Portal.Catalog.Architecture.label/1` returns
-  it: "arm32", "arm64", "riscv64", "x86_64", or anything else reads as
-  "this board"). Every other category's `short` is the first sentence of
-  its `hint`.
+  it: "arm32", "arm64", "riscv64", "x86_64"). Anything else `arch` could be
+  -- an architecture this map doesn't name, or `nil` -- reads as "this
+  board". Every other category's `short` is the first sentence of its
+  `hint`.
   """
-  @spec failure_summary(String.t() | nil, String.t()) :: %{
+  @spec failure_summary(String.t() | nil, String.t() | nil) :: %{
           title: String.t(),
           hint: String.t(),
           short: String.t()

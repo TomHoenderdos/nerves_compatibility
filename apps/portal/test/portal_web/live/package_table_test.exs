@@ -55,6 +55,33 @@ defmodule PortalWeb.Live.PackageTableTest do
     refute has_element?(view, "#system-nerves-system-rpi4 a")
   end
 
+  # Ruling R7: a passing row that built nothing against a target -- the host,
+  # or an assessment such as `pure_elixir` -- reads the same as the host,
+  # not "Firmware builds" (nothing was built).
+  test "a passing pure_elixir row reads Compiles on the build machine", %{conn: conn} do
+    ingest!("tablepkg4", %{
+      "host" => %{"status" => "pass"},
+      "pure_elixir" => %{"status" => "pass"}
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/packages/tablepkg4")
+
+    assert has_element?(view, "#system-host", "Compiles on the build machine")
+    assert has_element?(view, "#system-pure-elixir", "Compiles on the build machine")
+    refute has_element?(view, "#system-pure-elixir", "Firmware builds")
+  end
+
+  # Ruling R7: a `skipped` row (Nerves tooling, `Portal.Catalog.ToolingSkip`)
+  # reads "Not built", not "Firmware builds".
+  test "a skipped nerves_tooling row reads Not built", %{conn: conn} do
+    {:ok, _run} = Portal.Catalog.ToolingSkip.record("nerves_system_rpi4", "2.1.2", nil)
+
+    {:ok, view, _html} = live(conn, ~p"/packages/nerves_system_rpi4")
+
+    assert has_element?(view, "#system-nerves-tooling", "Not built")
+    refute has_element?(view, "#system-nerves-tooling", "Firmware builds")
+  end
+
   test "filtering to failing hides passing rows", %{conn: conn} do
     ingest!("tablepkg3", %{
       "host" => %{"status" => "pass"},
@@ -85,6 +112,27 @@ defmodule PortalWeb.Live.PackageTableTest do
     |> element(~s(button[phx-click="filter_rows"][phx-value-filter="all"]))
     |> render_click()
 
+    assert has_element?(view, "#system-nerves-system-rpi4")
+    assert has_element?(view, "#system-nerves-system-bbb")
+  end
+
+  # The chips this page renders only ever send "all"/"failing"/"passing",
+  # but `phx-click`/`phx-value-*` are plain client-sendable params: an
+  # unrecognised value must not crash the LiveView.
+  test "an unrecognised filter value leaves the view alive and the filter unchanged", %{
+    conn: conn
+  } do
+    ingest!("tablepkg5", %{
+      "host" => %{"status" => "pass"},
+      "nerves_system_bbb" => %{"status" => "fail", "log_tail" => @missing_nif_log},
+      "nerves_system_rpi4" => %{"status" => "pass"}
+    })
+
+    {:ok, view, _html} = live(conn, ~p"/packages/tablepkg5")
+
+    render_click(view, "filter_rows", %{"filter" => "bogus"})
+
+    assert Process.alive?(view.pid)
     assert has_element?(view, "#system-nerves-system-rpi4")
     assert has_element?(view, "#system-nerves-system-bbb")
   end

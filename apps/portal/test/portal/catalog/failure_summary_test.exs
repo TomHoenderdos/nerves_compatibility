@@ -33,6 +33,14 @@ defmodule Portal.Catalog.FailureSummaryTest do
                Catalog.failure_summary("Precompiled NIF missing for target", "forced")
     end
 
+    # `arch` is `String.t() | nil`: a target this table has no architecture
+    # for (nothing crashes, nothing special-cased) reads the same as an
+    # architecture the map just doesn't name.
+    test "a nil architecture also reads as this board" do
+      assert %{short: "No prebuilt NIF for this board"} =
+               Catalog.failure_summary("Precompiled NIF missing for target", nil)
+    end
+
     test "any other category's short is the first sentence of its hint" do
       assert Catalog.failure_summary("Build timeout", "arm64") == %{
                title: "Build timeout",
