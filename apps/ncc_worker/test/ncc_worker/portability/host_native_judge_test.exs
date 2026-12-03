@@ -599,6 +599,74 @@ defmodule NccWorker.Portability.HostNativeJudgeTest do
                tjudge(ctx, [tool_fun(34), proxy], @host_native)
     end
 
+    # Fix round 2 (N1): the cache dir OTP's filename:basedir/3 resolves for
+    # the tool reads HOME and XDG_CACHE_HOME from filename's own frames;
+    # those reads are no input. The tool's own read of HOME is one.
+    test "filename:basedir's reads are set apart, the tool's own HOME read is an input", ctx do
+      cache_dir = %{@download | "function" => "cache_dir", "arity" => 2, "line" => 886}
+
+      read = fn name, first ->
+        %{
+          tool_read(35, "env", "os:getenv/1", %{"name" => name}, cache_dir)
+          | "first" => first,
+            "caller" => first,
+            "first_kind" => "toolchain"
+        }
+      end
+
+      home = %{
+        "module" => "filename",
+        "function" => "basedir_join_home",
+        "arity" => 1,
+        "line" => 1473,
+        "file" => "filename.erl"
+      }
+
+      xdg = %{
+        "module" => "filename",
+        "function" => "getenv",
+        "arity" => 2,
+        "line" => 1466,
+        "file" => "filename.erl"
+      }
+
+      appdata = %{home | "function" => "basedir_windows_appdata", "arity" => 0}
+
+      for {name, first} <- [{"HOME", home}, {"XDG_CACHE_HOME", xdg}, {"APPDATA", appdata}] do
+        assert %{status: :pass, compile_inputs: []} =
+                 tjudge(ctx, [tool_fun(34), read.(name, first)], @host_native),
+               name
+      end
+
+      system = %{
+        "module" => "Elixir.System",
+        "function" => "get_env",
+        "arity" => 1,
+        "line" => 1,
+        "file" => "lib/system.ex"
+      }
+
+      other = %{home | "function" => "join", "arity" => 2}
+
+      for first <- [system, other] do
+        assert %{status: :pass, compile_inputs: [%{"kind" => "env", "name" => "HOME"}]} =
+                 tjudge(ctx, [tool_fun(34), read.("HOME", first)], @host_native),
+               inspect(first)
+      end
+
+      # Only OTP's own module (a toolchain frame) is that reader.
+      not_otp = %{read.("HOME", home) | "first_kind" => "user"}
+
+      assert %{status: :pass, compile_inputs: [%{"kind" => "env", "name" => "HOME"}]} =
+               tjudge(ctx, [tool_fun(34), not_otp], @host_native)
+
+      # filename's reader under the package's own frame is the package's read.
+      package = %{read.("HOME", home) | "user" => @body}
+
+      assert %{status: :pass, compile_inputs: [%{"kind" => "env", "name" => "HOME"}]} =
+               tjudge(ctx, [tool_fun(34), package], @host_native)
+    end
+
     test "the tool's TARGET_* reads, which override the triple, are inputs", ctx do
       # `maybe_override_with_env_vars/2` reads them from a fun of its own;
       # a client that sets one would download another target's NIF.

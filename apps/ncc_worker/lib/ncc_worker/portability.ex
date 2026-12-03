@@ -2588,18 +2588,46 @@ defmodule NccWorker.Portability do
   defp reviewed_unpack?(_event), do: false
 
   # B1 (F4): a host tool's env read stays an input unless its review lists
-  # the variable as a source; a read of the whole env stays `env_all`.
+  # the variable as a source, or OTP's `filename:basedir/2,3` makes it
+  # (fix round 2, N1); a read of the whole env stays `env_all`.
   defp tool_env_input?(%{"channel" => "env"} = event, mode) do
     module = user_module(event) || mfa_module(event["mfa"])
     sources = Map.get(Map.get(mode, :env_sources, %{}), module, MapSet.new())
 
     case event do
-      %{"arg" => %{"name" => name}} when is_binary(name) -> not MapSet.member?(sources, name)
-      _ -> true
+      %{"arg" => %{"name" => name}} when is_binary(name) ->
+        not (MapSet.member?(sources, name) or basedir_read?(event))
+
+      _ ->
+        true
     end
   end
 
   defp tool_env_input?(_event, _mode), do: false
+
+  # Fix round 2 (N1): every reviewed downloader resolves its cache dir with
+  # OTP's `filename:basedir(:user_cache, ...)` on every compile
+  # (rustler_precompiled's `cache_dir/2`, elixir_make's
+  # `Artefact.cache_dir/0`), which reads `HOME`, `XDG_CACHE_HOME` (Linux, or
+  # `os: :linux`) or `LOCALAPPDATA`/`APPDATA` (Windows) from its own frames.
+  # Those reads choose only where the checksum-pinned archive is cached, so
+  # they are no input: as inputs, every client whose `HOME` is not the
+  # builder's would miss. Only a read whose first frame is one of
+  # `filename`'s own readers; the tool's own read of the same variable
+  # (`System.get_env/1`, `:os.getenv/1`) stays an input.
+  @basedir_readers [
+    {"filename", "getenv", 2},
+    {"filename", "basedir_join_home", 1},
+    {"filename", "basedir_windows_appdata", 0}
+  ]
+
+  defp basedir_read?(%{
+         "first_kind" => "toolchain",
+         "first" => %{"module" => module, "function" => fun, "arity" => arity}
+       }),
+       do: {module, fun, arity} in @basedir_readers
+
+  defp basedir_read?(_event), do: false
 
   defp reviewed_host_read?(%{"mfa" => "os:type/0"}), do: true
 

@@ -28,8 +28,18 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
             {:nif, precompiler} = config[:make_precompiler]
             nif = "\#{:erlang.system_info(:nif_version)}"
             # A source the review lists, and a variable no review lists.
-            _ = System.get_env("ELIXIR_MAKE_CACHE_DIR")
             _ = System.get_env("ELIXIR_MAKE_FX_NEW")
+            # The real tool's Artefact.cache_dir/0: OTP's filename:basedir/3
+            # reads HOME, and on Linux (or with MIX_XDG) XDG_CACHE_HOME.
+            cache_opts = if System.get_env("MIX_XDG"), do: %{os: :linux}, else: %{}
+
+            _ =
+              Path.expand(
+                System.get_env("ELIXIR_MAKE_CACHE_DIR") ||
+                  :filename.basedir(:user_cache, "elixir_make", cache_opts)
+              )
+
+            _ = :filename.basedir(:user_cache, "elixir_make", %{os: :linux})
             {:ok, target} = precompiler.current_target()
             _ = precompiler.all_supported_targets(:fetch)
             name = "\#{app}-nif-\#{nif}-\#{target}-\#{config[:version]}.tar.gz"
@@ -251,8 +261,11 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
              name
     end
 
-    # A source elixir_make's review lists is set apart.
-    refute Enum.any?(v.compile_inputs, &(&1["name"] == "ELIXIR_MAKE_CACHE_DIR"))
+    # A source elixir_make's review lists is set apart, and so is what OTP's
+    # filename:basedir/3 reads for its cache dir (fix round 2, N1).
+    for name <- ~w(ELIXIR_MAKE_CACHE_DIR HOME XDG_CACHE_HOME MIX_XDG) do
+      refute Enum.any?(v.compile_inputs, &(&1["name"] == name)), name
+    end
 
     # elixir_make's force-build config read is a compile_env item.
     assert Enum.any?(v.compile_env, &match?(%{app: "elixir_make", path: ["force_build"]}, &1)),
@@ -362,6 +375,6 @@ defmodule NccWorker.Tracer.FixturesHostNativeElixirMakeTest do
       assert {v.status, v.reason} == expected[mode][app], inspect({app, mode, v.reason})
     end
 
-    assert digest(parity) == "c935c59f6f15ca3bf5f6dc39639e3ff9879ee004722adff0e44af4c0b867f3dd"
+    assert digest(parity) == "b090d341c3e023a90b45364a3d36326bb966fd9a7773692b84351c40a84f6e15"
   end
 end

@@ -92,6 +92,13 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
           end
 
           def download_or_reuse_nif_file(opts, name) do
+            # The real tool's cache_dir/2 (0.8.2 to 0.10.1): OTP's
+            # filename:basedir/3 reads HOME, and on Linux (or with MIX_XDG)
+            # XDG_CACHE_HOME, in its own frames.
+            cache_opts = if System.get_env("MIX_XDG"), do: %{os: :linux}, else: %{}
+            _ = :filename.basedir(:user_cache, "rustler_precompiled/precompiled_nifs", cache_opts)
+            _ = :filename.basedir(:user_cache, "rustler_precompiled/precompiled_nifs", %{os: :linux})
+
             # The real tool's download_nif_artifact/1: inets is not started
             # here, so the request fails; the trace records its URL.
             url = String.to_charlist("https://example.invalid/v0.1.0/" <> name <> ".tar.gz")
@@ -322,6 +329,11 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
         do: assert(name in names, inspect({name, names}))
 
     refute "HTTPS_PROXY" in names
+
+    # Fix round 2 (N1): what OTP's filename:basedir/3 reads to find the cache
+    # dir chooses only where the archive is cached: no input, so a client
+    # with another HOME still takes the build.
+    for name <- ~w(HOME XDG_CACHE_HOME MIX_XDG), do: refute(name in names, name)
     assert Compatibility.CompileInputs.validate(v.compile_inputs) == {:ok, v.compile_inputs}
 
     # B1: the tool's own reads of the target triple and the NIF version are
@@ -485,6 +497,6 @@ defmodule NccWorker.Tracer.FixturesHostNativeTest do
       assert {v.status, v.reason} == expected[mode][app], inspect({app, mode, v.reason})
     end
 
-    assert digest(parity) == "e0c3e7911728aea186def6796c46ee176b4c3a7c6af388477e1a61205aa388b7"
+    assert digest(parity) == "c5818194a6f493f5c7dce1cdc9864a6346f42ce45dbbf2449eaa3260f54e5389"
   end
 end

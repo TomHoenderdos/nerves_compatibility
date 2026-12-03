@@ -1792,7 +1792,8 @@ build's `deps`, and a NIF package's optional dependency is rustler, which almost
   its outer checksum (rustler_precompiled 0.8.2, 0.9.0, 0.10.1; elixir_make 0.10.1; cc_precompiler 0.1.10, 0.1.11);
   a closure that locks any other release of one is refused (`host-native build with a downloader release no review
   pins: <app> <version>`). A set-apart tool's env read is a `compile_inputs` item unless its release's review lists
-  the variable as a source (a cache dir, a proxy, a CA file, the IP family); elixir_make's
+  the variable as a source (a cache dir, a proxy, a CA file, the IP family), or OTP's `filename:basedir/3` reads it
+  from its own frames for the tool's cache dir (`HOME`, `XDG_CACHE_HOME`); elixir_make's
   `ElixirMake.Artefact.verify_and_decompress/4` ram_file unpack passes as rustler_precompiled's does; a tool's
   `system_info` read of `system_architecture`, `nif_version` or `wordsize` is a `system_info` item;
 - a package whose tarball ships no checksum file compiled its ELF files in the run, and those are refused:

@@ -21,7 +21,12 @@ defmodule NccWorker.Portability.ReviewedDownloaders do
       downloaded, goes through the checksum check.
 
   A read of any other variable from the tool's frame is recorded as an input
-  too, so an unexpected read can only make a client miss.
+  too, so an unexpected read can only make a client miss. One exception, the
+  same in every reviewed release: OTP's `filename:basedir/3`, which
+  rustler_precompiled's `cache_dir/2` and elixir_make's `Artefact.cache_dir/0`
+  call for the user cache dir, reads `HOME` and `XDG_CACHE_HOME` from its own
+  frames; `NccWorker.Portability` sets those reads apart by that frame, while
+  the tool's own read of the same variable stays an input.
 
   The reviews (sources read from the Hex tarballs):
 
