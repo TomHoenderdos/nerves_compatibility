@@ -1526,11 +1526,16 @@ defmodule Portal.Catalog do
 
   # The one predicate that serves a host-native build aliased `h` of the
   # package `p` (`Portal.HostNative`, `$W` the withheld list): the
-  # `host_native_enabled` setting on, a pass, not revoked, and not withheld.
-  # Its config reads are recorded by the write that records its run.
+  # `host_native_enabled` setting on, a pass with the exact-origin record
+  # (B1: `selection` and `system_architecture`, both checked at ingest),
+  # not revoked, and not withheld. Its config reads are recorded by the
+  # write that records its run.
   @served_host_native_clause """
   EXISTS (SELECT 1 FROM settings st WHERE st.host_native_enabled)
   AND h.status = 'pass' AND h.revoked_at IS NULL
+  AND h.selection IS NOT NULL AND h.system_architecture IS NOT NULL
+  AND to_jsonb(h.compile_inputs) @> jsonb_build_array(jsonb_build_object('kind', 'system_info', 'key', 'system_architecture', 'value', h.system_architecture))
+  AND to_jsonb(h.compile_inputs) @> jsonb_build_array(jsonb_build_object('kind', 'system_info', 'key', 'nif_version', 'value', h.nif_version))
   AND #{PluginWatch.served_clause("h.run_id")}
   AND #{withheld_lock_clause |> String.replace("$L", "h.deps_lock") |> String.replace("$E", "(h.compile_env_rule = 1 AND h.compile_env IS NOT NULL AND h.run_id IS NOT NULL)")}
   """
@@ -4224,7 +4229,13 @@ defmodule Portal.Catalog do
           "image_digest" => hn.image_digest,
           "native" => true,
           "elf" => %{"needs" => hn.elf_needs},
-          "origins" => hn.origins || []
+          "origins" => hn.origins || [],
+          # B1: served builds all carry it (`HostNative.served/3`); a client
+          # takes a build with `exact` by default, any other only with its
+          # opt-in.
+          "system_architecture" => hn.system_architecture,
+          "selection" => hn.selection,
+          "exact" => true
         }
         |> put_declared(hn.declared)
         |> put_manager(hn.manager)

@@ -27,7 +27,15 @@ defmodule Portal.HostNative.Ingest do
        compiled its ELF files in the run, which are refused
        (`Compatibility.NifOrigin.compiled_refusal/1`);
     4. the ELF facts (`Portal.Precompiled.ElfFacts`): every library the
-       files need and the symbol versions they need from it, read here.
+       files need and the symbol versions they need from it, read here;
+    5. B1, the exact-origin record (`Compatibility.NifSelection.check/1`):
+       a `selection` naming the one archive every verified origin names,
+       with the fields its name makes and a plain `https` URL ending in it,
+       and the downloader's reads of `system_architecture` and
+       `nif_version` as `system_info` compile inputs equal to the build's
+       own `system_architecture` and `nif_version`. A pass without it is
+       refused ("no exact origin: ..."): a client takes host-native builds
+       by default only by that record.
 
   A declared-absent probe that `Portal.Catalog.ModuleIndex.refusal/2`
   refuses is refused too. A refusal stores the build as `fail` with no files; Hex being unreachable
@@ -38,7 +46,7 @@ defmodule Portal.HostNative.Ingest do
 
   require Logger
 
-  alias Compatibility.{Elf, HostTriple, NifOrigin, StaticPriv}
+  alias Compatibility.{Elf, HostTriple, NifOrigin, NifSelection, StaticPriv}
   alias Portal.ArtifactStore
   alias Portal.Catalog.{Artifact, ArtifactMembership, HostNativeBuild, Ingestion}
   alias Portal.Catalog.ToolchainPriv
@@ -134,7 +142,14 @@ defmodule Portal.HostNative.Ingest do
   end
 
   defp without_files(attrs),
-    do: %{attrs | file_manifest: nil, native_files: nil, origins: nil, elf_needs: nil}
+    do: %{
+      attrs
+      | file_manifest: nil,
+        native_files: nil,
+        origins: nil,
+        elf_needs: nil,
+        selection: nil
+    }
 
   defp attrs(build, result, opts, status, reason, needs) do
     %{
@@ -148,6 +163,8 @@ defmodule Portal.HostNative.Ingest do
       otp: build["otp"],
       otp_full: build["otp_full"],
       nif_version: build["nif_version"],
+      system_architecture: build["system_architecture"],
+      selection: build["selection"],
       libc: build["libc"],
       glibc: build["glibc"],
       image_digest: opts.image_digest,
@@ -194,8 +211,17 @@ defmodule Portal.HostNative.Ingest do
          :ok <- loadable(elf, build["triple"]),
          {:ok, tarball} <- ToolchainPriv.signed_tarball(build, opts),
          :ok <- static_priv(static, tarball),
-         :ok <- origins(elf, build["origins"], tarball, opts.files_dir) do
+         :ok <- origins(elf, build["origins"], tarball, opts.files_dir),
+         :ok <- exact(build) do
       needs(priv)
+    end
+  end
+
+  # Step 5, on origins step 3 verified.
+  defp exact(build) do
+    case NifSelection.check(build) do
+      :ok -> :ok
+      {:error, reason} -> {:refused, "no exact origin: " <> reason}
     end
   end
 

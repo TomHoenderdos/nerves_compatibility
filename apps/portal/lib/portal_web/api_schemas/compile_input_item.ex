@@ -14,7 +14,9 @@ defmodule PortalWeb.ApiSchemas.CompileInputItem do
           "`platform_define` items carry `regex` and `matched`; `endian` items carry `value`, " <>
           "the build's byte order (`little` or `big`); `os_type` items carry `family` and, " <>
           "unless only the family can reach the build, `name`: the build's `:os.type/0`; " <>
-          "`config_all` items carry `app` and `entries`, the whole config the build compiled with.",
+          "`config_all` items carry `app` and `entries`, the whole config the build compiled with; " <>
+          "`system_info` items (host-native builds) carry `key` and `value`, what the build's VM " <>
+          "returned for a NIF downloader's `:erlang.system_info(key)` read.",
       type: :object,
       properties: %{
         kind: %Schema{
@@ -27,8 +29,16 @@ defmodule PortalWeb.ApiSchemas.CompileInputItem do
             "platform_define",
             "endian",
             "os_type",
-            "config_all"
+            "config_all",
+            "system_info"
           ]
+        },
+        key: %Schema{
+          type: :string,
+          enum: Compatibility.CompileInputs.system_info_keys(),
+          description:
+            "For `system_info`: the `:erlang.system_info/1` key; a client compares " <>
+              "`to_string(:erlang.system_info(key))` of its own VM with `value`, byte for byte."
         },
         regex: %Schema{
           type: :string,
@@ -91,7 +101,8 @@ defmodule PortalWeb.ApiSchemas.CompileInputItem do
             "For `env`: `base64url(:erlang.term_to_binary(:error | {:ok, binary}, " <>
               "[:deterministic]))`, or `unrecordable`, which matches nothing. For `endian`: " <>
               "`little` or `big`, the byte order the build's compile read, which a client " <>
-              "compares with its own `System.endianness/0`."
+              "compares with its own `System.endianness/0`. For `system_info`: the string the " <>
+              "build's VM returned."
         },
         set_by: %Schema{type: :string, enum: ["host", "build"]},
         inputs: %Schema{type: :string, enum: ["recorded", "unknown"]}

@@ -178,7 +178,20 @@ config :portal, Oban,
        # registry requests and the Hex reads of the closures it judges;
        # carries `:intake`, the web host's HTTP queue, as CoverageRefresh
        # does, off the single `:maintenance` slot.
-       {"19 6 * * *", Portal.Workers.ClosureDrift}
+       {"19 6 * * *", Portal.Workers.ClosureDrift},
+       # Hourly at :43, a minute no other entry here uses: queue host-native
+       # builds (B1) of the packages that download their NIF with
+       # rustler_precompiled or cc_precompiler, on every toolchain and
+       # triple, at most `max_per_run` a run (`Portal.Workers.HostNativeSweep`).
+       # Off by default and while the `host_native_enabled` setting is off;
+       # `NCC_HOST_NATIVE_SWEEP=1` turns it on. Rows only; carries `:maintenance`.
+       {"43 * * * *", Portal.Workers.HostNativeSweep},
+       # Daily at 05:57, a minute no other entry here uses: fetch the upstream
+       # archive of each served exact-origin host-native build again and
+       # revoke its builds when it changed or is gone
+       # (`Portal.Workers.HostNativeOriginCheck`). HTTP to third parties, so
+       # `:intake`, the web host's queue.
+       {"57 5 * * *", Portal.Workers.HostNativeOriginCheck}
      ]}
   ]
 
@@ -207,6 +220,14 @@ config :portal, Portal.Workers.LogRetention, budget_bytes: 2 * 1024 * 1024 * 102
 # catalogue against the whole registry, so a package stays visible until it is
 # actually rebuilt. See `Portal.Workers.UpdateCheck`.
 config :portal, Portal.Workers.UpdateCheck, enabled: true
+
+# B1 host-native builds: the hourly sweep that queues them is off until
+# `NCC_HOST_NATIVE_SWEEP=1` (after client 0.11.0 is published), at most
+# `max_per_run` builds a run; the daily origin re-check of served builds is
+# on (`NCC_HOST_NATIVE_ORIGIN_CHECK=0` turns it off), at most `max_per_run`
+# builds a run. Both do nothing while the `host_native_enabled` setting is off.
+config :portal, Portal.Workers.HostNativeSweep, enabled: false, max_per_run: 20
+config :portal, Portal.Workers.HostNativeOriginCheck, enabled: true, max_per_run: 50
 
 # Rebuilding the toolchain builds a new dependency release left behind, at
 # most `max_per_run` a run and one scheduled run a day; at most `scan_limit`

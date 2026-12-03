@@ -19,8 +19,11 @@ defmodule Portal.HostNative do
   (`config/runtime.exs`). The worker reports the triple of the VM it ran
   in, and the ingest refuses one the job did not ask for.
 
-  A build is served when it passed, is not revoked
-  (`Portal.Precompiled.HostNativeRevocation`), is not withheld
+  A build is served when it passed, carries the exact-origin record (B1:
+  `system_architecture` and a `selection` that passes
+  `Compatibility.NifSelection.check/1`), is not revoked
+  (`Portal.Precompiled.HostNativeRevocation`, or by the origin re-check
+  `Portal.Workers.HostNativeOriginCheck`), is not withheld
   (`Portal.Precompiled.Withheld`, as for any build), and every file its
   manifest lists is a stored membership of it.
   """
@@ -31,7 +34,9 @@ defmodule Portal.HostNative do
   alias Portal.Catalog.{ArtifactMembership, HostNativeBuild, Package}
   alias Portal.Precompiled.Withheld
 
-  @builder_version 1
+  # 2 (B1): builds record the exact-origin selection; rows of 1 have none
+  # and are never served.
+  @builder_version 2
 
   @doc "Whether host-native builds are queued and published."
   @spec enabled?() :: boolean()
@@ -125,13 +130,29 @@ defmodule Portal.HostNative do
   def served(package_id, package_name, withheld \\ Withheld.packages()) do
     if enabled?() do
       HostNativeBuild
-      |> Ash.Query.filter(package_id == ^package_id and status == :pass and is_nil(revoked_at))
+      |> Ash.Query.filter(
+        package_id == ^package_id and status == :pass and is_nil(revoked_at) and
+          not is_nil(selection) and not is_nil(system_architecture)
+      )
       |> Ash.read!(domain: Portal.Catalog)
+      |> Enum.filter(&exact?/1)
       |> Enum.reject(&withheld?(&1, package_name, withheld))
       |> reject_plugin_withheld()
     else
       []
     end
+  end
+
+  @doc "Whether a build carries the exact-origin record (`Compatibility.NifSelection.check/1`)."
+  @spec exact?(HostNativeBuild.t()) :: boolean()
+  def exact?(%HostNativeBuild{} = build) do
+    Compatibility.NifSelection.exact?(%{
+      "selection" => build.selection,
+      "origins" => build.origins,
+      "compile_inputs" => build.compile_inputs,
+      "nif_version" => build.nif_version,
+      "system_architecture" => build.system_architecture
+    })
   end
 
   # A build whose run ran a watched rebar3 plugin release

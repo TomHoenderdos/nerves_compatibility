@@ -41,11 +41,13 @@ defmodule PortalWeb.ApiSchemas.ManifestV2 do
                 items: ManifestBuild,
                 description:
                   "Host-native builds (`target: \"host_native\"`): a NIF package built for " <>
-                    "one glibc Linux `triple`, beams and priv ELF files together. Only a " <>
-                    "client whose project opted in (`host_native: true`) reads this key, " <>
-                    "and only on a host of the same triple whose libraries define every " <>
-                    "`elf.needs` version. Absent when empty or while the portal's " <>
-                    "`host_native_enabled` setting is off."
+                    "one glibc Linux `triple`, beams and priv ELF files together, each with " <>
+                    "the exact-origin record (`build.exact`, `build.selection`). Client " <>
+                    "0.11.0 and later read this key on a host of the same triple whose " <>
+                    "libraries define every `elf.needs` version, unless the project set " <>
+                    "`host_native: false`; earlier clients only with `host_native: true`. " <>
+                    "Absent when empty or while the portal's `host_native_enabled` setting " <>
+                    "is off."
               },
               foreign_priv: ForeignLists,
               relocated: RelocatedLists,

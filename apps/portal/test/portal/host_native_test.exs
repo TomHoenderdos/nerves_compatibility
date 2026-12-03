@@ -19,6 +19,13 @@ defmodule Portal.HostNativeTest do
   @elf Path.expand("../../../compatibility/test/fixtures/elf", __DIR__)
   @triple "aarch64-linux-gnu"
   @archive "libfx-v1.0.0-nif-2.17-aarch64-unknown-linux-gnu.so.tar.gz"
+  @arch "aarch64-unknown-linux-gnu"
+  @url "https://github.com/x/fx/releases/download/v1.0.0/" <> @archive
+  # B1: the downloader's reads of the triple and the NIF version.
+  @system_info [
+    %{"kind" => "system_info", "key" => "system_architecture", "value" => @arch},
+    %{"kind" => "system_info", "key" => "nif_version", "value" => "2.18"}
+  ]
 
   defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
   defp unique, do: "hnpkg_#{System.unique_integer([:positive])}"
@@ -52,6 +59,22 @@ defmodule Portal.HostNativeTest do
   defp entry(path, bytes, mode),
     do: %{"path" => path, "sha256" => sha(bytes), "size" => byte_size(bytes), "mode" => mode}
 
+  # The one archive the origins name, as the worker records it.
+  defp selection([%{"archive_sha256" => sum} | _]), do: selection(sum)
+
+  defp selection(sum) when is_binary(sum),
+    do: %{
+      "downloader" => "rustler_precompiled",
+      "archive" => @archive,
+      "archive_sha256" => sum,
+      "nif" => "2.17",
+      "target" => "aarch64-unknown-linux-gnu",
+      "variant" => nil,
+      "url" => @url
+    }
+
+  defp selection(_origins), do: nil
+
   defp result(name, tarball, origins) do
     %{
       "scope" => "host_native",
@@ -66,11 +89,13 @@ defmodule Portal.HostNativeTest do
         "otp" => "29",
         "otp_full" => "29.0.1",
         "nif_version" => "2.18",
+        "system_architecture" => @arch,
+        "selection" => selection(origins),
         "deps_lock" => %{},
         "package_checksum" => sha(tarball),
         "compile_env" => [],
         "compile_env_rule" => 1,
-        "compile_inputs" => [],
+        "compile_inputs" => @system_info,
         "judge_revision" => 19,
         "manager" => "mix",
         "origins" => origins,
@@ -98,7 +123,7 @@ defmodule Portal.HostNativeTest do
         version: "1.0.0",
         toolchain: "1.20/29",
         triple: @triple,
-        builder_version: 1,
+        builder_version: 2,
         hex_tarball: fn _name, _version -> {:ok, tarball} end,
         hex_outer_checksum: fn _name, _version -> {:ok, sha(tarball)} end
       },
@@ -138,7 +163,7 @@ defmodule Portal.HostNativeTest do
 
       assert {:ok, job} = HostNative.enqueue("fx", "1.0.0", triple: "aarch64-linux-gnu")
       assert job.queue == "host_native_aarch64"
-      assert %{"triple" => "aarch64-linux-gnu", "builder_version" => 1} = job.args
+      assert %{"triple" => "aarch64-linux-gnu", "builder_version" => 2} = job.args
 
       assert HostNative.enqueue("fx", "1.0.0", triple: "x86_64-linux-musl") ==
                {:error, :unknown_triple}
@@ -172,6 +197,8 @@ defmodule Portal.HostNativeTest do
 
       assert %{status: :pass, triple: @triple, nif_version: "2.18", origins: ^origins} = row
       assert row.elf_needs["libc.so.6"] == ["GLIBC_2.17"]
+      assert row.system_architecture == @arch
+      assert row.selection == selection(origins)
 
       shas =
         ArtifactMembership
@@ -180,6 +207,58 @@ defmodule Portal.HostNativeTest do
         |> Enum.map(& &1.sha256)
 
       assert sha(nif()) in shas
+    end
+
+    # B1: a build is served by default only with the record a client
+    # matches exactly, so the host checks it as it checks the origins: the
+    # one archive every origin names, what its name says, its URL, and the
+    # downloader's reads of the triple and the NIF version with the row's
+    # own values.
+    test "a pass without the exact-origin record is refused, with no files" do
+      {tarball, origins, blobs} = downloader()
+      [origin] = origins
+      good = selection(origins)
+      other = String.replace(@archive, "1.0.0", "1.0.1")
+
+      for {change, why} <- [
+            {&Map.delete(&1, "selection"), "records no selection"},
+            {&Map.put(&1, "selection", Map.delete(good, "url")), "records a malformed selection"},
+            {&Map.put(&1, "selection", %{good | "url" => "https://user@x.org/" <> @archive}),
+             "records a malformed selection"},
+            {&Map.put(&1, "selection", %{good | "nif" => "2.16"}),
+             "records a selection its archive name does not make"},
+            {&Map.put(&1, "selection", %{good | "archive_sha256" => sha("x")}),
+             "selects an archive its origins do not name"},
+            {&Map.put(&1, "origins", [origin, %{origin | "archive" => other}]),
+             "selects an archive its origins do not name"},
+            {&Map.put(&1, "compile_inputs", tl(@system_info)),
+             "records no system_architecture read"},
+            {&Map.put(&1, "compile_inputs", [hd(@system_info)]), "records no nif_version read"},
+            {&Map.put(&1, "nif_version", "2.17"),
+             "records a nif_version read that is not its VM's"},
+            {&Map.put(&1, "system_architecture", "aarch64-redhat-linux-gnu"),
+             "records a system_architecture read that is not its VM's"},
+            {&Map.delete(&1, "system_architecture"),
+             "records a system_architecture read that is not its VM's"}
+          ] do
+        name = unique()
+        result = update_in(result(name, tarball, origins), ["host_native_build"], change)
+
+        assert {:ok, %{status: :fail, reason: reason, file_manifest: nil, selection: nil} = row} =
+                 Ingest.ingest(result, opts(name, files_dir(blobs), tarball)),
+               why
+
+        assert reason in [
+                 "refused at ingest: no exact origin: " <> why,
+                 # An origin the host cannot verify fails before the record.
+                 "refused at ingest: names other origins than its files have"
+               ],
+               inspect({why, reason})
+
+        assert ArtifactMembership
+               |> Ash.Query.filter(host_native_build_id == ^row.id)
+               |> Ash.read!(domain: Catalog) == []
+      end
     end
 
     test "a native file outside priv is refused, with no files" do
@@ -318,12 +397,13 @@ defmodule Portal.HostNativeTest do
       result =
         result(name, tarball, origins)
         |> put_in(["host_native_build", "compile_observations"], %{"declared_absent" => [record]})
-        |> put_in(["host_native_build", "compile_inputs"], [item])
+        |> put_in(["host_native_build", "compile_inputs"], [item | @system_info])
 
-      assert {:ok, %{status: :pass, compile_inputs: [stored]}} =
+      assert {:ok, %{status: :pass, compile_inputs: [stored | system_info]}} =
                Ingest.ingest(result, opts(name, files_dir(blobs), tarball))
 
       assert stored == Map.delete(item, "declared")
+      assert system_info == @system_info
     end
 
     test "a result naming another triple than the job is refused whole" do
@@ -362,7 +442,7 @@ defmodule Portal.HostNativeTest do
         "version" => "1.0.0",
         "toolchain" => "1.20/29",
         "triple" => @triple,
-        "builder_version" => 1
+        "builder_version" => 2
       }
 
       assert :ok = perform_job(Portal.Workers.Ingest, args)
@@ -403,6 +483,11 @@ defmodule Portal.HostNativeTest do
 
       assert %{"triple" => @triple, "libc" => "glibc", "nif_version" => "2.18", "native" => true} =
                build
+
+      # B1: the exact-origin record a client takes the build by by default.
+      assert %{"exact" => true, "system_architecture" => @arch} = build
+      assert build["selection"] == selection(build["origins"])
+      assert build["compile_inputs"] == @system_info
 
       assert build["elf"]["needs"]["libc.so.6"] == ["GLIBC_2.17"]
       assert priv["sha256"] == sha(nif())
@@ -598,6 +683,60 @@ defmodule Portal.HostNativeTest do
       assert :ok = Portal.Precompiled.PluginWatch.mark_unrecorded()
       assert Catalog.precompiled_manifest_v2(name) == nil
       refute name in Catalog.packages_with_precompiled_files()
+    end
+
+    # B1: only an exact-origin build is served at all: a row without the
+    # record (one ingested before it existed) is listed nowhere, its files
+    # included.
+    test "a build without the exact-origin record is not served", %{name: name, row: row} do
+      on!()
+      assert [_] = HostNative.served(row.package_id, name)
+
+      id = Ecto.UUID.dump!(row.id)
+
+      for {column, value} <- [{"selection", row.selection}, {"system_architecture", @arch}] do
+        Portal.Repo.query!(
+          "UPDATE catalog_host_native_builds SET #{column} = NULL WHERE id = $1",
+          [id]
+        )
+
+        assert HostNative.served(row.package_id, name) == [], column
+        assert Catalog.precompiled_manifest_v2(name) == nil
+        refute Catalog.published_sha256?(sha(nif()))
+        refute name in Catalog.packages_with_precompiled_files()
+
+        Portal.Repo.query!("UPDATE catalog_host_native_builds SET #{column} = $2 WHERE id = $1", [
+          id,
+          value
+        ])
+
+        assert [_] = HostNative.served(row.package_id, name)
+      end
+
+      # A record whose system_info reads are not the row's own.
+      for inputs <- [
+            tl(@system_info),
+            [hd(@system_info)],
+            [hd(@system_info), %{hd(tl(@system_info)) | "value" => "2.17"}]
+          ] do
+        Portal.Repo.query!(
+          "UPDATE catalog_host_native_builds SET compile_inputs = $2 WHERE id = $1",
+          [id, inputs]
+        )
+
+        assert HostNative.served(row.package_id, name) == [], inspect(inputs)
+        refute HostNative.exact?(Ash.get!(HostNativeBuild, row.id, domain: Catalog))
+        refute Catalog.published_sha256?(sha(nif()))
+        refute name in Catalog.packages_with_precompiled_files()
+      end
+
+      Portal.Repo.query!(
+        "UPDATE catalog_host_native_builds SET compile_inputs = $2 WHERE id = $1",
+        [id, @system_info]
+      )
+
+      assert [_] = HostNative.served(row.package_id, name)
+      assert Catalog.published_sha256?(sha(nif()))
     end
 
     test "a revoked build is not served", %{name: name, row: row} do

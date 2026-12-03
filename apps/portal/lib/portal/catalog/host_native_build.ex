@@ -17,6 +17,16 @@ defmodule Portal.Catalog.HostNativeBuild do
   own reading of the published ELF files (`Portal.Precompiled.ElfFacts`),
   never the worker's; `native_files` and `origins` are the worker's facts,
   `origins` re-verified at ingest (`Portal.HostNative.Ingest`).
+
+  B1 (exact-origin builds): `system_architecture` is the builder VM's raw
+  `:erlang.system_info(:system_architecture)` and `selection` the one
+  upstream archive the NIF downloader selected (`Compatibility.NifSelection`:
+  `downloader`, `archive`, `archive_sha256`, `nif`, `target`, `variant`,
+  `url`), both checked at ingest; only a row with both is served
+  (`Portal.HostNative.served/3`). `origin_checked_at` is when
+  `Portal.Workers.HostNativeOriginCheck` last fetched the archive from its
+  `url` again and found the pinned bytes; a changed or missing archive
+  revokes the row instead.
   """
 
   use Ash.Resource,
@@ -30,6 +40,8 @@ defmodule Portal.Catalog.HostNativeBuild do
     :otp,
     :otp_full,
     :nif_version,
+    :system_architecture,
+    :selection,
     :libc,
     :glibc,
     :image_digest,
@@ -75,6 +87,10 @@ defmodule Portal.Catalog.HostNativeBuild do
     update :revoke do
       change(set_attribute(:revoked_at, &DateTime.utc_now/0))
     end
+
+    update :origin_checked do
+      change(set_attribute(:origin_checked_at, &DateTime.utc_now/0))
+    end
   end
 
   identities do
@@ -100,6 +116,8 @@ defmodule Portal.Catalog.HostNativeBuild do
     attribute(:otp, :string, public?: true)
     attribute(:otp_full, :string, public?: true)
     attribute(:nif_version, :string, public?: true)
+    attribute(:system_architecture, :string, public?: true)
+    attribute(:selection, :map, public?: true)
     attribute(:libc, :string, public?: true)
     attribute(:glibc, :string, public?: true)
     attribute(:image_digest, :string, public?: true)
@@ -120,6 +138,7 @@ defmodule Portal.Catalog.HostNativeBuild do
     attribute(:compile_observations, :map, public?: true)
     attribute(:finished_at, :utc_datetime_usec, public?: true)
     attribute(:revoked_at, :utc_datetime_usec, public?: true)
+    attribute(:origin_checked_at, :utc_datetime_usec, public?: true)
 
     create_timestamp(:inserted_at)
     update_timestamp(:updated_at)

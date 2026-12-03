@@ -481,6 +481,26 @@ if portal_available? do
       :ok
   end
 
+  # B1 host-native builds (`Portal.Workers.HostNativeSweep`,
+  # `Portal.Workers.HostNativeOriginCheck`): the same parsing, and the same
+  # reasoning about typos, as `NCC_UPDATE_CHECK`; each `_MAX` caps the builds
+  # one run takes, anything but a non-negative integer leaving the default.
+  for {var, worker} <- [
+        {"NCC_HOST_NATIVE_SWEEP", Portal.Workers.HostNativeSweep},
+        {"NCC_HOST_NATIVE_ORIGIN_CHECK", Portal.Workers.HostNativeOriginCheck}
+      ] do
+    case System.get_env(var) do
+      v when v in ["1", "true", "yes"] -> config :portal, worker, enabled: true
+      v when v in ["0", "false", "no"] -> config :portal, worker, enabled: false
+      _ -> :ok
+    end
+
+    case Integer.parse(System.get_env(var <> "_MAX", "")) do
+      {max, ""} when max >= 0 -> config :portal, worker, max_per_run: max
+      _ -> :ok
+    end
+  end
+
   # Same parsing, and the same reasoning about typos, as `NCC_UPDATE_CHECK`.
   case System.get_env("NCC_QUEUE_FILTER") do
     v when v in ["1", "true", "yes"] ->

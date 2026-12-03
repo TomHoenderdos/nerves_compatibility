@@ -164,7 +164,7 @@ defmodule Portal.Reports.PayloadTest do
   end
 
   test "known codes are the shared table" do
-    assert length(Payload.known_codes()) == 68
+    assert length(Payload.known_codes()) == 70
     assert "not_built_target" in Payload.known_codes()
 
     # In the client's table order (`Precompiled.Reason`).
@@ -173,16 +173,17 @@ defmodule Portal.Reports.PayloadTest do
 
     refute "unknown" in Payload.known_codes()
     # Appended: earlier codes keep their place.
-    assert List.last(Payload.known_codes()) == "probe_unknown"
+    assert List.last(Payload.known_codes()) == "nif_version_differs"
 
-    assert Enum.take(Payload.known_codes(), -24) ==
+    assert Enum.take(Payload.known_codes(), -26) ==
              ~w(platform_define_differs endian_differs os_type_differs triple_differs
                 nif_version_newer origin_unverified deterministic_not_built
                 foreign_priv_target_compiles foreign_priv_target_missing
                 foreign_priv_target_linked foreign_priv_conflict foreign_priv_rule_unknown
                 foreign_priv_device relocated_paths relocated_otp relocation_refused
                 relocated_path_spelling relocated_path_ascii relocated_path_envelope
-                config_all_differs closure_source probe_definer probe_otp_app probe_unknown)
+                config_all_differs closure_source probe_definer probe_otp_app probe_unknown
+                system_info_differs nif_version_differs)
   end
 
   describe "type confusion" do

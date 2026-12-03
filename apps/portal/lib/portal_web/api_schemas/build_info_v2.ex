@@ -139,7 +139,43 @@ defmodule PortalWeb.ApiSchemas.BuildInfoV2 do
           type: :string,
           description:
             "Host-native builds only: the NIF version of the VM it was built on; a " <>
-              "client takes it only when its own is no older."
+              "client takes it only when its own is the same (`exact` builds) or no older."
+        },
+        system_architecture: %Schema{
+          type: :string,
+          description:
+            "Host-native builds only: the raw `:erlang.system_info(:system_architecture)` " <>
+              "of the VM it was built on (`x86_64-pc-linux-gnu`)."
+        },
+        exact: %Schema{
+          type: :boolean,
+          enum: [true],
+          description:
+            "Host-native builds only: the build carries the exact-origin record, `selection` " <>
+              "and `system_info` compile inputs for the downloader's reads of " <>
+              "`system_architecture` and `nif_version`, which a client compares with its own " <>
+              "VM's byte for byte. Client 0.11.0 and later take such a build without the " <>
+              "`host_native` opt-in."
+        },
+        selection: %Schema{
+          type: :object,
+          description:
+            "Host-native builds only: the one upstream archive the package's NIF downloader " <>
+              "selected, which every `origins` entry names: what its name says the downloader " <>
+              "picked (`nif`, `target`, `variant`) and the `https` URL it was fetched from, " <>
+              "which the portal fetches again to revoke the build when the archive changes or " <>
+              "disappears.",
+          properties: %{
+            downloader: %Schema{type: :string, enum: ["rustler_precompiled", "elixir_make"]},
+            archive: %Schema{type: :string},
+            archive_sha256: %Schema{type: :string},
+            nif: %Schema{type: :string},
+            target: %Schema{type: :string},
+            variant: %Schema{type: :string, nullable: true},
+            url: %Schema{type: :string}
+          },
+          required: [:downloader, :archive, :archive_sha256, :nif, :target, :variant, :url],
+          additionalProperties: false
         },
         origins: %Schema{
           type: :array,

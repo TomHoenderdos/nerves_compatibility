@@ -809,9 +809,10 @@ What it lists:
   compiles the package against a closure without it. A world build whose `deps` came out equal
   to the version's build with or without its optional dependencies is not listed at all.
 - `versions[v].builds_host_native` — host-native builds (board #85): a NIF package built on a
-  toolchain image for one glibc Linux triple, `target: "host_native"`, read only by a client
-  whose project opted in (`config :precompiled, host_native: true`, clients after 0.7.1) on a
-  host that is not a Nerves target. Listed only while the portal's `host_native_enabled` setting
+  toolchain image for one glibc Linux triple, `target: "host_native"`, read by client 0.11.0
+  and later on such a host that is not a Nerves target unless the project set
+  `config :precompiled, host_native: false`, and by clients from 0.7.2 to 0.10.x only when the
+  project opted in (`host_native: true`). Listed only while the portal's `host_native_enabled` setting
   is on; absent otherwise, and absent when a version has none (a version with only host-native
   builds keeps `"builds": []`). Besides the toolchain build fields, `build` carries `triple`
   (`x86_64-linux-gnu` or `aarch64-linux-gnu`), `libc` (`"glibc"`), `otp_full`, `nif_version`,
@@ -832,8 +833,28 @@ What it lists:
   (`origin_unverified`), and every rule any other build has passes (lock checksum, closure,
   `compile_env`, `compile_inputs`). Another triple or libc misses as `triple_differs`. Before it
   installs one, the client reads every staged priv ELF file back: a 64-bit library of the host's
-  machine that an origin names, or it is not installed. The build
-  is ABI-compatible with what the host would compile, not byte-identical to it.
+  machine that an origin names, or it is not installed.
+
+  Exact origin (B1, builder version 2): every served build also carries `exact: true`,
+  `system_architecture` (the builder VM's raw `:erlang.system_info(:system_architecture)`) and
+  `selection`: the one upstream archive the package's NIF downloader selected, which every
+  `origins` entry names — `downloader` (`rustler_precompiled` or `elixir_make`), `archive`,
+  `archive_sha256`, what its name says the downloader picked (`nif`, `target`, `variant` or
+  null) and the plain `https` `url` it was fetched from. Its `compile_inputs` hold `system_info`
+  items (`kind`, `key`, `value`) for the downloader's own reads of `system_architecture` and
+  `nif_version` (and `wordsize` when read), the values the builder's VM returned, beside the
+  `env` items for every `TARGET_*`, force-build, legacy and mirror variable it read (recorded
+  unset) and the `compile_env` items for its force-build and variant config. The portal serves
+  only builds with this record, checked at ingest (`Compatibility.NifSelection.check/1`), and
+  fetches each served archive again from `url` once a week: another sum, a 404 or a 410 revokes
+  every build of it. Client 0.11.0 takes such a build without the opt-in when, beyond the rules
+  above, each `system_info` value equals `to_string(:erlang.system_info(key))` of its own VM
+  byte for byte (`system_info_differs`, "built where {0} is {1}, this VM has {2}"), the NIF
+  version equals its own (`nif_version_differs`, "built for NIF {0}, this VM has {1}") and every
+  origin names `selection`'s archive; the user's own compile then selects the same archive,
+  whose sum its own checksum file pins, so the installed files are the ones it would extract. A
+  build without `exact` (none is served today) is taken only with `host_native: true`, and is
+  ABI-compatible with what the host would compile, not byte-identical to it.
 - `versions[v].deterministic` — deterministic siblings: toolchain, pinned and firmware target builds
   compiled again, in the same run and on the same toolchain and lock, with
   `ERL_COMPILER_OPTIONS=deterministic`, read only by a
@@ -1323,7 +1344,9 @@ Reason codes: `hit`, `not_in_batch`, `not_built_version`,
 `system_bound_compile`, `env_differs`, `env_set_at_build`, `env_all`,
 `config_unrecorded`, `config_order_differs`, `rebar3_global_config`,
 `erl_compiler_options`, `platform_define_differs`, `endian_differs`, `os_type_differs`,
-`triple_differs`, `nif_version_newer`, `origin_unverified`, `deterministic_not_built`, and the
+`triple_differs`, `nif_version_newer`, `origin_unverified`, `deterministic_not_built`, the
+exact-origin codes of client 0.11.0, `system_info_differs` ("built where {0} is {1}, this VM has
+{2}") and `nif_version_differs` ("built for NIF {0}, this VM has {1}"), and the
 foreign priv codes of client 0.8.0: `foreign_priv_target_compiles` ("writes into {0}'s priv; {0}
 compiles from source in this run"), `foreign_priv_target_missing` ("writes into {0}'s priv; {0} is
 not in this build"), `foreign_priv_target_linked` ("writes into {0}'s priv, which links to its
