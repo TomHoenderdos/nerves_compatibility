@@ -50,6 +50,13 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   restore of the compiler options after its own compile cannot remove it,
   runs in the reviewed app's own window and can call the reviewed code and
   stash what it returns; it fails all of these.
+
+  Round 5 (review R4-I1): a nested compile is no longer a tamper by itself
+  (postgrex's own `Module.create/3`, compiled before oban in every Postgres
+  closure, cost oban's drop); a module defined twice, first loaded before
+  its own app's window, in two closure apps' builds, or created under a
+  reserved name is, as is a load from anywhere but a closure app's ebin
+  (`NccWorker.Portability`).
   """
 
   alias NccWorker.Portability.Context

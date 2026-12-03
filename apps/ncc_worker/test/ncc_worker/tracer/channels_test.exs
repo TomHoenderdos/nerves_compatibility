@@ -322,7 +322,6 @@ defmodule NccWorker.Tracer.ChannelsTest do
           {Code, :eval_file, ["x.exs"]},
           {Code, :with_diagnostics, [[], :f]},
           {Kernel.ParallelCompiler, :compile, [[]]},
-          {Module, :create, [X, :ok, []]},
           {Code, :eval_quoted_with_env, [:ok, [], %{}]},
           {Code, :eval_quoted_with_env, [:ok, [], %{}, []]},
           {Code, :load_file, ["x.exs"]},
@@ -424,9 +423,23 @@ defmodule NccWorker.Tracer.ChannelsTest do
 
     assert :unknown == classify(Mix.ProjectStack, :peek, [])
 
-    # `:persistent_term` for Mix's project cache (S24 fix round 2).
+    # `:persistent_term` for Mix's project cache (S24 fix round 2);
+    # GenServer and `:gen_server` for raw calls to Mix.ProjectStack (round 5).
     assert Enum.sort(Enum.uniq(for {m, _, _} <- mix, do: m)) ==
-             [Mix, Mix.Project, Mix.ProjectStack, Mix.State, Mix.Task, :ets, :persistent_term]
+             [
+               GenServer,
+               Mix,
+               Mix.Project,
+               Mix.ProjectStack,
+               Mix.State,
+               Mix.Task,
+               :ets,
+               :gen_server,
+               :persistent_term
+             ]
+
+    refute :ncc_tracer_channels.mix_entry(GenServer)
+    refute :ncc_tracer_channels.mix_entry(:gen_server)
 
     assert :ncc_tracer_channels.mix_entry(Mix.Task)
     assert :ncc_tracer_channels.mix_entry(Mix.ProjectStack)
@@ -817,6 +830,108 @@ defmodule NccWorker.Tracer.ChannelsTest do
           {:tab2list, [:elixir_config]}
         ],
         do: assert(:none == :ncc_tracer_channels.compiler_option(f, args), inspect({f, args}))
+  end
+
+  # S24 round 5 (Fable residual): `:telemetry.attach/4` and `attach_many/4`
+  # leave package code to run in whatever process emits the event. telemetry
+  # is a package, loaded only once its window built it: patterned then
+  # (late_patterns/1), never from the start.
+  test "telemetry's attach calls are deferred code, patterned once telemetry is built" do
+    for f <- [:attach, :attach_many] do
+      assert {:deferred, %{}} == classify(:telemetry, f, ["h", [:e], &Function.identity/1, nil])
+      refute {:telemetry, f, 4} in :ncc_tracer_channels.patterns()
+    end
+
+    assert :ncc_tracer_channels.late_patterns("telemetry") ==
+             [{:telemetry, :attach, 4}, {:telemetry, :attach_many, 4}]
+
+    assert :ncc_tracer_channels.late_patterns("other") == []
+    assert :unknown == classify(:telemetry, :execute, [[:e], %{}, %{}])
+  end
+
+  # S24 round 5 (review R4-I1): `Module.create/3` names the module it
+  # defines, which the reviewed rules compare with the closure's builds.
+  test "Module.create/3 is a nested compile that names its module" do
+    assert {:nested_compile, %{module: "Elixir.Foo.Bar"}} ==
+             classify(Module, :create, [Foo.Bar, :ok, []])
+
+    assert {:nested_compile, %{module: "<<\"x\">>"}} == classify(Module, :create, ["x", :ok, []])
+  end
+
+  # S24 round 5 (Fable residual, Opus M2): a call to Mix.ProjectStack's
+  # server that does not go through its API (`GenServer.call/cast`,
+  # `:gen_server.call/cast`, by its name or by the pid it had at the start)
+  # is a Mix state write: its handler runs the fun it is given, inside the
+  # stack's own process. Heads keep every other server out.
+  test "a raw call to Mix.ProjectStack's server is a mix_state write" do
+    mix = :ncc_tracer_channels.mix_patterns()
+
+    calls = [
+      {GenServer, :call, [Mix.ProjectStack, {:update_state, &Function.identity/1}]},
+      {GenServer, :call, [Mix.ProjectStack, {:get_stack, &Function.identity/1}, 5000]},
+      {GenServer, :cast, [Mix.ProjectStack, :x]},
+      {:gen_server, :call, [Mix.ProjectStack, {:update_stack, &Function.identity/1}]},
+      {:gen_server, :call, [Mix.ProjectStack, :x, :infinity]},
+      {:gen_server, :cast, [Mix.ProjectStack, :x]}
+    ]
+
+    for {m, f, args} <- calls do
+      assert {m, f, length(args)} in mix, inspect({m, f})
+      assert :ncc_tracer_channels.mix_state(m, f, length(args))
+      assert {:mix_state, %{fun: "write"}} == classify(m, f, args), inspect({m, f, args})
+      head = [Mix.ProjectStack | List.duplicate(:_, length(args) - 1)]
+      assert [{^head, []}] = :ncc_tracer_channels.mix_state_heads({m, f, length(args)})
+    end
+
+    pid = self()
+
+    assert [{[^pid, :_], []}] =
+             :ncc_tracer_channels.stack_pid_heads({GenServer, :call, 2}, pid)
+
+    assert [] == :ncc_tracer_channels.stack_pid_heads({:ets, :insert, 2}, pid)
+
+    for {m, f, args} <- [{GenServer, :call, [:other, :x]}, {:gen_server, :cast, [self(), :x]}],
+        do: assert(:unknown == classify(m, f, args), inspect({m, f, args}))
+
+    # Mix.ProjectStack's own API: its requests carry a local fun of its own
+    # (the API reaches GenServer.call by tail call, so no frame tells).
+    # A capture of one of its functions is no fun it made itself.
+    assert {:mix_state, %{fun: "write"}} ==
+             classify(GenServer, :call, [Mix.ProjectStack, {:get_stack, &Mix.ProjectStack.peek/0}])
+
+    {:ok, local} = stack_local_fun()
+
+    for {m, args} <- [
+          {GenServer, [Mix.ProjectStack, {:get_stack, local}]},
+          {GenServer, [Mix.ProjectStack, {:update_state, local}, :infinity]},
+          {:gen_server, [Mix.ProjectStack, {:update_stack, local}, :infinity]}
+        ],
+        do: assert(:unknown == classify(m, :call, args), inspect({m, args}))
+
+    assert {:mix_state, %{fun: "write"}} ==
+             classify(GenServer, :cast, [Mix.ProjectStack, {:get_stack, local}])
+  end
+
+  # A local fun Mix.ProjectStack itself made, as its API hands its server:
+  # taken from the stack's own call, traced in this VM.
+  defp stack_local_fun do
+    parent = self()
+    s = :trace.session_create(:ncc_s24_stack_fun, parent, [])
+
+    try do
+      :trace.process(s, Process.whereis(Mix.ProjectStack), true, [:call])
+      :trace.function(s, {Mix.ProjectStack, :handle_call, 3}, [], [:local])
+      Mix.ProjectStack.peek()
+
+      receive do
+        {:trace, _, :call, {Mix.ProjectStack, :handle_call, [{_tag, fun}, _from, _state]}} ->
+          {:ok, fun}
+      after
+        2000 -> :error
+      end
+    after
+      :trace.session_destroy(s)
+    end
   end
 
   test "patterned/3 says whether a call has a channel's pattern" do

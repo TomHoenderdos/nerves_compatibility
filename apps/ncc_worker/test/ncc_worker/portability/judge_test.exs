@@ -3634,10 +3634,12 @@ defmodule NccWorker.Portability.JudgeTest do
         "project_modules" => @pkg_loaded,
         "project_modules_over" => false,
         "foreign_loads" => [],
-        "mix_state_table" => "same"
+        "mix_state_table" => "same",
+        "reloaded" => [],
+        "reloaded_over" => false
       }
 
-      clean = %{"compiler_hooks" => false, "package_processes" => 0}
+      clean = %{"compiler_hooks" => false, "package_processes" => 0, "handlers" => 0}
       windows = Enum.map(r.windows, &Map.put_new(&1, :facts, %{open: clean, close: clean}))
       %{r | ending: Map.merge(defaults, r.ending), windows: windows}
     end
@@ -3715,7 +3717,7 @@ defmodule NccWorker.Portability.JudgeTest do
       write = &tamper.(&1, "mix_state", "Mix.State.write_cache/2", %{"fun" => "write"})
       nested = &tamper.(&1, "nested_compile", "Elixir.Code:compile_string/2", %{})
 
-      for extra <- [write.(15), write.(35), nested.(15), nested.(5)] do
+      for extra <- [write.(15), write.(35)] do
         v = clean(proj, report(proj, %{events: [extra]}), opts)
         assert %{native_clean: false} = v, inspect(extra)
 
@@ -3723,8 +3725,124 @@ defmodule NccWorker.Portability.JudgeTest do
                  "no: package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"
       end
 
-      v = clean(proj, report(proj, %{events: [nested.(45)]}), opts)
-      assert %{status: :pass, native_clean: true} = v, inspect(clean_stat(v))
+      # Round 5 (review R4-I1): a nested compile alone (postgrex's
+      # `Module.create/3` of a module of its own) changes nothing Mix
+      # compiled; one that defined a module twice is in `reloaded` (below).
+      for extra <- [nested.(15), nested.(5), nested.(45)] do
+        v = clean(proj, report(proj, %{events: [extra]}), opts)
+        assert %{status: :pass, native_clean: true} = v, inspect({extra, clean_stat(v)})
+      end
+    end
+
+    # Round 5 (review R4-I1): a module with two versions up to pkg's window
+    # close (the end line's `reloaded`, whoever defined it again), a
+    # `Module.create/3` of a module another closure app's build holds or of a
+    # `*.MixProject`/`*.Mixfile`, a package load not from a closure ebin, a
+    # `Mix.ProjectStack.prepend_after_compiler/2` call, and telemetry
+    # handlers attached at a window open or close.
+    test "a module defined twice, a reserved name, a load from elsewhere or a handler",
+         %{proj: proj, dir: dir} do
+      opts = clean_setup(proj, dir)
+
+      tampered =
+        "no: package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"
+
+      ending = fn r, map -> %{r | ending: Map.merge(loaded(r).ending, map)} end
+
+      for {map, clean?} <- [
+            {%{"reloaded" => [%{"module" => "Elixir.Pkg", "second" => 35}]}, false},
+            {%{"reloaded" => [%{"module" => "Elixir.Pkg", "second" => 15}]}, false},
+            {%{"reloaded" => [%{"module" => "Elixir.Pkg", "second" => nil}]}, false},
+            {%{"reloaded" => [%{"module" => "Elixir.Pkg", "second" => 45}]}, true},
+            {%{"reloaded_over" => true}, false},
+            {%{"reloaded" => nil}, false}
+          ] do
+        v = clean(proj, ending.(report(proj), map), opts)
+        assert %{status: :pass, native_clean: ^clean?} = v, inspect(map)
+        if not clean?, do: assert(clean_stat(v) == tampered)
+      end
+
+      ebin = Path.join(proj, "_build/host/lib/dep/ebin")
+      File.mkdir_p!(ebin)
+      put_beam(ebin, DepOwn, Path.join([proj, "deps", "dep", "lib", "dep_own.ex"]))
+      File.rename!(Path.join(ebin, "DepOwn.beam"), Path.join(ebin, "Elixir.DepOwn.beam"))
+
+      create = fn ts, module ->
+        ts
+        |> event("Module.create/3", "lib/x.ex", "nested_compile")
+        |> Map.put("arg", %{"module" => module})
+      end
+
+      own_ebin = Path.join(ebin, "Elixir.DepOwn")
+
+      load_abs = fn ts, file ->
+        ts
+        |> event("code:load_abs/1", "lib/x.ex", "module_compile")
+        |> Map.put("arg", %{"load" => true, "file" => file})
+      end
+
+      prepend =
+        15
+        |> event("Mix.ProjectStack.prepend_after_compiler/2", "lib/x.ex", "nested_compile")
+
+      for {extra, clean?} <- [
+            # dep's own module in dep's own window (10 to 20), as postgrex's
+            # `Postgrex.DefaultTypes`; from pkg's window or outside every
+            # window, another app's.
+            {create.(15, "Elixir.DepOwn"), true},
+            {create.(35, "Elixir.DepOwn"), false},
+            {create.(5, "Elixir.DepOwn"), false},
+            {create.(15, "Elixir.Pkg.MixProject"), false},
+            {create.(15, "Elixir.Other.Mixfile"), false},
+            {create.(15, "Elixir.BrandNew"), true},
+            {create.(45, "Elixir.Pkg.MixProject"), true},
+            {load_abs.(15, own_ebin), true},
+            {load_abs.(15, Path.join(dir, "elsewhere/Elixir.DepOwn")), false},
+            {load_abs.(15, "Elixir.DepOwn"), false},
+            {prepend, false}
+          ] do
+        v = clean(proj, report(proj, %{events: [extra]}), opts)
+
+        assert v.status == :pass and v.native_clean == clean?,
+               inspect({extra["ts"], extra["arg"], extra["mfa"], clean_stat(v)})
+      end
+
+      for side <- [:open, :close] do
+        r = loaded(report(proj))
+
+        windows =
+          Enum.map(r.windows, fn
+            %{app: "pkg"} = w -> put_in(w, [:facts, side, "handlers"], 1)
+            w -> w
+          end)
+
+        v = clean(proj, %{r | windows: windows}, opts)
+        assert %{status: :pass, native_clean: false} = v, inspect(side)
+      end
+
+      # A module of an app's build first loaded before that app's window
+      # (its built line's `early`): lazy loading can leave the earlier code
+      # the one that runs.
+      for {early, clean?} <- [
+            {[%{"module" => "Elixir.Pkg", "first" => 15}], false},
+            {[%{"module" => "Elixir.Pkg", "first" => nil}], false},
+            {:unknown, false},
+            {[], true},
+            {[%{"module" => "Elixir.Pkg", "first" => 45}], true}
+          ] do
+        r = report(proj)
+        built = %{"pkg" => %{digest: "d", files: 1, error: nil, early: early}}
+        v = clean(proj, %{r | built: built}, opts)
+        assert v.status == :pass and v.native_clean == clean?, inspect({early, clean_stat(v)})
+      end
+
+      # The same module name in two closure apps' builds.
+      dup = Path.join(proj, "_build/host/lib/pkg/ebin")
+      File.mkdir_p!(dup)
+      File.cp!(Path.join(ebin, "Elixir.DepOwn.beam"), Path.join(dup, "Elixir.DepOwn.beam"))
+      v = clean(proj, report(proj), opts)
+      assert %{status: :pass, native_clean: false} = v, inspect(clean_stat(v))
+      File.rm!(Path.join(dup, "Elixir.DepOwn.beam"))
     end
 
     # Round 3: a module package code loaded itself (S23's load recording,

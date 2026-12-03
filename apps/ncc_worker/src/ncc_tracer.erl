@@ -13,7 +13,7 @@
          foreign_loads/2, body_loaded_by_compiler/2,
          prepared_ref/2, on_load_ran/2, toolchain_code/2, installed_modules/2,
          project_modules/0, mix_state_table/1, table_name/1, compiler_hooks/1,
-         package_processes/4, below/2, origin/3]).
+         package_processes/4, below/2, origin/3, reloaded/0, handlers/1, early/2]).
 
 -include_lib("kernel/include/file.hrl").
 
@@ -391,6 +391,8 @@ init(Parent, Role, Dir, App, Depth, Script, Libs, Before) ->
     put(mix_state_tid, mix_state_tid(Role)),
     %% S24 round 4: the compiler options' table's id, the same way.
     put(config_tid, table_tid(Role, elixir_config)),
+    %% S24 round 5: Mix.ProjectStack's pid, for the heads of raw calls to it.
+    put(stack_pid, stack_pid(Role)),
     Canaries = canary_patterns(),
     _ = [quietly(fun() -> code:ensure_loaded(M) end) || {M, _, _} <- Patterns ++ Canaries],
     ok = hide_ebin(),
@@ -876,9 +878,20 @@ tid_heads(MFA) ->
                      ncc_tracer_channels:config_tid_heads(MFA, ConfigTid);
                  _ -> []
              end,
-    Mix ++ Config.
+    Stack = case get(stack_pid) of
+                Pid when is_pid(Pid) -> ncc_tracer_channels:stack_pid_heads(MFA, Pid);
+                _ -> []
+            end,
+    Mix ++ Config ++ Stack.
 
 mix_state_tid(Role) -> table_tid(Role, 'Elixir.Mix.State').
+
+stack_pid(main) ->
+    case (try whereis('Elixir.Mix.ProjectStack') catch _:_ -> undefined end) of
+        Pid when is_pid(Pid) -> Pid;
+        _ -> undefined
+    end;
+stack_pid(child) -> undefined.
 
 table_tid(main, Name) ->
     case (try ets:whereis(Name) catch _:_ -> undefined end) of
@@ -1299,6 +1312,11 @@ made_by_mix(_Class, Stack) -> ncc_tracer_stack:made_by_mix_strict(Stack, fun too
 %% id the tracer patterned (a ?MIX_TABLE call by id, the table perhaps
 %% deleted by now) or names Mix.State's table is named too.
 mix_state_args(ets, Args) -> [table_name(Arg) || Arg <- Args];
+mix_state_args(M, [Server | Rest]) when M =:= 'Elixir.GenServer'; M =:= gen_server ->
+    case is_pid(Server) andalso Server =:= get(stack_pid) of
+        true -> ['Elixir.Mix.ProjectStack' | Rest];
+        false -> [Server | Rest]
+    end;
 mix_state_args(_M, Args) -> Args.
 
 table_name(Tid) when is_reference(Tid) ->
@@ -1915,7 +1933,20 @@ window_facts(St) ->
     Pids = erlang:processes() -- [self(), St#st.watcher],
     #{compiler_hooks => compiler_hooks(elixir_config),
       package_processes => length(package_processes(Pids, St#st.initial, St#st.procs,
-                                                    fun toolchain/1))}.
+                                                    fun toolchain/1)),
+      handlers => handlers(telemetry_handler_table)}.
+
+%% S24 round 5: the telemetry handlers attached (`:telemetry.attach/4`,
+%% `attach_many/4`, telemetry's own named table), which run package code in
+%% whatever process emits the event; 0 without the table. telemetry is a
+%% package, not the toolchain: its functions cannot carry a pattern from the
+%% start (a module loaded mid-trace drops the window's integrity check), so
+%% its table is read here instead.
+handlers(Table) ->
+    case (try ets:info(Table, size) catch _:_ -> undefined end) of
+        Size when is_integer(Size) -> Size;
+        _ -> 0
+    end.
 
 %% Whether the compiler options in `Table` hold a hook: a tracers list that
 %% is not empty, a fun in parser_options; true when the table cannot be read.
@@ -1958,6 +1989,7 @@ info_modules(Info) ->
     Stack ++ Initial.
 
 request({window_open, App, Ts}, _From, St) ->
+    put({window_open, App}, Ts),
     write(St, (window_facts(St))#{kind => window_open, app => App, ts => Ts}),
     {ok, St#st{ensured_seen = #{}}};
 request({window_close, App, Ts, Delivered}, _From, St0) ->
@@ -1973,8 +2005,10 @@ request({closure, Packages, Deps}, _From, St) ->
     {ok, St};
 request({built, App, Dir}, _From, St) ->
     Fields = built_fields(ncc_tracer_digest, Dir),
-    write(St, Fields#{kind => built, app => App, ts => now_ns()}),
-    {ok, holder_patterns(App, Dir, St)};
+    {Early, EarlyOver} = early(filename:join(Dir, "ebin"), get({window_open, App})),
+    write(St, Fields#{kind => built, app => App, ts => now_ns(), early => Early,
+                      early_over => EarlyOver}),
+    {ok, late_patterns(App, Dir, holder_patterns(App, Dir, St))};
 request({sweep, _App}, _From, #st{sweep = off} = St) -> {ok, St};
 request({sweep, App}, _From, #st{sweep = {on, Expected}} = St) ->
     Result = try ncc_tracer_sweep:sweep(Expected)
@@ -2084,6 +2118,24 @@ holder_patterns(App, Dir, #st{holders_wanted = Wanted} = St) when is_map_key(App
           unpatterned = St#st.unpatterned orelse length(Loaded) =/= length(Mods)};
 holder_patterns(_App, _Dir, St) -> St.
 
+%% S24 round 5: the patterns of an app's own functions that are deferred code
+%% (ncc_tracer_channels:late_patterns/1, telemetry's attach calls), set once
+%% its window built it: its modules load from its ebin now, and every later
+%% window's calls are traced; a pattern lost later fails that window's check.
+late_patterns(App, Dir, #st{session = Session, set_depth = Depth} = St) ->
+    case ncc_tracer_channels:late_patterns(App) of
+        [] -> St;
+        MFAs ->
+            Ebin = filename:join(to_list(Dir), "ebin"),
+            _ = case lists:member(Ebin, code:get_path()) of
+                    true -> true;
+                    false -> code:add_pathz(Ebin)
+                end,
+            Patterns = [wanted(Session, MFA, match_spec(MFA, main, Depth))
+                        || {M, _, _} = MFA <- MFAs, code:ensure_loaded(M) =:= {module, M}],
+            St#st{wanted = St#st.wanted ++ Patterns}
+    end.
+
 beam_modules(Ebin) ->
     [list_to_atom(filename:basename(F, ".beam")) || F <- filelib:wildcard("*.beam", Ebin)].
 
@@ -2101,6 +2153,7 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
     Late = [atom_to_binary(M) || M <- St#st.unloaded, erlang:module_loaded(M)],
     {InMemory, InMemoryOver} = in_memory(),
     {Projects, ProjectsOver} = project_modules(),
+    {Reloaded, ReloadedOver} = reloaded(),
     write(St, (maps:merge(Checks, libs_fields(mapped_libs())))#{kind => 'end', ts => Ts,
                                                                 status => Status,
                       final_sentinel => St#st.final, overflow => St#st.overflow,
@@ -2108,6 +2161,7 @@ finish_trace(Status, Ts, Delivered, #st{fd = Fd, session = Session} = St1) ->
                       in_memory_over => InMemoryOver,
                       foreign_loads => foreign_loads(St#st.consolidated, St#st.closed),
                       project_modules => Projects, project_modules_over => ProjectsOver,
+                      reloaded => Reloaded, reloaded_over => ReloadedOver,
                       mix_state_table => mix_state_table(get(mix_state_tid))}),
     ok = write_out(Fd),
     _ = file:close(Fd),
@@ -2570,6 +2624,57 @@ project_name(M) ->
                       byte_size(Name) > Size andalso
                           binary:part(Name, byte_size(Name) - Size, Size) =:= Suffix
               end, [<<".MixProject">>, <<".Mixfile">>]).
+
+%% S24 round 5 (review R4-I1): the modules of an app's ebin, once its window
+%% closed, whose code was first prepared before that window opened (`Open`):
+%% some other code defined the name first, and with lazy loading (Elixir
+%% 1.19 and 1.20 load a compiled module only when something needs it) the
+%% app's own compile may never load its version, so code calling the module
+%% runs the earlier one. Each with that first time; `null` past the
+%% history's cap or with no open time (fail closed); at most ?MAX_EARLY,
+%% `true` when cut. Names that are no atom yet were never loaded.
+-define(MAX_EARLY, 50).
+
+early(Ebin, Open) ->
+    Names = (try filelib:wildcard("*.beam", unicode:characters_to_list(Ebin)) catch _:_ -> [] end),
+    Found = lists:sort([#{module => list_to_binary(Name), first => First}
+                        || File <- Names,
+                           Name <- [filename:basename(File, ".beam")],
+                           M <- existing_atom(Name),
+                           First <- early_first(get({prepared, M}), Open)]),
+    {lists:sublist(Found, ?MAX_EARLY), length(Found) > ?MAX_EARLY}.
+
+existing_atom(Name) ->
+    try [list_to_existing_atom(Name)] catch _:_ -> [] end.
+
+early_first(undefined, _Open) -> [];
+early_first(Prepared, Open) when is_list(Prepared), is_integer(Open) ->
+    case lists:min([First || {_Md5, First, _Last} <- Prepared]) of
+        First when First < Open -> [First];
+        _ -> []
+    end;
+early_first(_Prepared, _Open) -> [null].
+
+%% S24 round 5 (review R4-I1): every module that had two or more versions
+%% prepared during the trace (code_prepared/3 keeps each, a module body's
+%% own `elixir_compiler_N` never), with the first prepare time of its second
+%% version, `null` past the history's cap; sorted by name, at most
+%% ?MAX_RELOADED, `true` when cut. A module defined again, by a nested
+%% compile, a load or another package's compile of the same name, is one:
+%% the judge takes one up to a reviewed app's window close as a tamper
+%% (NccWorker.Portability). Called in the collector.
+-define(MAX_RELOADED, 200).
+
+reloaded() ->
+    Found = lists:sort([#{module => atom_to_binary(M), second => second_version(Prepared)}
+                        || {{prepared, M}, Prepared} <- get(), is_atom(M),
+                           not is_list(Prepared) orelse length(Prepared) >= 2]),
+    {lists:sublist(Found, ?MAX_RELOADED), length(Found) > ?MAX_RELOADED}.
+
+second_version(Prepared) when is_list(Prepared) ->
+    [_, {_Md5, First, _Last} | _] = lists:keysort(2, Prepared),
+    First;
+second_version(_Overflow) -> null.
 
 toolchain_code(M, Md5) ->
     case get({toolchain_code, M}) of

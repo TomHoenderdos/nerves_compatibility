@@ -68,7 +68,8 @@ defmodule NccWorker.TracerTest do
       build = Path.join([proj, "_build", "host", "lib", app])
       assert {:ok, digest, files} = :ncc_tracer_digest.dir(build)
       assert files >= 2
-      assert traced.report.built[app] == %{digest: digest, files: files, error: nil}
+      # S24 round 5: none of its modules was loaded before its window.
+      assert traced.report.built[app] == %{digest: digest, files: files, error: nil, early: []}
     end
   end
 

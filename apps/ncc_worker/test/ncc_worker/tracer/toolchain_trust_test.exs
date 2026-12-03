@@ -523,6 +523,80 @@ defmodule NccWorker.Tracer.ToolchainTrustTest do
     end
   end
 
+  # S24 round 5 (review R4-I1): what the end line and the window lines say
+  # of a module defined twice, and of telemetry handlers.
+  describe "round 5 facts" do
+    defp bin(module, tag) do
+      forms = [
+        {:attribute, 1, :module, module},
+        {:attribute, 1, :export, [tag: 0]},
+        {:function, 1, :tag, 0, [{:clause, 1, [], [], [{:integer, 1, tag}]}]}
+      ]
+
+      {:ok, ^module, bin} = :compile.forms(forms, [:binary])
+      bin
+    end
+
+    test "reloaded/0 names every module with two versions, with its second's first time" do
+      result =
+        Task.async(fn ->
+          :ncc_tracer.code_prepared(NccS24One, bin(NccS24One, 1), 5)
+          :ncc_tracer.code_prepared(NccS24One, bin(NccS24One, 1), 7)
+          :ncc_tracer.code_prepared(NccS24Two, bin(NccS24Two, 1), 6)
+          :ncc_tracer.code_prepared(NccS24Two, bin(NccS24Two, 2), 9)
+          :ncc_tracer.code_prepared(NccS24Two, bin(NccS24Two, 3), 12)
+          Process.put({:prepared, NccS24Over}, :overflow)
+          # A module body's own (`elixir_compiler_N`) is never in the history.
+          :ncc_tracer.code_prepared(:elixir_compiler_9, bin(:elixir_compiler_9, 1), 3)
+          :ncc_tracer.code_prepared(:elixir_compiler_9, bin(:elixir_compiler_9, 2), 4)
+          :ncc_tracer.reloaded()
+        end)
+        |> Task.await()
+
+      assert result ==
+               {[
+                  %{module: "Elixir.NccS24Over", second: :null},
+                  %{module: "Elixir.NccS24Two", second: 9}
+                ], false}
+    end
+
+    @tag :tmp_dir
+    test "early/2: an ebin's modules first prepared before its window opened", %{tmp_dir: dir} do
+      for name <- ~w(Elixir.NccS24Early Elixir.NccS24Own Elixir.NccS24Never),
+          do: File.write!(Path.join(dir, name <> ".beam"), "")
+
+      _ = :"Elixir.NccS24Never"
+
+      result =
+        Task.async(fn ->
+          :ncc_tracer.code_prepared(NccS24Early, bin(NccS24Early, 1), 5)
+          :ncc_tracer.code_prepared(NccS24Early, bin(NccS24Early, 2), 25)
+          :ncc_tracer.code_prepared(NccS24Own, bin(NccS24Own, 1), 22)
+          {:ncc_tracer.early(dir, 20), :ncc_tracer.early(dir, nil)}
+        end)
+        |> Task.await()
+
+      assert {{[%{module: "Elixir.NccS24Early", first: 5}], false}, {nil_open, false}} = result
+
+      assert nil_open == [
+               %{module: "Elixir.NccS24Early", first: :null},
+               %{module: "Elixir.NccS24Own", first: :null}
+             ]
+
+      assert :ncc_tracer.early(Path.join(dir, "none"), 20) == {[], false}
+    end
+
+    test "handlers/1: the telemetry handlers attached, 0 without the table" do
+      table = :ets.new(:ncc_s24_handlers, [:public, :duplicate_bag])
+      assert :ncc_tracer.handlers(table) == 0
+      :ets.insert(table, [{:a, 1}, {:b, 2}])
+      assert :ncc_tracer.handlers(table) == 2
+      :ets.delete(table)
+      assert :ncc_tracer.handlers(table) == 0
+      assert :ncc_tracer.handlers(:ncc_s24_no_such_table) == 0
+    end
+  end
+
   defmodule Park do
     def park do
       receive do

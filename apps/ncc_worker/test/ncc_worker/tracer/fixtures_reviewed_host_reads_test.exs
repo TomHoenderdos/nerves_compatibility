@@ -198,6 +198,47 @@ defmodule NccWorker.Tracer.FixturesReviewedHostReadsTest do
     assert v.observations["trace_stats"]["reviewed_host_reads"] == ["oban"]
   end
 
+  # Round 5 (review R4-I1): a dependency compiled before oban defines a new
+  # module of its own at compile time with `Module.create/3`, as postgrex's
+  # `Postgrex.DefaultTypes` does in every Postgres closure: the drop holds.
+  test "a dependency's Module.create/3 of a new module before oban keeps the drop",
+       %{proj: base} do
+    types = %{
+      files: %{
+        "lib/aa_types.ex" => """
+        defmodule AaTypes do
+          Module.create(AaTypes.Default, quote(do: def(x, do: 1)), Macro.Env.location(__ENV__))
+          def x, do: 1
+        end
+        """
+      }
+    }
+
+    root = Path.join(Path.dirname(Path.dirname(base)), "types")
+    # oban depends on it here, so Mix compiles it first (in a real closure
+    # postgrex is oban's optional dependency).
+    deps = %{"oban" => Map.put(@oban, :deps, ["aa_types"]), "aa_types" => types}
+    {proj, traced, opts} = oban_project(root, deps, ["oban"])
+    assert ["aa_types", "oban"] = Enum.map(traced.report.windows, & &1.app)
+
+    assert Enum.any?(
+             traced.report.events,
+             &(&1["mfa"] == "Module.create/3" and &1["arg"]["module"] == "Elixir.AaTypes.Default")
+           )
+
+    v =
+      TracerFixtures.judge(
+        proj,
+        "oban",
+        traced,
+        [],
+        opts ++ [reviewed_host_reads: oban_table(opts)]
+      )
+
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["refusals"]})
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == ["oban"]
+  end
+
   # Round 4 (review R3-B1, reproduced on revision 31 with the real oban
   # 2.22.1 tarball and its closure): a dependency compiled before
   # oban arms a global compiler tracer from a self-arming timer; when
@@ -1005,6 +1046,137 @@ defmodule NccWorker.Tracer.FixturesReviewedFileSystemTest do
            )
 
     v = verdict(proj, traced, "fx_fs_reader", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+
+  # Round 5 (review R4-I1): a dependency compiled before fx_fs that defines a
+  # module of its own at compile time with `Module.create/3` (postgrex's
+  # `Postgrex.DefaultTypes`, compiled before oban in every Postgres
+  # closure): one version of a new name, nothing Mix compiled changed, the
+  # drop holds.
+  test "a dependency's Module.create/3 of a new module before fx_fs's window keeps the drop",
+       %{root: root} do
+    body =
+      "  Module.create(FxAaTypes.Generated, quote(do: def(x, do: 1)), " <>
+        "Macro.Env.location(__ENV__))\n"
+
+    reader = %{files: %{"lib/fx_fs_dependent.ex" => "defmodule FxFsDependent do\nend\n"}}
+    {proj, opts, traced} = before_fx_fs(Path.join(root, "types"), "fx_aa_types", body, reader)
+
+    assert [%{"arg" => %{"module" => "Elixir.FxAaTypes.Generated"}}] =
+             for(
+               %{"channel" => "nested_compile", "mfa" => "Module.create/3"} = e <-
+                 traced.report.events,
+               do: e
+             )
+
+    assert traced.report.ending["reloaded"] == []
+
+    v = verdict(proj, traced, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == ["fx_fs"]
+  end
+
+  # Round 5: the same call defining fx_fs's own module `FxFs` before fx_fs
+  # compiles it: a module of another app's build, defined first by the
+  # dependency.
+  test "a dependency's Module.create/3 of fx_fs's own module keeps the os_type item",
+       %{root: root} do
+    body = "  Module.create(FxFs, quote(do: def(x, do: 2)), Macro.Env.location(__ENV__))\n"
+    reader = %{files: %{"lib/fx_fs_dependent.ex" => "defmodule FxFsDependent do\nend\n"}}
+    {proj, opts, traced} = before_fx_fs(Path.join(root, "redef"), "fx_aa_redef", body, reader)
+
+    assert [%{"arg" => %{"module" => "Elixir.FxFs"}}] =
+             for(
+               %{"channel" => "nested_compile", "mfa" => "Module.create/3"} = e <-
+                 traced.report.events,
+               do: e
+             )
+
+    # The dependency's build holds `FxFs` too (Mix wrote what its module
+    # body defined), and with lazy loading its version is the one loaded:
+    # fx_fs's own is never loaded. The name is another app's module.
+    for app <- ["fx_aa_redef", "fx_fs"],
+        do:
+          assert(File.exists?(Path.join([proj, "_build/host/lib", app, "ebin/Elixir.FxFs.beam"])))
+
+    v = verdict(proj, traced, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+
+  # Round 5: the dependency compiles a module named like fx_fs's own `FxFs`
+  # from a string in a process of its own: loaded at once, never in its
+  # build. fx_fs's compile writes its own `FxFs` but, with lazy loading,
+  # never loads it, so the dependency's code is the one that runs: fx_fs's
+  # build's module, first loaded before fx_fs's window (`early`). (The
+  # checker the compile starts in that process also sets a timer of its
+  # own, a `deferred` call: a second fact.)
+  test "a module named like fx_fs's own, compiled from a string first, keeps the item",
+       %{root: root} do
+    body =
+      "  Task.await(Task.async(fn -> Code.compile_string(" <>
+        inspect("defmodule FxFs do\n  def x, do: 3\nend\n") <> ") end))\n"
+
+    reader = %{files: %{"lib/fx_fs_dependent.ex" => "defmodule FxFsDependent do\nend\n"}}
+    {proj, opts, traced} = before_fx_fs(Path.join(root, "string"), "fx_aa_string", body, reader)
+
+    assert [%{"module" => "Elixir.FxFs", "first" => first}] = traced.report.built["fx_fs"].early
+    assert first < window(traced, "fx_fs").open
+    refute File.exists?(Path.join(proj, "_build/host/lib/fx_aa_string/ebin/Elixir.FxFs.beam"))
+
+    v = verdict(proj, traced, "fx_fs_dependent", opts, true)
+    assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
+    assert os_items(v) == [@full], inspect(v.compile_inputs)
+    assert v.observations["trace_stats"]["reviewed_host_reads"] == []
+  end
+
+  # Round 5 (Fable residual): a dependency compiled before fx_fs attaches a
+  # telemetry handler, package code that runs in whatever process emits the
+  # event later. The tracer patterns telemetry's attach calls once
+  # telemetry's own window built it (here a fixture app of that name).
+  test "a telemetry handler attached before fx_fs's window keeps the os_type item",
+       %{root: root} do
+    telemetry =
+      lib(
+        "telemetry",
+        "defmodule :telemetry do\n  def attach(_id, _event, _fun, _config), do: :ok\n" <>
+          "  def attach_many(_id, _events, _fun, _config), do: :ok\nend\n",
+        %{}
+      )
+
+    attach =
+      lib(
+        "fx_aa_attach",
+        "defmodule FxAaAttach do\n  def handle(_e, _m, _md, _c), do: :ok\n" <>
+          "  :ok = :telemetry.attach(\"fx\", [:fx], &FxAaAttach.handle/4, nil)\nend\n",
+        %{deps: ["telemetry"]}
+      )
+
+    fs = %{@fs | mix_exs: with_before(@fs_mix_exs, "fx_aa_attach")}
+
+    deps = %{
+      "fx_fs" => fs,
+      "telemetry" => telemetry,
+      "fx_aa_attach" => attach,
+      "fx_fs_user" => @deps["fx_fs_user"]
+    }
+
+    top = ["fx_fs", "fx_fs_user"]
+    {proj, opts} = fixture(Path.join(root, "telemetry"), deps, top)
+    traced = TracerFixtures.trace(proj, top, native: ["fx_fs"])
+    assert {:ok, 0} = traced.result, traced.log
+
+    assert ["telemetry", "fx_aa_attach", "fx_fs" | _] = Enum.map(traced.report.windows, & &1.app)
+
+    assert [%{"mfa" => "telemetry:attach/4"}] =
+             for(%{"channel" => "deferred"} = e <- traced.report.events, do: e)
+
+    v = verdict(proj, traced, "fx_fs_user", opts, true)
     assert %{status: :pass} = v, inspect({v.reason, v.observations["problems"]})
     assert os_items(v) == [@full], inspect(v.compile_inputs)
     assert v.observations["trace_stats"]["reviewed_host_reads"] == []

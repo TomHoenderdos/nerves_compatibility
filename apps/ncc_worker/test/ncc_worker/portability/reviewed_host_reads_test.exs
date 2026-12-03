@@ -292,7 +292,7 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         "children" => children
       }
 
-    @clean %{"compiler_hooks" => false, "package_processes" => 0}
+    @clean %{"compiler_hooks" => false, "package_processes" => 0, "handlers" => 0}
 
     defp window(app, open, close),
       do: %{
@@ -332,7 +332,9 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
               "integrity_ok" => true,
               "delivered" => true,
               "foreign_loads" => [],
-              "mix_state_table" => "same"
+              "mix_state_table" => "same",
+              "reloaded" => [],
+              "reloaded_over" => false
             },
             @libs
           )
@@ -452,13 +454,38 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       for extra <- [
             event.(5, "deferred", "timer:apply_after/4", %{}),
             event.(15, "deferred", "erlang:send_after/3", %{}),
-            event.(5, "nested_compile", "Elixir.Code:compile_string/2", %{}),
             event.(5, "module_compile", "code:load_binary/3", %{"load" => true}),
-            event.(5, "mix_state", "Elixir.Mix.ProjectStack:post_config/1", %{"fun" => "write"})
+            event.(5, "mix_state", "Mix.ProjectStack.post_config/1", %{"fun" => "write"}),
+            event.(5, "mix_state", "GenServer.call/2", %{"fun" => "write"}),
+            event.(5, "nested_compile", "Mix.ProjectStack.prepend_after_compiler/2", %{}),
+            event.(5, "nested_compile", "Module.create/3", %{
+              "module" => "Elixir.Oban.MixProject"
+            })
           ] do
         v = judge(proj, at(reads(), 15) ++ [extra])
         assert %{status: :skip} = v, inspect(extra)
         assert refused?(v, "inet:gethostname/0"), inspect(extra)
+      end
+
+      # Round 5 (review R4-I1): a nested compile alone (postgrex's own
+      # `Module.create/3`, compiled before oban in every Postgres closure)
+      # keeps the drop; a module defined twice up to oban's close does not.
+      for extra <- [
+            event.(5, "nested_compile", "Elixir.Code:compile_string/2", %{}),
+            event.(5, "nested_compile", "Module.create/3", %{
+              "module" => "Elixir.Postgrex.DefaultTypes"
+            })
+          ] do
+        assert %{status: :pass} = v = judge(proj, at(reads(), 15) ++ [extra]), inspect(extra)
+        assert v.observations["trace_stats"]["reviewed_host_reads"] == ["oban"]
+      end
+
+      for {second, status} <- [{5, :skip}, {15, :skip}, {nil, :skip}, {25, :pass}] do
+        r = report(proj, at(reads(), 15))
+        reloaded = [%{"module" => "Elixir.Oban.Config", "second" => second}]
+        r = %{r | ending: Map.put(r.ending, "reloaded", reloaded)}
+        v = Portability.judge(proj, "pkg", r, [], judge_opts(proj))
+        assert v.status == status, inspect(second)
       end
 
       v = judge(proj, at(reads(), 15) ++ [event.(25, "deferred", "timer:apply_after/4", %{})])
@@ -913,8 +940,8 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         delivered: true,
         libs: @libs2,
         facts: %{
-          open: %{"compiler_hooks" => false, "package_processes" => 0},
-          close: %{"compiler_hooks" => false, "package_processes" => 0}
+          open: %{"compiler_hooks" => false, "package_processes" => 0, "handlers" => 0},
+          close: %{"compiler_hooks" => false, "package_processes" => 0, "handlers" => 0}
         }
       }
 
@@ -979,7 +1006,12 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
 
       ending =
         Map.merge(
-          %{"foreign_loads" => [], "mix_state_table" => "same"},
+          %{
+            "foreign_loads" => [],
+            "mix_state_table" => "same",
+            "reloaded" => [],
+            "reloaded_over" => false
+          },
           Map.merge(report.ending, %{"project_modules" => loads, "project_modules_over" => false})
         )
 
@@ -1083,12 +1115,14 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
       write = &tamper.(&1, "mix_state", "Mix.State.write_cache/2", %{"fun" => "write"})
       nested = &tamper.(&1, "nested_compile", "Elixir.Code:compile_string/2", %{})
 
-      for extra <- [write.(5), write.(15), nested.(5), nested.(15), Map.delete(write.(5), "ts")] do
+      for extra <- [write.(5), write.(15), Map.delete(write.(5), "ts")] do
         v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
         assert %{compile_inputs: [@linux]} = v, inspect({extra["ts"], extra["channel"], v.reason})
       end
 
-      for extra <- [write.(25), write.(35), nested.(35)] do
+      # Round 5 (review R4-I1): a nested compile alone defines nothing Mix
+      # compiled again; the end line's `reloaded` says when one did.
+      for extra <- [write.(25), write.(35), nested.(5), nested.(15), nested.(35)] do
         v = fs_judge(ctx.proj, "pkg", fs_events(ctx.proj, 15) ++ [extra], ctx.opts)
         assert %{status: :pass, compile_inputs: []} = v, inspect({extra["ts"], v.reason})
       end
@@ -1213,7 +1247,9 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
           "project_modules" => @fs_loads,
           "project_modules_over" => false,
           "foreign_loads" => [],
-          "mix_state_table" => "same"
+          "mix_state_table" => "same",
+          "reloaded" => [],
+          "reloaded_over" => false
         })
 
       judged = fn r ->
@@ -1289,6 +1325,72 @@ defmodule NccWorker.Portability.ReviewedHostReadsTest do
         v = fs_judge(ctx.proj, "pkg", events, ctx.opts)
         assert %{compile_inputs: [@linux]} = v, inspect(below)
       end
+    end
+
+    # Round 5 (review R4-I1): a module defined twice up to file_system's
+    # window close (whoever defined it again), or telemetry handlers attached
+    # at a window open or close up to it, keep the item; a module defined
+    # twice after it does not.
+    test "a module defined twice or a telemetry handler up to file_system's window", ctx do
+      report = fs_report(ctx.proj, "pkg", fs_events(ctx.proj, 15), %{})
+
+      base = %{
+        "project_modules" => @fs_loads,
+        "project_modules_over" => false,
+        "foreign_loads" => [],
+        "mix_state_table" => "same",
+        "reloaded" => [],
+        "reloaded_over" => false
+      }
+
+      judged = fn r, extra ->
+        r = %{r | ending: report.ending |> Map.merge(base) |> Map.merge(extra)}
+        Portability.judge(ctx.proj, "pkg", r, ["file_system"], ctx.opts)
+      end
+
+      assert %{status: :pass, compile_inputs: []} = judged.(report, %{})
+
+      for {extra, items} <- [
+            {%{"reloaded" => [%{"module" => "Elixir.FileSystem", "second" => 15}]}, [@linux]},
+            {%{"reloaded" => [%{"module" => "Elixir.FileSystem", "second" => 5}]}, [@linux]},
+            {%{"reloaded" => [%{"module" => "Elixir.Other", "second" => nil}]}, [@linux]},
+            {%{"reloaded_over" => true}, [@linux]},
+            {%{"reloaded" => [%{"module" => "Elixir.FileSystem", "second" => 25}]}, []}
+          ] do
+        v = judged.(report, extra)
+        assert %{status: :pass, compile_inputs: ^items} = v, inspect(extra)
+      end
+
+      windows =
+        Enum.map(report.windows, fn
+          %{app: "file_system"} = w -> put_in(w, [:facts, :close, "handlers"], 2)
+          w -> w
+        end)
+
+      assert %{compile_inputs: [@linux]} = judged.(%{report | windows: windows}, %{})
+
+      # A module of file_system's build first loaded before its window.
+      for {early, items} <- [
+            {[%{"module" => "Elixir.FileSystem", "first" => 5}], [@linux]},
+            {:unknown, [@linux]},
+            {[], []}
+          ] do
+        built = %{"file_system" => %{digest: "d", files: 1, error: nil, early: early}}
+        v = judged.(%{report | built: built}, %{})
+        assert %{status: :pass, compile_inputs: ^items} = v, inspect(early)
+      end
+
+      # The same module name in two closure apps' builds.
+      [{mod, bin}] = Code.compile_string("defmodule NccS24Dup do\nend\n", "nofile")
+      :code.purge(mod)
+      :code.delete(mod)
+
+      for app <- ["file_system", "other"] do
+        ebin = Path.join([ctx.proj, "_build/host/lib", app, "ebin"])
+        File.write!(Path.join(ebin, "Elixir.NccS24Dup.beam"), bin)
+      end
+
+      assert %{compile_inputs: [@linux]} = judged.(report, %{})
     end
 
     test "file_system's own build keeps its item with the name", ctx do

@@ -65,7 +65,9 @@ defmodule NccWorker.Tracer.Report do
   `compiler_options`, and each window keeps what its open and close lines
   said of compiler hooks and package processes as `facts` (`%{open:,
   close:}`, `nil` for a line with neither); `NccWorker.Portability`'s
-  reviewed rules read both (S24 round 4).
+  reviewed rules read both (S24 round 4). A `built` entry also keeps
+  `early`, the app's modules first loaded before its window opened, or
+  `:unknown` (S24 round 5).
 
   A `built` line follows each window: the digest of the dependency's `ebin`
   and `priv` as its compile left them (`:ncc_tracer_digest`), kept per app in
@@ -364,17 +366,26 @@ defmodule NccWorker.Tracer.Report do
   # writes it before the next window opens. A second one, or one anywhere
   # else, makes the app's digest an error.
   defp built(r, app, l) do
-    case {Map.has_key?(r.built, app), r.windows} do
-      {true, _} ->
-        built_error("duplicate")
+    built =
+      case {Map.has_key?(r.built, app), r.windows} do
+        {true, _} ->
+          built_error("duplicate")
 
-      {false, [%{app: ^app, close: close} | _]} when is_integer(close) ->
-        built_digest(l)
+        {false, [%{app: ^app, close: close} | _]} when is_integer(close) ->
+          built_digest(l)
 
-      _ ->
-        built_error("out_of_order")
-    end
+        _ ->
+          built_error("out_of_order")
+      end
+
+    Map.put(built, :early, early(l))
   end
+
+  # S24 round 5: the app's modules first loaded before its window opened
+  # (`:ncc_tracer`'s `early`), `:unknown` when the list was cut or is not
+  # there.
+  defp early(%{"early" => list, "early_over" => false}) when is_list(list), do: list
+  defp early(_l), do: :unknown
 
   defp built_digest(%{"digest" => digest, "files" => files})
        when is_binary(digest) and is_integer(files),
@@ -463,7 +474,7 @@ defmodule NccWorker.Tracer.Report do
   # package processes (`NccWorker.Portability`'s reviewed rules), nil when the
   # line has neither.
   defp facts(l) do
-    case Map.take(l, ["compiler_hooks", "package_processes"]) do
+    case Map.take(l, ["compiler_hooks", "package_processes", "handlers"]) do
       empty when empty == %{} -> nil
       facts -> facts
     end

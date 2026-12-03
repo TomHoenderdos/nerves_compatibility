@@ -252,6 +252,38 @@ defmodule NccWorker.Tracer.ReportTest do
     assert read(dir, clean()).compiler_options == []
   end
 
+  # S24 round 5: a built line's `early` modules (first loaded before the
+  # app's window opened); a list cut or missing is unknown.
+  test "a built line keeps its early modules", %{tmp_dir: dir} do
+    built = fn app, extra ->
+      Map.merge(%{"kind" => "built", "app" => app, "digest" => "d", "files" => 1}, extra)
+    end
+
+    lines = clean()
+
+    with_built =
+      Enum.flat_map(lines, fn
+        %{"kind" => "window_close", "app" => "r3"} = l ->
+          [
+            l,
+            built.("r3", %{
+              "early" => [%{"module" => "Elixir.X", "first" => 5}],
+              "early_over" => false
+            })
+          ]
+
+        %{"kind" => "window_close", "app" => "pkg"} = l ->
+          [l, built.("pkg", %{})]
+
+        l ->
+          [l]
+      end)
+
+    r = read(dir, with_built)
+    assert %{early: [%{"module" => "Elixir.X", "first" => 5}]} = r.built["r3"]
+    assert %{early: :unknown} = r.built["pkg"]
+  end
+
   test "every failed integrity or delivery check is a problem", %{tmp_dir: dir} do
     for {lines, problem} <- [
           {replace(clean(), "window_close", "r3", %{"integrity_ok" => false}),
@@ -616,25 +648,29 @@ defmodule NccWorker.Tracer.ReportTest do
       assert r.problems == []
 
       assert r.built == %{
-               "r3" => %{digest: "aa", files: 3, error: nil},
-               "pkg" => %{digest: nil, files: nil, error: "too_large"}
+               "r3" => %{digest: "aa", files: 3, error: nil, early: :unknown},
+               "pkg" => %{digest: nil, files: nil, error: "too_large", early: :unknown}
              }
     end
 
     test "a second line for the same app makes its digest an error", %{tmp_dir: dir} do
       lines = with_built() |> List.insert_at(7, @r3_built)
       r = read(dir, lines)
-      assert r.built["r3"] == %{digest: nil, files: nil, error: "duplicate"}
+      assert r.built["r3"] == %{digest: nil, files: nil, error: "duplicate", early: :unknown}
     end
 
     test "a line that is not right after its own window close is an error", %{tmp_dir: dir} do
       # Inside r3's window, before its close.
       inside = clean() |> List.insert_at(5, @r3_built)
-      assert read(dir, inside).built["r3"] == %{digest: nil, files: nil, error: "out_of_order"}
+
+      assert read(dir, inside).built["r3"] ==
+               %{digest: nil, files: nil, error: "out_of_order", early: :unknown}
 
       # After pkg's window opened.
       late = clean() |> List.insert_at(7, @r3_built)
-      assert read(dir, late).built["r3"] == %{digest: nil, files: nil, error: "out_of_order"}
+
+      assert read(dir, late).built["r3"] ==
+               %{digest: nil, files: nil, error: "out_of_order", early: :unknown}
     end
   end
 

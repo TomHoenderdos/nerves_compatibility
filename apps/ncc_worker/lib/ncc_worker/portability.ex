@@ -92,10 +92,11 @@ defmodule NccWorker.Portability do
   native release (`ReviewedNative`, pinned by its outer checksum; general
   A2 is parked) with exactly its reviewed closure, its mix.exs module the
   one Mix compiled, no package code having changed Mix or the compiler,
-  started a nested compile, loaded a module itself or left code to run
-  before its window closed (and no `foreign_loads`, Mix's state table the
-  one patterned, no compiler hook and no package process alive at a window
-  open or close up to it), and nothing in the
+  defined a module twice or under a reserved name, loaded a module from
+  outside the closure's ebins or left code to run before its window closed
+  (and no `foreign_loads`, Mix's state table the one patterned, no compiler
+  hook, package process or telemetry handler at a window open or close up
+  to it), and nothing in the
   trace leaves room for a native step of its own (`native_clean_problem/4`:
   rule 2 and `native_side` on, its manager mix or rebar3 as its verified
   tarball gives, no reviewed rebar3 hook of its own, no `native_build`
@@ -1655,11 +1656,24 @@ defmodule NccWorker.Portability do
   # and when a window's open or close saw a compiler hook in force or a
   # package process alive, or said neither (its facts, `Report`), at that
   # open or close.
+  # Round 5 (review R4-I1): a nested compile or a package load is no longer
+  # one by itself (postgrex's own `Module.create/3`, compiled before oban in
+  # every Postgres closure, made oban's drop refuse). What one of them can
+  # change for a reviewed read is a module its code calls, and that module
+  # then has two versions: any module with a second version (the end line's
+  # `reloaded`, whoever defined it again, a nested compile, a load or another
+  # package's compile of the same name; `reloaded_over` or no list counts
+  # for the whole trace) is one at the time of that second version. So are,
+  # at their own time, a `Module.create/3` of a module another closure app's
+  # build holds or of a `*.MixProject`/`*.Mixfile`, a package load that is
+  # not a `code:load_abs` of a closure app's ebin, a
+  # `Mix.ProjectStack.prepend_after_compiler/2` call, and telemetry handlers
+  # attached at a window open or close (the window facts' `handlers`).
   defp tamper_times(report, ctx) do
     times =
       for event <- report.events,
-          tamper?(event),
           Context.owner(ctx, event) != :wrapper,
+          tamper?(event, ctx),
           do: if(is_integer(event["ts"]), do: event["ts"])
 
     hooks =
@@ -1668,9 +1682,47 @@ defmodule NccWorker.Portability do
           do: if(is_integer(line["ts"]), do: line["ts"])
 
     facts = Enum.flat_map(report.windows, &window_tampers/1)
-    all = times ++ hooks ++ facts
+    defined = reloaded_times(report) ++ early_times(report) ++ duplicate_times(ctx)
+    all = times ++ hooks ++ facts ++ defined
     if trace_kept?(report), do: all, else: [nil | all]
   end
+
+  # A module of an app's build whose code was first loaded before that app's
+  # window opened (its built line's `early`): Elixir 1.19 and 1.20 load a
+  # compiled module only when something needs it, so the earlier code can
+  # stay the one that runs. At that first time; `:unknown` counts for the
+  # whole trace.
+  defp early_times(%Report{built: built}) when is_map(built),
+    do: Enum.flat_map(built, fn {_app, entry} -> built_early(entry) end)
+
+  defp early_times(_report), do: []
+
+  defp built_early(%{early: list}) when is_list(list), do: Enum.map(list, &first_time/1)
+  defp built_early(%{early: _unknown}), do: [nil]
+  defp built_early(_entry), do: []
+
+  defp first_time(%{"first" => first}) when is_integer(first), do: first
+  defp first_time(_entry), do: nil
+
+  # The same module name in two closure apps' builds: which one runs depends
+  # on the code path. For the whole trace.
+  defp duplicate_times(ctx) do
+    names =
+      for app <- Map.keys(ctx.deps),
+          ebin = Context.ebin(ctx, app),
+          is_binary(ebin),
+          beam <- Path.wildcard(Path.join(ebin, "*.beam")),
+          do: Path.basename(beam)
+
+    if length(names) == length(Enum.uniq(names)), do: [], else: [nil]
+  end
+
+  defp reloaded_times(%Report{ending: %{"reloaded" => list, "reloaded_over" => false}})
+       when is_list(list) do
+    for entry <- list, do: if(is_map(entry) and is_integer(entry["second"]), do: entry["second"])
+  end
+
+  defp reloaded_times(_report), do: [nil]
 
   defp window_tampers(window) do
     facts = Map.get(window, :facts) || %{}
@@ -1680,14 +1732,51 @@ defmodule NccWorker.Portability do
         do: if(is_integer(ts), do: ts)
   end
 
-  defp clean_facts?(%{"compiler_hooks" => false, "package_processes" => 0}), do: true
+  defp clean_facts?(%{"compiler_hooks" => false, "package_processes" => 0, "handlers" => 0}),
+    do: true
+
   defp clean_facts?(_facts), do: false
 
-  defp tamper?(%{"channel" => "nested_compile"}), do: true
-  defp tamper?(%{"channel" => "deferred"}), do: true
-  defp tamper?(%{"channel" => "mix_state", "arg" => %{"fun" => "write"}}), do: true
-  defp tamper?(%{"channel" => "module_compile", "arg" => %{"load" => true}}), do: true
-  defp tamper?(_event), do: false
+  defp tamper?(%{"channel" => "deferred"}, _ctx), do: true
+  defp tamper?(%{"channel" => "mix_state", "arg" => %{"fun" => "write"}}, _ctx), do: true
+
+  defp tamper?(%{"channel" => "nested_compile", "mfa" => mfa} = event, ctx) do
+    case mfa do
+      "Mix.ProjectStack.prepend_after_compiler/2" -> true
+      "Module.create/3" -> reserved_module?(get_in(event, ["arg", "module"]), event, ctx)
+      _ -> false
+    end
+  end
+
+  defp tamper?(%{"channel" => "module_compile", "arg" => %{"load" => true} = arg} = event, ctx),
+    do: not closure_ebin_load?(event["mfa"], arg["file"], ctx)
+
+  defp tamper?(_event, _ctx), do: false
+
+  # A module name a `Module.create/3` may not take without changing what Mix
+  # compiles: a mix.exs project module, or a module of another closure app's
+  # build. A name that is not a string counts.
+  defp reserved_module?(module, event, ctx) when is_binary(module) do
+    String.ends_with?(module, [".MixProject", ".Mixfile"]) or
+      case Map.get(ctx.modules, module) do
+        nil -> false
+        app -> app != Context.owner(ctx, event)
+      end
+  end
+
+  defp reserved_module?(_module, _event, _ctx), do: true
+
+  # A `code:load_abs/1,2` of a beam in a closure app's own ebin (an absolute
+  # path whose dir is that ebin); any other load is from elsewhere.
+  defp closure_ebin_load?("code:load_abs/" <> _, file, ctx) when is_binary(file) do
+    Path.type(file) == :absolute and
+      Enum.any?(Map.keys(ctx.deps), fn app ->
+        ebin = Context.ebin(ctx, app)
+        is_binary(ebin) and Context.realpath(Path.dirname(file)) == ebin
+      end)
+  end
+
+  defp closure_ebin_load?(_mfa, _file, _ctx), do: false
 
   defp trace_kept?(%Report{ending: %{"foreign_loads" => [], "mix_state_table" => "same"}}),
     do: true

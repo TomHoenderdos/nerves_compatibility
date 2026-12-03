@@ -5,6 +5,7 @@
 -export([patterns/0, probe_mfas/0, patterned/3, classify/3, chars/1, term_bin/1, module_load/3,
          checker_module/1, mix_patterns/0, mix_entry/1, mix_state/3, mix_state_heads/1,
          mix_state_tid_heads/2, config_tid_heads/2, compiler_option/2, deferred/3,
+         stack_pid_heads/2, late_patterns/1,
          path_os_frames/0, path_os_frame/3, os_family_callers/0, checker_pool_frames/0,
          path_os_read/3, returned_mfas/0, returned_mfa/3, returned_value/4,
          returned_term/4, recorded/1, value_etf/1, value_b64/1]).
@@ -40,9 +41,21 @@
                    {gen_event, swap_handler, [3]}, {gen_event, swap_sup_handler, [3]},
                    {sys, replace_state, [2, 3]}, {sys, change_code, [4, 5]}]).
 
+%% S24 round 5 (Fable residual): telemetry's handlers too, which run package
+%% code in whatever process emits the event. telemetry is a package, not on
+%% the code path at the start: its functions are patterned once its own
+%% window built it (late_patterns/1, ncc_tracer), never from the start (a
+%% pattern on a module loaded mid-trace fails the window's check).
+-define(LATE_DEFERRED, [{telemetry, attach, [4]}, {telemetry, attach_many, [4]}]).
+
 deferred(M, F, A) ->
     lists:any(fun({M1, F1, As}) -> M1 =:= M andalso F1 =:= F andalso lists:member(A, As) end,
-              ?DEFERRED).
+              ?DEFERRED ++ ?LATE_DEFERRED).
+
+%% The patterns to set once `App`'s window has built it (ncc_tracer, at its
+%% built line): telemetry's attach calls.
+late_patterns(<<"telemetry">>) -> [{M, F, A} || {M, F, As} <- ?LATE_DEFERRED, A <- As];
+late_patterns(_App) -> [].
 
 patterns() ->
     [{os, type, 0}, {os, version, 0}, {erlang, system_info, 1},
@@ -257,7 +270,15 @@ module_load(M, F, A) -> lists:member({M, F, A}, ?MODULE_LOADS).
                            {persistent_term, put, [2]},
                            {persistent_term, erase, [1]}]
         ++ [{'Elixir.Mix.ProjectStack', PsF, [PsA]} || {PsF, PsA} <- ?PROJECT_STACK_WRITES]
+        ++ ?STACK_CALLS
         ++ [{ets, TableF, TableAs} || {TableF, TableAs, _, _} <- ?MIX_TABLE]).
+%% S24 round 5: a call to Mix.ProjectStack's server that does not go through
+%% its API (its handlers run the fun they are given inside the stack's own
+%% process), by its name (heads) or by its pid at the start
+%% (stack_pid_heads/2). Mix's own API calls are not one
+%% (stack_api_message/1).
+-define(STACK_CALLS, [{'Elixir.GenServer', call, [2, 3]}, {'Elixir.GenServer', cast, [2]},
+                      {gen_server, call, [2, 3]}, {gen_server, cast, [2]}]).
 -define(PROJECT_STACK_WRITES, [{on_clean_slate, 1}, {clear_stack, 0}, {post_config, 1},
                                {pop_post_config, 1}, {merge_config, 1}, {on_recursing_root, 1},
                                {loaded_config, 2}, {reset_config_mtime, 0}, {compile_env, 1},
@@ -295,7 +316,8 @@ mix_patterns() -> [{M, F, A} || {M, F, As} <- ?NESTED_MIX ++ ?MIX_STATE, A <- As
 
 mix_entry(M) ->
     lists:keymember(M, 1, ?NESTED_MIX) orelse
-        (M =/= ets andalso M =/= persistent_term andalso lists:keymember(M, 1, ?MIX_STATE)).
+        (M =/= ets andalso M =/= persistent_term andalso not lists:keymember(M, 1, ?STACK_CALLS)
+         andalso lists:keymember(M, 1, ?MIX_STATE)).
 
 mix_state(M, F, A) ->
     lists:any(fun({M1, F1, As}) -> M1 =:= M andalso F1 =:= F andalso lists:member(A, As) end,
@@ -319,6 +341,11 @@ mix_state_heads({'Elixir.Mix.State', fetch, 1}) -> [{[target], []}];
 mix_state_heads({ets, lookup, 2}) -> table_heads([]);
 mix_state_heads({ets, lookup_element, 3}) -> table_heads(['_']);
 mix_state_heads({ets, lookup_element, 4}) -> table_heads(['_', '_']);
+mix_state_heads({M, F, A}) when M =:= 'Elixir.GenServer'; M =:= gen_server ->
+    case stack_call(M, F, A) of
+        true -> [{['Elixir.Mix.ProjectStack' | lists:duplicate(A - 1, '_')], []}];
+        false -> undefined
+    end;
 mix_state_heads({persistent_term, put, 2}) -> [{[{'Elixir.Mix.State', '_'}, '_'], []}];
 mix_state_heads({persistent_term, erase, 1}) -> [{[{'Elixir.Mix.State', '_'}], []}];
 mix_state_heads({ets, F, A}) ->
@@ -339,6 +366,32 @@ mix_state_tid_heads({ets, F, A}, Tid) ->
         _ -> []
     end;
 mix_state_tid_heads(_MFA, _Tid) -> [].
+
+%% S24 round 5: the heads of a ?STACK_CALLS call by Mix.ProjectStack's pid
+%% `Pid` at the start; [] for any other call.
+stack_pid_heads({M, F, A}, Pid) ->
+    case stack_call(M, F, A) of
+        true -> [{[Pid | lists:duplicate(A - 1, '_')], []}];
+        false -> []
+    end;
+stack_pid_heads(_MFA, _Pid) -> [].
+
+%% A request Mix.ProjectStack's own API sends its server: `{get_stack, Fun}`,
+%% `{update_stack, Fun}` or `{update_state, Fun}` with a fun Mix.ProjectStack
+%% itself defines (a local fun of that module). The API makes its calls by
+%% tail call, so its frame is not on the stack to tell; the fun it hands the
+%% server is. Anything else (a package's fun, a capture, a cast) is a raw
+%% call.
+stack_api_message({Tag, Fun})
+  when (Tag =:= get_stack orelse Tag =:= update_stack orelse Tag =:= update_state),
+       is_function(Fun) ->
+    erlang:fun_info(Fun, module) =:= {module, 'Elixir.Mix.ProjectStack'}
+        andalso erlang:fun_info(Fun, type) =:= {type, local};
+stack_api_message(_Message) -> false.
+
+stack_call(M, F, A) ->
+    lists:any(fun({M1, F1, As}) -> M1 =:= M andalso F1 =:= F andalso lists:member(A, As) end,
+              ?STACK_CALLS).
 
 %% S24 round 4: the heads of a ?MIX_TABLE write to the compiler options'
 %% table (`elixir_config`) by the id `Tid` it had at the start; [] for any
@@ -647,7 +700,14 @@ specific('Elixir.Kernel.ParallelCompiler', _F, _Args) -> {nested_compile, #{}};
 specific('Elixir.Mix.Task', F, [Task | Rest]) when (F =:= run orelse F =:= rerun), length(Rest) =< 1 ->
     nested_compile(compile_task(Task));
 specific('Elixir.Mix.ProjectStack', prepend_after_compiler, [_, _]) -> {nested_compile, #{}};
-specific('Elixir.Module', create, [_, _, _]) -> {nested_compile, #{}};
+specific('Elixir.Module', create, [Mod, _, _]) -> {nested_compile, #{module => term_name(Mod)}};
+specific(M, F, ['Elixir.Mix.ProjectStack', Message | _] = Args)
+  when (M =:= 'Elixir.GenServer' orelse M =:= gen_server) andalso (F =:= call orelse F =:= cast)
+       andalso length(Args) =< 3 ->
+    case F =:= call andalso stack_api_message(Message) of
+        true -> unknown;
+        false -> mix_state_write()
+    end;
 specific('Elixir.Module', eval_quoted, Args) when length(Args) >= 2, length(Args) =< 4 ->
     {module_compile, #{eval => true}};
 specific(elixir_module, compile, [_Meta, _Module, _Block, _Vars, _Prune, Env]) ->

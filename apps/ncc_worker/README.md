@@ -576,10 +576,11 @@ passes, the package is such a release (`"not a reviewed release"`), its closure 
 its reviewed dependencies (`"closure not as reviewed"`), its `mix.exs` module had exactly one version, loaded before
 every window (a path dependency) or inside its own window (a Hex dependency, which Mix compiles only when it compiles
 it) (`"mix.exs module not the one Mix compiled"`), no package code changed Mix's state (or reached its table's id) or
-the compiler options, started a nested compile, loaded a module itself or left code to run later (a timer, a handler, a
-replaced process state) before its window closed, no write to the compiler options installed a hook (a global tracer or
-a parser-options fun) and no window open or close up to then saw one in force or a package process alive, the end line
-lists no `foreign_loads` and Mix's state table at the end is the one the tracer patterned
+the compiler options, defined a module twice or under a name another closure app's build holds, loaded a module from
+anywhere but a closure app's ebin or left code to run later (a timer, a handler, a replaced process state) before its
+window closed, no write to the compiler options installed a hook (a global tracer or a parser-options fun) and no window
+open or close up to then saw one in force, a package process alive or a telemetry handler attached, the end line lists
+no `foreign_loads` and Mix's state table at the end is the one the tracer patterned
 (`"package code changed Mix or the compiler, compiled, loaded or left code to run before its window closed"`), both
 flags are on,
 Mix built it with the manager its verified tarball gives (`mix` or `rebar3`), it is not a reviewed rebar3 hook's app
@@ -1535,20 +1536,32 @@ prepared before every window (a path dependency's `mix.exs`, loaded with the dep
 own window (a Hex dependency's, which Mix compiles only when it compiles it), and no package code may have written
 Mix's state (its functions, its project cache in `:persistent_term`, its table by name or by the id it had when the
 trace started, and any call that gives that id or the table's name, `:ets.whereis/1`, `:ets.info/1,2`, `:ets.all/0`;
-observed as `mix_state_writes`), started a nested compile or loaded a module itself (S23's load recording:
-`erlang:load_module/2`, `erlang:prepare_loading/2`, `code:load_binary/3`, `code:load_abs/1,2`, any name) before
+observed as `mix_state_writes`) or loaded a module itself (S23's load recording: `erlang:load_module/2`,
+`erlang:prepare_loading/2`, `code:load_binary/3`, `code:load_abs/1,2` but of a closure app's own ebin, any name) before
 file_system's window closed: a forged module written into Mix's project cache would otherwise be the only version, and
-a forged module loaded from a literal binary is refused by its load alone, second version or not. For the whole
+a forged module loaded from a literal binary is refused by its load alone, second version or not. A nested compile is
+not one by itself (round 5: postgrex's own `Module.create/3` of `Postgrex.DefaultTypes` comes before oban in every
+Postgres closure); what one can change is a module the reviewed code calls, so these are, up to the app's window close:
+any module with a second version (the end line's `reloaded`; cut or missing counts), a module of an app's build first
+loaded before that app's window (its `built` line's `early`: with lazy loading, Elixir 1.19 and 1.20 load a compiled
+module only when something needs it, so the earlier code can stay the one that runs), the same module name in two
+closure apps' builds, and a `Module.create/3` of a `*.MixProject`/`*.Mixfile` or of a module another closure app's
+build holds. For the whole
 trace, the end line must list no `foreign_loads` (other code under a module the Elixir install or OTP ships) and say
 Mix's state table is still the one the tracer patterned (`mix_state_table` `"same"`: a table made again has an id no
 pattern names); a trace with either fact missing is refused too. Round 4 (review R3-B1): neither may package code
 have left code to run later (`deferred`: `timer:apply_after`, `apply_interval`, `apply_repeatedly`, `send_after`,
 `send_interval`, `erlang:send_after`, `start_timer`, a logger or `gen_event` handler, `sys:replace_state` or
-`change_code`) or written Mix.ProjectStack (its `post_config`, merged into the next project Mix pushes, and the other
-writers), no write to the compiler options' table, Mix's own included, may have installed a hook (a `compiler_option`
+`change_code`) or written Mix.ProjectStack (its `post_config`, merged into the next project Mix pushes, the other
+writers, `prepend_after_compiler/2`, and from round 5 any call to its server not made by its own API: `GenServer` or
+`:gen_server` `call`/`cast` by its name or pid with anything but a request carrying a fun Mix.ProjectStack made), no
+write to the compiler options' table, Mix's own included, may have installed a hook (a `compiler_option`
 line with `hook`: a non-empty `tracers` list, which Mix merges into every later compile, or a fun in
 `parser_options`), and every window open and close up to file_system's close must have seen no hook in force and no
-package process alive (the window line's `compiler_hooks` and `package_processes`, missing counts as seen). And both
+package process alive or (round 5) a telemetry handler attached (the window line's `compiler_hooks`,
+`package_processes` and `handlers`, missing counts as seen; telemetry is a package, so its `attach`/`attach_many`
+calls are patterned only once telemetry's own window built it, as `deferred`, and its handler table is read too). And
+both
 reads must have Mix's alias runner, `Mix.Task.run_alias/6`, right under `file_system/1` (the tracer's `below`): a
 dependency's compiler tracer, armed from a timer so Mix's restore of the compiler options cannot remove it, runs
 file_system's alias fun inside file_system's own compile, from the module Mix compiled, and stashes what it returns.

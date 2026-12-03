@@ -186,7 +186,9 @@ defmodule NccWorker.Portability.Events do
       start) is a target read too (S24 round 3). A write to Mix's state
       (`fun` `"write"`: its functions, its project cache, its table by name
       or id, and `:ets.whereis/1`, `:ets.info/1,2` of it and `:ets.all/0`;
-      S24 round 4, Mix.ProjectStack's writers) is observed as
+      S24 round 4, Mix.ProjectStack's writers; round 5, a `GenServer` or
+      `:gen_server` call or cast to its server not made by its own API) is
+      observed as
       `mix_state_writes`. Any other `mix_state` function could not be
       judged.
     * Deferred code (`deferred`, S24 round 4): a timer that applies a
