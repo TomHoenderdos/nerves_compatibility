@@ -287,8 +287,14 @@ defmodule PortalWeb.DashboardLive do
   # paired with its `pass_rate_per_system/0` entry when the catalog has one.
   # A board with no result yet (nothing has been built for it) has no card,
   # the same way a target grid shows `not_built` rather than a phantom 0%.
+  #
+  # The arch label is `BoardOrder.groups/0`'s own short label ("arm32",
+  # "arm64", "rv", "x86"), not the group atom stringified: `:riscv64` and
+  # `:x86_64` would otherwise print as "riscv64" and "x86_64" instead of the
+  # spec's "rv" and "x86".
   defp board_cards(rates) do
     by_pkg = Map.new(rates, &{&1.system_pkg, &1})
+    arch_labels = Map.new(BoardOrder.groups(), &{&1.group, &1.label})
 
     for board <- BoardOrder.boards(),
         board.group != :host,
@@ -296,7 +302,7 @@ defmodule PortalWeb.DashboardLive do
       %{
         system_pkg: board.system_pkg,
         name: board.name,
-        arch: Atom.to_string(board.group),
+        arch: Map.fetch!(arch_labels, board.group),
         pass: rate.pass,
         total: rate.total,
         rate: rate.rate

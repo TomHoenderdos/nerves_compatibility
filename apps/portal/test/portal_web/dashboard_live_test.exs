@@ -80,6 +80,31 @@ defmodule PortalWeb.DashboardLiveTest do
       assert html =~ ~r/>\s*mangopi_mq_pro\s*</
     end
 
+    # The arch label is `BoardOrder.groups/0`'s short group label ("rv",
+    # "x86"), not the group atom stringified -- `:riscv64` and `:x86_64`
+    # would otherwise print as "riscv64" and "x86_64" instead of the spec's
+    # "rv" and "x86".
+    test "the arch label is the spec's short group label", %{conn: conn} do
+      ingest_systems("archpkg", %{
+        "nerves_system_mangopi_mq_pro" => %{"status" => "pass"},
+        "nerves_system_x86_64" => %{"status" => "pass"}
+      })
+
+      {:ok, view, _html} = live(conn, ~p"/")
+
+      assert has_element?(
+               view,
+               "#home-board-nerves_system_mangopi_mq_pro .n-home-board__arch",
+               "rv"
+             )
+
+      assert has_element?(
+               view,
+               "#home-board-nerves_system_x86_64 .n-home-board__arch",
+               "x86"
+             )
+    end
+
     # `forced@admin@unknown` is the placeholder `NccWorker.Worker` writes when
     # a package is skipped administratively. `BoardOrder` does not know it, so
     # it never becomes a card -- same rule as every other grid on these pages.
