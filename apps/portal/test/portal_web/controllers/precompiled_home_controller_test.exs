@@ -31,8 +31,16 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
 
       assert [policy] = get_resp_header(conn, "content-security-policy")
       assert policy =~ "default-src 'none'"
+      assert policy =~ "font-src 'self'"
       refute policy =~ "script-src"
       refute html_response(conn, 200) =~ "<script"
+    end
+
+    test "renders the Nerves look with the precompiled mark", %{conn: conn} do
+      html = conn |> get(~p"/precompiled") |> html_response(200)
+
+      assert html =~ "Saira Semi Condensed"
+      assert html =~ "M333.2 3L482.2 3"
     end
 
     test "shows the package count of the newest batch", %{conn: conn} do
