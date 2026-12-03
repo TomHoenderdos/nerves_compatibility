@@ -6,8 +6,6 @@ defmodule PortalWeb.BuildProgress do
   """
   use Phoenix.Component
 
-  import PortalWeb.CoreComponents, only: [icon: 1]
-
   @stages [
     {:queued, "Queued", "Accepted and scheduled on the builds queue."},
     {:building, "Building firmware", "Compiling per Nerves system in the build container."},
@@ -34,58 +32,37 @@ defmodule PortalWeb.BuildProgress do
 
   def build_progress(assigns) do
     ~H"""
-    <div class="space-y-5">
-      <div class="flex flex-wrap items-center gap-2">
-        <span
-          id="request-status"
-          class={[
-            "rounded-full px-2.5 py-1 text-xs font-semibold ring-1",
-            if(@progress.state == :failed,
-              do: PortalWeb.UI.status_pill_class("error"),
-              else: "bg-base-200 text-base-content/70 ring-base-300"
-            )
-          ]}
-        >
+    <div class="n-bp">
+      <div class="n-bp__head">
+        <span id="request-status" class={["n-pill", status_pill_class(@progress.state)]}>
           {label(@progress.state)}
         </span>
-        <span :if={@progress.version} class="font-mono text-xs text-base-content/50">
+        <span :if={@progress.version} class="n-bp__version">
           {@progress.version}
         </span>
       </div>
-      <p class="text-sm text-base-content/70">{explanation(@progress.state, @first_build?)}</p>
+      <p class="n-bp__desc">{explanation(@progress.state, @first_build?)}</p>
 
       <%!-- A request waiting for review has not been scheduled, so it has no
       stages yet; a failed one replaces the list with the reason it stopped. --%>
-      <ol :if={staged?(@progress.state)} id="build-stages" class="space-y-4">
+      <ol :if={staged?(@progress.state)} id="build-stages" class="n-bp__stages">
         <li
           :for={{key, label, desc} <- stages()}
           id={"build-stage-#{key}"}
           data-state={stage_state(key, @progress.state)}
-          class={[
-            "flex items-start gap-3",
-            stage_state(key, @progress.state) == :pending && "opacity-40"
-          ]}
+          class={["n-bp__stage", "n-bp__stage--#{stage_state(key, @progress.state)}"]}
         >
-          <span class={[
-            "mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full",
-            stage_state(key, @progress.state) == :done && "bg-emerald-500 text-white",
-            stage_state(key, @progress.state) == :active && "bg-primary text-primary-content",
-            stage_state(key, @progress.state) == :pending &&
-              "border-2 border-base-300 text-base-content/40"
-          ]}>
-            <.icon
-              :if={stage_state(key, @progress.state) == :done}
-              name="hero-check-mini"
-              class="size-3.5"
-            />
+          <span class="n-bp__stage-icon">
+            <span :if={stage_state(key, @progress.state) == :done} aria-hidden="true">✓</span>
             <span
               :if={stage_state(key, @progress.state) == :active}
-              class="h-2 w-2 animate-pulse rounded-full bg-current"
+              class="n-bp__stage-dot"
+              aria-hidden="true"
             ></span>
           </span>
           <div>
-            <div class="font-medium text-base-content">{label}</div>
-            <div class="text-sm text-base-content/60">{desc}</div>
+            <div class="n-bp__stage-title">{label}</div>
+            <div class="n-bp__stage-desc">{desc}</div>
           </div>
         </li>
       </ol>
@@ -95,30 +72,20 @@ defmodule PortalWeb.BuildProgress do
       <div
         :if={@progress.state == :failed and (@progress.error_reason || @progress.error_log)}
         id="request-failure"
-        class="overflow-hidden rounded-xl border border-error/40 bg-base-300/30"
+        class="n-bp__failure"
       >
-        <div
-          :if={@progress.error_reason}
-          id="request-error-reason"
-          class="border-b border-base-300 px-4 py-2.5 font-mono text-xs text-base-content/60"
-        >
+        <div :if={@progress.error_reason} id="request-error-reason" class="n-bp__reason">
           build failed: {@progress.error_reason}
         </div>
-        <div
-          :if={@progress.summary}
-          id="request-failure-summary"
-          class="border-b border-base-300 bg-error/5 px-4 py-3"
-        >
-          <div class="text-xs font-semibold uppercase tracking-wide text-error">
-            Why it failed
-          </div>
-          <pre class="mt-1 overflow-x-auto font-mono text-xs leading-relaxed text-base-content">{@progress.summary}</pre>
+        <div :if={@progress.summary} id="request-failure-summary" class="n-bp__summary">
+          <div class="n-bp__summary-label">Why it failed</div>
+          <pre class="n-bp__summary-pre">{@progress.summary}</pre>
         </div>
         <%!-- The cause of a failure is at the end of the log, so the scroller is
         reversed: a column-reverse flex box starts scrolled to its bottom. --%>
-        <div :if={@progress.error_log} id="request-error-log">
-          <div data-starts-at-end class="flex max-h-96 flex-col-reverse overflow-auto">
-            <pre class="p-4 font-mono text-xs leading-relaxed text-base-content/80">{@progress.error_log}</pre>
+        <div :if={@progress.error_log} id="request-error-log" class="n-bp__log">
+          <div data-starts-at-end class="n-bp__log-scroll">
+            <pre class="n-bp__log-pre">{@progress.error_log}</pre>
           </div>
         </div>
       </div>
@@ -144,6 +111,9 @@ defmodule PortalWeb.BuildProgress do
   defp label(:building), do: "Building"
   defp label(:ingesting), do: "Ingesting results"
   defp label(:failed), do: "Build failed"
+
+  defp status_pill_class(:failed), do: "n-pill--fail"
+  defp status_pill_class(_), do: "n-pill--unknown"
 
   defp explanation(:review, _first_build?),
     do: "Requests made without verifying ownership are read by an admin before they are built."

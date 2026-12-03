@@ -3277,6 +3277,57 @@ defmodule Portal.Catalog do
        "Build failures that don't match a known pattern. See the representative log for the specific cause."}
   }
 
+  # Words for a target's architecture in a one-sentence result, as
+  # `Portal.Catalog.Architecture.label/1` returns it. Anything else (a board
+  # this map doesn't name, "host", "forced", ...) reads as "this board".
+  @failure_arch_words %{
+    "arm32" => "32-bit ARM",
+    "arm64" => "64-bit ARM",
+    "riscv64" => "64-bit RISC-V",
+    "x86_64" => "x86_64"
+  }
+
+  @doc """
+  A failed system's failure category, read for a human: `title` and `hint`
+  from `@failure_meta` (falling back to its "Other / unclassified" entry for
+  a category the map doesn't name, including `nil`), and `short` — one
+  plain sentence for the package page's result table.
+
+  "Precompiled NIF missing for target" gets a sentence naming the target's
+  architecture (`arch`, as `Portal.Catalog.Architecture.label/1` returns
+  it: "arm32", "arm64", "riscv64", "x86_64"). Anything else `arch` could be
+  -- an architecture this map doesn't name, or `nil` -- reads as "this
+  board". Every other category's `short` is the first sentence of its
+  `hint`.
+  """
+  @spec failure_summary(String.t() | nil, String.t() | nil) :: %{
+          title: String.t(),
+          hint: String.t(),
+          short: String.t()
+        }
+  def failure_summary(category, arch) do
+    {title, hint} =
+      Map.get(@failure_meta, category, Map.fetch!(@failure_meta, "Other / unclassified"))
+
+    short =
+      if category == "Precompiled NIF missing for target" do
+        "No prebuilt NIF for #{failure_arch_words(arch)}"
+      else
+        failure_first_sentence(hint)
+      end
+
+    %{title: title, hint: hint, short: short}
+  end
+
+  defp failure_arch_words(arch), do: Map.get(@failure_arch_words, arch, "this board")
+
+  defp failure_first_sentence(hint) do
+    case String.split(hint, ~r/(?<=[.!?])\s+/, parts: 2) do
+      [first, _rest] -> first
+      [only] -> only
+    end
+  end
+
   @doc "One bucket per package via Rollup.overall_status over its latest run's systems."
   def package_status_counts do
     Cache.fetch(:package_status_counts, &compute_package_status_counts/0)
