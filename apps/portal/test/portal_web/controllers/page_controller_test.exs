@@ -28,16 +28,13 @@ defmodule PortalWeb.PageControllerTest do
     assert html_response(conn, 200) =~ "data-package-picker"
   end
 
-  test "logged-out nav puts auth links in the account dropdown", %{conn: conn} do
+  test "logged-out header shows a sign-in link, not the settings/log-out one", %{conn: conn} do
     conn = get(conn, ~p"/login")
     html = html_response(conn, 200)
 
-    assert html =~ ~s(class="site-auth-menu")
-    assert html =~ ~s(aria-label="Account menu")
-    assert html =~ ~s(class="site-auth-menu-item" href="/login")
-    assert html =~ ~s(class="site-auth-menu-item" href="/register")
-    refute html =~ ~s(class="nav-link" href="/login">Login)
-    refute html =~ ~s(class="nav-link" href="/register">Register)
+    assert html =~ ~s(<a class="n-header__signin" href="/login">Sign in</a>)
+    refute html =~ ~s(href="/settings")
+    refute html =~ "Log out"
   end
 
   test "POST /requests/anonymous creates a pending manual-review request", %{conn: conn} do
@@ -397,7 +394,7 @@ defmodule PortalWeb.PageControllerTest do
       |> init_test_session(user_id: user.id)
       |> get(~p"/settings")
 
-    assert html_response(conn, 200) =~ ~s(href="/settings">Settings)
+    assert html_response(conn, 200) =~ ~r/href="\/settings">\s*Settings/
   end
 
   defp signed_in_admin(conn, username) do

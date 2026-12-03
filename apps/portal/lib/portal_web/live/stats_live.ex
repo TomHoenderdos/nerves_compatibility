@@ -24,7 +24,7 @@ defmodule PortalWeb.StatsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:stats} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:stats} current_user={@current_user}>
       <section class="space-y-10">
         <PortalWeb.UI.page_header kicker="Statistics" title="Statistics">
           <:subtitle>Aggregate compatibility results across the catalog.</:subtitle>
@@ -76,7 +76,7 @@ defmodule PortalWeb.StatsLive do
 
         <p class="text-xs text-base-content/40">Last test run: {@last_run || "n/a"}</p>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 

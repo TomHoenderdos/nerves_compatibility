@@ -303,12 +303,15 @@ defmodule PortalWeb.CatalogLiveTest do
       refute has_element?(view, ~s(a[href*="CHANGELOG"]))
     end
 
+    # `#main` scopes out the site header's and footer's own links to the
+    # project's GitHub repo (`PortalWeb.SiteHeader`, `PortalWeb.SiteFooter`),
+    # which render on every page regardless of this package's metadata.
     test "a package whose links point elsewhere gets no GitHub link", %{conn: conn} do
       set_hex_meta("jason", %{hex_links: %{"Source" => "https://gitlab.com/foo/bar"}})
 
       {:ok, view, _html} = live(conn, "/packages/jason")
 
-      refute has_element?(view, ~s(a[href*="github.com"]))
+      refute has_element?(view, ~s(#main a[href*="github.com"]))
       assert has_element?(view, ~s(a[href="https://hex.pm/packages/jason"]))
     end
 
@@ -317,7 +320,7 @@ defmodule PortalWeb.CatalogLiveTest do
     test "a package nobody has fetched yet renders without a GitHub link", %{conn: conn} do
       {:ok, view, _html} = live(conn, "/packages/jason")
 
-      refute has_element?(view, ~s(a[href*="github.com"]))
+      refute has_element?(view, ~s(#main a[href*="github.com"]))
       assert has_element?(view, ~s(a[href="https://hex.pm/packages/jason"]))
     end
 

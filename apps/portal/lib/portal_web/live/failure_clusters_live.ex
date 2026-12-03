@@ -19,7 +19,7 @@ defmodule PortalWeb.FailureClustersLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:clusters} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:clusters} current_user={@current_user}>
       <section class="space-y-6">
         <PortalWeb.UI.page_header kicker="Diagnostics" title="Failure clusters">
           <:subtitle>Failing builds grouped by likely root cause.</:subtitle>
@@ -69,7 +69,7 @@ defmodule PortalWeb.FailureClustersLive do
           </div>
         </div>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 end

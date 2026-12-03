@@ -71,6 +71,6 @@ defmodule PortalWeb.ApiDocsControllerTest do
   test "the site nav links the API docs", %{conn: conn} do
     doc = conn |> get("/packages") |> html_response(200) |> LazyHTML.from_document()
 
-    assert LazyHTML.query(doc, ~s(nav.site-nav a[href="/api/docs"])) |> Enum.count() == 1
+    assert LazyHTML.query(doc, ~s(#site-nav a[href="/api/docs"])) |> Enum.count() == 1
   end
 end

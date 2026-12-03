@@ -27,7 +27,7 @@ defmodule PortalWeb.DashboardLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:home} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:home} current_user={@current_user}>
       <section class="space-y-10">
         <PortalWeb.UI.page_header kicker="Dashboard" title="Nerves Compatibility">
           <:subtitle>Compatibility results generated automatically across Nerves systems.</:subtitle>
@@ -100,7 +100,7 @@ defmodule PortalWeb.DashboardLive do
 
         <p class="text-xs text-base-content/40">Last test run: {@last_run || "n/a"}</p>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 

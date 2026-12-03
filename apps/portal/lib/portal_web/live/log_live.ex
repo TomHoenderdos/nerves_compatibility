@@ -62,7 +62,7 @@ defmodule PortalWeb.LogLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:packages} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
       <section class="space-y-6">
         <a
           href={~p"/packages/#{@name}"}
@@ -108,7 +108,7 @@ defmodule PortalWeb.LogLive do
           <pre class="overflow-x-auto p-4 font-mono text-xs leading-relaxed text-base-content/80"><code id="log-body"><span :for={{text, _downcased, number} <- @visible} class="block"><span class="mr-4 inline-block w-10 select-none text-right text-base-content/30">{number}</span>{text}</span></code></pre>
         </div>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 

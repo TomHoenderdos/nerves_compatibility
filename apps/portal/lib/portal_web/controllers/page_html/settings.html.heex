@@ -1,8 +1,4 @@
-<Layouts.flash_group flash={@flash} />
-
-<main class="min-h-screen bg-base-100 text-base-content">
-  <.site_nav current_user={@current_user} />
-
+<Layouts.site flash={@flash} current_user={@current_user}>
   <div class="mx-auto max-w-md px-4 py-10 sm:px-6 lg:px-8">
     <section class="space-y-8">
       <PortalWeb.UI.page_header kicker="Account" title="Account settings">
@@ -179,4 +175,4 @@
       </section>
     </section>
   </div>
-</main>
+</Layouts.site>

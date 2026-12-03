@@ -85,7 +85,7 @@ defmodule PortalWeb.IndexLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:packages} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
       <section class="space-y-8">
         <PortalWeb.UI.page_header kicker="Catalog" title="Nerves Compatibility">
           <:subtitle>
@@ -169,7 +169,7 @@ defmodule PortalWeb.IndexLive do
           </button>
         </div>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 

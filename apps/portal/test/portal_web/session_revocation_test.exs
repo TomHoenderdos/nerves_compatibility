@@ -70,10 +70,10 @@ defmodule PortalWeb.SessionRevocationTest do
   defp signed_in?(conn), do: conn |> get(~p"/settings") |> Map.fetch!(:status) == 200
 
   # The public LiveView's mount resolves `current_user` from the session; the
-  # nav shows Logout only when it found one.
+  # header shows "Log out" only when it found one (`PortalWeb.SiteHeader`).
   defp live_signed_in?(conn) do
     {:ok, _view, html} = live(conn, ~p"/")
-    html =~ "Logout"
+    html =~ "Log out"
   end
 
   describe "login" do

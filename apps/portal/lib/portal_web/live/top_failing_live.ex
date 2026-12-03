@@ -61,7 +61,7 @@ defmodule PortalWeb.TopFailingLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:failing} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:failing} current_user={@current_user}>
       <section class="space-y-6">
         <PortalWeb.UI.page_header kicker="Diagnostics" title="Top failing">
           <:subtitle>
@@ -155,7 +155,7 @@ defmodule PortalWeb.TopFailingLive do
           </table>
         </div>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 

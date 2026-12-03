@@ -158,7 +158,7 @@ defmodule PortalWeb.PackageLive do
   @impl true
   def render(%{package: nil} = assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:packages} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
       <section id="package-pending" class="space-y-8">
         <a
           href={~p"/packages"}
@@ -178,13 +178,13 @@ defmodule PortalWeb.PackageLive do
           <PortalWeb.BuildProgress.build_progress progress={@progress} />
         </div>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} active={:packages} current_user={@current_user}>
+    <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
       <section class="space-y-8">
         <a
           href={~p"/packages"}
@@ -443,7 +443,7 @@ defmodule PortalWeb.PackageLive do
           <.badge_snippet label="HTML" snippet={@badge_html} />
         </div>
       </section>
-    </Layouts.app>
+    </Layouts.site>
     """
   end
 
