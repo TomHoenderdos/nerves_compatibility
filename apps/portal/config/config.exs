@@ -376,6 +376,11 @@ config :portal, Portal.Builder,
 # `PortalWeb.IssueLinkTest` fails if a template hardcodes a repo URL again.
 config :portal, :issues_url, "https://github.com/TomHoenderdos/nerves_compatibility/issues/new"
 
+# This repository's own source, linked from the site header and footer. In
+# config for the same reason as the tracker above: `PortalWeb.IssueLinkTest`
+# fails a template that hardcodes a repo URL again.
+config :portal, :repo_url, "https://github.com/TomHoenderdos/nerves_compatibility"
+
 # The `precompiled` client's source, linked from `/precompiled`. In config for
 # the same reason as the tracker above.
 config :portal, :precompiled_client_url, "https://github.com/TomHoenderdos/elixir_precompiled"

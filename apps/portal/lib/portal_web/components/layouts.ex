@@ -163,6 +163,53 @@ defmodule PortalWeb.Layouts do
   end
 
   @doc """
+  Renders the public-page layout, in the nerves-project.org look
+  (`docs/DESIGN_SYSTEM.md`). Wraps every public page in `.n-site`
+  (`assets/css/site.css`), with `PortalWeb.SiteHeader` and
+  `PortalWeb.SiteFooter`. Light only, scoped so it never touches the admin
+  layout (`app/1`, daisyUI, dark mode, Cinder).
+
+  ## Examples
+
+      <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
+        <h1>Content</h1>
+      </Layouts.site>
+
+  """
+  attr :flash, :map, required: true, doc: "the map of flash messages"
+
+  attr :active, :atom,
+    default: nil,
+    doc:
+      "the active nav item: :home, :packages, :clusters, :failing, :stats, :api, " <>
+        ":precompiled, :request_scan or :settings"
+
+  attr :current_user, :any, default: nil, doc: "the signed-in user, if any"
+
+  attr :wide, :boolean,
+    default: false,
+    doc: "content max-width 1440px instead of 1248px"
+
+  slot :inner_block, required: true
+
+  def site(assigns) do
+    ~H"""
+    <div
+      id="n-site"
+      class={["n-site", @wide && "n-site--wide"]}
+      data-theme="light"
+    >
+      <PortalWeb.SiteHeader.site_header active={@active} current_user={@current_user} />
+      <main id="main" class="n-main">
+        {render_slot(@inner_block)}
+      </main>
+      <PortalWeb.SiteFooter.site_footer />
+      <.flash_group flash={@flash} />
+    </div>
+    """
+  end
+
+  @doc """
   Shows the flash group with standard titles and content.
 
   ## Examples

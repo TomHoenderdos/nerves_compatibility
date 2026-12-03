@@ -1,0 +1,813 @@
+/* Nerves look: tokens and components for the public pages.
+   Everything here is scoped under `.n-site` (the wrapper `Layouts.site/1`
+   renders) so admin pages (daisyUI, dark mode, Cinder) are untouched.
+   Classes are prefixed `n-`, named after nerves-project.org's own classes.
+   See docs/DESIGN_SYSTEM.md. Later tasks add their own blocks below. */
+
+/* ---------------------------------------------------------------------- */
+/* Fonts: self-hosted woff2, no Google Fonts request.                     */
+/* ---------------------------------------------------------------------- */
+
+@font-face {
+  font-family: "Caveat";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("/fonts/caveat-normal-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Caveat";
+  font-style: normal;
+  font-weight: 500 700;
+  font-display: swap;
+  src: url("/fonts/caveat-normal-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-normal-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-normal-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Nunito Sans";
+  font-style: italic;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/nunito-sans-italic-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Nunito Sans";
+  font-style: italic;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/nunito-sans-italic-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Nunito Sans";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/nunito-sans-normal-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Nunito Sans";
+  font-style: normal;
+  font-weight: 400 900;
+  font-display: swap;
+  src: url("/fonts/nunito-sans-normal-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "Saira Semi Condensed";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("/fonts/saira-semi-condensed-normal-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Saira Semi Condensed";
+  font-style: normal;
+  font-weight: 800;
+  font-display: swap;
+  src: url("/fonts/saira-semi-condensed-normal-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Tokens                                                                  */
+/* ---------------------------------------------------------------------- */
+
+.n-site {
+  --paper: #f4efe4; --paper-deep: #eae3d4; --sheet: #fbf8f1; --card: #fffdf6;
+  --ink: #26221f; --ink-2: #3b3631; --pencil: #4a453f; --pencil-2: #5b5650;
+  --muted: #6e685f; --faint: #8a847b; --rule: #ddd4c3; --rule-2: #d3cab8;
+  --line: #e2daca; --tag: #eae3d4; --blue: #33647e; --blue-dark: #1f4152;
+  --night: #1f3742; --sky: #42a7c6; --sky-tint: #d9eaf0; --heart: #e4573d;
+  --app: #42c6e8; --beam: #a46fe0; --system: #f0a03c; --tooling: #4fd18b;
+  --app-text: #2a6878; --beam-ink: #725093; --system-text: #7d561f; --tooling-text: #2e6b4a;
+  --pass-bg: #e3f1e6; --pass-ink: #2e6b4a; --pass-bd: #9cc8ab; --pass-seg: #3f8b60;
+  --fail: #b8432b; --fail-bg: #fbe6e0; --fail-ink: #a5361f; --fail-bd: #e8a593;
+  --err-bg: #f8ead3; --err-ink: #8a5a1c; --err-bd: #d2a462; --err-seg: #9f6e30;
+  --skip-seg: #8a847b;
+  --sans: "Nunito Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --hand: "Caveat", "Segoe Print", cursive;
+  --gutter: clamp(20px, 6.67vw, 96px);
+  color-scheme: light;
+  min-height: 100vh; display: flex; flex-direction: column;
+  background: var(--paper); color: var(--ink);
+  font-family: var(--sans); font-size: 17px; line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* The content width every `.n-wrap` uses. `wide` on `Layouts.site/1` widens
+   it from the default 1248px to 1440px for the whole page at once, which is
+   how the home and packages canvases widen their header, sections and
+   footer together. */
+.n-site {
+  --content: 1248px;
+}
+
+.n-site.n-site--wide {
+  --content: 1440px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Bare-element resets, scoped so they never leak onto admin pages        */
+/* ---------------------------------------------------------------------- */
+
+.n-site * {
+  box-sizing: border-box;
+}
+
+.n-site h1, .n-site h2, .n-site h3, .n-site p, .n-site ul, .n-site pre {
+  margin: 0;
+}
+
+.n-site ul {
+  padding: 0;
+  list-style: none;
+}
+
+.n-site a {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.n-site a:hover {
+  color: var(--blue-dark);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.n-site :focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Layout                                                                  */
+/* ---------------------------------------------------------------------- */
+
+.n-wrap {
+  width: 100%;
+  max-width: var(--content);
+  margin-inline: auto;
+  padding-inline: var(--gutter);
+}
+
+.n-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.n-section {
+  padding-block: 104px;
+}
+
+.n-section--tight {
+  padding-block: 72px;
+}
+
+@media (max-width: 719.98px) {
+  .n-section, .n-section--tight {
+    padding-block: 64px;
+  }
+}
+
+.n-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 32px;
+  flex-wrap: wrap;
+}
+
+.n-section-head > :last-child {
+  max-width: 420px;
+  font-size: 16px;
+  line-height: 25px;
+  color: var(--pencil-2);
+}
+
+@media (max-width: 1023.98px) {
+  .n-section-head {
+    align-items: flex-start;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Type                                                                    */
+/* ---------------------------------------------------------------------- */
+
+.n-eyebrow {
+  display: inline-block;
+  font: 500 13px/16px var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--blue);
+}
+
+.n-lab {
+  font: 500 12px/16px var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.n-display {
+  font: 900 64px/68px var(--sans);
+  letter-spacing: -0.035em;
+}
+
+@media (max-width: 1023.98px) {
+  .n-display {
+    font-size: 52px;
+    line-height: 56px;
+  }
+}
+
+@media (max-width: 719.98px) {
+  .n-display {
+    font-size: 40px;
+    line-height: 44px;
+  }
+}
+
+.n-h2 {
+  font: 900 46px/50px var(--sans);
+  letter-spacing: -0.03em;
+}
+
+@media (max-width: 719.98px) {
+  .n-h2 {
+    font-size: 34px;
+    line-height: 38px;
+  }
+}
+
+.n-h3 {
+  font: 900 24px/30px var(--sans);
+  letter-spacing: -0.015em;
+}
+
+.n-lede {
+  font-size: 19px;
+  line-height: 30px;
+  color: var(--pencil);
+}
+
+@media (max-width: 719.98px) {
+  .n-lede {
+    font-size: 17px;
+    line-height: 27px;
+  }
+}
+
+.n-note {
+  display: inline-block;
+  font: 600 23px/1.05 var(--hand);
+  color: var(--blue);
+  transform: rotate(-2deg);
+}
+
+.n-hl {
+  position: relative;
+  z-index: 0;
+  white-space: nowrap;
+}
+
+.n-hl::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  left: -.06em;
+  right: -.08em;
+  bottom: .04em;
+  height: .42em;
+  background: var(--sky);
+  opacity: .38;
+  border-radius: 4px 14px 6px 12px;
+  transform: rotate(-1.5deg);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Buttons, arrow link                                                    */
+/* ---------------------------------------------------------------------- */
+
+.n-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 13px 24px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--blue);
+  box-shadow: 0 2px 0 var(--blue-dark);
+  color: #fff;
+  font: 800 17px/22px var(--sans);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.n-btn:hover {
+  color: #fff;
+  background: #2d5a71;
+  text-decoration: none;
+}
+
+.n-btn--ghost {
+  background: transparent;
+  color: var(--ink);
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.n-btn--ghost:hover {
+  color: var(--ink);
+  background: rgba(38, 34, 31, .05);
+}
+
+.n-btn--ink {
+  background: #fff;
+  color: var(--ink);
+  border: 2px solid var(--ink);
+  box-shadow: 3px 3px 0 var(--ink);
+  font-size: 15px;
+  line-height: 20px;
+  padding: 10px 18px;
+  border-radius: 10px;
+}
+
+.n-btn--sm {
+  min-height: 40px;
+  padding: 9px 18px;
+  border-radius: 10px;
+  font-size: 15px;
+  line-height: 18px;
+  box-shadow: none;
+}
+
+.n-btn--sm.n-btn--ghost {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+.n-btn--light {
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: none;
+}
+
+.n-btn--light:hover {
+  background: #fff;
+  color: var(--ink);
+}
+
+.n-arrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 800;
+  font-size: 16px;
+  line-height: 20px;
+  color: var(--blue);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Chips, tags                                                            */
+/* ---------------------------------------------------------------------- */
+
+.n-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 36px;
+  padding: 6px 13px;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 13px/16px var(--mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.n-chip:hover {
+  text-decoration: none;
+  color: var(--ink);
+  background: rgba(38, 34, 31, .05);
+}
+
+.n-chip.is-on {
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: 3px 3px 0 var(--blue);
+}
+
+.n-tag {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: var(--tag);
+  color: var(--pencil);
+  font: 500 12px/16px var(--mono);
+  white-space: nowrap;
+}
+
+.n-bchip {
+  display: inline-block;
+  padding: 6px 11px;
+  border: 1px solid var(--rule-2);
+  border-radius: 8px;
+  color: var(--pencil);
+  font: 500 13px/16px var(--mono);
+  white-space: nowrap;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Cards                                                                   */
+/* ---------------------------------------------------------------------- */
+
+.n-card {
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+
+.n-ink-card {
+  background: var(--sheet);
+  border: 2px solid var(--ink);
+  border-radius: 16px;
+  box-shadow: 5px 5px 0 var(--ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Command, fields, inputs, kbd                                           */
+/* ---------------------------------------------------------------------- */
+
+.n-cmd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  max-width: 440px;
+  padding: 10px 10px 10px 16px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  font: 500 14px/20px var(--mono);
+  color: var(--ink);
+  overflow-x: auto;
+}
+
+@media (max-width: 719.98px) {
+  .n-cmd {
+    font-size: 12.5px;
+  }
+}
+
+.n-field {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 56px;
+  padding: 0 12px 0 18px;
+  background: #fff;
+  border: 2px solid var(--ink);
+  border-radius: 12px;
+}
+
+.n-field input {
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  font: 500 17px/24px var(--sans);
+  color: var(--ink);
+}
+
+.n-field input::placeholder {
+  color: var(--muted);
+}
+
+.n-input {
+  height: 44px;
+  padding: 0 14px;
+  background: #fff;
+  border: 1.5px solid var(--rule-2);
+  border-radius: 10px;
+  font: 500 15px/20px var(--mono);
+  color: var(--ink);
+}
+
+.n-input:focus-visible {
+  border-color: var(--ink);
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.n-kbd {
+  font: 500 12px/16px var(--mono);
+  color: var(--pencil-2);
+  border: 1px solid var(--rule-2);
+  border-radius: 5px;
+  padding: 2px 6px;
+  background: var(--sheet);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Site header                                                            */
+/* ---------------------------------------------------------------------- */
+
+.n-header__bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  height: 80px;
+}
+
+.n-header__left {
+  display: flex;
+  align-items: center;
+  gap: 40px;
+  min-width: 0;
+}
+
+.n-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--ink);
+  flex-shrink: 0;
+}
+
+.n-logo:hover {
+  text-decoration: none;
+  color: var(--ink);
+}
+
+.n-logo img {
+  display: block;
+  width: 140px;
+  height: 30px;
+}
+
+.n-logo__prod {
+  font: 700 25px/1 var(--hand);
+  color: var(--blue);
+  transform: rotate(-3deg) translateY(2px);
+}
+
+.n-nav {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  flex-shrink: 0;
+}
+
+.n-nav a {
+  color: var(--ink);
+  font: 600 16px/20px var(--sans);
+  white-space: nowrap;
+}
+
+.n-nav a:hover {
+  color: var(--blue);
+  text-decoration: none;
+}
+
+.n-nav a.is-on {
+  color: var(--blue);
+  font-weight: 800;
+  text-decoration: underline 2px;
+  text-underline-offset: 6px;
+}
+
+.n-header__right {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  flex-shrink: 0;
+}
+
+.n-header__gh {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--pencil-2);
+  font: 600 15px/18px var(--sans);
+}
+
+.n-header__div {
+  width: 1px;
+  height: 20px;
+  background: #d8d0bf;
+}
+
+.n-header__signin {
+  color: var(--ink);
+  font: 600 15px/18px var(--sans);
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+.n-header__burger {
+  display: none;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.n-header__burger:hover {
+  background: rgba(38, 34, 31, .06);
+}
+
+@media (max-width: 1359.98px) {
+  .n-nav {
+    gap: 22px;
+  }
+
+  .n-header__div {
+    display: none;
+  }
+
+  .n-header__ghlabel {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    white-space: nowrap;
+  }
+}
+
+@media (max-width: 1199.98px) {
+  .n-nav, .n-header__gh, .n-header__div, .n-header__signin {
+    display: none;
+  }
+
+  .n-header__burger {
+    display: grid;
+  }
+
+  .n-header.is-open .n-nav {
+    display: flex;
+    position: absolute;
+    left: 0;
+    right: 0;
+    top: 72px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    margin-inline: var(--gutter);
+    padding: 10px;
+    background: var(--card);
+    border: 2px solid var(--ink);
+    border-radius: 14px;
+    box-shadow: 6px 6px 0 var(--ink);
+  }
+
+  .n-header.is-open .n-nav a {
+    padding: 12px 14px;
+    border-radius: 8px;
+    font-size: 17px;
+  }
+
+  .n-header.is-open .n-nav a:hover {
+    background: var(--sheet);
+  }
+
+  .n-header.is-open .n-nav a.is-on {
+    text-decoration: none;
+    background: var(--sky-tint);
+  }
+}
+
+@media (max-width: 719.98px) {
+  .n-header__bar {
+    height: 68px;
+  }
+
+  .n-logo img {
+    width: 116px;
+    height: 25px;
+  }
+
+  .n-header.is-open .n-nav {
+    top: 62px;
+  }
+
+  .n-header__cta {
+    display: none;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Site footer                                                            */
+/* ---------------------------------------------------------------------- */
+
+.n-footer {
+  margin-top: auto;
+  background: var(--paper-deep);
+  padding: 56px 0 36px;
+}
+
+.n-footer__top {
+  display: flex;
+  justify-content: space-between;
+  gap: 48px;
+  flex-wrap: wrap;
+}
+
+.n-footer__brand {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  max-width: 320px;
+}
+
+.n-footer__brand p {
+  font-size: 15px;
+  line-height: 23px;
+  color: var(--pencil);
+}
+
+.n-footer__cols {
+  display: flex;
+  gap: 64px;
+  flex-wrap: wrap;
+}
+
+.n-footer__col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 120px;
+}
+
+.n-footer__col h2 {
+  font: 500 12px/16px var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  padding-bottom: 4px;
+}
+
+.n-footer__col a {
+  color: var(--ink);
+  font: 600 15px/18px var(--sans);
+}
+
+.n-footer__legal {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  flex-wrap: wrap;
+  margin-top: 44px;
+  padding-top: 24px;
+  border-top: 1px solid var(--rule-2);
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--muted);
+}
+
+.n-footer__love {
+  font: 600 22px/20px var(--hand);
+  color: var(--blue);
+}

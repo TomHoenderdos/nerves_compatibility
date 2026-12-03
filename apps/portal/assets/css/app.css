@@ -101,6 +101,10 @@
   --noise: 0;
 }
 
+/* The Nerves look for the public pages: tokens and components scoped under
+   `.n-site`, so they never affect daisyUI or the admin UI. */
+@import "./site.css";
+
 /* Add variants based on LiveView classes */
 @custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
 @custom-variant phx-submit-loading (.phx-submit-loading&, .phx-submit-loading &);
