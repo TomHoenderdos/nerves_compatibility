@@ -105,6 +105,7 @@
    `.n-site`, so they never affect daisyUI or the admin UI. */
 @import "./site.css";
 @import "./site-forms.css";
+@import "./site-packages.css";
 
 /* Add variants based on LiveView classes */
 @custom-variant phx-click-loading (.phx-click-loading&, .phx-click-loading &);
