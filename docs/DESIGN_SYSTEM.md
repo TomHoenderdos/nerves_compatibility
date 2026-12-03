@@ -243,8 +243,10 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   motion stops under `prefers-reduced-motion`.
 - **Ledger table** (NCC, based on `.code-cat__row`): rows on `--sheet` with 1px
   row rules, mono first column, hover tint `rgba(38,34,31,.035)`, header in mono
-  uppercase 12 `--muted`. Wide tables scroll inside their card on phones, or
-  turn into stacked rows.
+  uppercase 12 `--muted`. A table with the target grid (330px) turns into
+  stacked rows below 960px: name and verdict on the first line, the grid on
+  the second, no header row. The first column never overlaps the next one:
+  long names end in "…" and show in full in a `title`.
 - **Search field** (NCC): white, 2px ink border, radius 12, 56px high in the
   hero, 44px elsewhere, search glyph left, `/` key hint right. Focus: 2px sky
   outline.
