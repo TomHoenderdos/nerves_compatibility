@@ -27,7 +27,10 @@ defmodule PortalWeb.PackageCarriedTest do
   test "a result carried from an earlier run says so", %{conn: conn} do
     ingest!(
       "full",
-      %{"host" => %{"status" => "pass"}, "nerves_system_rpi4" => %{"status" => "pass"}},
+      %{
+        "host" => %{"status" => "pass"},
+        "nerves_system_rpi4" => %{"status" => "fail", "log_tail" => "boom"}
+      },
       "2026-10-10T10:00:00Z"
     )
 
@@ -35,9 +38,12 @@ defmodule PortalWeb.PackageCarriedTest do
 
     {:ok, view, _html} = live(conn, ~p"/packages/carriedpage")
 
-    assert view |> element("#system-nerves-system-rpi4") |> render() =~
+    refute view |> element("#system-nerves-system-rpi4") |> render() =~
              "from the Oct 10, 2026 build"
 
     refute view |> element("#system-host") |> render() =~ "from the Oct 10, 2026 build"
+
+    assert view |> element("#package-results") |> render() =~
+             "The failing boards were last built on Oct 10, 2026"
   end
 end

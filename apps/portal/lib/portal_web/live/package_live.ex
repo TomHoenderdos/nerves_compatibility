@@ -2,8 +2,10 @@ defmodule PortalWeb.PackageLive do
   use PortalWeb, :live_view
 
   alias Portal.Catalog
+  alias Portal.Catalog.Architecture
   alias Portal.Catalog.FindingTriage
   alias PortalWeb.Plugs.RequireAdmin
+  alias PortalWeb.SiteComponents
 
   # Both snippets and the on-page <img> must agree: this is the text that ends
   # up in someone else's README, where a broken badge shows the alt and nothing
@@ -28,6 +30,12 @@ defmodule PortalWeb.PackageLive do
          |> assign(:name, name)
          |> assign(:package, package)
          |> assign(:systems, systems)
+         |> assign(:row_filter, :all)
+         |> assign(:run_id, Enum.find_value(systems, & &1.run_id))
+         |> assign(
+           :failure_footer_date,
+           systems |> footer_failure_date(package.last_run_at) |> format_date()
+         )
          |> assign(:verdict, verdict(systems))
          |> assign(:badge_alt, @badge_alt)
          |> assign(:hex_url, "https://hex.pm/packages/#{name}")
@@ -156,25 +164,24 @@ defmodule PortalWeb.PackageLive do
   defp advance(progress, _stage), do: progress
 
   @impl true
+  def handle_event("filter_rows", %{"filter" => filter}, socket) do
+    {:noreply, assign(socket, :row_filter, String.to_existing_atom(filter))}
+  end
+
+  @impl true
   def render(%{package: nil} = assigns) do
     ~H"""
     <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
-      <section id="package-pending" class="space-y-8">
-        <a
-          href={~p"/packages"}
-          class="inline-flex items-center gap-1.5 text-sm font-medium text-base-content/60 transition hover:text-base-content"
-        >
-          <.icon name="hero-chevron-left-mini" class="size-4" /> All packages
-        </a>
+      <section id="package-pending" class="n-wrap n-section--tight n-pkg-pending">
+        <a href={~p"/packages"} class="n-pkg-back">← All packages</a>
 
-        <PortalWeb.UI.page_header title={@name}>
-          <:subtitle>No build results yet.</:subtitle>
-          <:actions>
-            <.upstream_link href={@hex_url} label="Hex" />
-          </:actions>
-        </PortalWeb.UI.page_header>
+        <div class="n-pkg-pending__head">
+          <h1 class="n-display">{@name}</h1>
+          <p class="n-lede">No build results yet.</p>
+          <.upstream_link href={@hex_url} label="Hex" />
+        </div>
 
-        <div class="rounded-2xl border border-base-300 bg-base-100 p-5 shadow-sm">
+        <div class="n-ink-card n-pkg-progress">
           <PortalWeb.BuildProgress.build_progress progress={@progress} />
         </div>
       </section>
@@ -185,67 +192,77 @@ defmodule PortalWeb.PackageLive do
   def render(assigns) do
     ~H"""
     <Layouts.site flash={@flash} active={:packages} current_user={@current_user}>
-      <section class="space-y-8">
-        <a
-          href={~p"/packages"}
-          class="inline-flex items-center gap-1.5 text-sm font-medium text-base-content/60 transition hover:text-base-content"
-        >
-          <.icon name="hero-chevron-left-mini" class="size-4" /> All packages
-        </a>
+      <section class="n-wrap n-section--tight n-pkg-top">
+        <a href={~p"/packages"} class="n-pkg-back">← All packages</a>
 
-        <PortalWeb.UI.page_header title={@name}>
-          <:subtitle>{@package.description || "No description"}</:subtitle>
-          <:actions>
-            <img src={@badge_url} alt={"#{@name} #{@badge_alt} badge"} class="h-6" />
-          </:actions>
-        </PortalWeb.UI.page_header>
+        <div id="package-head" class="n-pkg-head">
+          <div class="n-pkg-head__main">
+            <h1 class="n-display">{@name}</h1>
+            <p class="n-lede">{@package.description || "No description"}</p>
 
-        <%!--
-        Both URLs are derived from the package name rather than stored, because
-        hex.pm and hexdocs.pm both mint them that way for every published
-        package. `rel="noopener"` on `target="_blank"`: without it the opened tab
-        gets a live `window.opener` handle back to this one.
-        --%>
-        <div class="flex flex-wrap items-center gap-2">
-          <.upstream_link href={@hex_url} label="Hex" />
-          <.upstream_link href={@docs_url} label="Docs" />
-          <.upstream_link :if={@github_url} href={@github_url} label="GitHub" />
+            <%!--
+            Both URLs are derived from the package name rather than stored, because
+            hex.pm and hexdocs.pm both mint them that way for every published
+            package. `rel="noopener"` on `target="_blank"`: without it the opened tab
+            gets a live `window.opener` handle back to this one.
+            --%>
+            <div class="n-pkg-head__links">
+              <.upstream_link href={@hex_url} label="Hex" />
+              <.upstream_link href={@docs_url} label="Docs" />
+              <.upstream_link :if={@github_url} href={@github_url} label="GitHub" />
+
+              <%!--
+              Rendered only when hex.pm listed someone. An empty list is both "we
+              have not fetched this package yet" and "hex.pm returned no owners", and
+              neither is worth a line that says nobody maintains it.
+              --%>
+              <span :if={@owners != []} class="n-pkg-head__owners">
+                Maintained on Hex by
+                <span :for={{owner, index} <- Enum.with_index(@owners)}>
+                  <span :if={index > 0}>, </span><a
+                    href={"https://hex.pm/users/#{owner}"}
+                    target="_blank"
+                    rel="noopener"
+                  >{owner}</a>
+                </span>
+              </span>
+            </div>
+          </div>
+          <div class="n-pkg-head__badge">
+            <img src={@badge_url} alt={"#{@name} #{@badge_alt} badge"} />
+          </div>
         </div>
-
-        <%!--
-        Rendered only when hex.pm listed someone. An empty list is both "we
-        have not fetched this package yet" and "hex.pm returned no owners", and
-        neither is worth a line that says nobody maintains it.
-        --%>
-        <p :if={@owners != []} class="text-sm text-base-content/60">
-          Maintained on Hex by
-          <span :for={{owner, index} <- Enum.with_index(@owners)}>
-            <span :if={index > 0}>, </span><a
-              href={"https://hex.pm/users/#{owner}"}
-              target="_blank"
-              rel="noopener"
-              class="font-medium text-base-content/80 hover:text-primary hover:underline"
-            >{owner}</a>
-          </span>
-        </p>
-
-        <p :if={@memory_line} id="package-memory" class="text-sm text-base-content/60">
-          {@memory_line}
-        </p>
 
         <section
           :if={@progress}
           id="package-new-build"
-          class="space-y-4 rounded-2xl border border-base-300 bg-base-100 p-5 shadow-sm"
+          class="n-ink-card n-pkg-progress"
         >
-          <h2 class="text-sm font-semibold text-base-content">New build</h2>
+          <h2 class="n-h3">New build</h2>
           <PortalWeb.BuildProgress.build_progress progress={@progress} first_build?={false} />
         </section>
 
-        <div class="grid gap-3 sm:grid-cols-3">
-          <PortalWeb.UI.stat_card label="Latest version" value={@package.latest_version || "unknown"} />
-          <PortalWeb.UI.stat_card label="Last run" value={format_last_run(@package.last_run_at)} />
-          <PortalWeb.UI.stat_card label="Checks" value={to_string(length(@systems))} />
+        <div id="package-stats" class="n-card n-pkg-stats">
+          <div class="n-pkg-stat">
+            <span class="n-lab">Latest version</span>
+            <b class="n-pkg-stat__val">{@package.latest_version || "unknown"}</b>
+          </div>
+          <div class="n-pkg-stat">
+            <span class="n-lab">Last run</span>
+            <b class="n-pkg-stat__val">{format_last_run(@package.last_run_at)}</b>
+          </div>
+          <div class="n-pkg-stat">
+            <span class="n-lab">Checks</span>
+            <b class="n-pkg-stat__val">{length(@systems)}</b>
+          </div>
+          <div :if={@memory_line} class="n-pkg-stat">
+            <span class="n-lab">Memory peak</span>
+            <b
+              id="package-memory"
+              class="n-pkg-stat__val n-pkg-stat__val--mem"
+              title={@memory_line}
+            >{@memory_line}</b>
+          </div>
         </div>
 
         <%!--
@@ -258,20 +275,22 @@ defmodule PortalWeb.PackageLive do
           :if={@verdict in [:compatible, :issues, :not_checked]}
           id="compatibility-verdict"
           class={[
-            "space-y-2 rounded-xl border p-4 text-sm",
-            @verdict == :compatible && "border-success/30 bg-success/5",
-            @verdict == :issues && "border-warning/30 bg-warning/5",
-            @verdict == :not_checked && "border-base-300 bg-base-200/50"
+            "n-pkg-verdict",
+            @verdict == :compatible && "n-pkg-verdict--pass",
+            @verdict == :issues && "n-pkg-verdict--fail",
+            @verdict == :not_checked && "n-pkg-verdict--neutral"
           ]}
         >
-          <p class="font-medium text-base-content">{verdict_text(@verdict, @systems)}</p>
-          <details id="compatibility-explainer" class="text-base-content/70">
-            <summary class="cursor-pointer text-xs font-medium text-base-content/60 hover:text-base-content">
-              What does Nerves compatibility mean?
-            </summary>
-            <div class="mt-2 space-y-2">
+          <div class="n-pkg-verdict__row">
+            <SiteComponents.verdict_pill verdict={@verdict} />
+            <% {verdict_lead, verdict_rest} = split_lead(verdict_text(@verdict, @systems)) %>
+            <p class="n-pkg-verdict__text"><strong>{verdict_lead}</strong> {verdict_rest}</p>
+          </div>
+          <details id="compatibility-explainer" class="n-pkg-verdict__details">
+            <summary>What does Nerves compatibility mean?</summary>
+            <div class="n-pkg-verdict__explain">
               <p>
-                <a href="https://nerves-project.org" target="_blank" rel="noopener" class="link">
+                <a href="https://nerves-project.org" target="_blank" rel="noopener">
                   Nerves
                 </a>
                 builds Elixir firmware for embedded devices such as the Raspberry Pi and
@@ -291,7 +310,7 @@ defmodule PortalWeb.PackageLive do
         <p
           :if={Enum.any?(@systems, &(&1.system_pkg == "pure_elixir"))}
           id="compatibility-assumption"
-          class="rounded-xl border border-base-300 bg-base-200/50 p-4 text-sm text-base-content/80"
+          class="n-card n-pkg-assumption"
         >
           Assumed compatible: this package and its resolved dependencies passed host compilation
           and were identified as pure Elixir. No firmware targets were built.
@@ -300,88 +319,113 @@ defmodule PortalWeb.PackageLive do
         <p
           :if={Enum.any?(@systems, &(&1.system_pkg == "registry_deps"))}
           id="compatibility-assumption"
-          class="rounded-xl border border-base-300 bg-base-200/50 p-4 text-sm text-base-content/80"
+          class="n-card n-pkg-assumption"
         >
           Assumed compatible: no package in this release's dependency closure on hex.pm uses
           native code. Nothing was compiled.
         </p>
+      </section>
 
-        <div
-          id="package-results"
-          class="overflow-hidden rounded-2xl border border-base-300 bg-base-100 shadow-sm"
-        >
-          <table class="w-full text-left text-sm">
-            <thead class="border-b border-base-300 bg-base-200/60 text-xs uppercase tracking-wide text-base-content/60">
+      <section class="n-wrap n-section--tight n-pkg-results">
+        <div class="n-section-head n-pkg-results__head">
+          <div>
+            <span class="n-eyebrow">Results</span>
+            <h2 class="n-h2">Per target</h2>
+          </div>
+          <div class="n-pkg-chips" role="group" aria-label="Show">
+            <button
+              type="button"
+              class={["n-chip", @row_filter == :all && "is-on"]}
+              phx-click="filter_rows"
+              phx-value-filter="all"
+              aria-pressed={@row_filter == :all}
+            >
+              All {length(@systems)}
+            </button>
+            <button
+              type="button"
+              class={["n-chip", @row_filter == :failing && "is-on"]}
+              phx-click="filter_rows"
+              phx-value-filter="failing"
+              aria-pressed={@row_filter == :failing}
+            >
+              Failing {Enum.count(@systems, &failing?/1)}
+            </button>
+            <button
+              type="button"
+              class={["n-chip", @row_filter == :passing && "is-on"]}
+              phx-click="filter_rows"
+              phx-value-filter="passing"
+              aria-pressed={@row_filter == :passing}
+            >
+              Passing {length(@systems) - Enum.count(@systems, &failing?/1)}
+            </button>
+          </div>
+        </div>
+
+        <div id="package-results" class="n-ink-card n-pkg-table-wrap">
+          <table class="n-pkg-table">
+            <thead>
               <tr>
-                <th class="px-5 py-3">Target / check</th>
-                <th class="px-5 py-3">Status</th>
-                <th class="px-5 py-3">Firmware size</th>
-                <th class="px-5 py-3">Run</th>
+                <th class="n-lab">Target / check</th>
+                <th class="n-lab">Status</th>
+                <th class="n-lab">Result</th>
+                <th class="n-lab n-pkg-table__log">Log</th>
               </tr>
             </thead>
-            <tbody class="divide-y divide-base-200">
+            <tbody>
               <tr
-                :for={system <- @systems}
+                :for={system <- visible_systems(@systems, @row_filter)}
                 id={"system-#{dom_id(system.system_pkg)}"}
-                class="transition hover:bg-base-200/40"
+                class="n-pkg-row"
               >
-                <td class="px-5 py-4">
-                  <div class="font-mono font-medium text-base-content">
-                    {system_label(system.system_pkg)}
-                  </div>
-                  <div :if={not assessment?(system.system_pkg)} class="text-base-content/50">
-                    {system.system_version || "host"}
-                  </div>
-                  <div
-                    :if={system.carried_from_run_id}
-                    class="text-xs text-base-content/50"
-                    title="This target was not rebuilt in the latest run; the result is from an earlier build of the same version."
-                  >
-                    {carried_label(system.carried_at)}
-                  </div>
+                <td>
+                  <div class="n-pkg-row__sys">{system_label(system.system_pkg)}</div>
+                  <div :if={sub_line(system)} class="n-pkg-row__sub">{sub_line(system)}</div>
+                </td>
+                <td><SiteComponents.status_pill status={system.status} /></td>
+                <td class="n-pkg-row__result">
+                  <% {result_title, result_detail} = result_text(system) %>
+                  <span :if={result_title} class="n-pkg-row__title">{result_title}</span>
+                  <span class="n-pkg-row__detail">{result_detail}</span>
+                </td>
+                <td class="n-pkg-table__log">
                   <.link
                     :if={system.status in ["fail", "error"]}
                     id={"log-link-#{dom_id(system.system_pkg)}"}
                     navigate={~p"/packages/#{@name}/log/#{system.system_pkg}"}
-                    class="mt-1 inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                    class="n-arrow"
                   >
-                    <.icon name="hero-document-text-mini" class="size-3.5" /> View log
+                    View log →
                   </.link>
-                </td>
-                <td class="px-5 py-4">
-                  <PortalWeb.UI.status_badge status={system.status} />
-                </td>
-                <td class="px-5 py-4 font-mono text-base-content/70">
-                  {system.firmware_size_bytes || "—"}
-                </td>
-                <td class="px-5 py-4 font-mono text-xs text-base-content/40">
-                  <div>{system.run_id}</div>
-                  <div :if={system.arch} title="The architecture this run built on">
-                    {system.arch}
-                  </div>
                 </td>
               </tr>
             </tbody>
           </table>
-        </div>
 
-        <section
-          :if={@argus}
-          id="argus"
-          class="space-y-4 rounded-2xl border border-base-300 bg-base-100 p-5 shadow-sm"
-        >
+          <div :if={@failure_footer_date} class="n-pkg-footer">
+            <span class="n-pkg-footer__text">
+              The failing boards were last built on {@failure_footer_date}. Fixed since then?
+              <a href={~p"/request-scan"} class="n-pkg-footer__cta">Request a new scan →</a>
+            </span>
+            <span class="n-pkg-footer__run">run {@run_id}</span>
+          </div>
+        </div>
+      </section>
+
+      <section :if={@argus} id="argus" class="n-wrap n-section--tight">
+        <div class="n-card n-pkg-argus">
           <div>
-            <div class="flex items-center gap-2">
-              <h2 class="text-sm font-semibold text-base-content">OTP analysis</h2>
-              <span class="badge badge-sm badge-ghost">admins only</span>
+            <div class="n-pkg-argus__title">
+              <h2 class="n-h3">OTP analysis</h2>
+              <span class="n-tag">admins only</span>
             </div>
             <%!-- One line per text node: a line break inside the <a> renders as a space before the full stop. --%>
-            <p class="mt-1 text-sm text-base-content/60">
+            <p class="n-pkg-argus__by">
               Static analysis of the compiled beams, advisory — by <a
                 href="https://hex.pm/packages/argus_beam"
                 target="_blank"
                 rel="noopener"
-                class="link"
               >argus_beam {@argus["version"]}</a>.
               It does not affect the compatibility result.
             </p>
@@ -389,33 +433,31 @@ defmodule PortalWeb.PackageLive do
 
           <%= cond do %>
             <% @argus["status"] == "error" -> %>
-              <p class="text-sm text-base-content/70">Analysis could not run for this version.</p>
-              <p class="font-mono text-xs text-base-content/50">{@argus["error"]}</p>
+              <p class="n-pkg-argus__note">Analysis could not run for this version.</p>
+              <p class="n-pkg-argus__err">{@argus["error"]}</p>
             <% @argus["status"] == "skipped" -> %>
-              <p class="text-sm text-base-content/70">
+              <p class="n-pkg-argus__note">
                 Analysis was skipped: {argus_skip_label(@argus["reason"])}.
               </p>
             <% true -> %>
               <% visible = visible_findings(@argus["findings"], @argus_floor) %>
-              <p :if={visible == []} class="text-sm text-base-content/70">
+              <p :if={visible == []} class="n-pkg-argus__note">
                 No findings at {@argus_floor} or above for: {Enum.join(
                   List.wrap(@argus["analyses"]),
                   ", "
                 )}
               </p>
               <% {ignored, shown} = Enum.split_with(visible, & &1["ignored?"]) %>
-              <ul :if={shown != []} class="divide-y divide-base-200">
+              <ul :if={shown != []} class="n-pkg-argus__list">
                 <.argus_finding
                   :for={{finding, i} <- Enum.with_index(shown)}
                   id={"argus-finding-#{i}"}
                   finding={finding}
                 />
               </ul>
-              <details :if={ignored != []} id="argus-ignored" class="text-sm">
-                <summary class="cursor-pointer text-xs text-base-content/50">
-                  {length(ignored)} ignored
-                </summary>
-                <ul class="divide-y divide-base-200 opacity-60">
+              <details :if={ignored != []} id="argus-ignored" class="n-pkg-argus__ignored">
+                <summary>{length(ignored)} ignored</summary>
+                <ul class="n-pkg-argus__list n-pkg-argus__list--ignored">
                   <.argus_finding
                     :for={{finding, i} <- Enum.with_index(ignored)}
                     id={"argus-ignored-#{i}"}
@@ -423,27 +465,85 @@ defmodule PortalWeb.PackageLive do
                   />
                 </ul>
               </details>
-              <p :if={@argus["truncated"]} class="text-xs text-base-content/50">
+              <p :if={@argus["truncated"]} class="n-pkg-argus__note">
                 Showing the first 200 findings argus reported.
               </p>
           <% end %>
-        </section>
-
-        <div class="space-y-4 rounded-2xl border border-base-300 bg-base-100 p-5 shadow-sm">
-          <div>
-            <h2 class="text-sm font-semibold text-base-content">Add this badge to your README</h2>
-            <p class="mt-1 text-sm text-base-content/60">
-              It updates itself as {@name}'s compatibility is reassessed.
-            </p>
-          </div>
-
-          <img src={@badge_url} alt={"#{@name} #{@badge_alt} badge"} class="h-6" />
-
-          <.badge_snippet label="Markdown" snippet={@badge_markdown} />
-          <.badge_snippet label="HTML" snippet={@badge_html} />
         </div>
       </section>
+
+      <section id="badge" class="n-wrap n-section--tight n-pkg-badge">
+        <div class="n-pkg-badge__grid">
+          <div class="n-pkg-badge__about">
+            <span class="n-eyebrow">Badge</span>
+            <h2 class="n-h2">Add this badge to your README</h2>
+            <p class="n-lede">
+              It updates itself as {@name}'s compatibility is reassessed.
+            </p>
+            <img src={@badge_url} alt={"#{@name} #{@badge_alt} badge"} />
+          </div>
+          <div class="n-pkg-badge__snippets">
+            <span class="n-lab">Markdown</span>
+            <SiteComponents.cmd
+              id="copy-markdown"
+              value={@badge_markdown}
+              label="Copy the Markdown badge snippet"
+            />
+            <span class="n-lab">HTML</span>
+            <SiteComponents.cmd
+              id="copy-html"
+              value={@badge_html}
+              label="Copy the HTML badge snippet"
+            />
+          </div>
+        </div>
+      </section>
+
+      <.copy_to_clipboard_hook />
     </Layouts.site>
+    """
+  end
+
+  # The script that `SiteComponents.cmd/1`'s copy button carries by default
+  # (`phx-hook="PortalWeb.PackageLive.CopyToClipboard"`). A colocated hook's
+  # dot-prefixed `name` expands to the module whose template defines it, so
+  # it has to live in a template this module itself renders -- markup only,
+  # rendered once regardless of how many `cmd/1`s are on the page.
+  defp copy_to_clipboard_hook(assigns) do
+    ~H"""
+    <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyToClipboard">
+      export default {
+        mounted() {
+          this.el.addEventListener("click", async () => {
+            const targetId = this.el.dataset.copyTarget
+            const input = targetId && document.getElementById(targetId)
+            if (!input) return
+
+            const original = this.el.getAttribute("aria-label")
+
+            try {
+              await navigator.clipboard.writeText(input.value)
+              this.el.setAttribute("aria-label", "Copied")
+            } catch {
+              // Insecure context, or the user denied clipboard access. The
+              // input beside the button is still selectable, so the fallback
+              // does that instead of failing silently.
+              input.select()
+              this.el.setAttribute("aria-label", "Select and copy")
+            }
+
+            clearTimeout(this.resetTimer)
+            this.resetTimer = setTimeout(
+              () => this.el.setAttribute("aria-label", original),
+              2000
+            )
+          })
+        },
+        destroyed() {
+          clearTimeout(this.resetTimer)
+        }
+      }
+    </script>
     """
   end
 
@@ -483,34 +583,25 @@ defmodule PortalWeb.PackageLive do
 
   defp argus_finding(assigns) do
     ~H"""
-    <li
-      id={@id}
-      class="py-3"
-    >
-      <div class="flex flex-wrap items-center gap-2">
-        <span class={["badge badge-sm", severity_class(@finding["severity"])]}>
+    <li id={@id} class="n-pkg-argus__finding">
+      <div class="n-pkg-argus__finding-head">
+        <span class={["n-tag", severity_class(@finding["severity"])]}>
           {@finding["severity"]}
         </span>
-        <span class="font-medium text-base-content">{@finding["title"]}</span>
-        <span class="badge badge-sm badge-outline font-mono">{@finding["analysis"]}</span>
+        <span class="n-pkg-argus__finding-title">{@finding["title"]}</span>
+        <span class="n-tag">{@finding["analysis"]}</span>
       </div>
-      <div
-        :if={finding_location(@finding)}
-        class="mt-1 font-mono text-xs text-base-content/60"
-      >
+      <div :if={finding_location(@finding)} class="n-pkg-argus__finding-loc">
         {finding_location(@finding)}
       </div>
-      <details class="mt-1 text-sm text-base-content/70">
-        <summary class="cursor-pointer text-xs">Details</summary>
+      <details class="n-pkg-argus__finding-details">
+        <summary>Details</summary>
         <p :if={@finding["at_label"]}>{@finding["at_label"]}</p>
-        <p :if={@finding["detail"]} class="mt-1">{@finding["detail"]}</p>
-        <ul :if={@finding["help"] not in [nil, []]} class="mt-1 list-disc pl-5">
+        <p :if={@finding["detail"]}>{@finding["detail"]}</p>
+        <ul :if={@finding["help"] not in [nil, []]}>
           <li :for={hint <- List.wrap(@finding["help"])}>{hint}</li>
         </ul>
-        <ul
-          :if={is_list(@finding["related"]) and @finding["related"] != []}
-          class="mt-1 font-mono text-xs"
-        >
+        <ul :if={is_list(@finding["related"]) and @finding["related"] != []}>
           <li :for={rel <- @finding["related"]}>
             {rel["label"]} — {finding_location(rel)}
           </li>
@@ -525,90 +616,19 @@ defmodule PortalWeb.PackageLive do
 
   defp upstream_link(assigns) do
     ~H"""
-    <a
-      href={@href}
-      target="_blank"
-      rel="noopener"
-      class="inline-flex items-center gap-1.5 rounded-lg border border-base-300 bg-base-100 px-3 py-1.5 text-sm font-medium text-base-content/70 transition hover:border-primary hover:text-primary"
-    >
+    <a href={@href} target="_blank" rel="noopener" class="n-btn n-btn--sm n-btn--ghost">
       {@label}
-      <.icon name="hero-arrow-top-right-on-square-mini" class="size-3.5" />
+      <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+        <path
+          d="M4 2h6v6m0-6L3 9"
+          fill="none"
+          stroke="currentColor"
+          stroke-width="1.6"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+        />
+      </svg>
     </a>
-    """
-  end
-
-  attr :label, :string, required: true
-  attr :snippet, :string, required: true
-
-  defp badge_snippet(assigns) do
-    ~H"""
-    <div class="space-y-1.5">
-      <div class="flex items-center justify-between gap-3">
-        <span class="text-xs font-medium uppercase tracking-wide text-base-content/50">
-          {@label}
-        </span>
-        <button
-          type="button"
-          phx-hook=".CopyToClipboard"
-          id={"copy-#{String.downcase(@label)}"}
-          data-copy={@snippet}
-          class="inline-flex items-center gap-1.5 rounded-lg border border-base-300 px-2.5 py-1 text-xs font-medium text-base-content/70 transition hover:border-primary hover:text-primary"
-        >
-          <span data-copy-label>Copy</span>
-        </button>
-      </div>
-      <%!--
-      `readonly` rather than a <pre>: it keeps the text selectable and
-      keyboard-copyable for anyone the clipboard hook cannot serve -- no JS, an
-      insecure context, or a denied clipboard permission. Selecting it all on
-      click used to be a plain `onclick="this.select()"` attribute, but CSP's
-      `script-src` has no `nonce` mechanism for inline event-handler
-      attributes (only for `<script>` elements), so a strict policy blocks it
-      outright; `.SelectOnClick` below does the same thing from the bundle.
-      --%>
-      <input
-        type="text"
-        readonly
-        value={@snippet}
-        phx-hook=".SelectOnClick"
-        id={"snippet-#{String.downcase(@label)}"}
-        class="w-full rounded-lg border border-base-300 bg-base-200/50 px-3 py-2 font-mono text-xs text-base-content/80 outline-none focus:border-primary"
-      />
-    </div>
-
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyToClipboard">
-      export default {
-        mounted() {
-          const label = this.el.querySelector("[data-copy-label]")
-          const original = label.textContent
-
-          this.el.addEventListener("click", async () => {
-            try {
-              await navigator.clipboard.writeText(this.el.dataset.copy)
-              label.textContent = "Copied"
-            } catch {
-              // Insecure context, or the user denied clipboard access. The
-              // input beside the button is still selectable, so say what to do
-              // rather than failing silently.
-              label.textContent = "Select and copy"
-            }
-            clearTimeout(this.resetTimer)
-            this.resetTimer = setTimeout(() => (label.textContent = original), 2000)
-          })
-        },
-        destroyed() {
-          clearTimeout(this.resetTimer)
-        }
-      }
-    </script>
-
-    <script :type={Phoenix.LiveView.ColocatedHook} name=".SelectOnClick">
-      export default {
-        mounted() {
-          this.el.addEventListener("click", () => this.el.select())
-        }
-      }
-    </script>
     """
   end
 
@@ -711,21 +731,34 @@ defmodule PortalWeb.PackageLive do
       else: "This release was not checked. The result below says why."
   end
 
+  # Splits a verdict sentence after its first full stop, question mark or
+  # exclamation point, so the template can set the lead sentence in bold the
+  # way the rest of the paragraph is not. A one-sentence verdict has nothing
+  # left over.
+  defp split_lead(text) do
+    case String.split(text, ~r/(?<=[.!?])\s+/, parts: 2) do
+      [lead, rest] -> {lead, rest}
+      [only] -> {only, ""}
+    end
+  end
+
   # `package.systems` comes from the schema-v2 JSON shape
   # (`Portal.Catalog.latest_by_pkg_json/1`), which does not carry
-  # `carried_from_run_id` -- that column is only on `latest_system_results/1`,
-  # read separately here so the public JSON API keeps its documented shape.
-  # The source runs' `finished_at` dates the carried rows, one query for all.
+  # `carried_from_run_id`, `failure_category` or `log_tail` -- those columns
+  # are only on `latest_system_results/1`, read separately here so the public
+  # JSON API keeps its documented shape. The source runs' `finished_at` dates
+  # the carried rows, one query for all.
   defp systems(package, name) do
-    carried_from =
+    latest =
       name
       |> Catalog.latest_system_results()
       |> List.wrap()
-      |> Map.new(&{&1.system_pkg, &1.carried_from_run_id})
+      |> Map.new(&{&1.system_pkg, &1})
 
     finished_at =
-      carried_from
+      latest
       |> Map.values()
+      |> Enum.map(& &1.carried_from_run_id)
       |> Enum.reject(&is_nil/1)
       |> Enum.uniq()
       |> Catalog.runs_finished_at()
@@ -743,22 +776,84 @@ defmodule PortalWeb.PackageLive do
     package.systems
     |> Map.values()
     |> Enum.map(fn system ->
-      source = Map.get(carried_from, system.system_pkg)
+      extra = Map.get(latest, system.system_pkg)
+      source = extra && extra.carried_from_run_id
 
       system
       |> Map.put(:carried_from_run_id, source)
       |> Map.put(:carried_at, Map.get(finished_at, source))
       |> Map.put(:arch, Map.get(arch, system.run_id))
+      |> Map.put(:failure_category, extra && extra.failure_category)
+      |> Map.put(:log_tail, extra && extra.log_tail)
     end)
     |> Enum.sort_by(& &1.system_pkg)
   end
 
-  # A calendar date, not `relative_time/1`: "from the 3 days ago build" does
-  # not read, and the date is what tells two carried results apart.
-  defp carried_label(%DateTime{} = dt),
-    do: "from the #{Calendar.strftime(dt, "%b %-d, %Y")} build"
+  defp failing?(%{status: status}), do: status in ["fail", "error"]
 
-  defp carried_label(_unknown), do: "from an earlier build"
+  defp visible_systems(systems, :failing), do: Enum.filter(systems, &failing?/1)
+  defp visible_systems(systems, :passing), do: Enum.reject(systems, &failing?/1)
+  defp visible_systems(systems, _all), do: systems
+
+  # The Target/check column's second line: the system version, or, for the
+  # host row, which architecture the run built on (`system.arch`, from
+  # `Portal.Catalog.runs_arch/1`) -- nothing when that was not recorded. An
+  # assessment row (`pure_elixir`, `registry_deps`, `nerves_tooling`) has no
+  # version of its own, so it gets no second line either.
+  defp sub_line(%{system_pkg: "host", arch: arch}) when is_binary(arch), do: "built on #{arch}"
+  defp sub_line(%{system_pkg: "host"}), do: nil
+
+  defp sub_line(system) do
+    if assessment?(system.system_pkg), do: nil, else: system.system_version
+  end
+
+  # The Result column: a failed or errored row gets its failure's title (fail
+  # ink in the template) and one plain sentence from
+  # `Portal.Catalog.failure_summary/2`; a passing row says what it did,
+  # "Compiles on the build machine" for the host and "Firmware builds" for
+  # every other build or assessment.
+  defp result_text(%{status: status} = system) when status in ["fail", "error"] do
+    summary =
+      Catalog.failure_summary(system.failure_category, Architecture.label(system.system_pkg))
+
+    {summary.title, summary.short}
+  end
+
+  defp result_text(%{system_pkg: "host"}), do: {nil, "Compiles on the build machine"}
+  defp result_text(_system), do: {nil, "Firmware builds"}
+
+  # The table footer's date: the oldest `carried_at` among the failing or
+  # errored rows (the oldest build any of them is still showing), or, when
+  # none of them are carried, the run's own date. `nil` when nothing fails,
+  # which is also when the template leaves the footer out.
+  defp footer_failure_date(systems, run_last_run_at) do
+    case Enum.filter(systems, &failing?/1) do
+      [] ->
+        nil
+
+      failing_rows ->
+        failing_rows
+        |> Enum.map(& &1.carried_at)
+        |> Enum.reject(&is_nil/1)
+        |> case do
+          [] -> parse_date(run_last_run_at)
+          carried_ats -> Enum.min(carried_ats, DateTime)
+        end
+    end
+  end
+
+  defp parse_date(nil), do: nil
+  defp parse_date(%DateTime{} = dt), do: dt
+
+  defp parse_date(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, dt, _offset} -> dt
+      _ -> nil
+    end
+  end
+
+  defp format_date(nil), do: nil
+  defp format_date(%DateTime{} = dt), do: Calendar.strftime(dt, "%b %-d, %Y")
 
   defp dom_id(value), do: value |> String.replace("_", "-") |> String.replace("@", "-")
 
@@ -902,7 +997,7 @@ defmodule PortalWeb.PackageLive do
   defp finding_location(%{"file" => file}) when is_binary(file), do: file
   defp finding_location(_), do: nil
 
-  defp severity_class("error"), do: "badge-error"
-  defp severity_class("warning"), do: "badge-warning"
-  defp severity_class(_), do: "badge-ghost"
+  defp severity_class("error"), do: "n-tag--error"
+  defp severity_class("warning"), do: "n-tag--warning"
+  defp severity_class(_), do: nil
 end

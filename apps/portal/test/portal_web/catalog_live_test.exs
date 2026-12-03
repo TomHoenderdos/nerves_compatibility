@@ -53,7 +53,7 @@ defmodule PortalWeb.CatalogLiveTest do
     assert has_element?(view, "#system-nerves-system-rpi4")
     assert html =~ "nerves_system_rpi4"
     assert html =~ "pass"
-    assert html =~ "45678901"
+    assert has_element?(view, "#system-nerves-system-rpi4", "Firmware builds")
   end
 
   test "pure Elixir assessment is distinguished from tested firmware", %{conn: conn} do
@@ -229,7 +229,7 @@ defmodule PortalWeb.CatalogLiveTest do
       hook = "PortalWeb.PackageLive.CopyToClipboard"
 
       for id <- ~w(copy-markdown copy-html) do
-        assert has_element?(view, ~s(button##{id}[phx-hook="#{hook}"]))
+        assert has_element?(view, ~s(button##{id}-copy[phx-hook="#{hook}"]))
       end
     end
 
