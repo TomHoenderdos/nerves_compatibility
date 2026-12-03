@@ -28,6 +28,7 @@ defmodule Portal.Catalog.Browse do
 
   import Ecto.Query
 
+  alias Portal.Catalog.Cache
   alias Portal.Catalog.LatestRun
   alias Portal.Repo
 
@@ -74,16 +75,74 @@ defmodule Portal.Catalog.Browse do
   end
 
   @doc """
-  How many catalog packages are assumed compatible (pure Elixir or
-  registry-assessed), for the "Assumed" verdict chip's count. The other
-  three chip counts come straight from `Portal.Catalog.package_status_counts/0`
-  (`:unique`, `:pass`, `:fail`); this is the one bucket that function does not
-  carry, because it is not part of the rollup -- it overrides it.
+  The `/packages` verdict chip counts: how many entries `page/4` returns for
+  each value of `filters.verdict`, with an empty search and no kind filter --
+  so a chip's displayed count always equals what clicking it shows (Ruling
+  R11; this replaced reading `compatible`/`issues` off
+  `Portal.Catalog.package_status_counts/0`, whose rollup has no notion of
+  "assumed" and so counted an assumed package with a passing host row under
+  `pass` -- a count the `:compatible` filter itself excludes).
+
+  Cached the same way `package_status_counts/0` is, under its own
+  `Portal.Catalog.Cache` key, so a page mount never runs this query cold.
   """
-  @spec assumed_count() :: non_neg_integer()
-  def assumed_count do
-    from(p in "catalog_packages", where: ^assumed_clause())
-    |> Repo.aggregate(:count)
+  @spec verdict_counts() :: %{
+          all: non_neg_integer(),
+          compatible: non_neg_integer(),
+          issues: non_neg_integer(),
+          assumed: non_neg_integer()
+        }
+  def verdict_counts do
+    Cache.fetch(:browse_verdict_counts, &compute_verdict_counts/0)
+  end
+
+  # Two queries rather than one: `all` is the unfiltered `listing/2` count,
+  # which is a `UNION ALL` with placeholders (a different table, `
+  # portal_scan_requests`); `compatible`/`issues`/`assumed` are one
+  # `FILTER`-aggregate pass over `catalog_packages` alone, the same
+  # `not_assumed_clause/0`, `vb.bucket` (`verdict_buckets/0`) and
+  # `assumed_clause/0` conditions `apply_verdict_filter/2` applies as a
+  # `where`, here as `count(*) FILTER (WHERE ...)` instead.
+  defp compute_verdict_counts do
+    all =
+      from(l in subquery(listing("%%", %{verdict: nil, kind: nil})), select: count())
+      |> Repo.one!()
+
+    from(p in "catalog_packages",
+      left_join: vb in subquery(verdict_buckets()),
+      on: vb.package_id == p.id,
+      select: %{
+        compatible:
+          fragment(
+            """
+            count(*) FILTER (
+              WHERE coalesce(?->>'compatibility_basis', '') NOT IN ('pure_elixir', 'registry_deps')
+                AND ? = 'pass'
+            )
+            """,
+            p.native_components,
+            vb.bucket
+          ),
+        issues:
+          fragment(
+            """
+            count(*) FILTER (
+              WHERE coalesce(?->>'compatibility_basis', '') NOT IN ('pure_elixir', 'registry_deps')
+                AND ? = 'fail'
+            )
+            """,
+            p.native_components,
+            vb.bucket
+          ),
+        assumed:
+          fragment(
+            "count(*) FILTER (WHERE coalesce(?->>'compatibility_basis', '') IN ('pure_elixir', 'registry_deps'))",
+            p.native_components
+          )
+      }
+    )
+    |> Repo.one!()
+    |> Map.put(:all, all)
   end
 
   # `LIKE '%term%'` rather than `strpos`: a trigram index can serve the former,

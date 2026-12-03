@@ -41,23 +41,11 @@ defmodule PortalWeb.IndexLive do
          "whether it produces working firmware."
      )
      # Independent of the search box and the current filter selection: how
-     # many packages each verdict chip would match overall, so every chip's
-     # count is visible at once. `:compatible`/`:issues` are the `:pass`/
-     # `:fail` keys `Portal.Catalog.package_status_counts/0` already caches;
-     # `:assumed` is not part of that rollup (it overrides it), so it comes
-     # from `Browse.assumed_count/0` instead.
-     |> assign(:verdict_counts, verdict_counts())}
-  end
-
-  defp verdict_counts do
-    counts = Portal.Catalog.package_status_counts()
-
-    %{
-      all: counts.unique,
-      compatible: counts.pass,
-      issues: counts.fail,
-      assumed: Browse.assumed_count()
-    }
+     # many packages each verdict chip would match overall (with an empty
+     # search and no kind filter), so every chip's count is visible at once
+     # and always agrees with what clicking it shows (`Browse.verdict_counts/0`,
+     # Ruling R11; cached there the way `package_status_counts/0` is).
+     |> assign(:verdict_counts, Browse.verdict_counts())}
   end
 
   # The search term and the verdict/kind filters live in the URL so a

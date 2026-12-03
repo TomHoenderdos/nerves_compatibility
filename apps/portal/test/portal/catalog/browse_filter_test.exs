@@ -162,4 +162,42 @@ defmodule Portal.Catalog.BrowseFilterTest do
       assert names(Browse.page("zzz_absent", 0, 60, %{verdict: :compatible, kind: nil})) == []
     end
   end
+
+  # Ruling R11: a verdict chip's count must equal what clicking it returns
+  # (an empty search, no kind filter), not `Portal.Catalog.package_status_counts/0`'s
+  # rollup, which has no notion of "assumed" and so counted "assumed_pure"
+  # (a pure-Elixir package with a passing `host` row) under `pass` even
+  # though the `:compatible` filter itself excludes it.
+  describe "verdict_counts/0" do
+    setup do
+      seed()
+      :ok
+    end
+
+    test "every verdict's count equals the length of that filter's own unsearched page" do
+      counts = Browse.verdict_counts()
+
+      for verdict <- [:compatible, :issues, :assumed] do
+        {entries, page_count} = Browse.page("", 0, 1000, %{verdict: verdict, kind: nil})
+
+        assert length(entries) == page_count
+        assert Map.fetch!(counts, verdict) == page_count
+      end
+
+      {all_entries, all_count} = Browse.page("", 0, 1000, %{verdict: nil, kind: nil})
+      assert length(all_entries) == all_count
+      assert counts.all == all_count
+    end
+
+    test "an assumed package with a passing host row counts as assumed, not compatible" do
+      counts = Browse.verdict_counts()
+
+      # compat_c, kind_deps, kind_zig -- not assumed_pure/assumed_registry,
+      # which both pass their pseudo-system ("host"/"registry_deps") but are
+      # pure-Elixir/registry-assessed.
+      assert counts.compatible == 3
+      assert counts.issues == 1
+      assert counts.assumed == 2
+    end
+  end
 end
