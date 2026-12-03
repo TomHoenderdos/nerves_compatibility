@@ -194,7 +194,7 @@ defmodule Portal.Catalog.LatestRunTest do
     end
 
     test "/packages shows the latest version's statuses" do
-      {[card], 1} = Portal.Catalog.Browse.page("readerpkg", 0, 10)
+      {[card], 1} = Portal.Catalog.Browse.page("readerpkg", 0, 10, %{verdict: nil, kind: nil})
       assert card.version == "v2.0.0"
       assert card.statuses == ["pass"]
     end

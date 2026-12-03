@@ -12,6 +12,19 @@ defmodule PortalWeb.IndexLive do
   # time keeps both the first paint and each search cheap.
   @page_size 60
 
+  # The `verdict` and `kind` URL params, mapped to the atoms
+  # `Portal.Catalog.Browse.filters()` takes. Never `String.to_atom/1` on user
+  # input: an unlisted value (a typo, an old link, a bot's fuzzing) falls
+  # through `Map.get/2`'s default to `nil`, the same as no filter at all.
+  @verdict_params %{"compatible" => :compatible, "issues" => :issues, "assumed" => :assumed}
+  @kind_params %{
+    "c" => :c,
+    "rust" => :rust,
+    "zig" => :zig,
+    "native_deps" => :native_deps,
+    "pure" => :pure
+  }
+
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -26,19 +39,31 @@ defmodule PortalWeb.IndexLive do
        :page_description,
        "Search every Hex package built against Nerves systems and see, per system, " <>
          "whether it produces working firmware."
-     )}
+     )
+     # Independent of the search box and the current filter selection: how
+     # many packages each verdict chip would match overall (with an empty
+     # search and no kind filter), so every chip's count is visible at once
+     # and always agrees with what clicking it shows (`Browse.verdict_counts/0`,
+     # Ruling R11; cached there the way `package_status_counts/0` is).
+     |> assign(:verdict_counts, Browse.verdict_counts())}
   end
 
-  # The search term lives in the URL so a filtered list can be linked, and so
-  # that returning from a package page lands back on the search that found it
-  # rather than on the unfiltered catalog.
+  # The search term and the verdict/kind filters live in the URL so a
+  # filtered list can be linked, and so that returning from a package page
+  # lands back on the search and filters that found it rather than on the
+  # unfiltered catalog.
   #
-  # This is the only source of `q`: the form handler patches the URL and lets
-  # the patch come back through here, so a typed search and a pasted link take
-  # exactly the same path.
+  # This is the only source of `q`/`verdict`/`kind`: the form and the chip
+  # links patch the URL and let the patch come back through here, so typed,
+  # clicked and pasted-link filtering all take exactly the same path.
   @impl true
   def handle_params(params, _uri, socket) do
-    {:noreply, search(socket, params["q"] || "")}
+    filters = %{
+      verdict: Map.get(@verdict_params, params["verdict"]),
+      kind: Map.get(@kind_params, params["kind"])
+    }
+
+    {:noreply, search(socket, params["q"] || "", filters)}
   end
 
   # `replace: true`, not a new history entry. The form is `phx-change`, so this
@@ -49,10 +74,11 @@ defmodule PortalWeb.IndexLive do
   # Replacing still leaves `?q=` in the address bar to copy, and still restores
   # the search when the browser comes back to this entry from a package page,
   # which is what "shareable" needs. The cost is that back no longer undoes a
-  # search in place; it leaves the page.
+  # search in place; it leaves the page. The active filters ride along
+  # unchanged, same as a chip click keeps the current search term.
   @impl true
   def handle_event("search", %{"q" => q}, socket) do
-    {:noreply, push_patch(socket, to: path_for(q), replace: true)}
+    {:noreply, push_patch(socket, to: filter_path(q, socket.assigns.filters), replace: true)}
   end
 
   # One page from Postgres per click; see `Portal.Catalog.Browse`.
@@ -63,7 +89,7 @@ defmodule PortalWeb.IndexLive do
   # placeholder whose build lands keeps its name, and so its position.
   def handle_event("load_more", _params, socket) do
     shown = socket.assigns.shown_count
-    {next, count} = entries(socket.assigns.q, shown)
+    {next, count} = entries(socket.assigns.q, shown, socket.assigns.filters)
 
     {:noreply,
      socket
@@ -72,18 +98,30 @@ defmodule PortalWeb.IndexLive do
      |> stream(:packages, next)}
   end
 
-  defp search(socket, q) do
-    {page, count} = entries(q, 0)
+  defp search(socket, q, filters) do
+    {page, count} = entries(q, 0, filters)
 
     socket
     |> assign(:q, q)
+    |> assign(:filters, filters)
     |> assign(:package_count, count)
     |> assign(:shown_count, length(page))
     |> stream(:packages, page, reset: true)
   end
 
-  defp path_for(""), do: ~p"/packages"
-  defp path_for(q), do: ~p"/packages?#{[q: q]}"
+  # The URL for `q` and `filters` together: whichever of `q=`, `verdict=` and
+  # `kind=` are non-blank, in that order, so a chip click keeps the current
+  # search and the other filter, and a search keeps the current filters.
+  defp filter_path(q, filters) do
+    params =
+      [q: blank(q), verdict: filters.verdict, kind: filters.kind]
+      |> Enum.reject(fn {_key, value} -> is_nil(value) end)
+
+    if params == [], do: ~p"/packages", else: ~p"/packages?#{params}"
+  end
+
+  defp blank(""), do: nil
+  defp blank(q), do: q
 
   @impl true
   def render(assigns) do
@@ -119,6 +157,30 @@ defmodule PortalWeb.IndexLive do
               <span class="n-kbd">/</span>
             </div>
           </form>
+
+          <div class="n-filters">
+            <div class="n-fgroup" role="group" aria-label="Verdict">
+              <.link
+                :for={chip <- verdict_chips(@q, @filters, @verdict_counts)}
+                patch={chip.href}
+                aria-pressed={chip.pressed}
+                class={["n-chip", chip.active? && "is-on"]}
+              >
+                {chip.label} <span class="n-chip__n">{delimit(chip.count)}</span>
+              </.link>
+            </div>
+            <span class="n-fdivider" aria-hidden="true"></span>
+            <div class="n-fgroup" role="group" aria-label="Kind">
+              <.link
+                :for={chip <- kind_chips(@q, @filters)}
+                patch={chip.href}
+                aria-pressed={chip.pressed}
+                class={["n-chip", chip.active? && "is-on"]}
+              >
+                {chip.label}
+              </.link>
+            </div>
+          </div>
 
           <div id="packages-card" class="n-ink-card n-packages__card">
             <.grid_legend id="packages-legend" />
@@ -235,9 +297,56 @@ defmodule PortalWeb.IndexLive do
 
   # -- entries ---------------------------------------------------------------
 
-  defp entries(q, offset) do
-    {entries, count} = Browse.page(q, offset, @page_size)
+  defp entries(q, offset, filters) do
+    {entries, count} = Browse.page(q, offset, @page_size, filters)
     {Enum.map(entries, &Map.put(&1, :href, ~p"/packages/#{&1.name}")), count}
+  end
+
+  # -- filter chips ------------------------------------------------------------
+
+  # id, label, and the chip's overall count (independent of @q and the
+  # current filter selection -- see `verdict_counts/0`).
+  @verdict_chip_defs [
+    {nil, "All", :all},
+    {:compatible, "Compatible", :compatible},
+    {:issues, "Issues", :issues},
+    {:assumed, "Assumed", :assumed}
+  ]
+
+  @kind_chip_defs [
+    {nil, "Any kind"},
+    {:c, "C NIF"},
+    {:rust, "Rust NIF"},
+    {:zig, "Zig NIF"},
+    {:native_deps, "Native deps"},
+    {:pure, "Pure Elixir"}
+  ]
+
+  defp verdict_chips(q, filters, counts) do
+    for {id, label, count_key} <- @verdict_chip_defs do
+      active? = filters.verdict == id
+
+      %{
+        label: label,
+        count: Map.fetch!(counts, count_key),
+        href: filter_path(q, %{filters | verdict: id}),
+        pressed: to_string(active?),
+        active?: active?
+      }
+    end
+  end
+
+  defp kind_chips(q, filters) do
+    for {id, label} <- @kind_chip_defs do
+      active? = filters.kind == id
+
+      %{
+        label: label,
+        href: filter_path(q, %{filters | kind: id}),
+        pressed: to_string(active?),
+        active?: active?
+      }
+    end
   end
 
   # -- row helpers -------------------------------------------------------------
