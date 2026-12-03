@@ -33,7 +33,7 @@
               <a
                 href={Application.get_env(:portal, :issues_url)}
                 target="_blank"
-                rel="noopener"
+                rel="noopener noreferrer"
               >
                 Open an issue on GitHub
               </a>
@@ -224,7 +224,7 @@
                     class="n-btn n-btn--ink"
                     href={@hex_flow.verification_uri_complete || @hex_flow.verification_uri}
                     target="_blank"
-                    rel="noopener"
+                    rel="noopener noreferrer"
                     data-hex-approval-link
                   >
                     Open approval
@@ -267,7 +267,7 @@
                     class="n-btn n-btn--ink"
                     href={@github_flow.verification_uri}
                     target="_blank"
-                    rel="noopener"
+                    rel="noopener noreferrer"
                     data-github-approval-link
                   >
                     Open approval
