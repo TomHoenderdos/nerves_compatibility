@@ -19,10 +19,17 @@ defmodule Portal.HostNative.OriginFetch do
   `Compatibility.NifOrigin.max_archive_bytes/0`; a 10 s connect and a 60 s
   receive timeout. Nothing it fetched is stored.
 
-  Options (tests): `resolve:` (host => `{:ok, [address]}` | `{:error, _}`)
-  and `request:` ((url, address) => `{:sha256, hex}`, `{:body, bytes}`,
-  `{:redirect, status, location}`, `{:status, code}` or `{:error, reason}`),
-  `address` the checked one to connect to.
+  Each request also has a 2 minute total response deadline (Finch's
+  `request_timeout`; `Portal.HostNative.OriginCheck` cuts a whole fetch at
+  its own deadline too).
+
+  Options (tests): `resolve:` (host => `{:ok, [address]}` | `{:error, _}`),
+  `public?:` (address => boolean, default `public?/1`), `request:` ((url,
+  address) => `{:sha256, hex}`, `{:body, bytes}`, `{:redirect, status,
+  location}`, `{:status, code}` or `{:error, reason}`, `address` the checked
+  one to connect to), and for the real request `port:` (the port connected
+  to, default 443) and `cacerts:` (DER certificates trusted instead of the
+  system's).
   """
 
   import Bitwise
@@ -32,24 +39,28 @@ defmodule Portal.HostNative.OriginFetch do
   @max_redirects 5
   @connect_timeout 10_000
   @receive_timeout 60_000
+  @request_timeout 120_000
 
   @spec fetch(String.t(), keyword()) :: {:ok, String.t()} | :missing | {:error, term()}
   def fetch(url, opts \\ []) do
-    resolve = Keyword.get(opts, :resolve, &resolve/1)
-    request = Keyword.get(opts, :request, &request/2)
-    hop(url, 0, resolve, request)
+    io = %{
+      resolve: Keyword.get(opts, :resolve, &resolve/1),
+      public?: Keyword.get(opts, :public?, &public?/1),
+      request: Keyword.get_lazy(opts, :request, fn -> &request(&1, &2, opts) end)
+    }
+
+    hop(url, 0, io)
   end
 
-  defp hop(_url, n, _resolve, _request) when n > @max_redirects,
-    do: {:error, :too_many_redirects}
+  defp hop(_url, n, _io) when n > @max_redirects, do: {:error, :too_many_redirects}
 
-  defp hop(url, n, resolve, request) do
+  defp hop(url, n, io) do
     with {:ok, uri} <- checked_uri(url),
-         {:ok, address} <- public_address(uri.host, resolve) do
-      case request.(url, address) do
+         {:ok, address} <- public_address(uri.host, io) do
+      case io.request.(url, address) do
         {:sha256, hex} -> {:ok, hex}
         {:body, bytes} -> {:ok, :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)}
-        {:redirect, _status, location} -> hop(next(uri, location), n + 1, resolve, request)
+        {:redirect, _status, location} -> hop(next(uri, location), n + 1, io)
         {:status, code} when code in [404, 410] -> :missing
         {:status, code} -> {:error, {:status, code}}
         {:error, reason} -> {:error, reason}
@@ -87,10 +98,10 @@ defmodule Portal.HostNative.OriginFetch do
 
   # One resolution of the host: every answer public, and the one connected
   # to, an IPv4 one when there is one.
-  defp public_address(host, resolve) do
-    case resolve.(host) do
+  defp public_address(host, io) do
+    case io.resolve.(host) do
       {:ok, [_ | _] = addresses} ->
-        if Enum.all?(addresses, &public?/1),
+        if Enum.all?(addresses, io.public?),
           do: {:ok, Enum.find(addresses, hd(addresses), &(tuple_size(&1) == 4))},
           else: {:error, :private_address}
 
@@ -114,9 +125,10 @@ defmodule Portal.HostNative.OriginFetch do
     if addresses == [], do: {:error, :nxdomain}, else: {:ok, Enum.uniq(addresses)}
   end
 
-  # The ranges no release asset is served from: this network, private,
-  # CGNAT, loopback, link-local, IETF and documentation
-  # blocks, benchmarking, multicast, reserved and broadcast.
+  # The ranges no release asset is served from (RFC 6890 and its updates):
+  # this network, private, CGNAT, loopback, link-local, IETF and
+  # documentation blocks, the deprecated 6to4 relay anycast, benchmarking,
+  # multicast, reserved and broadcast.
   @private_v4 [
     {{0, 0, 0, 0}, 8},
     {{10, 0, 0, 0}, 8},
@@ -126,6 +138,7 @@ defmodule Portal.HostNative.OriginFetch do
     {{172, 16, 0, 0}, 12},
     {{192, 0, 0, 0}, 24},
     {{192, 0, 2, 0}, 24},
+    {{192, 88, 99, 0}, 24},
     {{192, 168, 0, 0}, 16},
     {{198, 18, 0, 0}, 15},
     {{198, 51, 100, 0}, 24},
@@ -133,10 +146,12 @@ defmodule Portal.HostNative.OriginFetch do
     {{224, 0, 0, 0}, 3}
   ]
 
-  # ::/16 (unspecified, loopback, IPv4-compatible), 64::/16 (NAT64), 100::/64
-  # (discard, as 100::/16), IETF 2001::/23, documentation 2001:db8::/32,
-  # 6to4 2002::/16, unique local fc00::/7, link-local fe80::/10, multicast.
-  # An IPv4-mapped address is judged as the IPv4 one it maps.
+  # ::/16 (unspecified, loopback, IPv4-compatible), 64::/16 (NAT64, local
+  # NAT64 included), 100::/64 (discard, as 100::/16), IETF 2001::/23
+  # (TEREDO, benchmarking, ORCHID included), documentation 2001:db8::/32 and
+  # 3fff::/20, 6to4 2002::/16, SRv6 SIDs 5f00::/16, unique local fc00::/7,
+  # link-local fe80::/10, the deprecated site-local fec0::/10, multicast. An
+  # IPv4-mapped address is judged as the IPv4 one it maps.
   @private_v6 [
     {{0, 0, 0, 0, 0, 0, 0, 0}, 16},
     {{0x64, 0, 0, 0, 0, 0, 0, 0}, 16},
@@ -144,8 +159,11 @@ defmodule Portal.HostNative.OriginFetch do
     {{0x2001, 0, 0, 0, 0, 0, 0, 0}, 23},
     {{0x2001, 0xDB8, 0, 0, 0, 0, 0, 0}, 32},
     {{0x2002, 0, 0, 0, 0, 0, 0, 0}, 16},
+    {{0x3FFF, 0, 0, 0, 0, 0, 0, 0}, 20},
+    {{0x5F00, 0, 0, 0, 0, 0, 0, 0}, 16},
     {{0xFC00, 0, 0, 0, 0, 0, 0, 0}, 7},
     {{0xFE80, 0, 0, 0, 0, 0, 0, 0}, 10},
+    {{0xFEC0, 0, 0, 0, 0, 0, 0, 0}, 10},
     {{0xFF00, 0, 0, 0, 0, 0, 0, 0}, 8}
   ]
 
@@ -173,10 +191,21 @@ defmodule Portal.HostNative.OriginFetch do
   # the certificate check and the Host header: no redirect followed by Req,
   # no retry, no body decoding; the body hashed as it streams, abandoned past
   # the archive cap.
-  defp request(url, address) do
+  defp request(url, address, opts) do
     max = NifOrigin.max_archive_bytes()
     uri = URI.parse(url)
-    target = %{uri | host: address |> :inet.ntoa() |> to_string()}
+
+    target = %{
+      uri
+      | host: address |> :inet.ntoa() |> to_string(),
+        port: Keyword.get(opts, :port, 443)
+    }
+
+    transport =
+      case Keyword.fetch(opts, :cacerts) do
+        {:ok, cacerts} -> [transport_opts: [cacerts: cacerts]]
+        :error -> []
+      end
 
     result =
       Req.get(URI.to_string(target),
@@ -187,7 +216,8 @@ defmodule Portal.HostNative.OriginFetch do
         compressed: false,
         inet6: tuple_size(address) == 8,
         receive_timeout: @receive_timeout,
-        connect_options: [timeout: @connect_timeout, hostname: uri.host],
+        request_timeout: @request_timeout,
+        connect_options: [timeout: @connect_timeout, hostname: uri.host] ++ transport,
         into: collector(max)
       )
 

@@ -25,8 +25,10 @@ defmodule Portal.Catalog.HostNativeBuild do
   `url`), both checked at ingest; only a row with both is served
   (`Portal.HostNative.served/3`). `origin_checked_at` is when
   `Portal.Workers.HostNativeOriginCheck` last fetched the archive from its
-  `url` again and found the pinned bytes; a changed or missing archive
-  revokes the row instead.
+  `url` again and found the pinned bytes, `origin_attempted_at` and
+  `origin_outcome` the last attempt whatever it found, and `origin_failed_at`
+  the first of the failed checks in a row; a second failed check at least an
+  hour later revokes the row.
   """
 
   use Ash.Resource,
@@ -87,10 +89,6 @@ defmodule Portal.Catalog.HostNativeBuild do
     update :revoke do
       change(set_attribute(:revoked_at, &DateTime.utc_now/0))
     end
-
-    update :origin_checked do
-      change(set_attribute(:origin_checked_at, &DateTime.utc_now/0))
-    end
   end
 
   identities do
@@ -139,6 +137,9 @@ defmodule Portal.Catalog.HostNativeBuild do
     attribute(:finished_at, :utc_datetime_usec, public?: true)
     attribute(:revoked_at, :utc_datetime_usec, public?: true)
     attribute(:origin_checked_at, :utc_datetime_usec, public?: true)
+    attribute(:origin_attempted_at, :utc_datetime_usec, public?: true)
+    attribute(:origin_outcome, :string, public?: true)
+    attribute(:origin_failed_at, :utc_datetime_usec, public?: true)
 
     create_timestamp(:inserted_at)
     update_timestamp(:updated_at)
