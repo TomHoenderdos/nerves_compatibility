@@ -222,7 +222,23 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   do not act on them. A single line under the table names the date of the
   oldest failing result with a "Request a new scan" link, and gives the run
   id in small mono text. Target triples such as `arm-unknown-linux-gnueabihf`
-  appear only in "Why it fails", with a plain explanation next to them.
+  appear only in "Why it fails".
+- **Why it fails** (NCC): built only from stored data. One card per
+  `failure_category` among the failed rows, each with: the category title and
+  its text from `@failure_meta` (`Portal.Catalog`), the boards in the group,
+  the package's `native_components.evidence` line, and a `--night` excerpt of
+  the first board's log (`log_tail`, line numbers from the stored full log).
+  For "Precompiled NIF missing", a "For maintainers" box gives the missing
+  triples as one copyable line, parsed at render time from `log_tail`
+  (`rustler_precompiled`'s "not available for this target" message only; the
+  box is left out when nothing parses). A new classifier rule turns
+  `fwup: file size assertion failed` into "Too big for the root partition";
+  `mix portal.reclassify` applies it to stored rows.
+- **Terminal** (precompiled): full width under the hero, `white-space: pre`
+  with horizontal scroll so no column is cut. It plays once, as the live page
+  does: lines appear one by one (`steps(21)` over 6.3 s), then the cursor
+  blinks; the race bars grow at speeds in proportion to their times. All
+  motion stops under `prefers-reduced-motion`.
 - **Ledger table** (NCC, based on `.code-cat__row`): rows on `--sheet` with 1px
   row rules, mono first column, hover tint `rgba(38,34,31,.035)`, header in mono
   uppercase 12 `--muted`. Wide tables scroll inside their card on phones, or
