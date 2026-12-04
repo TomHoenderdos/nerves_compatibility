@@ -74,10 +74,12 @@ defmodule PortalWeb.ContentSecurityPolicyTest do
     nonce = nonce_from_policy(policy)
     html = html_response(conn, 200)
 
-    inline = inline_script_tags(html)
-    assert inline != [], "expected at least one inline <script> tag (the theme boot script)"
+    # The page's templates read the nonce from this assign; our own layouts
+    # render no inline script today (the theme boot script is gone), but
+    # one that ever appears must carry it.
+    assert conn.assigns.csp_nonce == nonce
 
-    for attrs <- inline do
+    for attrs <- inline_script_tags(html) do
       assert attrs =~ ~s(nonce="#{nonce}"),
              "inline <script#{attrs}> is missing the request's nonce"
     end

@@ -2,8 +2,8 @@ defmodule PortalWeb.Plugs.ContentSecurityPolicy do
   @moduledoc """
   Sets a strict `content-security-policy` response header with a fresh
   per-request nonce, and assigns that nonce as `:csp_nonce` so a template can
-  put it on the one inline `<script>` tag that still has to run before
-  `app.js` loads (the dark/light theme boot in `root.html.heex`).
+  put it on an inline `<script>` tag. Our own layouts render none today (the
+  site is light only, so the theme boot script is gone); Oban Web's does.
 
   `script-src` is `'self'` plus the nonce -- never `'unsafe-inline'` or
   `'unsafe-eval'`. The only other script origin this app ever loads is the

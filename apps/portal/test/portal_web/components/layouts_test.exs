@@ -4,23 +4,6 @@ defmodule PortalWeb.LayoutsTest do
   import Phoenix.Component
   import Phoenix.LiveViewTest
 
-  test "app shell renders the Nerves Compatibility nav, not the Phoenix scaffold nav" do
-    assigns = %{}
-
-    html =
-      rendered_to_string(~H"""
-      <PortalWeb.Layouts.app flash={%{}}>
-        <p>content here</p>
-      </PortalWeb.Layouts.app>
-      """)
-
-    assert html =~ "site-nav"
-    assert html =~ "Nerves Compatibility"
-    assert html =~ "content here"
-    refute html =~ "Get Started"
-    refute html =~ "phoenixframework.org"
-  end
-
   # The flash is a toast in the site look: a `.n-notice` card (info sky,
   # error danger) with its title, message and close button, no daisyUI.
   test "the flash renders site-look toasts for info and error" do

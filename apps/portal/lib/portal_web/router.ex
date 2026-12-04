@@ -137,8 +137,8 @@ defmodule PortalWeb.Router do
       live "/failure_clusters", FailureClustersLive, :index
       live "/failing", TopFailingLive, :index
       # /warnings stays unrouted: WarningsLive is a placeholder that renders
-      # "coming soon" and nothing else. Re-add this route and the nav link in
-      # site_nav.ex once there are real warnings to show.
+      # "coming soon" and nothing else. Re-add this route and a nav link in
+      # site_header.ex once there are real warnings to show.
       live "/stats", StatsLive, :index
     end
 

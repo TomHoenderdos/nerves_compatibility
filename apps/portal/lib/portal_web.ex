@@ -83,8 +83,6 @@ defmodule PortalWeb do
       import Phoenix.HTML
       # Core UI components
       import PortalWeb.CoreComponents
-      import PortalWeb.SiteNav
-      import PortalWeb.UI
 
       # Common modules used in templates
       alias Phoenix.LiveView.JS

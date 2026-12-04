@@ -7,7 +7,7 @@ defmodule PortalWeb.UserAuth do
   `current_user/1`, LiveViews through the `:assign_current_user` hook, and
   `PortalWeb.Plugs.RequireAdmin` through the same
   `Portal.Accounts.session_user/2`. LiveViews mounted outside a controller
-  need the assign so `<Layouts.app current_user={@current_user} ...>` shows
+  need the assign so `<Layouts.site current_user={@current_user} ...>` shows
   the signed-in nav state instead of always rendering Login/Register.
 
   ## Revoking sessions

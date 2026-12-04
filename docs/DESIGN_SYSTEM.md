@@ -491,6 +491,8 @@ Argus findings stay admin-only.
   `.n-ink-card`), because daisyUI's `.btn`, `.card`, `.badge` and `.table`
   are still loaded. Implementation plan:
   `docs/superpowers/plans/2026-12-03-nerves-look-public-pages.md`.
+  Since the admin redesign (section 9) every page renders inside `.n-site`
+  and daisyUI, its themes, the theme toggle and the dark variant are gone.
 - **Fonts.** Vendor the woff2 subsets (Latin, Latin Extended) into
   `priv/static/fonts`, add `@font-face` with `font-display: swap`, and preload
   Nunito Sans Latin in `root.html.heex`.

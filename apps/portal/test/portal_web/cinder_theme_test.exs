@@ -17,8 +17,8 @@ defmodule PortalWeb.CinderThemeTest do
     assert @theme.button_danger_class == "n-btn--danger"
   end
 
-  # daisyUI goes once no admin page uses it (Task 7); nothing Cinder
-  # renders may keep it alive.
+  # daisyUI is no longer loaded; a daisyUI class Cinder rendered would be
+  # unstyled.
   @daisy ~w(table table-zebra btn btn-sm btn-xs btn-primary btn-ghost btn-error btn-neutral
             btn-disabled input input-bordered input-sm select select-bordered select-sm card
             card-body card-border badge checkbox checkbox-sm radio radio-sm alert alert-error

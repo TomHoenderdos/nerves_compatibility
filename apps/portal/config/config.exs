@@ -403,8 +403,8 @@ config :portal, :artifact_store, path: Path.expand("~/.ncc-artifacts")
 config :portal, :precompiled_signing, key_path: nil
 
 # Admin data tables render through Cinder; this makes PortalWeb.CinderTheme
-# their default, so every one matches the daisyUI styling of the pages it
-# replaces without passing `theme:` at each call site.
+# their default, so every one renders as the admin kit's ledger table
+# without passing `theme:` at each call site.
 config :cinder, default_theme: PortalWeb.CinderTheme
 
 config :portal, PortalWeb.Endpoint,
