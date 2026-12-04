@@ -163,7 +163,9 @@ human-readable (`71.3 MB`, not `71325267`).
   phones. Data pages use 48px between blocks.
 - `.section-head`: eyebrow + title left, aside (420px, `--pencil-2`) right,
   stacking under 1024px.
-- Breakpoints: 1024px (layout stacks), 720px (phone type sizes and menu).
+- Breakpoints: 1180px (the package table drops columns), 1024px (layout
+  stacks), 960px (tables with the target grid stack), 720px (phone type
+  sizes). The header has none: it wraps (section 6).
 - Radius: 16px cards (`--radius`), 18px flat cards, 12px buttons, 10px small
   buttons and inputs, 6px tags, 999px chips and pills.
 
@@ -182,12 +184,16 @@ Soft blur shadows are not used, except the stacked-paper illustration.
 
 Every component below exists on nerves-project.org unless marked **NCC**.
 
-- **Site header** (`.site-header`): logo + nav left, GitHub + divider + one
-  primary button right, 80px high, not sticky. Active link: 800 weight, blue,
-  2px underline. Nav items never shrink. Below 1360px the GitHub link shows
-  only its icon (the word stays for screen readers) and the divider goes.
-  Below 1200px a burger opens an ink-card menu. These steps keep the left and
-  right groups apart at every width.
+- **Site header** (`.site-header`): logo + nav left; GitHub (icon and word),
+  the account links and one primary button right. At least 80px high with
+  16px block padding, not sticky. Nav links 600 16/20 in `--ink`, blue on
+  hover; the right-hand links use the same type. Active link: 800 weight,
+  blue, 2px underline. No burger and no breakpoint: the bar and both groups
+  wrap (`flex-wrap`, as on `/precompiled`). Gaps: bar 16px 24px, left group
+  16px 40px, nav 10px 26px, right group 10px 20px. On a narrow screen the
+  nav flows onto more lines and the right group drops under the left one,
+  left-aligned. The widest single item (logo + wordmark, about 261px) fits a
+  320px screen inside the 20px gutters.
 - **Site footer** (`.site-footer`): `--paper-deep`, brand blurb + four link
   columns with mono headings, legal line, "Elixir ❤ Embedded" in Caveat.
 - **Buttons**: `.btn` primary blue with a 2px bottom edge; `.btn--ghost` with a
@@ -392,6 +398,11 @@ Argus findings stay admin-only.
 - **Layout.** One `Layouts.app` for every public page, including the
   controller pages that render `site_nav` themselves today, and a new footer.
   `/precompiled` moves onto the same root layout with its own header variant.
+- **Header.** `PortalWeb.SiteHeader` (`.n-header__bar`, `.n-header__left`,
+  `.n-nav`, `.n-header__right` in `site.css`) copies the `/precompiled`
+  `.header-bar`: wrapping flex rows, no JavaScript and no media query. The
+  account links (Sign in, or Settings, Log out and Admin) are in the header
+  once, at every width.
 - **Precompiled logo** (chosen 2026-12-03). Mark: `docs/design/precompiled-mark.svg`,
   two filled paths, dark `#023641` under light `#17a5c4`; the dark piece's
   left and right edges are parallel; sharp corners use an 18-unit arc and the

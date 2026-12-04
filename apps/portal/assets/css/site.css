@@ -650,26 +650,26 @@ a.n-tag:hover {
 /* Site header                                                            */
 /* ---------------------------------------------------------------------- */
 
-/* The anchor for `.n-header.is-open .n-nav`'s `position: absolute` below.
-   Without it the open mobile menu positions itself against the page
-   instead of the header bar. */
-.n-header {
-  position: relative;
-  z-index: 20;
-}
-
+/* Wraps like the `/precompiled` header (`.header-bar` there): the bar and
+   both of its groups are wrapping flex rows, so a narrow screen puts the nav
+   on more lines and the right-hand group under the left one. No menu button
+   and no header breakpoint: the widest single item, the logo with its
+   wordmark (about 261px), fits a 320px screen inside the 20px gutters. */
 .n-header__bar {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 24px;
-  height: 80px;
+  gap: 16px 24px;
+  min-height: 80px;
+  padding-block: 16px;
 }
 
 .n-header__left {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 40px;
+  gap: 16px 40px;
   min-width: 0;
 }
 
@@ -700,18 +700,46 @@ a.n-tag:hover {
 
 .n-nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 26px;
-  flex-shrink: 0;
+  gap: 10px 26px;
 }
 
-.n-nav a {
+.n-header__right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 20px;
+  min-width: 0;
+}
+
+/* Every header link, and the "Log out" button, reads like a nav link. */
+.n-nav a, .n-header__gh, .n-header__signin {
   color: var(--ink);
   font: 600 16px/20px var(--sans);
   white-space: nowrap;
 }
 
-.n-nav a:hover {
+.n-header__gh {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.n-header__signin {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* A flex box, so the "Log out" button centres with the links beside it
+   instead of sitting on the body text's taller line. */
+.n-header__right form {
+  display: flex;
+}
+
+.n-nav a:hover, .n-header__gh:hover, .n-header__signin:hover {
   color: var(--blue);
   text-decoration: none;
 }
@@ -721,169 +749,6 @@ a.n-tag:hover {
   font-weight: 800;
   text-decoration: underline 2px;
   text-underline-offset: 6px;
-}
-
-.n-header__right {
-  display: flex;
-  align-items: center;
-  gap: 20px;
-  flex-shrink: 0;
-}
-
-.n-header__gh {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  color: var(--pencil-2);
-  font: 600 15px/18px var(--sans);
-}
-
-.n-header__div {
-  width: 1px;
-  height: 20px;
-  background: #d8d0bf;
-}
-
-.n-header__signin {
-  color: var(--ink);
-  font: 600 15px/18px var(--sans);
-  border: 0;
-  background: transparent;
-  cursor: pointer;
-}
-
-/* Like a nav link, so the "Log out" button and the links beside it hover
-   alike. */
-.n-header__signin:hover {
-  color: var(--blue);
-  text-decoration: none;
-}
-
-/* The account links and GitHub inside the nav: only in the open burger
-   panel (below 1200px), where `.n-header__right` hides its own copies. */
-.n-nav__account {
-  display: none;
-}
-
-.n-nav__account button {
-  width: 100%;
-  padding: 12px 14px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink);
-  font: 600 17px/20px var(--sans);
-  text-align: left;
-  cursor: pointer;
-}
-
-.n-nav__account button:hover {
-  background: var(--sheet);
-  color: var(--blue);
-}
-
-.n-header__burger {
-  display: none;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--ink);
-  cursor: pointer;
-}
-
-.n-header__burger:hover {
-  background: rgba(38, 34, 31, .06);
-}
-
-@media (max-width: 1359.98px) {
-  .n-nav {
-    gap: 22px;
-  }
-
-  .n-header__div {
-    display: none;
-  }
-
-  .n-header__ghlabel {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip: rect(0 0 0 0);
-    white-space: nowrap;
-  }
-}
-
-@media (max-width: 1199.98px) {
-  .n-nav, .n-header__gh, .n-header__div, .n-header__signin {
-    display: none;
-  }
-
-  .n-header__burger {
-    display: grid;
-  }
-
-  .n-header.is-open .n-nav {
-    display: flex;
-    position: absolute;
-    left: 0;
-    right: 0;
-    top: 72px;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0;
-    margin-inline: var(--gutter);
-    padding: 10px;
-    background: var(--card);
-    border: 2px solid var(--ink);
-    border-radius: 14px;
-    box-shadow: 6px 6px 0 var(--ink);
-  }
-
-  .n-header.is-open .n-nav a {
-    padding: 12px 14px;
-    border-radius: 8px;
-    font-size: 17px;
-  }
-
-  .n-header.is-open .n-nav a:hover {
-    background: var(--sheet);
-  }
-
-  .n-header.is-open .n-nav a.is-on {
-    text-decoration: none;
-    background: var(--sky-tint);
-  }
-
-  .n-header.is-open .n-nav__account {
-    display: flex;
-    flex-direction: column;
-    margin-top: 6px;
-    padding-top: 6px;
-    border-top: 1px solid var(--line);
-  }
-}
-
-@media (max-width: 719.98px) {
-  .n-header__bar {
-    height: 68px;
-  }
-
-  .n-logo img {
-    width: 116px;
-    height: 25px;
-  }
-
-  .n-header.is-open .n-nav {
-    top: 62px;
-  }
-
-  .n-header__cta {
-    display: none;
-  }
 }
 
 /* ---------------------------------------------------------------------- */
