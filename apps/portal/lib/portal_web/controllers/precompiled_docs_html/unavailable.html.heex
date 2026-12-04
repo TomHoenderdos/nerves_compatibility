@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <.precompiled_head
+      title="precompiled docs"
+      description="The guides of precompiled, signed builds of Hex dependencies for any Elixir project."
+    />
+    <.docs_style />
+  </head>
+  <body>
+    <.precompiled_header current={:docs} wide />
+
+    <main class="wrap wrap--wide doc-message">
+      <p class="lab doc-group">Docs</p>
+      <h1>The guides cannot be shown right now</h1>
+      <p>
+        They come from the precompiled Hex package, which this site could not read just now. HexDocs has the same guides.
+      </p>
+      <p>
+        <a
+          data-umami-event="precompiled-hexdocs"
+          data-umami-event-position="unavailable"
+          class="btn"
+          href={hexdocs()}
+        >Read the guides on HexDocs ↗</a>
+      </p>
+    </main>
+
+    <.precompiled_footer wide />
+  </body>
+</html>

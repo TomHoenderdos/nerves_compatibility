@@ -58,12 +58,13 @@ defmodule PortalWeb.Router do
     plug PortalWeb.Plugs.RateLimit, bucket: :precompiled_report
   end
 
-  # `/precompiled`, the page about the precompiled client. No session and a
-  # policy that loads nothing but its own self-hosted fonts: the page has no
-  # script of its own, only inline styles, self-hosted woff2 and a `data:`
-  # favicon. `PrecompiledHomeController` adds the analytics origin when the
-  # Umami tag renders. One literal string: Sobelow's Config.CSP reads a
-  # concatenated policy as dynamic and reports it missing.
+  # `/precompiled`, the page about the precompiled client, and its docs. No
+  # session and a policy that loads nothing but its own self-hosted fonts: the
+  # pages have no script of their own, only inline styles, self-hosted woff2
+  # and a `data:` favicon. `PrecompiledHomeController.allow_analytics/1` adds
+  # the analytics origin when the Umami tag renders. One literal string:
+  # Sobelow's Config.CSP reads a concatenated policy as dynamic and reports it
+  # missing.
   pipeline :precompiled_home do
     plug :accepts, ["html"]
 
@@ -305,6 +306,8 @@ defmodule PortalWeb.Router do
     pipe_through :precompiled_home
 
     get "/precompiled", PrecompiledHomeController, :index
+    get "/precompiled/docs", PrecompiledDocsController, :index
+    get "/precompiled/docs/:guide", PrecompiledDocsController, :show
   end
 
   # The API's own root sends a browser to `/precompiled`; any other client gets

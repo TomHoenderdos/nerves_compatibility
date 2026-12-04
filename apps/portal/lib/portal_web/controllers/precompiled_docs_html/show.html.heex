@@ -1,0 +1,64 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <.precompiled_head
+      title={"#{title(@docs, @slug)} · precompiled docs"}
+      description={"#{title(@docs, @slug)}: from the guides of precompiled #{@docs.version}, signed builds of Hex dependencies for any Elixir project."}
+    />
+    <.docs_style />
+  </head>
+  <body>
+    <.precompiled_header current={:docs} wide />
+
+    <main class="wrap wrap--wide docs">
+      <aside id="pc-docs-nav" class="docs-side" aria-label="Guides">
+        <.guide_nav docs={@docs} slug={@slug} />
+      </aside>
+
+      <article class="doc">
+        <details class="doc-menu">
+          <summary>Guides</summary>
+          <div class="doc-menu__list">
+            <.guide_nav docs={@docs} slug={@slug} />
+          </div>
+        </details>
+
+        <p class="lab doc-group">{group(@slug)}</p>
+        <h1>{title(@docs, @slug)}</h1>
+
+        <div :if={@page != :failed} class="doc-body">{@page.html}</div>
+        <p :if={@page == :failed} class="doc-notice">
+          This guide could not be shown here.
+          <a
+            data-umami-event="precompiled-hexdocs"
+            data-umami-event-position="notice"
+            href={hexdocs_url(@docs.version, @slug)}
+          >Read it on HexDocs ↗</a>
+        </p>
+
+        <nav class="doc-pager" aria-label="Previous and next guide">
+          <a :for={link <- pager(@docs, @slug)} rel={link.rel} href={path(link.slug)}>
+            <span class="lab">{link.label}</span>
+            <strong>{link.title}</strong>
+          </a>
+        </nav>
+
+        <p class="doc-source">
+          From the precompiled {@docs.version} Hex package ·
+          <a
+            data-umami-event="precompiled-github"
+            data-umami-event-position="doc"
+            href={edit_url(@docs.version, @slug)}
+          >Edit on GitHub ↗</a>
+        </p>
+      </article>
+
+      <nav :if={toc(@page) != []} id="pc-docs-toc" class="docs-toc" aria-label="On this page">
+        <p class="lab">On this page</p>
+        <a :for={entry <- toc(@page)} href={"#" <> entry.id}>{entry.text}</a>
+      </nav>
+    </main>
+
+    <.precompiled_footer wide />
+  </body>
+</html>

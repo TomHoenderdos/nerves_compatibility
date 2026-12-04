@@ -1,0 +1,54 @@
+<footer class="site-footer">
+  <div class={["wrap", @wide && "wrap--wide"]}>
+    <div class="footer-top">
+      <div class="footer-brand">
+        <span class="logo">
+          <.mark height={24} /><span class="pword">precompiled</span>
+        </span>
+        <p>Built by the <a href={~p"/"}>Nerves compatibility portal</a>.</p>
+      </div>
+      <span class="foot-links">
+        <a
+          data-umami-event="precompiled-docs"
+          data-umami-event-position="footer"
+          href={external(:docs)}
+        >Docs</a>
+        <a
+          data-umami-event="precompiled-github"
+          data-umami-event-position="footer"
+          href={external(:github)}
+        >GitHub</a>
+        <a
+          data-umami-event="discord-join"
+          data-umami-event-position="footer"
+          href={external(:discord)}
+        >Discord</a>
+        <a
+          :if={external(:sponsor)}
+          data-umami-event="sponsor-click"
+          data-umami-event-position="footer"
+          href={external(:sponsor)}
+        >Sponsor</a>
+      </span>
+    </div>
+    <div class="footer-legal">
+      <span>© 2026 The precompiled authors</span>
+      <span class="footer-love">
+        Elixir
+        <svg
+          width="18"
+          height="16"
+          viewBox="0 0 18 16"
+          aria-hidden="true"
+          style="vertical-align: -2px"
+        >
+          <path
+            d="M9 15S1.5 10.4 1.5 5.2A3.7 3.7 0 0 1 9 3.4a3.7 3.7 0 0 1 7.5 1.8C16.5 10.4 9 15 9 15z"
+            fill="#e4573d"
+          />
+        </svg>
+        fast builds
+      </span>
+    </div>
+  </div>
+</footer>
