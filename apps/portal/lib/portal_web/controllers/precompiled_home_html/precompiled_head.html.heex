@@ -140,9 +140,9 @@
   /* One row that never wraps, folding like the site header (`.n-header`, */
   /* DESIGN_SYSTEM.md section 6): step 1 drops the GitHub word, step 2    */
   /* moves the links into the `<details>` menu. Container queries on the  */
-  /* bar; the row, measured from the vendored fonts, is 742px with the    */
-  /* GitHub word and 662px with its icon only (an 800-weight Docs, a 16px */
-  /* fallback "↗"), and each step starts 16px or more before it overflows. */
+  /* bar; the row, measured from the vendored fonts, is ~762px with the   */
+  /* GitHub word and ~682px with its icon only (an 800-weight Docs, 16px  */
+  /* fallback "↗"s), and each step starts 16px or more before it overflows. */
   .site-header { position: relative; z-index: 20; border-bottom: 1px solid var(--line); }
   .header-bar {
     container: pc-header / inline-size; position: relative;
@@ -173,11 +173,11 @@
   .header-burger:hover, .header-menu[open] .header-burger { background: rgba(38, 34, 31, .06); }
 
   /* Step 1: GitHub keeps its icon; its aria-label keeps the name. */
-  @container pc-header (width < 760px) {
+  @container pc-header (width < 780px) {
     .header-nav .header-ghlabel { display: none; }
   }
   /* Step 2: the links leave the row and the burger opens them. */
-  @container pc-header (width < 680px) {
+  @container pc-header (width < 700px) {
     .header-nav { display: none; }
     .header-menu { display: block; }
     .header-docs { display: inline-flex; }

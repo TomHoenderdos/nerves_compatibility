@@ -58,7 +58,7 @@ defmodule PortalWeb.PrecompiledHomeHTML do
       data-umami-event="precompiled-packages"
       data-umami-event-position={@position}
       href={~p"/packages"}
-    >Packages</a>
+    >Packages ↗</a>
     <a
       data-umami-event="discord-join"
       data-umami-event-position={@position}
