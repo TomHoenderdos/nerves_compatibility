@@ -122,6 +122,37 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       refute File.exists?(Path.join(repo, "ra.key"))
     end
 
+    test "refuses a path inside a .git dir", %{tmp_dir: dir} do
+      repo = Path.join(dir, "repo3")
+      File.mkdir_p!(repo)
+      {_, 0} = System.cmd("git", ["init", "-q", repo])
+      path = Path.join([repo, ".git", "k.key"])
+      assert %{code: 1, err: err} = run(["keygen", "--out", path])
+      assert err =~ "git"
+      refute File.exists?(path)
+    end
+
+    test "fails closed when git is missing or broken" do
+      stub = outside_git_dir!()
+      File.write!(Path.join(stub, "git"), "#!/bin/sh\nexit 127\n")
+      File.chmod!(Path.join(stub, "git"), 0o755)
+      path = Path.join(outside_git_dir!(), "k.key")
+
+      for dirs <- [stub, Path.join(stub, "empty")] do
+        old = System.get_env("PATH")
+        System.put_env("PATH", dirs)
+
+        try do
+          assert %{code: 1, err: err} = run(["keygen", "--out", path])
+          assert err =~ "cannot tell whether"
+        after
+          System.put_env("PATH", old)
+        end
+
+        refute File.exists?(path)
+      end
+    end
+
     test "refuses a path inside a git work tree whose parent dirs do not exist yet",
          %{tmp_dir: dir} do
       repo = Path.join(dir, "repo2")
@@ -767,6 +798,44 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       assert {:error, why} = PrecompiledRoot.read_key("/nonexistent/secret-name.key")
       refute why =~ "secret-name"
     end
+
+    test "an unknown argument or a bad public key is named by switch only", %{tmp_dir: dir} do
+      k = Keys.generate()
+      material = Base.url_encode64(k.private, padding: false)
+      arg = JSON.encode!(%{"type" => "ed25519", "private" => material})
+
+      for args <- [
+            ["selftest", "--key", "-", arg],
+            ["selftest", "--key", "-", "--" <> material],
+            ["selftest", "--key", "-", "--frob=" <> material]
+          ] do
+        %{code: 64, out: out, err: err} = run(args)
+        refute out <> err =~ material, inspect(args)
+      end
+
+      k1 = Keys.generate()
+      roots = chain_dir!(dir, [v1(k1)])
+
+      %{code: 1, err: err} =
+        run([
+          "draft",
+          "--dir",
+          roots,
+          "--version",
+          "2",
+          "--root-key=" <> Base.url_encode64(k1.public, padding: false),
+          "--root-threshold",
+          "1",
+          "--batch-key=" <> material <> "xx",
+          "--batch-threshold",
+          "1",
+          "--out",
+          Path.join(dir, "x.payload")
+        ])
+
+      assert err =~ "a batch key is not a 32-byte base64url Ed25519 public key"
+      refute err =~ material
+    end
   end
 
   describe "the script's resolver is the client's" do
@@ -791,6 +860,29 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       assert script_role_keys(other.keyid, %{"type" => "ed25519", "public" => pub}) == %{}
       assert script_role_keys(k.keyid, %{"type" => "rsa", "public" => pub}) == %{}
       assert script_role_keys(k.keyid, %{"public" => pub}) == %{}
+    end
+  end
+
+  describe "a role whose keyids are not all strings" do
+    test "is no role: role_keys refuses it, and verify fails the root", %{tmp_dir: dir} do
+      k = Keys.generate()
+
+      payload =
+        root_payload(%{
+          version: 1,
+          expires: year_from(now()),
+          root: [k],
+          batch: [k],
+          issued: false
+        })
+
+      doc = JSON.decode!(payload)
+      bad = put_in(doc, ["roles", "batch", "keyids"], [k.keyid, 7])
+      assert :error = PrecompiledRoot.role_keys(bad, "batch")
+
+      roots = chain_dir!(dir, [envelope(JSON.encode!(bad), [k])])
+      assert %{code: 1, out: out} = run(["verify", "--dir", roots])
+      assert out =~ "v1 FAIL: its batch role is malformed"
     end
   end
 
@@ -836,6 +928,20 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
 
     assert code == 3
     assert out =~ "refusing to run with ssl"
+  end
+
+  test "main turns off crash dumps before it reads anything" do
+    old = {System.get_env("ERL_CRASH_DUMP_SECONDS"), System.get_env("ERL_CRASH_DUMP")}
+
+    try do
+      System.delete_env("ERL_CRASH_DUMP_SECONDS")
+      capture_io(:stderr, fn -> PrecompiledRoot.main(["frobnicate"]) end)
+      assert System.get_env("ERL_CRASH_DUMP_SECONDS") == "0"
+      assert System.get_env("ERL_CRASH_DUMP") == "/dev/null"
+    after
+      for {k, v} <- Enum.zip(["ERL_CRASH_DUMP_SECONDS", "ERL_CRASH_DUMP"], Tuple.to_list(old)),
+          do: if(v, do: System.put_env(k, v), else: System.delete_env(k))
+    end
   end
 
   test "an unknown command or switch is a usage error" do

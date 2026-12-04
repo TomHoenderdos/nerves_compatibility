@@ -70,15 +70,25 @@ defmodule Portal.Precompiled.Keys do
 
   @doc """
   A configured key path as it may appear in a log or on the admin page:
-  quoted, unless it looks like key material pasted where a path belongs
-  (JSON, or the word `private`), which is never shown.
+  quoted when it looks like a path, else `<hidden>`, since it may be key
+  material pasted where a path belongs. Path-like: starts with `/`, `./`,
+  `../` or `~/`; no whitespace, JSON, `private`, `=` or `+` (standard
+  base64 padding and alphabet); no run of 32 or more base64url characters
+  that mixes upper case, lower case and digits, as random key bytes do.
   """
   @spec shown_path(String.t()) :: String.t()
   def shown_path(path) do
-    if String.contains?(path, ["{", "}", "\"", "private"]),
-      do: "(a configured value that is not a path; not shown)",
-      else: inspect(path)
+    path_like? =
+      String.starts_with?(path, ["/", "./", "../", "~/"]) and
+        not String.contains?(path, ["{", "}", "\"", "private", "=", "+"]) and
+        not Regex.match?(~r/\s/, path) and
+        not Enum.any?(Regex.scan(~r/[A-Za-z0-9_-]{32,}/, path), fn [run] -> random?(run) end)
+
+    if path_like?, do: inspect(path), else: "<hidden>"
   end
+
+  defp random?(run),
+    do: run =~ ~r/[A-Z]/ and run =~ ~r/[a-z]/ and run =~ ~r/[0-9]/
 
   @doc """
   Every configured key, in configured order. One unreadable key fails the

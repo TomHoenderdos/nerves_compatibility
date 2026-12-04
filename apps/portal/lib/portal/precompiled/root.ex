@@ -12,17 +12,17 @@ defmodule Portal.Precompiled.Root do
   @doc """
   The keys and threshold a decoded root names for `role`, with each public
   key decoded. `:error` when the role is absent or malformed. Keys the role
-  names but the root does not list are left out, so they never count.
+  names but the root does not list are left out, so they never count. A role
+  whose keyids are not all strings is no role, as the client has it.
   """
   @spec role_keys(map(), String.t()) :: {:ok, {%{String.t() => binary()}, pos_integer()}} | :error
   def role_keys(root, role) do
-    case root do
-      %{"roles" => %{^role => %{"keyids" => ids, "threshold" => t}}}
-      when is_list(ids) and is_integer(t) and t > 0 ->
-        {:ok, {resolve(root, ids), t}}
-
-      _ ->
-        :error
+    with %{"roles" => %{^role => %{"keyids" => ids, "threshold" => t}}}
+         when is_list(ids) and is_integer(t) and t > 0 <- root,
+         true <- Enum.all?(ids, &is_binary/1) do
+      {:ok, {resolve(root, ids), t}}
+    else
+      _ -> :error
     end
   end
 

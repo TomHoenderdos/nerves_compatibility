@@ -92,14 +92,14 @@ defmodule PrecompiledRoot do
 
   # As the client: a key counts only when its type is ed25519 and its keyid is
   # the sha256 of its 32 bytes.
+  # As the client: a role whose keyids are not all strings is no role.
   def role_keys(root, role) do
-    case root do
-      %{"roles" => %{^role => %{"keyids" => ids, "threshold" => t}}}
-      when is_list(ids) and is_integer(t) and t > 0 ->
-        {:ok, {resolve(root, ids), t}}
-
-      _ ->
-        :error
+    with %{"roles" => %{^role => %{"keyids" => ids, "threshold" => t}}}
+         when is_list(ids) and is_integer(t) and t > 0 <- root,
+         true <- Enum.all?(ids, &is_binary/1) do
+      {:ok, {resolve(root, ids), t}}
+    else
+      _ -> :error
     end
   end
 
@@ -244,14 +244,27 @@ defmodule PrecompiledRoot do
          {:version, ^v} <- {:version, root["version"]},
          {:chain, {:ok, _, _}} <-
            {:chain, if(prev, do: follows(env, prev), else: {:ok, root, nil})},
-         {:dates, :ok} <- {:dates, dates(root, now)} do
+         {:dates, :ok} <- {:dates, dates(root, now)},
+         {:roles, :ok} <- {:roles, roles_well_formed(root)} do
       {:ok, root, "v#{v} ok: " <> describe(root, env)}
     else
+      {:roles, {:error, why}} -> {:error, why}
       {:self, _} -> {:error, "does not verify under its own root role"}
       {:version, other} -> {:error, "its payload says version #{inspect(other)}"}
       {:chain, _} -> {:error, "is not signed to v#{v - 1}'s root role threshold"}
       {:dates, {:error, why}} -> {:error, why}
     end
+  end
+
+  # The batch role is needed and the offline role optional; a role that is
+  # present but malformed is refused, as a client would ignore it.
+  defp roles_well_formed(root) do
+    roles = if is_map(root["roles"]), do: root["roles"], else: %{}
+
+    Enum.find_value(["batch", "offline"], :ok, fn role ->
+      if (role == "batch" or Map.has_key?(roles, role)) and role_keys(root, role) == :error,
+        do: {:error, "its #{role} role is malformed or missing"}
+    end)
   end
 
   defp describe(root, env) do
@@ -315,6 +328,10 @@ defmodule PrecompiledRoot do
   # --- entry points
 
   def main(argv) do
+    # A crash dump of this VM could hold a private key read from --key.
+    System.put_env("ERL_CRASH_DUMP_SECONDS", "0")
+    System.put_env("ERL_CRASH_DUMP", "/dev/null")
+
     case Enum.filter([:ssl, :inets, :httpc], &(:code.is_loaded(&1) != false)) do
       [] ->
         run(argv)
@@ -341,9 +358,15 @@ defmodule PrecompiledRoot do
       match?({:ok, _}, File.lstat(path)) ->
         fail("#{path} exists; refusing to overwrite")
 
-      inside_git?(path) ->
+      inside_git?(path) == :inside ->
         fail(
           "#{path} is inside a git work tree; write the key outside every repository (a RAM disk)"
+        )
+
+      inside_git?(path) == :unknown ->
+        fail(
+          "cannot tell whether #{path} is inside a git repository (git missing or failing); " <>
+            "refusing to write a key there"
         )
 
       true ->
@@ -697,7 +720,7 @@ defmodule PrecompiledRoot do
             else: {:cont, {:ok, acc ++ [{id, raw}]}}
 
         _ ->
-          {:halt, {:error, "a #{name} key is not a 32-byte base64url Ed25519 public key: #{b}"}}
+          {:halt, {:error, "a #{name} key is not a 32-byte base64url Ed25519 public key"}}
       end
     end)
   end
@@ -810,17 +833,29 @@ defmodule PrecompiledRoot do
 
   # The nearest directory that exists: `keygen` creates missing parents, so a
   # path under a new subdirectory of a work tree is inside it too.
+  # :outside only when git answers that the dir is in no repository; a path
+  # through a `.git` dir, a work tree, or git missing or failing is refused.
   defp inside_git?(path) do
-    dir = path |> Path.expand() |> Path.dirname() |> existing_ancestor()
+    expanded = Path.expand(path)
+    dir = expanded |> Path.dirname() |> existing_ancestor()
 
-    case System.cmd("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"],
-           stderr_to_stdout: true
-         ) do
-      {"true\n", 0} -> true
-      _ -> false
+    cond do
+      ".git" in Path.split(expanded) ->
+        :inside
+
+      true ->
+        case System.cmd("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"],
+               stderr_to_stdout: true,
+               env: [{"LC_ALL", "C"}]
+             ) do
+          {"true\n", 0} -> :inside
+          {"false\n", 0} -> :inside
+          {out, 128} -> if out =~ "not a git repository", do: :outside, else: :unknown
+          _ -> :unknown
+        end
     end
   rescue
-    _ -> false
+    _ -> :unknown
   end
 
   defp existing_ancestor(dir) do
@@ -881,8 +916,22 @@ defmodule PrecompiledRoot do
         opts
 
       {_, rest, invalid} ->
-        throw({:usage, "unknown arguments: #{inspect(Enum.map(invalid, &elem(&1, 0)) ++ rest)}"})
+        throw({:usage, unknown_arguments(Enum.map(invalid, &elem(&1, 0)), rest)})
     end
+  end
+
+  # Names a switch only when it looks like one, and counts positional
+  # arguments: either may be key material typed in the wrong place.
+  defp unknown_arguments(switches, rest) do
+    named = for s <- switches, Regex.match?(~r/\A--[a-z][a-z0-9-]{0,30}\z/, s), do: s
+    hidden = length(switches) - length(named)
+
+    parts =
+      named ++
+        if(hidden > 0, do: ["#{hidden} switch(es) not shown"], else: []) ++
+        if(rest != [], do: ["#{length(rest)} positional argument(s), not shown"], else: [])
+
+    "unknown arguments: " <> Enum.join(parts, ", ")
   end
 
   defp required!(opts, key),

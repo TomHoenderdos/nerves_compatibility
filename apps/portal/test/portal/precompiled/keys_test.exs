@@ -93,4 +93,29 @@ defmodule Portal.Precompiled.KeysTest do
     refute Keys.shown_path(pasted) =~ material
     assert Keys.shown_path(Path.join(dir, "batch.key")) == inspect(Path.join(dir, "batch.key"))
   end
+
+  test "a value that is not path-like is hidden" do
+    k = Keys.generate()
+    bare = Base.url_encode64(k.private, padding: false)
+    std = Base.encode64(k.private)
+
+    for value <- [bare, std, "/" <> std, "keys/batch.key", "batch.key", "/a b/k.key", ""] do
+      assert Keys.shown_path(value) == "<hidden>", inspect(value)
+    end
+
+    random_run = String.duplicate("aB3", 11)
+
+    for value <- ["/keys/" <> random_run <> ".key"] do
+      assert Keys.shown_path(value) == "<hidden>", inspect(value)
+    end
+
+    for value <- [
+          "/etc/precompiled/batch.key",
+          "./batch.key",
+          "~/keys/batch.key",
+          "/var/folders/z1/dwkchzxj3dxg7v5q1qnrc2300000gq/T/missing-signing-key-47042"
+        ] do
+      assert Keys.shown_path(value) == inspect(value)
+    end
+  end
 end

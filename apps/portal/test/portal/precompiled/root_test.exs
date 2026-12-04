@@ -126,6 +126,18 @@ defmodule Portal.Precompiled.RootTest do
       %{"keys" => %{id => entry}, "roles" => %{"batch" => %{"keyids" => [id], "threshold" => 1}}}
     end
 
+    test "a role whose keyids are not all strings is no role, as the client has it" do
+      k = Keys.generate()
+      entry = %{"type" => "ed25519", "public" => Base.url_encode64(k.public, padding: false)}
+
+      root = %{
+        "keys" => %{k.keyid => entry},
+        "roles" => %{"batch" => %{"keyids" => [k.keyid, 7], "threshold" => 1}}
+      }
+
+      assert :error = Root.role_keys(root, "batch")
+    end
+
     test "an ed25519 entry under its own keyid counts" do
       k = Keys.generate()
       entry = %{"type" => "ed25519", "public" => Base.url_encode64(k.public, padding: false)}

@@ -65,6 +65,17 @@ defmodule Portal.Precompiled.HealthTest do
     refute text =~ material
   end
 
+  test "a served batch role with a keyid that is not a string is an error, and nothing signs",
+       %{tmp_dir: dir} do
+    %{key: k} = signing_key!(dir, expires: days(200))
+    doc = JSON.decode!(root_payload(%{version: 1, expires: days(200), root: [k], batch: [k]}))
+    bad = put_in(doc, ["roles", "batch", "keyids"], [k.keyid, 7])
+    write_roots!(Path.join(dir, "bad"), [envelope(JSON.encode!(bad), [k])])
+    assert %{level: :error, problems: problems} = Health.status(@now)
+    assert Enum.any?(problems, fn {_, t} -> t =~ "has no batch role" end)
+    assert {:error, :batch_keys_below_threshold} = Portal.Precompiled.Batches.build_and_sign()
+  end
+
   test "no served root is an error", %{tmp_dir: dir} do
     roots_dir!(Path.join(dir, "none"))
 
