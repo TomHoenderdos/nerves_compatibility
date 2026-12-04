@@ -116,8 +116,9 @@
   a { color: var(--blue); text-decoration: none; }
   a:hover { color: var(--blue-dark); text-decoration: underline; text-underline-offset: 3px; }
   :focus-visible { outline: 2px solid var(--sky); outline-offset: 2px; }
-  .wrap { width: 100%; max-width: 1248px; margin-inline: auto; padding-inline: clamp(20px, 6.67vw, 96px); }
-  .wrap--wide { max-width: 1440px; padding-inline: clamp(20px, 4vw, 64px); }
+  .wrap { --gutter: clamp(20px, 6.67vw, 96px); width: 100%; max-width: 1248px; margin-inline: auto; padding-inline: var(--gutter); }
+  .wrap--wide { --gutter: clamp(20px, 4vw, 64px); max-width: 1440px; }
+  .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
   /* ---------------------------------------------------------------- */
   /* Type helpers, buttons                                             */
@@ -136,16 +137,70 @@
   /* ---------------------------------------------------------------- */
   /* Header                                                            */
   /* ---------------------------------------------------------------- */
-  .site-header { border-bottom: 1px solid var(--line); }
-  .header-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px 24px; height: auto; min-height: 80px; padding-block: 16px; }
-  .header-left { display: flex; flex-wrap: wrap; align-items: center; gap: 16px 40px; min-width: 0; }
-  .logo { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); flex-shrink: 0; }
+  /* One row that never wraps, folding like the site header (`.n-header`, */
+  /* DESIGN_SYSTEM.md section 6): step 1 drops the GitHub word, step 2    */
+  /* moves the links into the `<details>` menu. Container queries on the  */
+  /* bar; the row, measured from the vendored fonts, is 742px with the    */
+  /* GitHub word and 662px with its icon only (an 800-weight Docs, a 16px */
+  /* fallback "↗"), and each step starts 16px or more before it overflows. */
+  .site-header { position: relative; z-index: 20; border-bottom: 1px solid var(--line); }
+  .header-bar {
+    container: pc-header / inline-size; position: relative;
+    display: flex; flex-wrap: nowrap; align-items: center; gap: 20px; min-height: 80px; padding-block: 16px;
+  }
+  .logo { display: inline-flex; align-items: center; gap: 12px; color: var(--ink); flex-shrink: 0; margin-right: auto; }
   .logo:hover { text-decoration: none; color: var(--ink); }
   .pword { font: 800 16px/1 var(--wordmark); letter-spacing: .42em; text-transform: uppercase; color: #24272a; white-space: nowrap; }
-  .site-header nav { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 26px; }
-  .site-header nav a { display: inline-flex; align-items: center; color: var(--ink); font: 600 16px/20px var(--sans); white-space: nowrap; }
-  .site-header nav a:hover { color: var(--blue); text-decoration: none; }
-  .site-header nav a.on { color: var(--blue); font-weight: 800; text-decoration: underline 2px; text-underline-offset: 6px; }
+  /* 40px after the logo, at least 24px before "Get started". While the */
+  /* nav is in the row it takes the free space, so the logo's auto margin */
+  /* is 0; once it leaves, that margin pushes the button to the end.     */
+  .header-nav { flex: 1; display: flex; align-items: center; gap: 26px; margin: 0 4px 0 20px; }
+  .header-nav a, .header-panel a:not(.btn) { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font: 600 16px/20px var(--sans); white-space: nowrap; }
+  .header-nav a:hover, .header-panel a:not(.btn):hover { color: var(--blue); text-decoration: none; }
+  .header-nav a.on { color: var(--blue); font-weight: 800; text-decoration: underline 2px; text-underline-offset: 6px; }
+  .header-cta { flex-shrink: 0; }
+
+  /* The burger: a `<details>` (no script runs here), last in the bar. */
+  .header-menu { display: none; order: 1; }
+  .header-burger {
+    display: grid; place-items: center; width: 44px; height: 44px; border-radius: 10px;
+    color: var(--ink); cursor: pointer; list-style: none;
+  }
+  .header-burger::-webkit-details-marker { display: none; }
+  .header-burger::marker { content: ""; }
+  .header-burger:hover, .header-menu[open] .header-burger { background: rgba(38, 34, 31, .06); }
+
+  /* Step 1: GitHub keeps its icon; its aria-label keeps the name. */
+  @container pc-header (width < 760px) {
+    .header-nav .header-ghlabel { display: none; }
+  }
+  /* Step 2: the links leave the row and the burger opens them. */
+  @container pc-header (width < 680px) {
+    .header-nav { display: none; }
+    .header-menu { display: block; }
+  }
+
+  /* The open menu: an ink card under the bar, as wide as the content, */
+  /* one link per line. "Get started" joins it on phones only.          */
+  .header-panel {
+    position: absolute; top: calc(100% - 8px); left: var(--gutter); right: var(--gutter);
+    display: flex; flex-direction: column; gap: 0; padding: 10px;
+    background: var(--card); border: 2px solid var(--ink); border-radius: 14px; box-shadow: 6px 6px 0 var(--ink);
+  }
+  .header-panel a:not(.btn) { padding: 12px 14px; border-radius: 8px; font-size: 17px; }
+  .header-panel a:not(.btn):hover { background: var(--sheet); }
+  .header-panel a.on { color: var(--blue); font-weight: 800; background: var(--sky-tint); }
+  .header-panel-cta { display: none; }
+
+  /* Phones: "Get started" leaves the bar for the menu. The bar keeps the  */
+  /* logo and the burger: 21 + 10 + 170.2 + 12 + 44 = 257.2px of the       */
+  /* 277.3px a 320px screen leaves (276.2px with the fallback wordmark).  */
+  @media (max-width: 719.98px) {
+    .header-bar { gap: 12px; }
+    .logo { gap: 10px; }
+    .header-cta { display: none; }
+    .header-panel-cta { display: flex; margin: 6px 4px 4px; }
+  }
 
   /* ---------------------------------------------------------------- */
   /* Footer                                                            */

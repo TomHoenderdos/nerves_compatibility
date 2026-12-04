@@ -220,6 +220,16 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   is 1056px on a normal page, where a signed-in visitor gets the burger and
   an admin gets it at every width, and 1248px on a wide page (home,
   packages), room for every state.
+
+  The precompiled header (`/precompiled` and its docs) folds the same way,
+  with the same burger, card and phone step. Its row (logo, Docs, Packages,
+  Discord ↗, GitHub ↗, "Get started") is 742px with the GitHub word and
+  662px with its icon only, so its steps are 760px and 680px of bar width:
+  the icon alone below about 877px on `/precompiled` (826px on the wider
+  docs pages) and the burger below about 785px (739px). Below 720px "Get
+  started" moves into the menu; the logo does not need to shrink (257 of
+  277px at 320px). Its menu is a `<details>`, not a button: the
+  `:precompiled_home` CSP forbids every script.
 - **Site footer** (`.site-footer`): `--paper-deep`, brand blurb + four link
   columns with mono headings, legal line, "Elixir ❤ Embedded" in Caveat.
 - **Buttons**: `.btn` primary blue with a 2px bottom edge; `.btn--ghost` with a
@@ -322,7 +332,7 @@ the mark and in the voice.
 | Mark | Nerves logo + "compatibility" | Two-piece bolt (`docs/design/precompiled-mark.svg`) + "PRECOMPILED" |
 | Primary action | Search a package | Get started |
 | Audience | Nerves users | Any Elixir project (not Nerves only) |
-| Header links | Packages, Failures, Stats, API, Precompiled | Docs ↗, Packages, Discord ↗, GitHub ↗ |
+| Header links | Packages, Failures, Stats, API, Precompiled | Docs, Packages, Discord ↗, GitHub ↗ |
 | Footer credit | "A Nerves community project" | "From the Nerves compatibility project" |
 
 The precompiled page stays general Elixir in its copy. The shared look says
@@ -434,6 +444,17 @@ Argus findings stay admin-only.
   button; `order` draws it at the end of the bar. `account_class/1` adds
   `.n-header--member` or `.n-header--admin`, which pick the wider rows'
   widths.
+- **Precompiled header.** `precompiled_header/1` in
+  `PortalWeb.PrecompiledHomeHTML`, its CSS in `precompiled_head.html.heex`
+  (the `pc-header` query container). Both headers collapse the same way,
+  but this one cannot run `JS` commands under its CSP, so the burger is
+  `<details id="pc-menu">`: the `<summary>` is the button (marker hidden, a
+  visually hidden "Menu"), the body the card. A closed `<details>` hides its
+  body, so the menu has its own copy of the links, with
+  `data-umami-event-position="menu"`, plus "Get started", which shows on
+  phones only. Docs is current with `aria-current="true"` (a section, not
+  the page: the guide list marks the page). The menu closes when its
+  summary is pressed again; above step 2 it is hidden whatever its state.
 - **Precompiled logo** (chosen 2026-12-03). Mark: `docs/design/precompiled-mark.svg`,
   two filled paths, dark `#023641` under light `#17a5c4`; the dark piece's
   left and right edges are parallel; sharp corners use an 18-unit arc and the

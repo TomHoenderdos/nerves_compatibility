@@ -251,6 +251,24 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
       end
     end
 
+    test "the header marks Docs as the current section, in the row and in its menu",
+         %{conn: conn} do
+      serve(files: {:ok, @small})
+
+      for path <- ["/precompiled/docs", "/precompiled/docs/setup"] do
+        html = conn |> get(path) |> html_response(200)
+
+        assert hrefs(html, ~s(header .header-nav a[aria-current="true"])) == [
+                 "/precompiled/docs"
+               ]
+
+        assert hrefs(html, ~s(header #pc-menu a[aria-current="true"])) == ["/precompiled/docs"]
+        assert hrefs(html, ~s(header a.on)) == ["/precompiled/docs", "/precompiled/docs"]
+        assert length(hrefs(html, "header #pc-menu nav a")) == 5
+        refute html =~ "<script"
+      end
+    end
+
     test "layout ids carry the pc- prefix, so the guide's own heading ids cannot clash",
          %{conn: conn} do
       serve(files: {:ok, @small})
@@ -267,15 +285,16 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
   end
 
   describe "GET /precompiled" do
-    test "links Docs and both Get started buttons to the guides here", %{conn: conn} do
+    test "links Docs and every Get started button to the guides here", %{conn: conn} do
       html = conn |> get(~p"/precompiled") |> html_response(200)
 
-      assert hrefs(html, ~s(header a[data-umami-event="precompiled-docs"])) == [
-               "/precompiled/docs"
-             ]
+      # The header row and its menu each have a copy.
+      assert hrefs(html, ~s(header a[data-umami-event="precompiled-docs"])) ==
+               ["/precompiled/docs", "/precompiled/docs"]
 
+      # The menu, the header row and the hero.
       assert hrefs(html, ~s(a[data-umami-event="precompiled-get-started"])) ==
-               ["/precompiled/docs/setup", "/precompiled/docs/setup"]
+               List.duplicate("/precompiled/docs/setup", 3)
     end
   end
 end
