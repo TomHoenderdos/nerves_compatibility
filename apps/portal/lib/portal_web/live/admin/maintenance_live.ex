@@ -27,6 +27,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
   use PortalWeb, :live_view
 
   import PortalWeb.AdminComponents
+  import PortalWeb.AdminKit
   import PortalWeb.Admin.LiveAuth
 
   require Logger
@@ -426,107 +427,99 @@ defmodule PortalWeb.Admin.MaintenanceLive do
       title="Maintenance"
     >
       <:subtitle>
-        Scheduled jobs. Every job is also visible on the <.link href={~p"/admin/oban"} class="link">Oban dashboard</.link>.
+        Scheduled jobs. Every job is also visible on the <.link href={~p"/admin/oban"}>Oban dashboard</.link>.
       </:subtitle>
-      <section class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 class="card-title">hex.pm update check</h2>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                Runs hourly, compares tracked packages against the hex.pm registry, and queues every eligible update. Pure-Elixir packages skip firmware builds after host checks.
-              </p>
-            </div>
-            <span class={[
-              "badge w-fit",
-              if(@update_check.enabled?, do: "badge-success", else: "badge-error")
-            ]}>
-              {if @update_check.enabled?, do: "Scheduled", else: "Schedule off"}
-            </span>
-          </div>
 
-          <%= if @update_check.last_run do %>
-            <% meta = @update_check.last_run.meta %>
-            <div class="mt-5 grid gap-3 sm:grid-cols-3">
-              <PortalWeb.UI.stat_card label="On hex" value={to_string(meta["seen"])} />
-              <PortalWeb.UI.stat_card label="Worth rebuilding" value={to_string(meta["moved"])} />
-              <PortalWeb.UI.stat_card label="Queued" value={to_string(meta["enqueued"])} />
-            </div>
-            <p class="mt-3 text-sm leading-6 text-base-content/70">
-              Last run {format_datetime(@update_check.last_run.completed_at)}
-              <%= if meta["dry_run"] do %>
-                , as a dry run -- nothing was queued
-              <% end %>.
-            </p>
-          <% else %>
-            <p class="mt-5 text-sm leading-6 text-base-content/70">
-              No run has recorded any numbers yet.
-            </p>
-          <% end %>
-
-          <.form
-            for={%{}}
-            id="update-check"
-            phx-submit="update_check"
-            class="mt-5 flex flex-wrap items-center gap-2"
-          >
+      <.panel id="hex-update-check" title="hex.pm update check" body={false}>
+        <:aside>
+          <span class={[
+            "n-pill",
+            if(@update_check.enabled?, do: "n-pill--pass", else: "n-pill--fail")
+          ]}>
+            {if @update_check.enabled?, do: "Scheduled", else: "Schedule off"}
+          </span>
+          <.form for={%{}} id="update-check" phx-submit="update_check" class="n-mnt-actions">
             <button
               type="submit"
               name="mode"
               value="run"
-              class="btn btn-sm btn-primary"
+              class="n-btn n-btn--xs"
               disabled={@update_check.pending?}
             >
               Run now
             </button>
-            <button type="submit" name="mode" value="dry_run" class="btn btn-sm btn-ghost">
+            <button type="submit" name="mode" value="dry_run" class="n-btn n-btn--xs n-btn--ghost">
               Dry run
             </button>
-            <span class="text-sm text-base-content/60">
-              <%= if @update_check.pending? do %>
-                A check is already queued.
-              <% else %>
-                Either runs even while the schedule is off. A dry run queues nothing.
-              <% end %>
-            </span>
           </.form>
-        </div>
-      </section>
+        </:aside>
 
-      <section class="card mt-6 border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title">Bulk rebuild</h2>
-          <p class="mt-1 text-sm leading-6 text-base-content/70">
+        <%= if @update_check.last_run do %>
+          <% meta = @update_check.last_run.meta %>
+          <.kpis cols={3}>
+            <.kpi value={to_string(meta["seen"])} label="On hex" />
+            <.kpi value={to_string(meta["moved"])} label="Worth rebuilding" />
+            <.kpi value={to_string(meta["enqueued"])} label="Queued" />
+          </.kpis>
+        <% end %>
+
+        <div class="n-panel__body n-mnt-body">
+          <p class="n-panel__hint">
+            Runs hourly, compares tracked packages against the hex.pm registry, and queues every eligible update. Pure-Elixir packages skip firmware builds after host checks.
+          </p>
+          <%= if @update_check.last_run do %>
+            <p class="n-panel__hint">
+              Last run {format_datetime(@update_check.last_run.completed_at)}
+              <%= if @update_check.last_run.meta["dry_run"] do %>
+                , as a dry run -- nothing was queued
+              <% end %>.
+            </p>
+          <% else %>
+            <p class="n-panel__hint">No run has recorded any numbers yet.</p>
+          <% end %>
+          <p class="n-panel__hint">
+            <%= if @update_check.pending? do %>
+              A check is already queued.
+            <% else %>
+              Either runs even while the schedule is off. A dry run queues nothing.
+            <% end %>
+          </p>
+        </div>
+      </.panel>
+
+      <.panel id="bulk-rebuild-panel" title="Bulk rebuild" body={false}>
+        <div class="n-panel__body">
+          <p class="n-panel__hint">
             Rebuilds packages that were built before, at the lowest priority. Use it after a worker
             or argus change. Systems a partial rebuild leaves out keep their previous result.
             Packages with a release newer than their last build are rebuilt in full.
           </p>
 
-          <.form for={%{}} id="bulk-rebuild" phx-submit="bulk_rebuild" class="mt-5 space-y-4">
-            <div class="grid gap-4 sm:grid-cols-3">
-              <label class="flex flex-col gap-1 text-sm text-base-content/70">
-                Limit
+          <.form for={%{}} id="bulk-rebuild" phx-submit="bulk_rebuild" class="n-mnt-bulkform">
+            <div class="n-adm__form">
+              <label class="n-adm__field">
+                <span class="n-lab">Limit</span>
                 <input
                   type="number"
                   name="limit"
                   value="100"
                   min="1"
                   max="20000"
-                  class="input input-bordered input-sm"
+                  class="n-input n-mnt-w-sm"
                 />
               </label>
 
-              <label class="flex flex-col gap-1 text-sm text-base-content/70">
-                Order
-                <select name="order" class="select select-bordered select-sm">
+              <label class="n-adm__field">
+                <span class="n-lab">Order</span>
+                <select name="order" class="n-select n-mnt-w-md">
                   <option value="stalest">Stalest first</option>
                   <option value="catalog">Catalog order</option>
                 </select>
               </label>
 
-              <label class="flex flex-col gap-1 text-sm text-base-content/70">
-                Result
-                <select name="status" class="select select-bordered select-sm">
+              <label class="n-adm__field">
+                <span class="n-lab">Result</span>
+                <select name="status" class="n-select n-mnt-w-md">
                   <option value="">Any result</option>
                   <option value="pass">Passing</option>
                   <option value="fail">Failing</option>
@@ -535,35 +528,31 @@ defmodule PortalWeb.Admin.MaintenanceLive do
               </label>
             </div>
 
-            <fieldset class="space-y-2">
-              <legend class="text-sm text-base-content/70">What to rebuild</legend>
-              <label class="flex items-center gap-2 text-sm">
-                <input type="radio" name="what" value="full" checked class="radio radio-sm" />
-                All targets + argus
-              </label>
-              <label class="flex items-center gap-2 text-sm">
-                <input type="radio" name="what" value="argus_only" class="radio radio-sm" />
-                Argus only
-              </label>
-              <label class="flex items-center gap-2 text-sm">
-                <input type="radio" name="what" value="targets" class="radio radio-sm" />
-                Selected targets
-              </label>
-              <div class="ml-6 flex flex-wrap gap-3">
-                <label :for={target <- @bulk_targets} class="flex items-center gap-1.5 text-sm">
-                  <input
-                    type="checkbox"
-                    name="systems[]"
-                    value={target}
-                    class="checkbox checkbox-sm"
-                  />
-                  <span class="font-mono text-xs">{target}</span>
+            <%!-- app.js reads the checked radio's label text into the
+                 confirm question, so each radio stays inside its label. --%>
+            <fieldset class="n-mnt-what">
+              <legend class="n-lab">What to rebuild</legend>
+              <div class="n-mnt-choices">
+                <label class="n-mnt-choice">
+                  <input type="radio" name="what" value="full" checked /> All targets + argus
+                </label>
+                <label class="n-mnt-choice">
+                  <input type="radio" name="what" value="argus_only" /> Argus only
+                </label>
+                <label class="n-mnt-choice">
+                  <input type="radio" name="what" value="targets" /> Selected targets
+                </label>
+              </div>
+              <div class="n-mnt-targets">
+                <label :for={target <- @bulk_targets} class="n-mnt-choice">
+                  <input type="checkbox" name="systems[]" value={target} />
+                  <span class="n-mnt-mono">{target}</span>
                 </label>
               </div>
             </fieldset>
 
-            <div class="flex flex-wrap items-center gap-2">
-              <button type="submit" name="mode" value="dry_run" class="btn btn-sm btn-ghost">
+            <div class="n-mnt-actions">
+              <button type="submit" name="mode" value="dry_run" class="n-btn n-btn--ghost">
                 Dry run
               </button>
               <%!-- app.js rewrites the question from the form's current limit and
@@ -573,7 +562,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                 type="submit"
                 name="mode"
                 value="run"
-                class="btn btn-sm btn-primary"
+                class="n-btn"
                 data-bulk-confirm
                 data-confirm="Queue forced Docker builds for up to 100 packages (All targets + argus)?"
               >
@@ -581,84 +570,86 @@ defmodule PortalWeb.Admin.MaintenanceLive do
               </button>
             </div>
           </.form>
+        </div>
 
-          <div id="sweeps-table" class="mt-6">
-            <Cinder.collection
-              id="sweeps"
-              query={@sweeps_query}
-              query_opts={[load: [:counts]]}
-              actor={@current_user}
-              url_state={@url_state}
-              selectable
-              page_size={10}
-              empty_message="No bulk rebuild has been started yet."
+        <div id="sweeps-table" class="n-mnt-sweeps">
+          <Cinder.collection
+            id="sweeps"
+            query={@sweeps_query}
+            query_opts={[load: [:counts]]}
+            actor={@current_user}
+            url_state={@url_state}
+            selectable
+            page_size={10}
+            empty_message="No bulk rebuild has been started yet."
+          >
+            <:col :let={s} field="inserted_at" label="Started" sort>
+              {format_datetime(s.inserted_at)}
+            </:col>
+            <:col
+              :let={s}
+              field="what"
+              label="What"
+              filter={[type: :select, options: what_options()]}
             >
-              <:col :let={s} field="inserted_at" label="Started" sort>
-                <span class="text-base-content/70">{format_datetime(s.inserted_at)}</span>
-              </:col>
-              <:col
-                :let={s}
-                field="what"
-                label="What"
-                filter={[type: :select, options: what_options()]}
+              {what_label(s)}
+            </:col>
+            <:col :let={s} label="Counts">
+              <.sweep_counts sweep={s} version={@counts_version} />
+            </:col>
+            <:col :let={s} label="">
+              <span :if={s.cancelled_at} class="n-pill n-pill--skipped">Cancelled</span>
+              <button
+                :if={!s.cancelled_at}
+                id={"cancel-sweep-#{s.id}"}
+                type="button"
+                phx-click="cancel_sweep"
+                phx-value-id={s.id}
+                data-confirm="Cancel this sweep's waiting jobs?"
+                class="n-btn n-btn--xs n-btn--ghost"
               >
-                {what_label(s)}
-              </:col>
-              <:col :let={s} label="Counts">
-                <.sweep_counts sweep={s} version={@counts_version} />
-              </:col>
-              <:col :let={s} label="">
-                <span :if={s.cancelled_at} class="text-base-content/50">Cancelled</span>
-                <button
-                  :if={!s.cancelled_at}
-                  id={"cancel-sweep-#{s.id}"}
-                  type="button"
-                  phx-click="cancel_sweep"
-                  phx-value-id={s.id}
-                  data-confirm="Cancel this sweep's waiting jobs?"
-                  class="btn btn-xs btn-ghost"
-                >
-                  Cancel
-                </button>
-              </:col>
-              <:bulk_action
-                action={@bulk_cancel}
-                label="Cancel ({count})"
-                variant={:danger}
-                confirm="Cancel {count} sweeps?"
-                on_success={:bulk_done}
-                on_error={:bulk_failed}
-              />
-            </Cinder.collection>
-          </div>
-          <p class="mt-2 text-xs leading-5 text-base-content/60">
+                Cancel
+              </button>
+            </:col>
+            <:bulk_action
+              action={@bulk_cancel}
+              label="Cancel ({count})"
+              variant={:danger}
+              confirm="Cancel {count} sweeps?"
+              on_success={:bulk_done}
+              on_error={:bulk_failed}
+            />
+          </Cinder.collection>
+        </div>
+
+        <div class="n-panel__body n-mnt-body">
+          <p class="n-panel__hint">
             Done, Failed and Cancelled count the finished jobs Oban still keeps, so they drop once
             its pruner removes old jobs; Remaining is exact. Cancelled also includes builds stopped
             by a policy violation and packages missing from hex.pm.
           </p>
         </div>
-      </section>
+      </.panel>
 
-      <section class="card mt-6 border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title">Precompiled signing</h2>
-          <p class="mt-1 text-sm leading-6 text-base-content/70">
+      <div class="n-mnt-pair">
+        <.panel id="precompiled-signing" title="Precompiled signing">
+          <p class="n-panel__hint">
             Batches are signed on a schedule and name every package with precompiled files.
             Revoking a run drops the files it built from the next batch, everywhere they were carried.
           </p>
 
-          <dl class="mt-5 grid gap-3 sm:grid-cols-2">
+          <dl class="n-mnt-facts">
             <div>
-              <dt class="text-sm text-base-content/60">Signing key</dt>
-              <dd class="text-sm">
+              <dt class="n-lab">Signing key</dt>
+              <dd>
                 {if @precompiled.key_loaded?,
                   do: "loaded",
                   else: "no signing key (PRECOMPILED_SIGNING_KEY unset or unreadable)"}
               </dd>
             </div>
             <div>
-              <dt class="text-sm text-base-content/60">Latest batch</dt>
-              <dd class="text-sm">
+              <dt class="n-lab">Latest batch</dt>
+              <dd>
                 <%= if @precompiled.batch do %>
                   sequence {@precompiled.batch.sequence}, {@precompiled.batch.manifest_count} manifests,
                   issued {format_datetime(@precompiled.batch.issued_at)},
@@ -677,19 +668,19 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             id="revoke-run-form"
             action={~p"/admin/maintenance/revoke-run"}
             method="post"
-            class="mt-5 flex flex-wrap items-center gap-2"
+            class="n-adm__form"
           >
-            <label class="flex items-center gap-2 text-sm">
-              Revoke run
+            <label class="n-adm__field">
+              <span class="n-lab">Revoke run</span>
               <input
                 type="text"
                 name="run_id"
                 placeholder="run id"
                 required
-                class="input input-bordered input-sm"
+                class="n-input n-mnt-runid"
               />
             </label>
-            <button type="submit" class="btn btn-sm btn-error">Revoke</button>
+            <button type="submit" class="n-btn n-btn--danger">Revoke</button>
           </.form>
 
           <.form
@@ -697,12 +688,16 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             id="repair-file-modes-form"
             action={~p"/admin/maintenance/repair-file-modes"}
             method="post"
-            class="mt-3 flex flex-wrap items-center gap-2"
+            class="n-mnt-oneoff"
           >
-            <button type="submit" id="repair-file-modes-button" class="btn btn-sm btn-outline">
+            <button
+              type="submit"
+              id="repair-file-modes-button"
+              class="n-btn n-btn--xs n-btn--ghost"
+            >
               Repair published file modes
             </button>
-            <span class="text-sm text-base-content/60">
+            <span class="n-panel__hint">
               Copies each file's real mode from its run's footprint into the published manifests. One-off; safe to repeat.
             </span>
           </.form>
@@ -712,35 +707,29 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             id="system-abi-backfill-form"
             action={~p"/admin/maintenance/system-abi-backfill"}
             method="post"
-            class="mt-3 flex flex-wrap items-center gap-2"
+            class="n-mnt-oneoff"
           >
-            <button type="submit" id="system-abi-backfill-button" class="btn btn-sm btn-outline">
+            <button
+              type="submit"
+              id="system-abi-backfill-button"
+              class="n-btn n-btn--xs n-btn--ghost"
+            >
               Backfill system ABI
             </button>
-            <span class="text-sm text-base-content/60">
+            <span class="n-panel__hint">
               Reads the ELF facts of older published target builds, fills their toolchain and OTP, and queues library reads for their system releases. Safe to repeat.
             </span>
           </.form>
-        </div>
-      </section>
+        </.panel>
 
-      <section id="build-cache-l2" class="card mt-6 border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 class="card-title">Build cache L2</h2>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                The shared S3 layer behind the local dependency build cache: read before every
-                build, written after every promotion. Counters are this node's ({@build_cache_l2.node})
-                since it booted.
-              </p>
-            </div>
+        <.panel id="build-cache-l2" title="Build cache L2" body={false} class="n-mnt-l2">
+          <:aside>
             <span class={[
-              "badge w-fit",
+              "n-pill",
               case @build_cache_l2.state do
-                :on -> "badge-success"
-                :incomplete -> "badge-error"
-                :off -> "badge-ghost"
+                :on -> "n-pill--pass"
+                :incomplete -> "n-pill--fail"
+                :off -> "n-pill--skipped"
               end
             ]}>
               {case @build_cache_l2.state do
@@ -749,10 +738,15 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                 :off -> "Off"
               end}
             </span>
-          </div>
-          <%= if @build_cache_l2.state == :on do %>
-            <p class="mt-3 text-sm leading-6 text-base-content/70">
-              {@build_cache_l2.endpoint}/{@build_cache_l2.bucket}
+          </:aside>
+          <div class="n-panel__body">
+            <p class="n-panel__hint">
+              The shared S3 layer behind the local dependency build cache: read before every
+              build, written after every promotion. Counters are this node's ({@build_cache_l2.node})
+              since it booted.
+            </p>
+            <p :if={@build_cache_l2.state == :on} class="n-panel__hint">
+              <span class="n-mnt-mono">{@build_cache_l2.endpoint}/{@build_cache_l2.bucket}</span>
               <%= if @build_cache_l2.read_only? do %>
                 , read-only
               <% end %>.
@@ -767,341 +761,238 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                 are deleted, down to 75%, at most hourly.
               <% end %>
             </p>
-            <div class="mt-5 grid gap-3 sm:grid-cols-3 lg:grid-cols-5">
-              <PortalWeb.UI.stat_card
-                label="Uploads"
-                value={"#{@build_cache_l2.counters.uploads} (#{@build_cache_l2.counters.upload_failures} failed)"}
-              />
-              <PortalWeb.UI.stat_card
-                label="Downloads"
-                value={"#{@build_cache_l2.counters.downloads} (#{@build_cache_l2.counters.download_failures} failed, #{@build_cache_l2.counters.refused} refused)"}
-              />
-              <PortalWeb.UI.stat_card
-                label="Bytes up"
-                value={to_string(@build_cache_l2.counters.bytes_up)}
-              />
-              <PortalWeb.UI.stat_card
-                label="Bytes down"
-                value={to_string(@build_cache_l2.counters.bytes_down)}
-              />
-              <PortalWeb.UI.stat_card
-                label="Evictions"
-                value={"#{@build_cache_l2.counters.evictions} (#{@build_cache_l2.counters.evicted_bytes} bytes)"}
-              />
-            </div>
-          <% end %>
+          </div>
+          <.kpis :if={@build_cache_l2.state == :on} cols={2}>
+            <.kpi
+              text
+              label="Uploads"
+              value={"#{@build_cache_l2.counters.uploads} (#{@build_cache_l2.counters.upload_failures} failed)"}
+            />
+            <.kpi
+              text
+              label="Downloads"
+              value={"#{@build_cache_l2.counters.downloads} (#{@build_cache_l2.counters.download_failures} failed, #{@build_cache_l2.counters.refused} refused)"}
+            />
+            <.kpi text label="Bytes up" value={to_string(@build_cache_l2.counters.bytes_up)} />
+            <.kpi text label="Bytes down" value={to_string(@build_cache_l2.counters.bytes_down)} />
+            <.kpi
+              text
+              label="Evictions"
+              value={"#{@build_cache_l2.counters.evictions} (#{@build_cache_l2.counters.evicted_bytes} bytes)"}
+            />
+          </.kpis>
+        </.panel>
+      </div>
+
+      <.panel id="toolchains" title="Toolchains" body={false}>
+        <:aside>
+          <.form
+            for={%{}}
+            id="toolchain-sweep-form"
+            action={~p"/admin/maintenance/toolchain-sweep"}
+            method="post"
+          >
+            <button type="submit" id="toolchain-sweep-button" class="n-btn n-btn--xs">
+              Run sweep now
+            </button>
+          </.form>
+        </:aside>
+
+        <div class="n-panel__body">
+          <p class="n-panel__hint">
+            Pure-BEAM packages built per Elixir/OTP toolchain for
+            <code class="n-inline-code">Mix.install</code>
+            users, at builder version {@toolchains.builder_version}. The sweep runs daily and
+            queues the backlog onto the single-slot toolchain queue.
+          </p>
         </div>
-      </section>
 
-      <section id="toolchains" class="card mt-6 border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 class="card-title">Toolchains</h2>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                Pure-BEAM packages built per Elixir/OTP toolchain for <code>Mix.install</code>
-                users, at builder version {@toolchains.builder_version}. The sweep runs daily and
-                queues the backlog onto the single-slot toolchain queue.
-              </p>
-            </div>
-            <.form
-              for={%{}}
-              id="toolchain-sweep-form"
-              action={~p"/admin/maintenance/toolchain-sweep"}
-              method="post"
-            >
-              <button type="submit" id="toolchain-sweep-button" class="btn btn-sm btn-primary">
-                Run sweep now
-              </button>
-            </.form>
-          </div>
+        <div class="n-tblbox n-mnt-ruled">
+          <table class="n-lt">
+            <thead>
+              <tr>
+                <th>Toolchain</th>
+                <th class="n-lt__num">Pass</th>
+                <th class="n-lt__num">Skipped</th>
+                <th class="n-lt__num">Fail</th>
+                <th class="n-lt__num">Error</th>
+                <th class="n-lt__num">Backlog</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :if={@toolchains.rows == nil} id="toolchain-counts-loading">
+                <td colspan="6" class="n-lt__empty">Loading counts…</td>
+              </tr>
+              <tr :if={@toolchains.rows == :error} id="toolchain-counts-error">
+                <td colspan="6" class="n-lt__empty n-mnt-error">The counts could not be loaded.</td>
+              </tr>
+              <tr :for={row <- toolchain_rows_list(@toolchains)}>
+                <td class="n-lt__mono">{row.toolchain}</td>
+                <td
+                  :for={key <- [:pass, :skipped, :fail, :error, :backlog]}
+                  id={"toolchain-#{toolchain_dom_id(row.toolchain)}-#{key}"}
+                  class="n-lt__num"
+                >
+                  {Map.fetch!(row, key)}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
 
-          <div class="mt-5 overflow-x-auto">
-            <table class="table table-sm">
+        <.setting
+          id="world-builds"
+          title="World builds"
+          toggle_id="world-variants-toggle"
+          event="toggle_world_variants"
+          on={@toolchains.worlds_enabled}
+        >
+          <span id="world-variants-state">
+            World builds are {if @toolchains.worlds_enabled, do: "on", else: "off"}.
+          </span>
+          Worlds {Enum.join(@toolchains.worlds, ", ")}, for the {@toolchains.world_top_packages ||
+            "all"} most downloaded packages. Served only under <code class="n-inline-code">builds_closure</code>.
+          Turn on only once every node, toolchain builders included, runs this release.
+          Candidates count what the backlog wants, on or off.
+        </.setting>
+
+        <.setting
+          id="firmware-world-builds"
+          title="Firmware world builds"
+          toggle_id="firmware-world-toggle"
+          event="toggle_firmware_world"
+          on={@toolchains.firmware_world_enabled}
+        >
+          <span id="firmware-world-state">
+            Firmware world builds are {if @toolchains.firmware_world_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Each firmware build also compiles the package per passing target with the
+          optional deps a default <code class="n-inline-code">mix nerves.new</code>
+          app has (<code class="n-inline-code">world_nerves</code>), served only under <code class="n-inline-code">builds_closure</code>.
+          Turn on only once every firmware builder runs a worker image that builds it.
+        </.setting>
+
+        <.setting
+          id="host-native-builds"
+          title="Host-native builds"
+          toggle_id="host-native-toggle"
+          event="toggle_host_native"
+          on={@toolchains.host_native_enabled}
+        >
+          <span id="host-native-state">
+            Host-native builds are {if @toolchains.host_native_enabled, do: "on", else: "off"}.
+          </span>
+          NIF packages built for a glibc Linux triple on the toolchain images, queued,
+          listed under <code class="n-inline-code">builds_host_native</code>
+          and their files served only while
+          this is on. Clients use them only with <code class="n-inline-code">host_native: true</code>.
+        </.setting>
+
+        <.setting
+          id="deterministic-builds"
+          title="Deterministic builds"
+          toggle_id="deterministic-toggle"
+          event="toggle_deterministic"
+          on={@toolchains.deterministic_enabled}
+        >
+          <span id="deterministic-state">
+            Deterministic builds are {if @toolchains.deterministic_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Each toolchain build, and each passing firmware target's build, is compiled again with
+          <code class="n-inline-code">ERL_COMPILER_OPTIONS=deterministic</code>
+          and judged, and these siblings are listed under a version's
+          <code class="n-inline-code">deterministic</code>
+          key and their files served, only while this is on. Only clients whose project sets
+          exactly that option use them.
+        </.setting>
+
+        <.setting
+          id="foreign-priv-builds"
+          title="Foreign priv builds"
+          toggle_id="foreign-priv-toggle"
+          event="toggle_foreign_priv"
+          on={@toolchains.foreign_priv_enabled}
+        >
+          <span id="foreign-priv-state">
+            Foreign priv builds are {if @toolchains.foreign_priv_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Writers that pack Kino.JS assets into kino's priv, and kino's own builds, for
+          clients 0.8.0 and later. Off withdraws every one at the next batch, and no build
+          job asks for the judge's foreign priv rule.
+        </.setting>
+
+        <.setting
+          id="relocate-builds"
+          title="Relocation in builds"
+          toggle_id="relocate-builds-toggle"
+          event="toggle_relocate_builds"
+          on={@toolchains.relocate_builds_enabled}
+        >
+          <span id="relocate-builds-state">
+            Relocation in builds is {if @toolchains.relocate_builds_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Toolchain builds whose beams hold their build's paths, and their dependents, are
+          built again at two more roots and, when every root proves, stored as relocated
+          builds. It serves nothing by itself; relocated builds below decides that.
+        </.setting>
+
+        <.setting
+          id="relocated-builds"
+          title="Relocated builds"
+          toggle_id="relocated-toggle"
+          event="toggle_relocated"
+          on={@toolchains.relocated_enabled}
+        >
+          <span id="relocated-state">
+            Relocated builds are {if @toolchains.relocated_enabled, do: "on", else: "off"}.
+          </span>
+          Builds whose beams hold their build's deps or build path, rewritten to the
+          project's own paths at install by clients 0.9.0 and later. Off withdraws every
+          one at the next batch.
+        </.setting>
+
+        <%!-- Folded by default. The LiveView re-renders this panel on every
+             toggle and every async count, so `open` stays the visitor's. --%>
+        <details
+          id="world-builds-fold"
+          class="n-mnt-fold"
+          phx-mounted={JS.ignore_attributes("open")}
+        >
+          <summary class="n-mnt-fold__summary">
+            <h3 class="n-mnt-h3">World build counts</h3>
+          </summary>
+
+          <div class="n-tblbox n-mnt-ruled">
+            <table class="n-lt">
               <thead>
                 <tr>
                   <th>Toolchain</th>
-                  <th class="text-right">Pass</th>
-                  <th class="text-right">Skipped</th>
-                  <th class="text-right">Fail</th>
-                  <th class="text-right">Error</th>
-                  <th class="text-right">Backlog</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :if={@toolchains.rows == nil} id="toolchain-counts-loading">
-                  <td colspan="6" class="text-base-content/60">Loading counts…</td>
-                </tr>
-                <tr :if={@toolchains.rows == :error} id="toolchain-counts-error">
-                  <td colspan="6" class="text-error">The counts could not be loaded.</td>
-                </tr>
-                <tr :for={row <- toolchain_rows_list(@toolchains)}>
-                  <td class="font-mono">{row.toolchain}</td>
-                  <td
-                    :for={key <- [:pass, :skipped, :fail, :error, :backlog]}
-                    id={"toolchain-#{toolchain_dom_id(row.toolchain)}-#{key}"}
-                    class="text-right tabular-nums"
-                  >
-                    {Map.fetch!(row, key)}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <div
-            id="world-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">World builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="world-variants-state">
-                  World builds are {if @toolchains.worlds_enabled, do: "on", else: "off"}.
-                </span>
-                Worlds {Enum.join(@toolchains.worlds, ", ")}, for the {@toolchains.world_top_packages ||
-                  "all"} most downloaded packages. Served only under <code>builds_closure</code>.
-                Turn on only once every node, toolchain builders included, runs this release.
-                Candidates count what the backlog wants, on or off.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="world-variants-toggle"
-              phx-click="toggle_world_variants"
-              phx-value-enabled={to_string(not @toolchains.worlds_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.worlds_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.worlds_enabled,
-                do: "Turn world builds off",
-                else: "Turn world builds on"}
-            </button>
-          </div>
-
-          <div
-            id="firmware-world-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">Firmware world builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="firmware-world-state">
-                  Firmware world builds are {if @toolchains.firmware_world_enabled,
-                    do: "on",
-                    else: "off"}.
-                </span>
-                Each firmware build also compiles the package per passing target with the
-                optional deps a default <code>mix nerves.new</code>
-                app has (<code>world_nerves</code>), served only under <code>builds_closure</code>.
-                Turn on only once every firmware builder runs a worker image that builds it.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="firmware-world-toggle"
-              phx-click="toggle_firmware_world"
-              phx-value-enabled={to_string(not @toolchains.firmware_world_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.firmware_world_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.firmware_world_enabled,
-                do: "Turn firmware world builds off",
-                else: "Turn firmware world builds on"}
-            </button>
-          </div>
-
-          <div
-            id="host-native-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">Host-native builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="host-native-state">
-                  Host-native builds are {if @toolchains.host_native_enabled, do: "on", else: "off"}.
-                </span>
-                NIF packages built for a glibc Linux triple on the toolchain images, queued,
-                listed under <code>builds_host_native</code>
-                and their files served only while
-                this is on. Clients use them only with <code>host_native: true</code>.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="host-native-toggle"
-              phx-click="toggle_host_native"
-              phx-value-enabled={to_string(not @toolchains.host_native_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.host_native_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.host_native_enabled,
-                do: "Turn host-native builds off",
-                else: "Turn host-native builds on"}
-            </button>
-          </div>
-
-          <div
-            id="deterministic-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">Deterministic builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="deterministic-state">
-                  Deterministic builds are {if @toolchains.deterministic_enabled,
-                    do: "on",
-                    else: "off"}.
-                </span>
-                Each toolchain build, and each passing firmware target's build, is compiled again with
-                <code>ERL_COMPILER_OPTIONS=deterministic</code>
-                and judged, and these siblings are listed under a version's <code>deterministic</code>
-                key and their files served, only while this is on. Only clients whose project sets
-                exactly that option use them.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="deterministic-toggle"
-              phx-click="toggle_deterministic"
-              phx-value-enabled={to_string(not @toolchains.deterministic_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.deterministic_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.deterministic_enabled,
-                do: "Turn deterministic builds off",
-                else: "Turn deterministic builds on"}
-            </button>
-          </div>
-
-          <div
-            id="foreign-priv-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">Foreign priv builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="foreign-priv-state">
-                  Foreign priv builds are {if @toolchains.foreign_priv_enabled,
-                    do: "on",
-                    else: "off"}.
-                </span>
-                Writers that pack Kino.JS assets into kino's priv, and kino's own builds, for
-                clients 0.8.0 and later. Off withdraws every one at the next batch, and no build
-                job asks for the judge's foreign priv rule.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="foreign-priv-toggle"
-              phx-click="toggle_foreign_priv"
-              phx-value-enabled={to_string(not @toolchains.foreign_priv_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.foreign_priv_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.foreign_priv_enabled,
-                do: "Turn foreign priv builds off",
-                else: "Turn foreign priv builds on"}
-            </button>
-          </div>
-
-          <div
-            id="relocate-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">Relocation in builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="relocate-builds-state">
-                  Relocation in builds is {if @toolchains.relocate_builds_enabled,
-                    do: "on",
-                    else: "off"}.
-                </span>
-                Toolchain builds whose beams hold their build's paths, and their dependents, are
-                built again at two more roots and, when every root proves, stored as relocated
-                builds. It serves nothing by itself; relocated builds below decides that.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="relocate-builds-toggle"
-              phx-click="toggle_relocate_builds"
-              phx-value-enabled={to_string(not @toolchains.relocate_builds_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.relocate_builds_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.relocate_builds_enabled,
-                do: "Turn relocation in builds off",
-                else: "Turn relocation in builds on"}
-            </button>
-          </div>
-
-          <div
-            id="relocated-builds"
-            class="mt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
-          >
-            <div>
-              <h3 class="font-semibold">Relocated builds</h3>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
-                <span id="relocated-state">
-                  Relocated builds are {if @toolchains.relocated_enabled, do: "on", else: "off"}.
-                </span>
-                Builds whose beams hold their build's deps or build path, rewritten to the
-                project's own paths at install by clients 0.9.0 and later. Off withdraws every
-                one at the next batch.
-              </p>
-            </div>
-            <button
-              type="button"
-              id="relocated-toggle"
-              phx-click="toggle_relocated"
-              phx-value-enabled={to_string(not @toolchains.relocated_enabled)}
-              class={[
-                "btn btn-sm",
-                if(@toolchains.relocated_enabled, do: "btn-ghost", else: "btn-primary")
-              ]}
-            >
-              {if @toolchains.relocated_enabled,
-                do: "Turn relocated builds off",
-                else: "Turn relocated builds on"}
-            </button>
-          </div>
-
-          <div class="mt-3 overflow-x-auto">
-            <table class="table table-sm">
-              <thead>
-                <tr>
-                  <th>Toolchain</th>
-                  <th class="text-right">Pass</th>
-                  <th class="text-right">Skipped</th>
-                  <th class="text-right">Same closure</th>
-                  <th class="text-right">Fail</th>
-                  <th class="text-right">Error</th>
-                  <th class="text-right">Candidates</th>
+                  <th class="n-lt__num">Pass</th>
+                  <th class="n-lt__num">Skipped</th>
+                  <th class="n-lt__num">Same closure</th>
+                  <th class="n-lt__num">Fail</th>
+                  <th class="n-lt__num">Error</th>
+                  <th class="n-lt__num">Candidates</th>
                 </tr>
               </thead>
               <tbody>
                 <tr :if={@toolchains.rows == nil} id="toolchain-world-counts-loading">
-                  <td colspan="7" class="text-base-content/60">Loading counts…</td>
+                  <td colspan="7" class="n-lt__empty">Loading counts…</td>
                 </tr>
                 <tr :for={row <- toolchain_rows_list(@toolchains)}>
-                  <td class="font-mono">{row.toolchain}</td>
+                  <td class="n-lt__mono">{row.toolchain}</td>
                   <td
                     :for={key <- [:pass, :skipped, :same_closure, :fail, :error, :candidates]}
                     id={"toolchain-#{toolchain_dom_id(row.toolchain)}-world-#{world_dom_key(key)}"}
-                    class="text-right tabular-nums"
+                    class="n-lt__num"
                   >
                     {Map.fetch!(row.world, key)}
                   </td>
@@ -1109,194 +1000,222 @@ defmodule PortalWeb.Admin.MaintenanceLive do
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        </details>
 
-      <section id="coverage" class="card mt-6 border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 class="card-title">Precompiled coverage</h2>
-              <p class="mt-1 text-sm leading-6 text-base-content/70">
+        <details id="coverage" class="n-mnt-fold" phx-mounted={JS.ignore_attributes("open")}>
+          <summary class="n-mnt-fold__summary">
+            <h3 class="n-mnt-h3">Precompiled coverage</h3>
+            <span class="n-lab">{coverage_summary(@coverage, @coverage_metrics)}</span>
+          </summary>
+
+          <div class="n-panel__body">
+            <div class="n-mnt-row">
+              <p class="n-panel__hint">
                 Of the most downloaded packages on hex.pm, how many have a served build of their
                 latest stable version per toolchain, and how many of those builds carry the
                 package's optional dependencies. Recomputed hourly.
               </p>
+              <button
+                type="button"
+                id="coverage-refresh"
+                phx-click="refresh_coverage"
+                class="n-btn n-btn--xs"
+              >
+                Refresh now
+              </button>
             </div>
-            <button
-              type="button"
-              id="coverage-refresh"
-              phx-click="refresh_coverage"
-              class="btn btn-sm btn-primary"
-            >
-              Refresh now
-            </button>
-          </div>
 
-          <div id="coverage-metrics" class="mt-5">
-            <h3 class="text-sm font-semibold">All packages</h3>
-            <p class="mt-1 text-sm leading-6 text-base-content/70">
-              Every package at the newest stable release on Hex: the share of recent downloads
-              served, and the share of the packages that compile. Nerves tooling and packages
-              with nothing to compile are left out. A build whose closure is withheld counts as
-              served; a compile failure is a failed toolchain compile (not one a signal killed),
-              or, with no toolchain build, a failed host compile in the firmware project.
-              Gleam packages leave the second share too: no Elixir before 1.22 compiles them.
-              A relocated pass is counted apart and in neither share: it serves only a client
-              of 0.9.0 or later, and only while relocated builds are served.
-            </p>
-            <p
-              :if={@coverage_metrics == nil}
-              id="coverage-metrics-none"
-              class="mt-3 text-sm text-base-content/70"
-            >
-              No metrics yet. The hourly refresh computes them, or queue it now.
-            </p>
-            <p
-              :if={@coverage_metrics}
-              id="coverage-metrics-computed-at"
-              class="mt-3 text-sm text-base-content/70"
-            >
-              Computed
-              <time datetime={DateTime.to_iso8601(@coverage_metrics.computed_at)}>
-                {Calendar.strftime(@coverage_metrics.computed_at, "%Y-%m-%d %H:%M UTC")}
-              </time>
-            </p>
-            <div :if={@coverage_metrics} class="mt-3 overflow-x-auto">
-              <table class="table table-sm">
-                <thead>
-                  <tr>
-                    <th>Toolchain</th>
-                    <th class="text-right">Packages</th>
-                    <th class="text-right">Served</th>
-                    <th class="text-right">Relocated</th>
-                    <th
-                      class="text-right"
-                      title="Served only by builds the newest client installs (relocated, config_all or probe inputs)"
+            <div id="coverage-metrics" class="n-mnt-sub">
+              <h4 class="n-mnt-h3">All packages</h4>
+              <p class="n-panel__hint">
+                Every package at the newest stable release on Hex: the share of recent downloads
+                served, and the share of the packages that compile. Nerves tooling and packages
+                with nothing to compile are left out. A build whose closure is withheld counts as
+                served; a compile failure is a failed toolchain compile (not one a signal killed),
+                or, with no toolchain build, a failed host compile in the firmware project.
+                Gleam packages leave the second share too: no Elixir before 1.22 compiles them.
+                A relocated pass is counted apart and in neither share: it serves only a client
+                of 0.9.0 or later, and only while relocated builds are served.
+              </p>
+              <p :if={@coverage_metrics == nil} id="coverage-metrics-none" class="n-panel__hint">
+                No metrics yet. The hourly refresh computes them, or queue it now.
+              </p>
+              <p :if={@coverage_metrics} id="coverage-metrics-computed-at" class="n-panel__hint">
+                Computed
+                <time datetime={DateTime.to_iso8601(@coverage_metrics.computed_at)}>
+                  {Calendar.strftime(@coverage_metrics.computed_at, "%Y-%m-%d %H:%M UTC")}
+                </time>
+              </p>
+              <div :if={@coverage_metrics} class="n-tblbox">
+                <table class="n-lt">
+                  <thead>
+                    <tr>
+                      <th>Toolchain</th>
+                      <th class="n-lt__num">Packages</th>
+                      <th class="n-lt__num">Served</th>
+                      <th class="n-lt__num">Relocated</th>
+                      <th
+                        class="n-lt__num"
+                        title="Served only by builds the newest client installs (relocated, config_all or probe inputs)"
+                      >
+                        Newest client only
+                      </th>
+                      <th class="n-lt__num">Download-weighted</th>
+                      <th class="n-lt__num">Of packages that compile</th>
+                      <th class="n-lt__num">Compile failures</th>
+                      <th class="n-lt__num">Nothing to compile</th>
+                      <th class="n-lt__num">Gleam</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr
+                      :for={row <- @coverage_metrics.metrics.toolchains}
+                      data-toolchain={row.toolchain}
                     >
-                      Newest client only
-                    </th>
-                    <th class="text-right">Download-weighted</th>
-                    <th class="text-right">Of packages that compile</th>
-                    <th class="text-right">Compile failures</th>
-                    <th class="text-right">Nothing to compile</th>
-                    <th class="text-right">Gleam</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    :for={row <- @coverage_metrics.metrics.toolchains}
-                    data-toolchain={row.toolchain}
-                  >
-                    <td class="font-mono">{row.toolchain}</td>
-                    <td class="text-right tabular-nums">{row.packages}</td>
-                    <td class="text-right tabular-nums">{row.served}</td>
-                    <td data-column="relocated" class="text-right tabular-nums">
-                      {row.relocated}
-                    </td>
-                    <td data-column="newest_only" class="text-right tabular-nums">
-                      {row.newest_only}
-                    </td>
-                    <td data-column="download_percent" class="text-right tabular-nums">
-                      {format_percent(row.download_percent)}
-                    </td>
-                    <td data-column="compile_percent" class="text-right tabular-nums">
-                      {format_percent(row.compile_percent)}
-                    </td>
-                    <td class="text-right tabular-nums">{row.compile_failures}</td>
-                    <td class="text-right tabular-nums">{row.nothing_to_compile}</td>
-                    <td data-column="gleam" class="text-right tabular-nums">{row.gleam}</td>
-                  </tr>
-                </tbody>
-              </table>
+                      <td class="n-lt__mono">{row.toolchain}</td>
+                      <td class="n-lt__num">{row.packages}</td>
+                      <td class="n-lt__num">{row.served}</td>
+                      <td data-column="relocated" class="n-lt__num">{row.relocated}</td>
+                      <td data-column="newest_only" class="n-lt__num">{row.newest_only}</td>
+                      <td data-column="download_percent" class="n-lt__num">
+                        {format_percent(row.download_percent)}
+                      </td>
+                      <td data-column="compile_percent" class="n-lt__num">
+                        {format_percent(row.compile_percent)}
+                      </td>
+                      <td class="n-lt__num">{row.compile_failures}</td>
+                      <td class="n-lt__num">{row.nothing_to_compile}</td>
+                      <td data-column="gleam" class="n-lt__num">{row.gleam}</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <div class="n-mnt-sub">
+              <h4 class="n-mnt-h3">Most downloaded packages</h4>
+
+              <p :if={@coverage == nil} id="coverage-none" class="n-panel__hint">
+                No coverage report yet. The hourly refresh computes one, or queue it now.
+              </p>
+
+              <p :if={@coverage} id="coverage-computed-at" class="n-panel__hint">
+                Top {@coverage.report.top_n} packages, computed
+                <time datetime={DateTime.to_iso8601(@coverage.computed_at)}>
+                  {Calendar.strftime(@coverage.computed_at, "%Y-%m-%d %H:%M UTC")}
+                </time>
+              </p>
+
+              <p
+                :if={@coverage && @coverage.report.version_source}
+                id="coverage-version-source"
+                data-source={@coverage.report.version_source}
+                class="n-panel__hint"
+              >
+                {version_source(@coverage.report.version_source)}
+              </p>
+
+              <div :if={@coverage} class="n-tblbox">
+                <table class="n-lt">
+                  <thead>
+                    <tr>
+                      <th>Toolchain</th>
+                      <th class="n-lt__num">Ranked</th>
+                      <th class="n-lt__num">Covered</th>
+                      <th class="n-lt__num">With optional deps</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    <tr :for={row <- @coverage.report.toolchains} data-toolchain={row.toolchain}>
+                      <td class="n-lt__mono">{row.toolchain}</td>
+                      <td class="n-lt__num">{row.total}</td>
+                      <td data-column="covered" class="n-lt__num">
+                        {row.covered} ({format_percent(row.percent)})
+                      </td>
+                      <td data-column="covered_with_optional" class="n-lt__num">
+                        {row.covered_with_optional} ({format_percent(row.percent_with_optional)})
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              <details
+                :for={row <- if(@coverage, do: @coverage.report.toolchains, else: [])}
+                :if={row.gaps != []}
+                id={"coverage-gaps-#{toolchain_dom_id(row.toolchain)}"}
+                class="n-mnt-gaps"
+                phx-mounted={JS.ignore_attributes("open")}
+              >
+                <summary>
+                  <span class="n-mnt-mono">{row.toolchain}</span>: {pluralize(length(row.gaps), "gap")}
+                </summary>
+                <div class="n-tblbox">
+                  <table class="n-lt">
+                    <thead>
+                      <tr>
+                        <th>Package</th>
+                        <th>Version</th>
+                        <th class="n-lt__num">Recent downloads</th>
+                        <th>Reason</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr
+                        :for={gap <- row.gaps}
+                        data-gap={gap.package}
+                        data-toolchain={row.toolchain}
+                        data-reason={gap.reason}
+                      >
+                        <td class="n-lt__mono n-lt__pkg">{gap.package}</td>
+                        <td class="n-lt__mono">{gap.version || "-"}</td>
+                        <td class="n-lt__num">{gap.downloads}</td>
+                        <td>{gap_reason(gap.reason)}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </details>
             </div>
           </div>
-
-          <h3 class="mt-5 text-sm font-semibold">Most downloaded packages</h3>
-
-          <p :if={@coverage == nil} id="coverage-none" class="mt-5 text-sm text-base-content/70">
-            No coverage report yet. The hourly refresh computes one, or queue it now.
-          </p>
-
-          <p :if={@coverage} id="coverage-computed-at" class="mt-3 text-sm text-base-content/70">
-            Top {@coverage.report.top_n} packages, computed
-            <time datetime={DateTime.to_iso8601(@coverage.computed_at)}>
-              {Calendar.strftime(@coverage.computed_at, "%Y-%m-%d %H:%M UTC")}
-            </time>
-          </p>
-
-          <p
-            :if={@coverage && @coverage.report.version_source}
-            id="coverage-version-source"
-            data-source={@coverage.report.version_source}
-            class="mt-1 text-xs text-base-content/60"
-          >
-            {version_source(@coverage.report.version_source)}
-          </p>
-
-          <div :if={@coverage} class="mt-5 overflow-x-auto">
-            <table class="table table-sm">
-              <thead>
-                <tr>
-                  <th>Toolchain</th>
-                  <th class="text-right">Ranked</th>
-                  <th class="text-right">Covered</th>
-                  <th class="text-right">With optional deps</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :for={row <- @coverage.report.toolchains} data-toolchain={row.toolchain}>
-                  <td class="font-mono">{row.toolchain}</td>
-                  <td class="text-right tabular-nums">{row.total}</td>
-                  <td data-column="covered" class="text-right tabular-nums">
-                    {row.covered} ({format_percent(row.percent)})
-                  </td>
-                  <td data-column="covered_with_optional" class="text-right tabular-nums">
-                    {row.covered_with_optional} ({format_percent(row.percent_with_optional)})
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <details
-            :for={row <- if(@coverage, do: @coverage.report.toolchains, else: [])}
-            :if={row.gaps != []}
-            class="mt-4"
-          >
-            <summary class="cursor-pointer text-sm font-medium">
-              <span class="font-mono">{row.toolchain}</span>: {pluralize(length(row.gaps), "gap")}
-            </summary>
-            <div class="mt-2 overflow-x-auto">
-              <table class="table table-sm">
-                <thead>
-                  <tr>
-                    <th>Package</th>
-                    <th>Version</th>
-                    <th class="text-right">Recent downloads</th>
-                    <th>Reason</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr
-                    :for={gap <- row.gaps}
-                    data-gap={gap.package}
-                    data-toolchain={row.toolchain}
-                    data-reason={gap.reason}
-                  >
-                    <td class="font-mono">{gap.package}</td>
-                    <td class="font-mono">{gap.version || "-"}</td>
-                    <td class="text-right tabular-nums">{gap.downloads}</td>
-                    <td>{gap_reason(gap.reason)}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </details>
-        </div>
-      </section>
+        </details>
+      </.panel>
     </.admin_layout>
     """
+  end
+
+  # One on/off setting in the world builds fold: what it does, and a switch
+  # that sends the state it offers to switch to (see the toggle events).
+  attr :id, :string, required: true
+  attr :title, :string, required: true
+  attr :toggle_id, :string, required: true
+  attr :event, :string, required: true
+  attr :on, :boolean, required: true
+  slot :inner_block, required: true
+
+  defp setting(assigns) do
+    ~H"""
+    <div id={@id} class="n-mnt-setting">
+      <div class="n-mnt-setting__text">
+        <h3 class="n-mnt-h3">{@title}</h3>
+        <p class="n-panel__hint">{render_slot(@inner_block)}</p>
+      </div>
+      <.switch
+        id={@toggle_id}
+        checked={@on}
+        label={@title}
+        phx-click={@event}
+        phx-value-enabled={to_string(not @on)}
+      />
+    </div>
+    """
+  end
+
+  defp coverage_summary(nil, nil), do: "no report yet"
+
+  defp coverage_summary(coverage, metrics) do
+    %{computed_at: at} = metrics || coverage
+    "computed " <> Calendar.strftime(at, "%Y-%m-%d %H:%M UTC")
   end
 
   @counts [
@@ -1326,20 +1245,10 @@ defmodule PortalWeb.Admin.MaintenanceLive do
       )
 
     ~H"""
-    <dl class="grid grid-cols-4 gap-x-4 gap-y-1 text-sm">
-      <div :for={{key, label} <- @counts} class="flex flex-col">
-        <dt class={[
-          "text-xs uppercase tracking-wide",
-          if(key == :remaining, do: "text-base-content", else: "text-base-content/60")
-        ]}>
-          {label}
-        </dt>
-        <dd
-          id={"sweep-#{@sweep.id}-#{key}"}
-          class={["tabular-nums", key == :remaining && "font-semibold"]}
-        >
-          {Map.fetch!(@values, key)}
-        </dd>
+    <dl class="n-mnt-counts">
+      <div :for={{key, label} <- @counts} class={key == :remaining && "is-key"}>
+        <dt>{label}</dt>
+        <dd id={"sweep-#{@sweep.id}-#{key}"}>{Map.fetch!(@values, key)}</dd>
       </div>
     </dl>
     """

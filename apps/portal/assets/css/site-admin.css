@@ -1556,3 +1556,282 @@
     transition: none;
   }
 }
+
+/* ---- maintenance ---- */
+/* `PortalWeb.Admin.MaintenanceLive`: forms, the sweeps ledger, the
+   signing / L2 pair, the toolchain panel's settings and its folds (world
+   build counts, coverage). */
+
+.n-site .n-mnt-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* A body under KPI cells or a table, split from it by a rule. */
+.n-site .n-kpis + .n-mnt-body,
+.n-site .n-mnt-sweeps + .n-mnt-body {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-mono {
+  font: 500 13px/18px var(--mono);
+}
+
+.n-site .n-mnt-h3 {
+  font: 800 15px/20px var(--sans);
+}
+
+.n-site .n-mnt-error {
+  color: var(--fail-ink);
+}
+
+/* Bulk rebuild form */
+.n-site .n-mnt-bulkform {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.n-site .n-mnt-w-sm {
+  width: 120px;
+}
+
+.n-site .n-mnt-w-md {
+  width: 200px;
+}
+
+.n-site .n-mnt-what {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.n-site .n-mnt-what legend {
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.n-site .n-mnt-choices,
+.n-site .n-mnt-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+
+.n-site .n-mnt-targets {
+  gap: 6px 14px;
+  padding-left: 22px;
+}
+
+.n-site .n-mnt-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.n-site .n-mnt-choice input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+/* Sweeps: the Cinder table under the form. */
+.n-site .n-mnt-sweeps {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-counts {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(64px, auto));
+  gap: 4px 16px;
+  margin: 0;
+}
+
+.n-site .n-mnt-counts dt {
+  font: 500 10px/14px var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.n-site .n-mnt-counts dd {
+  margin: 0;
+  font: 500 13px/18px var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-site .n-mnt-counts .is-key dt {
+  color: var(--ink);
+}
+
+.n-site .n-mnt-counts .is-key dd {
+  font-weight: 800;
+}
+
+/* Signing and L2 side by side on wide screens. */
+.n-site .n-mnt-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+@media (max-width: 1199.98px) {
+  .n-site .n-mnt-pair {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 32px;
+  }
+}
+
+@media (max-width: 719.98px) {
+  .n-site .n-mnt-pair {
+    gap: 18px;
+  }
+}
+
+.n-site .n-mnt-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.n-site .n-mnt-facts dd {
+  margin: 2px 0 0;
+}
+
+.n-site .n-mnt-runid {
+  width: 240px;
+  max-width: 100%;
+}
+
+.n-site .n-mnt-oneoff {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+/* L2: five cells in two columns at every width. */
+.n-site .n-mnt-l2 .n-kpis {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-l2 .n-kpi:nth-child(2n + 1) {
+  border-left: 0;
+}
+
+.n-site .n-mnt-l2 .n-kpi:nth-child(n + 3) {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-l2 .n-kpi:last-child:nth-child(odd) {
+  grid-column: 1 / -1;
+}
+
+/* Toolchains: the ledger under the hint, then the folds. */
+.n-site .n-mnt-ruled {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-fold {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-fold__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.n-site .n-mnt-fold__summary h3 {
+  margin: 0;
+}
+
+.n-site .n-mnt-fold__summary::-webkit-details-marker {
+  display: none;
+}
+
+.n-site .n-mnt-fold__summary::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  margin-right: -4px;
+  border-right: 1.8px solid currentColor;
+  border-bottom: 1.8px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.n-site .n-mnt-fold[open] > .n-mnt-fold__summary::before {
+  transform: rotate(45deg);
+}
+
+.n-site .n-mnt-fold__summary .n-lab {
+  margin-left: auto;
+  font-weight: 500;
+}
+
+.n-site .n-mnt-fold > .n-tblbox:last-child {
+  border-radius: 0 0 12.5px 12.5px;
+}
+
+.n-site .n-mnt-setting {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-setting__text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.n-site .n-mnt-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+}
+
+.n-site .n-mnt-row .n-panel__hint {
+  flex: 1 1 320px;
+}
+
+.n-site .n-mnt-sub {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-mnt-gaps > summary {
+  cursor: pointer;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.n-site .n-mnt-gaps > .n-tblbox {
+  margin-top: 8px;
+}
