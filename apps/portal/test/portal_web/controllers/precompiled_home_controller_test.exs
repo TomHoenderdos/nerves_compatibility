@@ -123,7 +123,9 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
       assert attrs(summary, "svg", "aria-hidden") == ["true"]
 
       assert attrs(doc, ".header-nav a", "href") == links
-      assert attrs(doc, "#pc-menu nav a", "href") == links ++ ["/precompiled/docs/setup"]
+      # Docs stays in the bar once the row folds, so the menu leaves it out.
+      assert attrs(doc, "#pc-menu nav a", "href") == tl(links) ++ ["/precompiled/docs/setup"]
+      assert attrs(doc, ".header-bar > a.header-docs", "href") == ["/precompiled/docs"]
       assert attrs(doc, ".header-cta", "href") == ["/precompiled/docs/setup"]
       assert attrs(doc, "a[aria-current]", "href") == []
     end
@@ -132,12 +134,14 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
       assert Enum.uniq(attrs(doc, ".header-nav a", "data-umami-event-position")) == ["header"]
       assert Enum.uniq(attrs(doc, "#pc-menu a", "data-umami-event-position")) == ["menu"]
       assert attrs(doc, ".header-cta", "data-umami-event-position") == ["header"]
+      assert attrs(doc, ".header-docs", "data-umami-event-position") == ["header"]
+      assert attrs(doc, ".header-docs", "data-umami-event") == ["precompiled-docs"]
 
       events = ~w(precompiled-docs precompiled-packages discord-join precompiled-github)
       assert attrs(doc, ".header-nav a", "data-umami-event") == events
 
       assert attrs(doc, "#pc-menu a", "data-umami-event") ==
-               events ++ ["precompiled-get-started"]
+               tl(events) ++ ["precompiled-get-started"]
     end
 
     test "GitHub keeps its name when only its icon shows", %{doc: doc} do

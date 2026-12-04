@@ -262,9 +262,10 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
                  "/precompiled/docs"
                ]
 
-        assert hrefs(html, ~s(header #pc-menu a[aria-current="true"])) == ["/precompiled/docs"]
+        assert hrefs(html, ~s(header .header-docs[aria-current="true"])) == ["/precompiled/docs"]
+        assert hrefs(html, ~s(header #pc-menu a[aria-current])) == []
         assert hrefs(html, ~s(header a.on)) == ["/precompiled/docs", "/precompiled/docs"]
-        assert length(hrefs(html, "header #pc-menu nav a")) == 5
+        assert length(hrefs(html, "header #pc-menu nav a")) == 4
         refute html =~ "<script"
       end
     end

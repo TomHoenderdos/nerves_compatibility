@@ -1,7 +1,8 @@
 <%!-- One row that never wraps; it folds in two steps (container queries on
      `.header-bar`, `precompiled_head.html.heex`). No script runs under this
      page's CSP, so the burger is a `<details>`: its summary is the button,
-     its body the menu, with its own copy of the links. --%>
+     its body the menu, with its own copy of the links except Docs, which
+     stays in the bar as `.header-docs` once the row folds. --%>
 <header class="site-header">
   <div class={["wrap", @wide && "wrap--wide", "header-bar"]}>
     <a class="logo" href={~p"/precompiled"} aria-label="precompiled, home">
@@ -22,7 +23,7 @@
         </svg>
       </summary>
       <nav class="header-panel" aria-label="Main">
-        <.header_links current={@current} position="menu" />
+        <.header_links current={@current} position="menu" docs={false} />
         <a
           data-umami-event="precompiled-get-started"
           data-umami-event-position="menu"
@@ -35,6 +36,14 @@
     <nav class="header-nav" aria-label="Main">
       <.header_links current={@current} position="header" />
     </nav>
+
+    <a
+      data-umami-event="precompiled-docs"
+      data-umami-event-position="header"
+      class={["header-docs", @current == :docs && "on"]}
+      aria-current={@current == :docs && "true"}
+      href={external(:docs)}
+    >Docs</a>
 
     <a
       data-umami-event="precompiled-get-started"

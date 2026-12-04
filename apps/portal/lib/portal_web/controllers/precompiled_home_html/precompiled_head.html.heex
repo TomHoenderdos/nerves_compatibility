@@ -155,10 +155,12 @@
   /* nav is in the row it takes the free space, so the logo's auto margin */
   /* is 0; once it leaves, that margin pushes the button to the end.     */
   .header-nav { flex: 1; display: flex; align-items: center; gap: 26px; margin: 0 4px 0 20px; }
-  .header-nav a, .header-panel a:not(.btn) { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font: 600 16px/20px var(--sans); white-space: nowrap; }
-  .header-nav a:hover, .header-panel a:not(.btn):hover { color: var(--blue); text-decoration: none; }
-  .header-nav a.on { color: var(--blue); font-weight: 800; text-decoration: underline 2px; text-underline-offset: 6px; }
+  .header-nav a, .header-docs, .header-panel a:not(.btn) { display: inline-flex; align-items: center; gap: 8px; color: var(--ink); font: 600 16px/20px var(--sans); white-space: nowrap; }
+  .header-nav a:hover, .header-docs:hover, .header-panel a:not(.btn):hover { color: var(--blue); text-decoration: none; }
+  .header-nav a.on, .header-docs.on { color: var(--blue); font-weight: 800; text-decoration: underline 2px; text-underline-offset: 6px; }
   .header-cta { flex-shrink: 0; }
+  /* Docs stays in the bar once the row folds; the menu then leaves it out. */
+  .header-docs { display: none; flex-shrink: 0; }
 
   /* The burger: a `<details>` (no script runs here), last in the bar. */
   .header-menu { display: none; order: 1; }
@@ -178,6 +180,7 @@
   @container pc-header (width < 680px) {
     .header-nav { display: none; }
     .header-menu { display: block; }
+    .header-docs { display: inline-flex; }
   }
 
   /* The open menu: an ink card under the bar, as wide as the content, */
@@ -200,6 +203,12 @@
     .logo { gap: 10px; }
     .header-cta { display: none; }
     .header-panel-cta { display: flex; margin: 6px 4px 4px; }
+  }
+  /* Docs beside the burger needs ~50px more than a 320px screen leaves  */
+  /* (21 + 10 + 170.2 + 12 + ~38 + 12 + 44 = ~307px of 277.3px), so the */
+  /* wordmark steps down to 14px with tighter tracking (~130px): ~268px. */
+  @media (max-width: 379.98px) {
+    .pword { font-size: 14px; letter-spacing: .3em; }
   }
 
   /* ---------------------------------------------------------------- */
