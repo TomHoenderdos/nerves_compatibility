@@ -48,13 +48,21 @@ defmodule Portal.PrecompiledDocs.SourceTest do
     end
   end
 
-  # Lists `releases` (`{version, tarball | nil}`, a tarball's outer checksum
-  # signed into the registry) and serves each tarball from the CDN path.
+  @retired %{retired: %{reason: :RETIRED_INVALID}}
+
+  # Lists `releases` (`{version, tarball | nil}` or `{version, tarball | nil,
+  # extra}`, a tarball's outer checksum signed into the registry and `extra`
+  # merged into the release) and serves each tarball from the CDN path.
   defp publish(context, releases) do
+    releases = Enum.map(releases, &with_extra/1)
+
     entries =
-      Enum.map(releases, fn {version, tarball} ->
-        extra = if tarball, do: %{outer_checksum: :crypto.hash(:sha256, tarball)}, else: %{}
-        Map.merge(%{version: version, inner_checksum: <<0::256>>, dependencies: []}, extra)
+      Enum.map(releases, fn {version, tarball, extra} ->
+        checksum = if tarball, do: %{outer_checksum: :crypto.hash(:sha256, tarball)}, else: %{}
+
+        %{version: version, inner_checksum: <<0::256>>, dependencies: []}
+        |> Map.merge(checksum)
+        |> Map.merge(extra)
       end)
 
     resource =
@@ -65,12 +73,15 @@ defmodule Portal.PrecompiledDocs.SourceTest do
 
     Process.put({:body, "/packages/precompiled"}, resource)
 
-    for {version, tarball} <- releases, tarball do
+    for {version, tarball, _extra} <- releases, tarball do
       serve_tarball(version, tarball)
     end
 
     :ok
   end
+
+  defp with_extra({version, tarball}), do: {version, tarball, %{}}
+  defp with_extra({_version, _tarball, _extra} = release), do: release
 
   defp serve_tarball(version, tarball),
     do: Process.put({:body, "/tarballs/precompiled-#{version}.tar"}, tarball)
@@ -81,6 +92,42 @@ defmodule Portal.PrecompiledDocs.SourceTest do
     {:ok, %{tarball: tarball}} = :hex_tarball.create(metadata, files)
     tarball
   end
+
+  # A tarball built member by member, for names `:hex_tarball.create/2`
+  # rewrites or refuses; `checksum`, when given, replaces the inner checksum.
+  defp raw_tarball(files, checksum \\ nil) do
+    metadata = ~s({<<"name">>,<<"precompiled">>}.\n{<<"version">>,<<"0.10.6">>}.\n)
+    contents = :zlib.gzip(tar(files))
+    checksum = checksum || Base.encode16(:crypto.hash(:sha256, "3" <> metadata <> contents))
+
+    tar([
+      {"VERSION", "3"},
+      {"CHECKSUM", checksum},
+      {"metadata.config", metadata},
+      {"contents.tar.gz", contents}
+    ])
+  end
+
+  # An uncompressed tar of `files`, in order, written to a RAM file the way
+  # `:hex_tarball` writes its own.
+  defp tar(files) do
+    {:ok, fd} = :file.open(<<>>, [:ram, :read, :write, :binary])
+    {:ok, tar} = :hex_erl_tar.init(fd, :write, &ram_file_op/2)
+
+    for {name, bytes} <- files,
+        do: :ok = :hex_erl_tar.add(tar, bytes, String.to_charlist(name), [])
+
+    :ok = :hex_erl_tar.close(tar)
+    {:ok, size} = :file.position(fd, :eof)
+    {:ok, bytes} = :file.pread(fd, 0, size)
+    :ok = :file.close(fd)
+    bytes
+  end
+
+  defp ram_file_op(:write, {fd, data}), do: :file.write(fd, data)
+  defp ram_file_op(:position, {fd, position}), do: :file.position(fd, position)
+  defp ram_file_op(:read2, {fd, size}), do: :file.read(fd, size)
+  defp ram_file_op(:close, _fd), do: :ok
 
   # Path => text: every file the portal reads from a release.
   defp docs do
@@ -104,6 +151,16 @@ defmodule Portal.PrecompiledDocs.SourceTest do
       ])
 
       assert Source.latest_version(context.opts) == {:ok, "0.10.6"}
+    end
+
+    test "a retired release is skipped", context do
+      publish(context, [{"0.10.5", nil}, {"0.10.6", nil, @retired}])
+      assert Source.latest_version(context.opts) == {:ok, "0.10.5"}
+    end
+
+    test "only retired releases is an error", context do
+      publish(context, [{"0.10.5", nil, @retired}, {"0.10.6", nil, @retired}])
+      assert Source.latest_version(context.opts) == {:error, :no_release}
     end
 
     test "no stable release is an error", context do
@@ -158,6 +215,36 @@ defmodule Portal.PrecompiledDocs.SourceTest do
       refute Map.has_key?(docs, "trust")
       assert byte_size(docs["device"]) == 512 * 1024
       assert docs["readme"] == "# Precompiled"
+    end
+
+    test "only the exact paths count: ./, .. and / variants are ignored", context do
+      hostile = [
+        {"./README.md", "<script>alert(1)</script>"},
+        {"guides/../CHANGELOG.md", "<script>alert(2)</script>"},
+        {"/README.md", "<script>alert(3)</script>"}
+      ]
+
+      # After the real files, where a normalised name would replace them.
+      publish(context, [{"0.10.6", raw_tarball(Enum.to_list(docs()) ++ hostile)}])
+
+      assert {:ok, docs} = Source.fetch("0.10.6", context.opts)
+      assert docs["readme"] == "# Precompiled"
+      assert docs["changelog"] == "# Changelog"
+      assert map_size(docs) == length(Source.slugs())
+    end
+
+    test "a release that unpacks to over 16 MiB is refused", context do
+      zeros = :binary.copy(<<0>>, 17 * 1024 * 1024)
+      publish(context, [{"0.10.6", tarball("0.10.6", Map.put(docs(), "guides/setup.md", zeros))}])
+
+      assert {:error, {:unpack, {:inner_tarball, {:too_big_uncompressed, _cap}}}} =
+               Source.fetch("0.10.6", context.opts)
+    end
+
+    test "a tarball hex_core raises on is an error, not a raise", context do
+      publish(context, [{"0.10.6", raw_tarball(Enum.to_list(docs()), "zz")}])
+
+      assert {:error, {:unpack, %FunctionClauseError{}}} = Source.fetch("0.10.6", context.opts)
     end
 
     test "a tarball that is not the one the registry signed is a checksum mismatch", context do
