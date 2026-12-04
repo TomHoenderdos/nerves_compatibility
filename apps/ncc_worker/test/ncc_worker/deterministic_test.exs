@@ -345,6 +345,15 @@ defmodule NccWorker.DeterministicTest do
     assert :ok = CLI.run_input(input, &run(proj, &1, paths, opts))
 
     result = paths.output_dir |> Path.join("result.json") |> File.read!() |> JSON.decode!()
+    # A package whose application is its Hex name gets no `app`: its
+    # result.json is the one it was before applications were declared.
+    assert Enum.sort(Map.keys(result["package"])) == [
+             "dependencies",
+             "footprint",
+             "name",
+             "version"
+           ]
+
     sibling = result["deterministic_build"]
     assert %{"status" => "pass", "erl_compiler_options" => ["deterministic"]} = sibling
     files = Path.join(paths.output_dir, "files")

@@ -211,7 +211,10 @@ defmodule Portal.Catalog.IngestionToolchainTest do
       )
 
     assert {:ok, %ToolchainBuild{status: :pass} = tb} =
-             Ingestion.ingest_toolchain(result, opts(name, files_dir_with([beam, priv, app_file])))
+             Ingestion.ingest_toolchain(
+               result,
+               opts(name, files_dir_with([beam, priv, app_file]))
+             )
 
     assert tb.package_id == pkg.id
 
