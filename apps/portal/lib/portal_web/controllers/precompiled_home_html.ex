@@ -2,6 +2,9 @@ defmodule PortalWeb.PrecompiledHomeHTML do
   @moduledoc """
   The `/precompiled` page (`PortalWeb.PrecompiledHomeController`): one
   document with its own styles and no layout, apart from the site's.
+
+  Its head (with the fonts, tokens and base styles), header and footer are
+  components the docs pages (`PortalWeb.PrecompiledDocsHTML`) share.
   """
 
   use PortalWeb, :html
@@ -9,11 +12,30 @@ defmodule PortalWeb.PrecompiledHomeHTML do
   embed_templates "precompiled_home_html/*"
 
   @doc """
-  Where the `precompiled` docs, source, community and sponsors live.
+  The `<head>` contents both `/precompiled` and its docs open with: meta
+  tags, favicon, the site's Umami tag and the shared styles. A page adds its
+  own `<style>` after it.
+  """
+  attr :title, :string, required: true
+  attr :description, :string, required: true
+  def precompiled_head(assigns)
+
+  @doc "The precompiled header. `current: :docs` marks Docs as the current section."
+  attr :current, :atom, default: nil
+  attr :wide, :boolean, default: false, doc: "the docs' wider page width"
+  def precompiled_header(assigns)
+
+  @doc "The precompiled footer."
+  attr :wide, :boolean, default: false, doc: "the docs' wider page width"
+  def precompiled_footer(assigns)
+
+  @doc """
+  Where the `precompiled` docs, source, community and sponsors live. The
+  docs are this portal's own pages (`PortalWeb.PrecompiledDocsController`).
   `:sponsor` is nil when no sponsor page is configured.
   """
-  def external(:docs), do: "https://hexdocs.pm/precompiled"
-  def external(:setup), do: "https://hexdocs.pm/precompiled/setup.html"
+  def external(:docs), do: ~p"/precompiled/docs"
+  def external(:setup), do: ~p"/precompiled/docs/setup"
   def external(:github), do: Application.fetch_env!(:portal, :precompiled_client_url)
   def external(:sponsor), do: Application.get_env(:portal, :sponsor_url)
   def external(:nerves), do: "https://nerves-project.org"

@@ -114,6 +114,10 @@ defmodule Portal.Application do
       # Placed just before the endpoint, after what it depends on (PubSub,
       # Oban), so on shutdown its tasks stop before those dependencies do.
       {Task.Supervisor, name: Portal.TaskSupervisor},
+      # The precompiled guides `/precompiled/docs` serves. After the task
+      # supervisor, which renders each page in a process of its own; it reads
+      # the newest release off the boot path, and not at all in test.
+      {Portal.PrecompiledDocs, Application.get_env(:portal, Portal.PrecompiledDocs, [])},
       # Start a worker by calling: Portal.Worker.start_link(arg)
       # {Portal.Worker, arg},
       # Start to serve requests, typically the last entry

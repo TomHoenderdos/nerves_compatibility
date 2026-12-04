@@ -1,0 +1,144 @@
+<style>
+  /* ---------------------------------------------------------------- */
+  /* Docs layout: guide list, guide, on this page                      */
+  /* ---------------------------------------------------------------- */
+  .docs {
+    display: grid; grid-template-columns: 248px minmax(0, 1fr) 210px; gap: 48px;
+    align-items: start; padding-top: 32px; padding-bottom: 80px;
+  }
+  .docs-side { display: flex; flex-direction: column; gap: 22px; }
+  .version {
+    align-self: flex-start; margin-left: 10px; padding: 4px 10px; border: 1px solid var(--rule-2); border-radius: 999px;
+    background: var(--card); color: var(--pencil-2); font: 500 12px/16px var(--mono);
+  }
+  .guide-group { display: flex; flex-direction: column; gap: 2px; }
+  .guide-group .lab { padding: 0 10px 6px; }
+  .guide-group a { display: block; padding: 6px 10px; border-radius: 8px; color: var(--ink); font: 600 15px/20px var(--sans); }
+  .guide-group a:hover { background: rgba(38, 34, 31, .05); text-decoration: none; }
+  .guide-group a[aria-current="page"] { background: var(--sky-tint); color: var(--blue-dark); font-weight: 800; }
+  .api-ref { display: flex; flex-direction: column; gap: 6px; padding: 14px 10px 0; border-top: 1px solid var(--line); }
+  .api-ref a { font-size: 14px; font-weight: 700; }
+  .api-ref span { font-size: 13px; line-height: 18px; color: var(--pencil-2); }
+
+  .doc { min-width: 0; max-width: 760px; display: flex; flex-direction: column; gap: 18px; }
+  .doc h1, .doc-message h1 { font: 900 44px/48px var(--sans); letter-spacing: -.03em; margin-bottom: 4px; overflow-wrap: break-word; }
+  .doc-group { margin: 0; }
+
+  .doc-menu { display: none; border: 1.5px solid var(--rule-2); border-radius: 10px; background: #fff; }
+  .doc-menu summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 14px; font: 700 14px/20px var(--sans); cursor: pointer; list-style: none;
+  }
+  .doc-menu summary::-webkit-details-marker { display: none; }
+  .doc-menu summary::after {
+    content: ""; width: 7px; height: 7px; margin: -4px 4px 0 0;
+    border-right: 1.8px solid var(--ink); border-bottom: 1.8px solid var(--ink); transform: rotate(45deg);
+  }
+  .doc-menu[open] summary::after { margin-top: 4px; transform: rotate(-135deg); }
+  .doc-menu__list { display: flex; flex-direction: column; gap: 18px; padding: 6px 4px 14px; border-top: 1px solid var(--line); }
+
+  .docs-toc {
+    display: flex; flex-direction: column; gap: 10px; padding-left: 16px; border-left: 1px solid var(--line);
+    position: sticky; top: 24px; max-height: calc(100vh - 48px); overflow-y: auto;
+  }
+  .docs-toc .lab { margin: 0 0 4px; }
+  .docs-toc a { color: var(--pencil-2); font: 600 14px/19px var(--sans); }
+  .docs-toc a:hover { color: var(--blue); }
+
+  .doc-pager { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; margin-top: 28px; }
+  .doc-pager a {
+    display: flex; flex-direction: column; gap: 2px; padding: 14px 18px;
+    border: 1px solid var(--line); border-radius: 14px; background: var(--sheet); color: var(--ink);
+  }
+  .doc-pager a:hover { text-decoration: none; border-color: var(--ink); }
+  .doc-pager a[rel="next"] { grid-column: 2; text-align: right; align-items: flex-end; }
+  .doc-pager strong { font: 800 16px/22px var(--sans); }
+  .doc-source {
+    padding-top: 16px; border-top: 1px solid var(--line); font: 400 12px/16px var(--mono); color: var(--muted);
+  }
+  .doc-source a { font: 700 13px/16px var(--sans); white-space: nowrap; }
+  .doc-notice { padding: 18px 22px; border: 1.5px dashed var(--rule-2); border-radius: 14px; color: var(--pencil); }
+  .doc-notice a { font-weight: 800; white-space: nowrap; }
+
+  .doc-message { display: flex; flex-direction: column; gap: 16px; max-width: 760px; padding-top: 72px; padding-bottom: 96px; }
+  .doc-message p { color: var(--pencil); }
+
+  /* ---------------------------------------------------------------- */
+  /* Guide body: what Portal.PrecompiledDocs.Render emits              */
+  /* ---------------------------------------------------------------- */
+  .doc-body { color: var(--ink-2); line-height: 1.65; overflow-wrap: break-word; }
+  .doc-body > * + * { margin-top: 18px; }
+  .doc-body h2 {
+    font: 900 26px/32px var(--sans); letter-spacing: -.015em; color: var(--ink);
+    margin-top: 40px; padding-top: 22px; border-top: 1px solid var(--line);
+  }
+  .doc-body > h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+  .doc-body h3 { font: 800 20px/28px var(--sans); letter-spacing: -.01em; color: var(--ink); margin-top: 30px; }
+  .doc-body h4, .doc-body h5, .doc-body h6 { font: 800 17px/24px var(--sans); color: var(--ink); margin-top: 24px; }
+  .doc-body h2, .doc-body h3 { scroll-margin-top: 24px; }
+  .doc-body ul { padding-left: 22px; list-style: disc; }
+  .doc-body ol { padding-left: 24px; list-style: decimal; }
+  .doc-body li + li, .doc-body li > ul, .doc-body li > ol, .doc-body li > p + p { margin-top: 8px; }
+  .doc-body li > p { margin: 0; }
+  .doc-body strong { color: var(--ink); font-weight: 800; }
+  .doc-body hr { border: 0; border-top: 1px solid var(--line); margin-block: 32px; }
+  .doc-body blockquote {
+    margin-inline: 0; padding: 12px 18px; border-left: 3px solid var(--sky); border-radius: 0 10px 10px 0;
+    background: var(--sheet); color: var(--pencil);
+  }
+  .doc-body blockquote > * + * { margin-top: 10px; }
+  .doc-body code { font: 500 .86em/1 var(--mono); background: var(--tag); color: var(--ink-2); padding: 2px 5px; border-radius: 5px; }
+  .doc-body a code { color: var(--blue); }
+
+  .doc-body table {
+    display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse;
+    font-size: 15px; line-height: 22px; font-variant-numeric: tabular-nums;
+  }
+  .doc-body th, .doc-body td { padding: 8px 14px 8px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+  .doc-body th { color: var(--ink); font-weight: 800; border-bottom: 1.5px solid var(--rule-2); }
+  .doc-body .n-doc-left { text-align: left; }
+  .doc-body .n-doc-center { text-align: center; }
+  .doc-body .n-doc-right { text-align: right; }
+
+  /* Code blocks on ink, with their language as a label */
+  .doc-code { border-radius: 12px; overflow: hidden; background: var(--ink); }
+  .doc-code__lang {
+    display: block; padding: 7px 16px; border-bottom: 1px solid var(--ink-2);
+    font: 500 12px/16px var(--mono); color: #a39e94;
+  }
+  .doc-code pre { padding: 14px 18px 16px; font: 400 13.5px/22px var(--mono); color: var(--paper); overflow-x: auto; white-space: pre; }
+  .doc-code code { font: inherit; background: none; color: inherit; padding: 0; border-radius: 0; }
+
+  /* Makeup's token classes, for an ink background */
+  .makeup .c, .makeup .c1, .makeup .ch, .makeup .cm, .makeup .cp, .makeup .cpf, .makeup .cs { color: #a39e94; font-style: italic; }
+  .makeup .k, .makeup .kc, .makeup .kd, .makeup .kn, .makeup .kp, .makeup .kr, .makeup .kt, .makeup .ow { color: #42a7c6; }
+  .makeup .s, .makeup .s1, .makeup .s2, .makeup .sa, .makeup .sb, .makeup .sc, .makeup .dl, .makeup .sd, .makeup .sh, .makeup .sr, .makeup .sx, .makeup .se { color: #4fd18b; }
+  .makeup .si { color: #8fd0e3; }
+  .makeup .ss, .makeup .no, .makeup .m, .makeup .mb, .makeup .mf, .makeup .mh, .makeup .mi, .makeup .il, .makeup .mo { color: #f0a03c; }
+  .makeup .nc, .makeup .nn, .makeup .ne { color: #8fd0e3; }
+  .makeup .na, .makeup .nd, .makeup .vg, .makeup .vi, .makeup .vc { color: #c9a8e8; }
+  .makeup .nf, .makeup .fm { color: var(--paper); font-weight: 600; }
+  .makeup .o, .makeup .p { color: #d3cab8; }
+  .makeup .gp, .makeup .go { color: #a39e94; }
+  .makeup .unselectable { user-select: none; }
+  .makeup .err { color: #e4573d; }
+
+  /* ---------------------------------------------------------------- */
+  /* Responsive                                                        */
+  /* ---------------------------------------------------------------- */
+  @media (max-width: 1199.98px) {
+    .docs { grid-template-columns: 232px minmax(0, 1fr); }
+    .docs-toc { display: none; }
+  }
+  @media (max-width: 899.98px) {
+    .docs { grid-template-columns: minmax(0, 1fr); gap: 24px; padding-top: 24px; }
+    .docs-side { display: none; }
+    .doc-menu { display: block; }
+    .doc h1, .doc-message h1 { font-size: 34px; line-height: 38px; }
+  }
+  @media (max-width: 719.98px) {
+    .doc-pager { grid-template-columns: minmax(0, 1fr); }
+    .doc-pager a[rel="next"] { grid-column: 1; }
+    .doc-code pre { padding-inline: 14px; font-size: 12.5px; }
+  }
+</style>

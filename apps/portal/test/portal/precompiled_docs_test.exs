@@ -1,0 +1,254 @@
+defmodule Portal.PrecompiledDocsTest do
+  @moduledoc """
+  Tests for `Portal.PrecompiledDocs`, the store of the rendered guides. Each
+  test starts its own store over `Portal.Test.FakePrecompiledDocsSource`, so
+  nothing reaches Hex and tests run side by side.
+  """
+
+  use ExUnit.Case, async: true
+
+  import ExUnit.CaptureLog
+
+  alias Portal.PrecompiledDocs
+  alias Portal.PrecompiledDocs.Source
+  alias Portal.Test.FakePrecompiledDocsSource, as: Fake
+
+  @files %{
+    "readme" => "# Precompiled\n\nInstall signed builds.\n",
+    "setup" => "# Setup\n\n## Any Mix project\n\nAdd it.\n\n## Umbrella\n\nThe root.\n",
+    "nerves" => "# Nerves\n\nFirmware.\n",
+    "changelog" => "# Changelog\n\n## 0.10.6\n\nFixes.\n"
+  }
+
+  defp start_store(context, answers, opts \\ []) do
+    {:ok, agent} = Fake.start_link(answers)
+
+    start_supervised!(
+      {PrecompiledDocs,
+       [name: context.test, source: Fake, source_opts: [agent: agent], fetch_at_boot: false] ++
+         opts}
+    )
+
+    %{store: context.test, agent: agent}
+  end
+
+  # Every cast the test sent before has been handled once this returns.
+  defp sync(store), do: :sys.get_state(store)
+
+  test "nav/0 lists every slug the source can provide, in its order, in the package's groups" do
+    assert Enum.map(PrecompiledDocs.nav(), & &1.group) ==
+             [
+               "Overview",
+               "Getting started",
+               "Reference",
+               "Explanation",
+               "Troubleshooting",
+               "Changelog"
+             ]
+
+    assert Enum.flat_map(PrecompiledDocs.nav(), & &1.slugs) == Source.slugs()
+  end
+
+  test "renders every file of the newest release once", context do
+    %{store: store, agent: agent} = start_store(context, files: {:ok, @files})
+
+    assert {:ok, %{version: "0.10.6", pages: pages}} = PrecompiledDocs.current(store)
+    assert pages |> Map.keys() |> Enum.sort() == @files |> Map.keys() |> Enum.sort()
+    assert %{title: "Setup", toc: [%{id: "any-mix-project"}, %{id: "umbrella"}]} = pages["setup"]
+    assert Phoenix.HTML.safe_to_string(pages["nerves"].html) =~ "<p>Firmware.</p>"
+
+    assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    assert Fake.calls(agent) == %{latest_version: 1, fetch: 1}
+  end
+
+  test "twenty concurrent first calls share one fetch and one render", context do
+    %{store: store, agent: agent} = start_store(context, files: {:ok, @files}, delay: 200)
+
+    results =
+      1..20
+      |> Enum.map(fn _ -> Task.async(fn -> PrecompiledDocs.current(store) end) end)
+      |> Task.await_many(5_000)
+
+    assert [{:ok, %{version: "0.10.6"}}] = Enum.uniq(results)
+    assert Fake.calls(agent) == %{latest_version: 1, fetch: 1}
+  end
+
+  test "asks Hex at most once per check interval", context do
+    %{store: store, agent: agent} = start_store(context, files: {:ok, @files})
+
+    for _ <- 1..5, do: assert({:ok, _} = PrecompiledDocs.current(store))
+    sync(store)
+
+    assert Fake.calls(agent) == %{latest_version: 1, fetch: 1}
+  end
+
+  test "a newer release replaces the docs; the same release is not fetched again", context do
+    %{store: store, agent: agent} =
+      start_store(context, [files: {:ok, @files}], check_interval: 0)
+
+    assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    sync(store)
+    assert Fake.fetched(agent) == ["0.10.6"]
+
+    Fake.set(agent, latest: {:ok, "0.11.0"})
+    assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    sync(store)
+
+    assert {:ok, %{version: "0.11.0"}} = PrecompiledDocs.current(store)
+    assert Fake.fetched(agent) == ["0.10.6", "0.11.0"]
+  end
+
+  test "keeps serving the last good version while a newer one cannot be fetched", context do
+    %{store: store, agent: agent} =
+      start_store(context, [files: {:ok, @files}], check_interval: 0)
+
+    assert {:ok, %{version: "0.10.6"} = docs} = PrecompiledDocs.current(store)
+    Fake.set(agent, latest: {:ok, "0.11.0"}, files: {:error, :timeout})
+
+    log =
+      capture_log(fn ->
+        assert {:ok, ^docs} = PrecompiledDocs.current(store)
+        sync(store)
+        assert {:ok, ^docs} = PrecompiledDocs.current(store)
+        sync(store)
+      end)
+
+    assert Fake.fetched(agent) == ["0.10.6", "0.11.0", "0.11.0"]
+    assert log =~ "0.11.0"
+    assert log =~ ":timeout"
+  end
+
+  test "keeps the last good version while the registry is unreachable", context do
+    %{store: store, agent: agent} =
+      start_store(context, [files: {:ok, @files}], check_interval: 0)
+
+    assert {:ok, docs} = PrecompiledDocs.current(store)
+    Fake.set(agent, latest: {:error, :econnrefused})
+
+    capture_log(fn ->
+      assert {:ok, ^docs} = PrecompiledDocs.current(store)
+      sync(store)
+      assert {:ok, ^docs} = PrecompiledDocs.current(store)
+    end)
+  end
+
+  describe "with no version yet" do
+    test "is unavailable while the first fetch fails, without asking Hex again within the interval",
+         context do
+      %{store: store, agent: agent} = start_store(context, files: {:error, :timeout})
+
+      capture_log(fn ->
+        assert {:error, :unavailable} = PrecompiledDocs.current(store)
+      end)
+
+      Fake.set(agent, files: {:ok, @files})
+
+      assert {:error, :unavailable} = PrecompiledDocs.current(store)
+      assert Fake.calls(agent) == %{latest_version: 1, fetch: 1}
+    end
+
+    test "serves the docs on the first call after the interval once the source recovers",
+         context do
+      %{store: store, agent: agent} =
+        start_store(context, [latest: {:error, :econnrefused}], check_interval: 0)
+
+      capture_log(fn ->
+        assert {:error, :unavailable} = PrecompiledDocs.current(store)
+      end)
+
+      Fake.set(agent, latest: {:ok, "0.10.6"}, files: {:ok, @files})
+
+      assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    end
+
+    test "a caller waits for the first fetch only as long as the wait allows", context do
+      %{store: store} = start_store(context, [files: {:ok, @files}, delay: 1_000], wait: 100)
+
+      {micros, result} = :timer.tc(fn -> PrecompiledDocs.current(store) end)
+
+      assert result == {:error, :unavailable}
+      assert micros < 900_000
+    end
+
+    test "a source that raises leaves the store running and unavailable", context do
+      %{store: store, agent: agent} =
+        start_store(context, [latest: :raise], check_interval: 0)
+
+      log =
+        capture_log(fn ->
+          assert {:error, :unavailable} = PrecompiledDocs.current(store)
+        end)
+
+      assert log =~ "RuntimeError"
+
+      Fake.set(agent, latest: {:ok, "0.10.6"}, files: {:ok, @files})
+      assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    end
+  end
+
+  test "is unavailable when no store runs under the name" do
+    assert PrecompiledDocs.current(:no_such_precompiled_docs_store) == {:error, :unavailable}
+  end
+
+  describe "a page that cannot be rendered" do
+    test "fails alone when Render raises, and the log names it without its content", context do
+      files = Map.put(@files, "nerves", ~s(<a f=">"))
+      %{store: store} = start_store(context, files: {:ok, files})
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{pages: pages}} = PrecompiledDocs.current(store)
+          assert pages["nerves"] == :failed
+          assert %{title: "Setup"} = pages["setup"]
+          assert %{title: "Precompiled"} = pages["readme"]
+        end)
+
+      assert log =~ "nerves"
+      assert log =~ "0.10.6"
+      refute log =~ ~s(f=">")
+    end
+
+    test "fails alone when Render runs past the deadline", context do
+      files = Map.put(@files, "nerves", String.duplicate("[a](b) ", 8_000))
+      %{store: store} = start_store(context, [files: {:ok, files}], render_timeout: 300)
+
+      {micros, log} =
+        :timer.tc(fn ->
+          capture_log(fn ->
+            assert {:ok, %{pages: pages}} = PrecompiledDocs.current(store)
+            assert pages["nerves"] == :failed
+            assert %{title: "Setup"} = pages["setup"]
+          end)
+        end)
+
+      assert micros < 2_000_000
+      assert log =~ "nerves"
+      assert log =~ ":timeout"
+      refute log =~ "[a](b)"
+    end
+
+    test "fails alone when its HTML is over the cap", context do
+      files = Map.put(@files, "nerves", "# Nerves\n\n" <> String.duplicate("word ", 1_000))
+      %{store: store} = start_store(context, [files: {:ok, files}], max_html_bytes: 2_000)
+
+      log =
+        capture_log(fn ->
+          assert {:ok, %{pages: pages}} = PrecompiledDocs.current(store)
+          assert pages["nerves"] == :failed
+          assert %{title: "Setup"} = pages["setup"]
+        end)
+
+      assert log =~ "too_large"
+    end
+  end
+
+  test "links to the client's source from config, at the release's tag", context do
+    files = %{"readme" => "# Precompiled\n\nSee [the licence](LICENSE).\n"}
+    %{store: store} = start_store(context, files: {:ok, files})
+    github = Application.fetch_env!(:portal, :precompiled_client_url)
+
+    assert {:ok, %{pages: %{"readme" => readme}}} = PrecompiledDocs.current(store)
+    assert Phoenix.HTML.safe_to_string(readme.html) =~ ~s(href="#{github}/blob/v0.10.6/LICENSE")
+  end
+end

@@ -1,0 +1,40 @@
+<header class="site-header">
+  <div class={["wrap", @wide && "wrap--wide", "header-bar"]}>
+    <div class="header-left">
+      <a class="logo" href={~p"/precompiled"} aria-label="precompiled, home">
+        <.mark height={30} />
+        <span class="pword">precompiled</span>
+      </a>
+      <nav aria-label="Main">
+        <a
+          data-umami-event="precompiled-docs"
+          data-umami-event-position="header"
+          class={@current == :docs && "on"}
+          aria-current={@current == :docs && "true"}
+          href={external(:docs)}
+        >Docs</a>
+        <a
+          data-umami-event="precompiled-packages"
+          data-umami-event-position="header"
+          href={~p"/packages"}
+        >Packages</a>
+        <a
+          data-umami-event="discord-join"
+          data-umami-event-position="header"
+          href={external(:discord)}
+        >Discord ↗</a>
+        <a
+          data-umami-event="precompiled-github"
+          data-umami-event-position="header"
+          href={external(:github)}
+        >GitHub ↗</a>
+      </nav>
+    </div>
+    <a
+      data-umami-event="precompiled-get-started"
+      data-umami-event-position="header"
+      class="btn btn--sm"
+      href={external(:setup)}
+    >Get started</a>
+  </div>
+</header>

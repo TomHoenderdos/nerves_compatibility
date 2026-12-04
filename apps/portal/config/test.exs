@@ -64,6 +64,11 @@ config :portal, :hex_deps, Portal.Test.FakeHexDeps
 # The coverage metrics read the Hex registry; tests script it.
 config :portal, :coverage_registry_source, Portal.Test.FakeHexRegistry
 
+# The precompiled guides come from Hex; tests start a store over their own
+# answers, and the application's never fetches at boot.
+config :portal, :precompiled_docs_source, Portal.Test.FakePrecompiledDocsSource
+config :portal, Portal.PrecompiledDocs, fetch_at_boot: false
+
 # We don't run a server during test. If one is required,
 # you can enable the server option below.
 config :portal, PortalWeb.Endpoint,

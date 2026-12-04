@@ -62,10 +62,15 @@ defmodule PortalWeb.PrecompiledHomeController do
     )
   end
 
-  # The `:precompiled_home` pipeline's policy loads nothing. The Umami tag
-  # needs its script from the analytics origin and its page views sent back
-  # there with `fetch`, so a configured site id adds that origin to both.
-  defp allow_analytics(conn) do
+  @doc """
+  The `:precompiled_home` pipeline's policy loads nothing. The Umami tag
+  needs its script from the analytics origin and its page views sent back
+  there with `fetch`, so a configured site id adds that origin to both. The
+  docs pages (`PortalWeb.PrecompiledDocsController`) call it too, so all of
+  them have one policy.
+  """
+  @spec allow_analytics(Plug.Conn.t()) :: Plug.Conn.t()
+  def allow_analytics(conn) do
     case {Application.get_env(:portal, :umami_website_id),
           get_resp_header(conn, "content-security-policy")} do
       {nil, _} ->

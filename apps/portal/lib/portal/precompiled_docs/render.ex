@@ -19,7 +19,7 @@ defmodule Portal.PrecompiledDocs.Render do
           toc: [%{id: String.t(), text: String.t()}]
         }
 
-  @guides ~w(setup nerves device configuration matching trust troubleshooting limitations)
+  @guides Portal.PrecompiledDocs.Source.slugs() -- ["readme", "changelog"]
   @docs "/precompiled/docs"
   @hexdocs "https://hexdocs.pm/precompiled/"
 
@@ -48,6 +48,15 @@ defmodule Portal.PrecompiledDocs.Render do
   @function_ref ~r/\A(Precompiled(?:\.[A-Z][A-Za-z0-9_]*)*)\.([a-z_][A-Za-z0-9_]*[?!]?)\/(\d+)\z/
   @module_ref ~r/\APrecompiled(?:\.[A-Z][A-Za-z0-9_]*)*\z/
 
+  @doc """
+  `markdown` as the page `slug` of release `version`, with relative links
+  to other files pointing at `github` at the release's tag.
+
+  It can raise (inside EarmarkParser) and can run for minutes on hostile
+  Markdown, and Makeup's output can be many times its input, so a caller
+  must isolate it: `Portal.PrecompiledDocs` renders each page in its own
+  process under a heap cap and a deadline.
+  """
   @spec page(String.t(), String.t(), String.t(), String.t()) :: page()
   def page(markdown, slug, version, github) do
     {_status, ast, _messages} = EarmarkParser.as_ast(markdown, gfm: true)
