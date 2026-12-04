@@ -528,6 +528,27 @@ defmodule PortalWeb.AdminQueueLiveTest do
       assert {:ok, %{status: :pending}} = Portal.ScanRequests.get_request(r.id)
     end
 
+    # `site-admin.css` shows the approvals bar, and tints the queue's bar,
+    # from whether its buttons are enabled.
+    test "the bulk buttons stay disabled until a row is selected",
+         %{conn: conn, admin: admin} do
+      r = pending("bulk_bar_state")
+      {:ok, q} = Portal.Admin.queue_package("bulk_bar_queued", admin)
+      {view, _html} = live_queue(conn)
+
+      for table <- ["approvals-table", "queue-table"] do
+        assert has_element?(view, "##{table} .n-bulk--cinder button[disabled]")
+        refute has_element?(view, "##{table} .n-bulk--cinder button:not([disabled])")
+      end
+
+      select(view, "approvals-table", r)
+      select(view, "queue-table", q)
+
+      for table <- ["approvals-table", "queue-table"] do
+        refute has_element?(view, "##{table} .n-bulk--cinder button[disabled]")
+      end
+    end
+
     test "a forged selection of a row that is not selectable is ignored",
          %{conn: conn, admin: admin} do
       {:ok, queued} = Portal.Admin.queue_package("bulk_queued", admin)

@@ -15,6 +15,7 @@ defmodule PortalWeb.Admin.UsersLive do
   use PortalWeb, :live_view
 
   import PortalWeb.AdminComponents
+  import PortalWeb.AdminKit
   import PortalWeb.Admin.LiveAuth
 
   alias Portal.Accounts.Mfa
@@ -119,130 +120,118 @@ defmodule PortalWeb.Admin.UsersLive do
     ~H"""
     <.admin_layout flash={@flash} current_user={@current_user} section={:users} title="Users">
       <:subtitle>Every account, with admin access and password resets.</:subtitle>
-      <section id="admin-users" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <p class="text-sm leading-6 text-base-content/70">
+
+      <.panel
+        :if={@temporary_password}
+        id="temporary-password"
+        label="Temporary password"
+        strong
+      >
+        <p class="n-panel__hint">
+          Temporary password for <b>{@temporary_password.username}</b> (shown only now):
+        </p>
+        <code id="temporary-password-value" class="n-users__secret" phx-no-format>{@temporary_password.password}</code>
+      </.panel>
+
+      <.panel id="admin-users" title="Accounts" body={false}>
+        <div class="n-panel__body">
+          <p class="n-panel__hint">
             Granting, revoking and resetting need a passkey confirmed in the last {div(
               Portal.Accounts.Mfa.reauth_window_seconds(),
               60
-            )} minutes on <.link navigate={~p"/settings/security"} class="link">your security settings</.link>.
+            )} minutes on <.link navigate={~p"/settings/security"}>your security settings</.link>.
             A new admin can only open the admin pages once they have added a passkey. A
             reset sets a random temporary password, shown once; pass it on yourself, and the
             user chooses a new one when they sign in. Second factors stay.
           </p>
-
-          <div
-            :if={@temporary_password}
-            id="temporary-password"
-            class="mt-4 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm"
-          >
-            Temporary password for <span class="font-semibold">{@temporary_password.username}</span>
-            (shown only now): <code
-              id="temporary-password-value"
-              class="ml-1 select-all rounded bg-base-100 px-2 py-0.5 font-mono"
-              phx-no-format
-            >{@temporary_password.password}</code>
-          </div>
-
-          <div class="mt-4">
-            <Cinder.collection
-              id="users"
-              query={@users_query}
-              actor={@current_user}
-              url_state={@url_state}
-              page_size={50}
-              query_opts={[load: [:passkey_count]]}
-            >
-              <:col :let={user} field="username" label="User" filter sort>
-                <div class="font-medium">{user.username}</div>
-                <div class="whitespace-nowrap text-xs text-base-content/50">
-                  joined {format_datetime(user.inserted_at)}
-                </div>
-              </:col>
-              <:col
-                :let={user}
-                field="hex_username"
-                label="Accounts"
-                filter
-                class="whitespace-nowrap text-sm text-base-content/70"
-              >
-                <div :if={user.hex_username}>hex {user.hex_username}</div>
-                <div :if={user.github_username}>github {user.github_username}</div>
-                <div :if={!user.hex_username and !user.github_username}>-</div>
-              </:col>
-              <:col
-                :let={user}
-                field="password_set"
-                label="Password"
-                filter={[type: :boolean, labels: %{true => "Set", false => "No password"}]}
-                class="whitespace-nowrap text-sm text-base-content/70"
-              >
-                {if user.password_set, do: "Set", else: "No password"}
-              </:col>
-              <:col
-                :let={user}
-                field="is_admin"
-                label="Status"
-                filter={[type: :boolean, labels: %{true => "Admin", false => "Not admin"}]}
-                sort
-              >
-                <div class="flex flex-wrap gap-1">
-                  <span :if={user.is_admin} class="badge badge-sm badge-primary">admin</span>
-                  <span
-                    :if={user.is_admin and user.passkey_count == 0}
-                    class="badge badge-sm badge-warning"
-                  >
-                    needs a passkey
-                  </span>
-                  <span :if={user.password_reset_required} class="badge badge-sm badge-ghost">
-                    temporary password
-                  </span>
-                </div>
-              </:col>
-              <:col :let={user} label="Actions" class="whitespace-nowrap">
-                <div :if={user.id != @current_user.id} class="flex flex-nowrap justify-end gap-1">
-                  <button
-                    :if={!user.is_admin}
-                    id={"grant-admin-#{user.id}"}
-                    type="button"
-                    phx-click="grant_admin"
-                    phx-value-username={user.username}
-                    class="btn btn-xs btn-ghost whitespace-nowrap"
-                  >
-                    Make admin
-                  </button>
-                  <button
-                    :if={user.is_admin}
-                    id={"revoke-admin-#{user.id}"}
-                    type="button"
-                    phx-click="revoke_admin"
-                    phx-value-id={user.id}
-                    class="btn btn-xs btn-ghost whitespace-nowrap"
-                  >
-                    Revoke admin
-                  </button>
-                  <button
-                    id={"reset-password-#{user.id}"}
-                    type="button"
-                    phx-click="reset_password"
-                    phx-value-username={user.username}
-                    data-confirm={"Reset #{user.username}'s password?"}
-                    class="btn btn-xs btn-warning whitespace-nowrap"
-                  >
-                    Reset password
-                  </button>
-                </div>
-                <div
-                  :if={user.id == @current_user.id}
-                  class="text-right text-xs text-base-content/50"
-                >
-                  you
-                </div>
-              </:col>
-            </Cinder.collection>
-          </div>
         </div>
-      </section>
+
+        <Cinder.collection
+          id="users"
+          query={@users_query}
+          actor={@current_user}
+          url_state={@url_state}
+          page_size={50}
+          query_opts={[load: [:passkey_count]]}
+        >
+          <:col :let={user} field="username" label="User" filter sort>
+            <b class="n-lt__pkg">{user.username}</b>
+            <span class="n-users__joined">joined {format_datetime(user.inserted_at)}</span>
+          </:col>
+          <:col :let={user} field="hex_username" label="Accounts" filter>
+            <div :if={user.hex_username}><span class="n-tag">hex</span> {user.hex_username}</div>
+            <div :if={user.github_username}>
+              <span class="n-tag">github</span> {user.github_username}
+            </div>
+            <div :if={!user.hex_username and !user.github_username}>-</div>
+          </:col>
+          <:col
+            :let={user}
+            field="password_set"
+            label="Password"
+            filter={[type: :boolean, labels: %{true => "Set", false => "No password"}]}
+          >
+            <span class={[
+              "n-pill",
+              if(user.password_set, do: "n-pill--pass", else: "n-pill--skipped")
+            ]}>
+              {if user.password_set, do: "Set", else: "No password"}
+            </span>
+          </:col>
+          <:col
+            :let={user}
+            field="is_admin"
+            label="Status"
+            filter={[type: :boolean, labels: %{true => "Admin", false => "Not admin"}]}
+            sort
+          >
+            <div class="n-users__pills">
+              <span :if={user.is_admin} class="n-pill n-pill--info">admin</span>
+              <span :if={user.is_admin and user.passkey_count == 0} class="n-pill n-pill--warn">
+                needs a passkey
+              </span>
+              <span :if={user.password_reset_required} class="n-pill n-pill--skipped">
+                temporary password
+              </span>
+            </div>
+          </:col>
+          <:col :let={user} label="Actions">
+            <div :if={user.id != @current_user.id} class="n-users__actions">
+              <button
+                :if={!user.is_admin}
+                id={"grant-admin-#{user.id}"}
+                type="button"
+                phx-click="grant_admin"
+                phx-value-username={user.username}
+                class="n-btn n-btn--xs n-btn--ghost"
+              >
+                Make admin
+              </button>
+              <button
+                :if={user.is_admin}
+                id={"revoke-admin-#{user.id}"}
+                type="button"
+                phx-click="revoke_admin"
+                phx-value-id={user.id}
+                class="n-btn n-btn--xs n-btn--danger"
+              >
+                Revoke admin
+              </button>
+              <button
+                id={"reset-password-#{user.id}"}
+                type="button"
+                phx-click="reset_password"
+                phx-value-username={user.username}
+                data-confirm={"Reset #{user.username}'s password?"}
+                class="n-btn n-btn--xs n-btn--ghost"
+              >
+                Reset password
+              </button>
+            </div>
+            <span :if={user.id == @current_user.id} class="n-lab">you</span>
+          </:col>
+        </Cinder.collection>
+      </.panel>
     </.admin_layout>
     """
   end
