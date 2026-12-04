@@ -35,7 +35,10 @@ defmodule NccWorker.FileArchiver do
 
     stats = %{files_archived: 0, files_skipped: 0, bytes_archived: 0}
     project_dir = Path.join(work_dir, "proj")
-    package_name = get_in(result, [:package, :name])
+    # Mix names a package's build dirs after its application: the package's
+    # `app` when a toolchain run declared it by one of another name
+    # (hpack_erl as hpack), else its Hex name.
+    package_name = get_in(result, [:package, :app]) || get_in(result, [:package, :name])
 
     # Collect all manifests from all systems
     manifests =
@@ -214,10 +217,12 @@ defmodule NccWorker.FileArchiver do
         []
 
       manifest ->
-        collect_pure_elixir_manifest(
-          %{beam_scan: %{file_manifest: manifest}},
-          project_dir,
-          package_name
+        %{beam_scan: %{file_manifest: manifest}}
+        |> collect_pure_elixir_manifest(project_dir, package_name)
+        |> none_found(
+          manifest,
+          "the toolchain build",
+          Path.join([project_dir, "_build", "host", "lib", package_name])
         )
     end
   end
@@ -241,6 +246,7 @@ defmodule NccWorker.FileArchiver do
         %{file_manifest: manifest}
         |> collect_manifest_entries(index, "package")
         |> Enum.filter(fn {source, entry} -> file_sha256(source) == field(entry, :sha256) end)
+        |> none_found(manifest, "the deterministic sibling", app_dir)
 
       _ ->
         []
@@ -248,6 +254,26 @@ defmodule NccWorker.FileArchiver do
   end
 
   defp collect_deterministic(_result, _project_dir, _package_name), do: []
+
+  # A build whose manifest lists files of which none is in the dir it was
+  # read from, as listed: the portal refuses such a pass as
+  # `artifacts_unstaged`, so the run says so where it can be seen. A warning
+  # only: the run's exit code stays what it was.
+  defp none_found([], manifest, what, app_dir) do
+    case length(split_manifest(manifest)) do
+      0 ->
+        :ok
+
+      n ->
+        Logger.warning(
+          "Archiving none of the #{n} files #{what} lists: none is under #{app_dir} as listed"
+        )
+    end
+
+    []
+  end
+
+  defp none_found(found, _manifest, _what, _app_dir), do: found
 
   # Foreign priv files (spec 3.6): each entry a toolchain build (or its
   # deterministic sibling) wrote into kino's build priv, only at an archive

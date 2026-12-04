@@ -191,6 +191,37 @@ defmodule Portal.Catalog.IngestionToolchainTest do
     assert stored.latest_version == "1.4.3"
   end
 
+  # hpack_erl, whose application is hpack: the worker builds it as `hpack`
+  # (`ebin/hpack.app`), names the Hex package in `package.name` and the
+  # application in `package.app`, and archives the files from
+  # `_build/host/lib/hpack`. The row is the Hex package's, with every file.
+  test "a pass of a package whose application has another name stores every file" do
+    name = unique_name()
+    pkg = existing_package!(name)
+    beam = blob("beam-#{name}")
+    priv = blob("priv-#{name}")
+    app_file = blob("app-#{name}")
+
+    result =
+      pass_result(name, beam, priv)
+      |> put_in(["package", "app"], name <> "_app")
+      |> update_in(
+        ["toolchain_build", "file_manifest", "ebin"],
+        &(&1 ++ [entry("ebin/#{name}_app.app", app_file)])
+      )
+
+    assert {:ok, %ToolchainBuild{status: :pass} = tb} =
+             Ingestion.ingest_toolchain(
+               result,
+               opts(name, files_dir_with([beam, priv, app_file]))
+             )
+
+    assert tb.package_id == pkg.id
+
+    assert Enum.sort([elem(beam, 0), elem(priv, 0), elem(app_file, 0)]) ==
+             tb |> memberships() |> Enum.map(& &1.sha256) |> Enum.sort()
+  end
+
   # S4 phase 2: a relocated pass is stored with its files and its record,
   # marked with its run (`Portal.Catalog.RelocationMark`); the manifest
   # lists it under `relocated` only (`Portal.Precompiled.Relocated`).

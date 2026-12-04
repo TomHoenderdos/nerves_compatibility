@@ -466,9 +466,14 @@ defmodule NccWorker.Worker do
           # (`NccWorker.Resources`); the same map the run's resources.json holds.
           optional(:resources) => NccWorker.Resources.report(),
           run_id: String.t(),
-          # nil for a "warm_nerves" or "system_abi" run.
+          # nil for a "warm_nerves" or "system_abi" run. `name` is the Hex
+          # package. `app` only for a toolchain run that declared the package
+          # by an OTP application of another name (`toolchain_setup/3`): the
+          # application its build dirs are named after, which
+          # `NccWorker.FileArchiver` archives the files from.
           package:
             %{
+              optional(:app) => String.t(),
               name: String.t(),
               version: String.t(),
               description: String.t(),
@@ -2194,7 +2199,8 @@ defmodule NccWorker.Worker do
   # `{:hpack, "== v", hex: :hpack_erl}`, before anything compiles: under its
   # Hex name Mix builds it and then stops at "could not find an app file".
   # The input's package then carries the application as `app`, which the
-  # run builds and judges; the result still names the Hex package.
+  # run builds and judges; the result still names the Hex package, with the
+  # application as its `app` (`put_app/2`).
   defp as_app(project_dir, %{package: %{name: name} = package} = input, paths, deps_get) do
     case Project.hex_app(project_dir, name) do
       nil ->
@@ -2230,6 +2236,13 @@ defmodule NccWorker.Worker do
   # (`deps/`, `_build`, the lock's key) is the application's.
   defp package_app(%{app: app}) when is_binary(app), do: app
   defp package_app(%{name: name}), do: name
+
+  # The result's package names that application as `app` when it is not
+  # the Hex name: the judged build is `_build/host/lib/<app>` (its sibling's
+  # `_build/deterministic/lib/<app>`), which `NccWorker.FileArchiver`
+  # archives the files from. Under the Hex name it finds no file at all.
+  defp put_app(%{name: name} = package, name), do: package
+  defp put_app(package, app), do: Map.put(package, :app, app)
 
   # A variant whose overlay cannot be written is a worker failure (exit 10):
   # building it without the overlay would record it as the wrong variant.
@@ -2282,12 +2295,16 @@ defmodule NccWorker.Worker do
       result =
         %{
           run_id: input.run_id,
-          package: %{
-            name: input.package.name,
-            version: get_package_version(project_dir, input.package),
-            dependencies: [],
-            footprint: empty_footprint()
-          },
+          package:
+            put_app(
+              %{
+                name: input.package.name,
+                version: get_package_version(project_dir, input.package),
+                dependencies: [],
+                footprint: empty_footprint()
+              },
+              package_name
+            ),
           image: input.image,
           toolchain: toolchain,
           systems: %{},

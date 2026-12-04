@@ -9,13 +9,17 @@ defmodule Portal.Workers.ToolchainSweep do
   The backlog runs tens of thousands deep and the builders drain several times
   `max_per_run/0` a day, so the cron runs every 15 minutes. An unforced run
   first counts the `Portal.Workers.ToolchainBuild` jobs already `available`,
-  `scheduled` or `retryable`, except the release fast path's
-  (`Portal.Workers.ReleaseFastPath`), which has its own budget. At `Portal.Toolchains.sweep_skip_when_queued/0`
-  or more, it logs one line and returns without touching the backlog query or
-  the Hex registry. This is what makes the frequent cron cheap: the expensive
-  part of a run only happens when the queue actually needs topping up. The
-  manual/admin trigger (`enqueue/0`, the Maintenance button) sets `force:
-  true` in the job's args and always runs, queue or no queue.
+  `scheduled` or `retryable` on the `:toolchain` queue, except the release
+  fast path's (`Portal.Workers.ReleaseFastPath`), which has its own budget.
+  At `Portal.Toolchains.sweep_skip_when_queued/0` or more, it logs one line
+  and returns without touching the backlog query or the Hex registry. This is
+  what makes the frequent cron cheap: the expensive part of a run only
+  happens when the queue actually needs topping up. The jobs waiting on
+  `:toolchain_big` do not count: only the few nodes that run that queue
+  drain them, one slot each, and counting them kept the sweep skipping while
+  `:toolchain` stood empty. The manual/admin trigger (`enqueue/0`, the
+  Maintenance button) sets `force: true` in the job's args and always runs,
+  queue or no queue.
 
   A `with` build is queued ahead of a `without` one (a lower Oban priority):
   it is the build a fresh project resolves, and the `without` build is only
@@ -95,6 +99,23 @@ defmodule Portal.Workers.ToolchainSweep do
   (`MemoryRouting.rescue_stranded/1`). `ToolchainBuild`'s `unique` ignores
   the queue, so the same build never waits on both.
 
+  `:toolchain_big` has a bound of its own,
+  `Portal.Toolchains.sweep_hold_big_when_queued/0`: while that many of these
+  jobs wait there (counted as above, on that queue), a run holds back the
+  refreshes, old releases, reopens and world builds the router would send
+  there, and takes them out of the backlog before the cap. New builds, named
+  variants and defaults, still go there at their priority, so a new release
+  of a big package never waits for the queue to drain. The backlog does not
+  know what is queued, so the builds still waiting there stay at its top and
+  every run picks them again as conflicts that count against the cap;
+  without the bound a slow `:toolchain_big` would grow until those conflicts
+  took the whole cap and left nothing for `:toolchain`. When taking them out
+  leaves a run short of its cap, it fetches the backlog again, deeper by as
+  many rows as it took out, up to four times the cap. A held-back build stays
+  in the backlog for a later run. The bound starts the hold; it does not cap
+  the depth: a run below it sends there every big build it picks, which
+  after a `builder_version` bump can be hundreds.
+
   This worker's own `unique` (24 h, `states: :incomplete`) only blocks a new
   cron insert while an earlier one is still `available`, `scheduled`,
   `executing` or `retryable` -- not while one has `completed`, which is every
@@ -128,36 +149,52 @@ defmodule Portal.Workers.ToolchainSweep do
 
   @tiers [:named, :refresh, :default, :backfill, :reopen, :world]
 
+  # The tiers a run holds back from a full `:toolchain_big`. New builds,
+  # named variants and defaults, still go there at their priority, so a new
+  # release of a big package never waits for that queue to drain.
+  @held_tiers [:refresh, :backfill, :reopen, :world]
+
+  # How deep a run that holds back big builds may fetch the backlog, in
+  # multiples of the cap.
+  @max_fetch_caps 4
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
     MemoryRouting.rescue_stranded()
 
-    if args["force"] == true or not queue_topped_up?() do
+    threshold = Toolchains.sweep_skip_when_queued()
+
+    if args["force"] == true or not queued_at_least?(:toolchain, threshold) do
       sweep()
     else
       Logger.info(
-        "Toolchain sweep skipped: at least #{Toolchains.sweep_skip_when_queued()} " <>
-          "ToolchainBuild jobs are already queued"
+        "Toolchain sweep skipped: at least #{threshold} " <>
+          "ToolchainBuild jobs are already queued on toolchain"
       )
 
       :ok
     end
   end
 
-  # Whether at least `threshold` ToolchainBuild jobs are already queued, without
-  # counting past it: an existence check for the threshold-th row (`offset`
-  # skips to it, `limit: 1` asks for no more), one indexed scan bounded by the
-  # threshold rather than a full count of a backlog that can run into the
-  # thousands.
+  # Whether at least `threshold` ToolchainBuild jobs are already queued on
+  # `queue`, without counting past it: an existence check for the
+  # threshold-th row (`offset` skips to it, `limit: 1` asks for no more), one
+  # indexed scan bounded by the threshold rather than a full count of a
+  # backlog that can run into the thousands.
+  #
+  # One queue only: the top-up guard asks about `:toolchain`, and the jobs
+  # waiting on `:toolchain_big`, which only its few single-slot nodes drain,
+  # say nothing about whether `:toolchain` needs topping up.
   #
   # The release fast path's rebuilds are left out: they have their own
   # budget (`Portal.Workers.ReleaseFastPath`), and counting a burst of them
-  # here would stop the sweep queueing any new release until it drained.
-  defp queue_topped_up? do
-    threshold = Toolchains.sweep_skip_when_queued()
-
+  # here would stop the sweep queueing any new release until it drained. On
+  # `:toolchain_big` that means a burst of them never starts the hold; the
+  # fast path's own budget bounds what they add there.
+  defp queued_at_least?(queue, threshold) do
     from(j in Oban.Job,
       where: j.worker == "Portal.Workers.ToolchainBuild",
+      where: j.queue == ^Atom.to_string(queue),
       where: j.state in @queued_states,
       where: fragment("(?->>'reason') IS DISTINCT FROM ?", j.args, ^ReleaseFastPath.reason()),
       offset: ^(threshold - 1),
@@ -169,18 +206,25 @@ defmodule Portal.Workers.ToolchainSweep do
   defp sweep do
     cap = Toolchains.max_per_run()
     builder_version = Toolchains.builder_version()
-
+    hold_big = Toolchains.sweep_hold_big_when_queued()
     backfill = VersionBackfill.wanted()
 
-    backlogs =
+    fetch = fn limit ->
       Enum.map(Toolchains.images(), fn image ->
         image.toolchain
-        |> Catalog.toolchain_backlog(builder_version, cap, backfill: backfill)
+        |> Catalog.toolchain_backlog(builder_version, limit, backfill: backfill)
         |> Enum.map(&{build_args(&1, image, builder_version), tier(&1)})
       end)
+    end
 
-    picked = pick(backlogs, cap)
-    queue_for = MemoryRouting.router(Enum.map(picked, fn {args, _tier} -> args.package end))
+    {picked, queue_for} =
+      if queued_at_least?(MemoryRouting.big_queue(), hold_big) do
+        held_run(fetch, cap, hold_big, cap, -1)
+      else
+        picked = pick(fetch.(cap), cap)
+        {picked, MemoryRouting.router(Enum.map(picked, fn {args, _tier} -> args.package end))}
+      end
+
     counts = Enum.frequencies_by(picked, &enqueue(&1, queue_for))
 
     for %{toolchain: toolchain} <- Toolchains.images() do
@@ -217,6 +261,45 @@ defmodule Portal.Workers.ToolchainSweep do
       other -> other
     end
   end
+
+  # The builds and the router of a run that found `hold_big` builds already
+  # waiting on `:toolchain_big`: the backlog fetched `limit` rows deep,
+  # without the `@held_tiers` builds the router sends there. Taken out before
+  # `pick/2`, they leave the run's cap to the builds `:toolchain` can run and
+  # stay in the backlog for a later run. Big builds rank anywhere in the
+  # backlog, so taking them out can leave the run short of `cap`: while it
+  # does and the last fetch found more rows than the one before, it fetches
+  # again with as many more rows as it took out, up to `@max_fetch_caps`
+  # times the cap.
+  defp held_run(fetch, cap, hold_big, limit, fetched_before) do
+    backlogs = fetch.(limit)
+
+    queue_for =
+      MemoryRouting.router(for backlog <- backlogs, {args, _tier} <- backlog, do: args.package)
+
+    kept = Enum.map(backlogs, fn backlog -> Enum.reject(backlog, &held?(&1, queue_for)) end)
+    fetched = length(List.flatten(backlogs))
+    held = fetched - length(List.flatten(kept))
+    picked = pick(kept, cap)
+    ceiling = @max_fetch_caps * cap
+
+    if length(picked) < cap and held > 0 and fetched > fetched_before and limit < ceiling do
+      held_run(fetch, cap, hold_big, min(limit + held, ceiling), fetched)
+    else
+      if held > 0 do
+        Logger.info(
+          "Toolchain sweep: at least #{hold_big} ToolchainBuild jobs already wait on " <>
+            "toolchain_big; set aside #{held} of its refreshes, old releases, reopens " <>
+            "and world builds from the backlog (some already waiting there)"
+        )
+      end
+
+      {picked, queue_for}
+    end
+  end
+
+  defp held?({args, tier}, queue_for),
+    do: tier in @held_tiers and queue_for.(args.package) == MemoryRouting.big_queue()
 
   # The run's builds, in enqueue order: each tier round-robin over the
   # toolchains, the cap shared as the moduledoc lays out. Named variants take

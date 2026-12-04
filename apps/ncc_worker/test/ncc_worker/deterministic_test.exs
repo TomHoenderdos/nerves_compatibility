@@ -345,6 +345,15 @@ defmodule NccWorker.DeterministicTest do
     assert :ok = CLI.run_input(input, &run(proj, &1, paths, opts))
 
     result = paths.output_dir |> Path.join("result.json") |> File.read!() |> JSON.decode!()
+    # A package whose application is its Hex name gets no `app`: its
+    # result.json is the one it was before applications were declared.
+    assert Enum.sort(Map.keys(result["package"])) == [
+             "dependencies",
+             "footprint",
+             "name",
+             "version"
+           ]
+
     sibling = result["deterministic_build"]
     assert %{"status" => "pass", "erl_compiler_options" => ["deterministic"]} = sibling
     files = Path.join(paths.output_dir, "files")
@@ -352,6 +361,43 @@ defmodule NccWorker.DeterministicTest do
     for %{"sha256" => sum} <-
           sibling["file_manifest"]["ebin"] ++ result["toolchain_build"]["file_manifest"]["ebin"] do
       assert File.exists?(Path.join(files, sum))
+    end
+  end
+
+  # hpack_erl, whose application is hpack (`Worker.toolchain_setup/3`
+  # declares it `{:hpack, hex: :hpack_erl}`): the build and its sibling are
+  # the application's, under `lib/hpack`, and the result names the Hex
+  # package. Every file of both is archived from there.
+  test "a package declared by its application archives the build's and the sibling's files",
+       %{tmp_dir: dir} do
+    {proj, input, paths} = toolchain_run(dir)
+
+    File.write!(
+      Path.join(proj, "mix.lock"),
+      String.replace(@lock, "{:hex, :sample,", "{:hex, :sample_erl,")
+    )
+
+    input = %{input | package: %{name: "sample_erl", version: "1.0.0", app: "sample"}}
+    opts = [host_trace: host_trace(self()), deterministic_trace: sibling_trace(self())]
+
+    assert :ok = CLI.run_input(input, &run(proj, &1, paths, opts))
+    assert_received {:sibling, "sample", _opts}
+
+    result = paths.output_dir |> Path.join("result.json") |> File.read!() |> JSON.decode!()
+    assert %{"name" => "sample_erl", "app" => "sample"} = result["package"]
+    build = result["toolchain_build"]
+    sibling = result["deterministic_build"]
+    assert %{"status" => "pass"} = build
+    assert %{"status" => "pass"} = sibling
+    files = Path.join(paths.output_dir, "files")
+
+    for {manifest, build_path} <- [
+          {build["file_manifest"], "_build/host"},
+          {sibling["file_manifest"], "_build/deterministic"}
+        ],
+        %{"path" => path, "sha256" => sum} <- manifest["ebin"] do
+      assert File.read!(Path.join(files, sum)) ==
+               File.read!(Path.join([proj, build_path, "lib/sample", path]))
     end
   end
 
