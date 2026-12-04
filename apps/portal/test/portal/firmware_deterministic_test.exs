@@ -156,7 +156,7 @@ defmodule Portal.FirmwareDeterministicTest do
   end
 
   defp version(name) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       %{"versions" => %{"1.0.0" => version}} -> version
       other -> other
     end
@@ -328,9 +328,9 @@ defmodule Portal.FirmwareDeterministicTest do
     # Review focus 4 and 5: the sibling is its own build's entry, at that
     # build's target, release, lock and run, under `deterministic` alone.
     test "with it on the sibling is its target's entry under deterministic alone", ctx do
-      off = Catalog.precompiled_manifest_v2(ctx.name)
+      off = Catalog.precompiled_manifest(ctx.name)
       on!()
-      manifest = Catalog.precompiled_manifest_v2(ctx.name)
+      manifest = Catalog.precompiled_manifest(ctx.name)
       version = manifest["versions"]["1.0.0"]
 
       assert Map.delete(version, "deterministic") == off["versions"]["1.0.0"]
@@ -351,7 +351,7 @@ defmodule Portal.FirmwareDeterministicTest do
         refute ebin_sha(entry) == sha(ctx.det)
       end
 
-      PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "ManifestV2")
+      PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "Manifest")
       assert Catalog.published_sha256?(sha(ctx.det))
     end
 

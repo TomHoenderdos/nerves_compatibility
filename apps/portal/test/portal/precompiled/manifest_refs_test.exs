@@ -2,7 +2,7 @@ defmodule Portal.Precompiled.ManifestRefsTest do
   use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledFixtures
-  alias Portal.Precompiled.{Batches, Keys, ManifestRefs}
+  alias Portal.Precompiled.{Batches, Keys, ManifestRefs, Manifests}
 
   @artifact_sha "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
 
@@ -15,25 +15,62 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     :ok
   end
 
-  test "a signed batch records each manifest sha under its own format only" do
+  test "a signed batch records each manifest sha it names, under the document's format" do
     name = ingest_with_artifact()["package"]["name"]
     tc = "tc_refs_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(tc, "0.1.0")
     {:ok, batch} = Batches.build_and_sign()
 
-    v1 = Batches.manifests(batch)[name]
-    v2 = Batches.manifests_v2(batch)[tc]
-    assert ManifestRefs.named?(v1, 1)
-    refute ManifestRefs.named?(v1, 2)
-    assert ManifestRefs.named?(v2, 2)
-    refute ManifestRefs.named?(v2, 1)
+    shas = batch |> Batches.manifests() |> Map.take([name, tc]) |> Map.values()
+    assert length(shas) == 2
+
+    for sha <- shas do
+      assert ManifestRefs.named?(sha)
+
+      assert %{rows: [[format]]} =
+               Portal.Repo.query!(
+                 "SELECT format FROM precompiled_manifest_refs WHERE sha256 = $1",
+                 [sha]
+               )
+
+      assert format == Manifests.format()
+    end
+  end
+
+  # Batches signed before the single format recorded the retired document
+  # shape's shas under another format; such a row names nothing a client reads.
+  test "a sha recorded under another format is not named" do
+    sha = String.duplicate("d", 64)
+
+    Portal.Repo.query!(
+      "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) VALUES ($1, 1, 1)",
+      [sha]
+    )
+
+    refute ManifestRefs.named?(sha)
+    :ok = ManifestRefs.record(2, %{"x" => sha})
+    assert ManifestRefs.named?(sha)
+  end
+
+  test "current/1 picks the shas named under the current format, in one query" do
+    current = String.duplicate("1", 64)
+    retired = String.duplicate("2", 64)
+    :ok = ManifestRefs.record(3, %{"a" => current})
+
+    Portal.Repo.query!(
+      "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) VALUES ($1, 1, 1)",
+      [retired]
+    )
+
+    unknown = String.duplicate("3", 64)
+    assert ManifestRefs.current([current, retired, unknown]) == MapSet.new([current])
+    assert ManifestRefs.current([]) == MapSet.new()
   end
 
   test "a file blob is never a named manifest" do
     ingest_with_artifact()
     {:ok, _} = Batches.build_and_sign()
-    refute ManifestRefs.named?(@artifact_sha, 1)
-    refute ManifestRefs.named?(@artifact_sha, 2)
+    refute ManifestRefs.named?(@artifact_sha)
   end
 
   test "a sha stays named after a later batch stops naming it" do
@@ -50,8 +87,8 @@ defmodule Portal.Precompiled.ManifestRefsTest do
 
     {:ok, b2} = Batches.build_and_sign()
     refute Batches.manifests(b2)[name] == old
-    assert ManifestRefs.named?(old, 1)
-    assert ManifestRefs.named?(Batches.manifests(b2)[name], 1)
+    assert ManifestRefs.named?(old)
+    assert ManifestRefs.named?(Batches.manifests(b2)[name])
   end
 
   test "a batch whose insert fails leaves no refs behind" do
@@ -75,18 +112,18 @@ defmodule Portal.Precompiled.ManifestRefsTest do
 
   test "recording is idempotent and keeps the first sequence" do
     sha = String.duplicate("b", 64)
-    :ok = ManifestRefs.record(5, %{"x" => sha}, %{"x" => sha})
-    :ok = ManifestRefs.record(6, %{"x" => sha, "y" => sha}, %{})
+    :ok = ManifestRefs.record(5, %{"x" => sha, "y" => sha})
+    :ok = ManifestRefs.record(6, %{"x" => sha})
 
-    assert %{rows: [[5], [5]]} =
+    assert %{rows: [[5]]} =
              Portal.Repo.query!(
-               "SELECT first_sequence FROM precompiled_manifest_refs WHERE sha256 = $1 ORDER BY format",
+               "SELECT first_sequence FROM precompiled_manifest_refs WHERE sha256 = $1",
                [sha]
              )
   end
 
   test "an empty batch records nothing and does not fail" do
-    assert :ok = ManifestRefs.record(1, %{}, %{})
+    assert :ok = ManifestRefs.record(1, %{})
   end
 
   test "a DB error returns {:error, _} rather than raising" do
@@ -96,11 +133,11 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     ALTER TABLE precompiled_manifest_refs ADD CONSTRAINT ncc_test_always_fail CHECK (false)
     """)
 
-    assert {:error, _reason} = ManifestRefs.record(1, %{"x" => sha}, %{})
+    assert {:error, _reason} = ManifestRefs.record(1, %{"x" => sha})
   end
 
   test "malformed input is never named" do
-    refute ManifestRefs.named?("not-a-sha", 1)
-    refute ManifestRefs.named?(String.duplicate("A", 64), 1)
+    refute ManifestRefs.named?("not-a-sha")
+    refute ManifestRefs.named?(String.duplicate("A", 64))
   end
 end

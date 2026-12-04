@@ -36,9 +36,9 @@ SHA256):
 | Path under the origin | Notes |
 | --- | --- |
 | `/files/<sha256>` | precompiled files |
-| `/manifests/by-sha/<sha256>.json` | format-1 manifests |
-| `/v2/manifests/by-sha/<sha256>.json` | format-2 manifests |
+| `/manifests/by-sha/<sha256>.json` | manifests (`manifests` in the batch) |
 | `/systems/by-sha/<sha256>.json` | systems tables (`systems` in the batch) |
+| `/release-index/by-sha/<sha256>.json` | release index documents (`release_index` in the batch) |
 
 Settings for these paths:
 
@@ -63,8 +63,7 @@ than cache by default and bypass a list:
   lived (`public, max-age=60, must-revalidate`, revalidated by `etag`). The
   portal deletes batches older than 7 days, except the newest, and
   `/batches/<n>.json` then answers `404`
-- `/manifests/<package>.json`, `/v2/manifests/<package>.json`: change with
-  every batch (`private, max-age=60`)
+- `/manifests/<package>.json`: changes with every batch (`private, max-age=60`)
 - every other path under the origin (and anything outside `/api/precompiled`,
   such as the site, `/api/packages` and admin routes; the builder API runs on
   its own endpoint) — none of it is
@@ -105,8 +104,8 @@ disk housekeeping (`Portal.Workers.Sweep`) ever has to evict a manifest or
 file blob on the strength of a newer batch existing:
 
 - **Withdrawn manifests stay servable by sha.** When a build is withdrawn,
-  the next batch simply stops naming its manifest sha in `manifests` /
-  `manifests_v2`; the old manifest is not deleted and the by-sha routes keep
+  the next batch simply stops naming its manifest sha in `manifests`; the
+  old manifest is not deleted and the by-sha route keeps
   serving it. Its files may stop being served by the source (`files/<sha>`
   only serves published files), but a CDN copy can outlive that; purge them
   when a revoked builder's files must be pulled. This is safe because withdrawal is

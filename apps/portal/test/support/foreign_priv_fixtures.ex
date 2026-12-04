@@ -176,7 +176,7 @@ defmodule Portal.Test.ForeignPrivFixtures do
     do: Ingestion.ingest_toolchain(writer_result(over), ingest_opts(files_dir!(), hex))
 
   @doc """
-  Spec 4.5's contract, over any rendered format-2 manifest: no regular list,
+  Spec 4.5's contract, over any rendered manifest: no regular list,
   at the top or in `deterministic`, carries a foreign entry, a foreign rule
   or a 0b target. Clients before 0.8.0 read those lists only.
   """

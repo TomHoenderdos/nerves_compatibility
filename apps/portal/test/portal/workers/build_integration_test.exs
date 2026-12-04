@@ -695,14 +695,14 @@ defmodule Portal.Workers.BuildIntegrationTest do
     assert Version.match?(version, "~> 1.0")
     assert is_binary(checksum)
 
-    manifest = Portal.Catalog.precompiled_manifest_v2("ecto")
-    assert manifest, "expected a v2 manifest for ecto"
+    manifest = Portal.Catalog.precompiled_manifest("ecto")
+    assert manifest, "expected a manifest for ecto"
 
     x86_build =
       manifest["versions"]["3.14.2"]["builds"]
       |> Enum.find(&(&1["target"] == "nerves_system_x86_64"))
 
-    assert x86_build, "expected a nerves_system_x86_64 build in the v2 manifest"
+    assert x86_build, "expected a nerves_system_x86_64 build in the manifest"
     assert Map.has_key?(x86_build["build"]["deps"], "jason")
   end
 

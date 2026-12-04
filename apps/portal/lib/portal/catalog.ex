@@ -1156,58 +1156,43 @@ defmodule Portal.Catalog do
   end
 
   @doc """
-  Returns the precompiled package manifest shape for a package (format 1,
-  `versions[v][target] = entry`), or `nil` when it has nothing to publish.
-  """
-  @spec precompiled_manifest(String.t()) :: map() | nil
-  def precompiled_manifest(package_name) do
-    case precompiled_sources(package_name) do
-      nil -> nil
-      sources -> manifest_v1(sources)
-    end
-  end
+  Returns the precompiled manifest of a package (`versions[v]["builds"]`, a
+  build list; see `PRECOMPILED_API.md`), or `nil` when it has nothing to
+  publish.
 
-  @doc """
-  Returns the format-2 manifest of a package (`versions[v]["builds"]`, a build
-  list; see `PRECOMPILED_API.md`), or `nil` when it has nothing to publish.
-
-  Its builds are every run result format 1 publishes, and every passing,
-  unrevoked `Portal.Catalog.ToolchainBuild` whose files this host holds. A
-  build without `elixir`, `otp`, `deps`, `package_checksum` or `compile_env`
-  is left out: a client cannot match it. One build is kept per target,
+  Its builds are every publishable run result, and every passing, unrevoked
+  `Portal.Catalog.ToolchainBuild` whose files this host holds. A build
+  without `elixir`, `otp`, `deps`, `package_checksum` or `compile_env` is
+  left out: a client cannot match it. One build is kept per target,
   toolchain (`"<elixir minor>/<otp>"`), system version, dependency lock and
   config variant, the newest. A named config variant of a toolchain build
   carries `build["config_variant"]` and is listed only beside its served
   default build (`Portal.Precompiled.Withheld.config_variant_served?/2`).
   """
-  @spec precompiled_manifest_v2(String.t()) :: map() | nil
-  def precompiled_manifest_v2(package_name) do
+  @spec precompiled_manifest(String.t()) :: map() | nil
+  def precompiled_manifest(package_name) do
     case precompiled_sources(package_name) do
       nil -> nil
-      sources -> manifest_v2(sources)
+      sources -> manifest(sources)
     end
   end
 
   @doc """
-  Both manifest formats of a package from one load of its runs, toolchain
-  builds and memberships, for the batch, which renders both for every package.
+  The manifest of a package, as `precompiled_manifest/1` gives it, from one
+  load of its runs, toolchain builds and memberships, for the batch.
 
   `absent` lists the stored shas of the package that this host did not hold
-  when it rendered: the only filesystem input of the manifests, since a blob
+  when it rendered: the only filesystem input of the manifest, since a blob
   that is present stays present (the store only adds blobs).
   """
-  @spec precompiled_manifests(String.t()) :: %{
-          v1: map() | nil,
-          v2: map() | nil,
+  @spec precompiled_manifest_with_absent(String.t()) :: %{
+          manifest: map() | nil,
           absent: [String.t()]
         }
-  def precompiled_manifests(package_name) do
+  def precompiled_manifest_with_absent(package_name) do
     case precompiled_sources(package_name) do
-      nil ->
-        %{v1: nil, v2: nil, absent: []}
-
-      sources ->
-        %{v1: manifest_v1(sources), v2: manifest_v2(sources), absent: sources.absent_shas}
+      nil -> %{manifest: nil, absent: []}
+      sources -> %{manifest: manifest(sources), absent: sources.absent_shas}
     end
   end
 
@@ -1420,13 +1405,14 @@ defmodule Portal.Catalog do
 
   @doc """
   A fingerprint per package name of every database input of
-  `precompiled_manifests/1`: equal fingerprints at two times mean the package's
-  rows did not change in between, so its manifests are the same bytes unless
-  one of its `absent` blobs arrived. One query over the catalog, which reads no
-  `beam_scan` value, for `Portal.Precompiled.Batches`. Read it before the
-  manifests it vouches for: a write in between then only makes the next
-  fingerprint differ. The withheld package list (`Portal.Precompiled.Withheld`)
-  is part of every fingerprint, so a change to it renders every package again.
+  `precompiled_manifest_with_absent/1`: equal fingerprints at two times mean
+  the package's rows did not change in between, so its manifest is the same
+  bytes unless one of its `absent` blobs arrived. One query over the catalog,
+  which reads no `beam_scan` value, for `Portal.Precompiled.Batches`. Read it
+  before the manifests it vouches for: a write in between then only makes
+  the next fingerprint differ. The withheld package list
+  (`Portal.Precompiled.Withheld`) is part of every fingerprint, so a change to
+  it renders every package again.
   The rebar3 plugin watch is part of the fingerprint of each package whose
   runs ran a plugin, in the same query
   (`Portal.Precompiled.PluginWatch.fingerprint_sql/0`), so its change renders
@@ -3924,58 +3910,26 @@ defmodule Portal.Catalog do
     |> Enum.reject(&(&1.carried_from_run_id in hidden))
   end
 
-  # Phase 0b (plan ruling 1) covers format 1 too, whatever the setting: every
-  # client up to 0.7.3 reads a package's format-1 document when the batch
-  # names no format-2 one, so kino's own run results are listed only under
-  # format 2's `foreign_priv` object (`put_foreign_target/2`).
-  defp manifest_v1(%{package_name: name} = sources) do
-    if ForeignPriv.target?(name), do: nil, else: manifest_v1_versions(sources)
-  end
-
-  defp manifest_v1_versions(sources) do
-    versions =
-      precompiled_versions(
-        sources.runs,
-        sources.results,
-        sources.shas_by_system_result_id,
-        sources.present_shas
-      )
-
-    if versions == %{} do
-      nil
-    else
-      %{
-        versions: versions,
-        updated_at:
-          sources.runs
-          |> Enum.map(& &1.finished_at)
-          |> Enum.reject(&is_nil/1)
-          |> Enum.max(DateTime, fn -> nil end)
-          |> iso8601()
-      }
-    end
-  end
-
   # Builds are `{version, finished_at, build}` until the end, so the newest of
   # each key can be picked and `updated_at` taken over what is published.
-  defp manifest_v2(sources) do
+  defp manifest(sources) do
     builds =
       (Enum.map(run_builds(sources), &put_foreign_target(&1, sources)) ++
-         toolchain_builds_v2(sources) ++ pinned_builds_v2(sources))
+         toolchain_builds(sources) ++ pinned_builds(sources))
       |> listed()
       |> drop_foreign(sources.foreign_enabled)
       |> drop_relocated(sources.relocated_enabled)
 
-    host_native = host_native_v2(sources)
+    host_native = host_native_builds(sources)
 
     deterministic =
-      sources |> deterministic_v2(builds) |> listed() |> drop_foreign(sources.foreign_enabled)
+      sources |> deterministic_builds(builds) |> listed() |> drop_foreign(sources.foreign_enabled)
 
     if builds == [] and host_native == [] and deterministic == [] do
       nil
     else
       %{
-        "format" => 2,
+        "format" => Portal.Precompiled.Manifests.format(),
         "versions" =>
           builds
           |> Enum.group_by(fn {_list, {version, _at, _build}} -> version end)
@@ -4069,7 +4023,7 @@ defmodule Portal.Catalog do
   # its build does. `listed` is the version lists' builds as `listed/1`
   # picked them: a firmware target's sibling is listed only beside the build
   # that won its key there (`sibling_results/2`).
-  defp deterministic_v2(sources, listed) do
+  defp deterministic_builds(sources, listed) do
     builds =
       Map.new(sources.toolchain_builds, &{{&1.id, &1.run_id}, {:toolchain, &1}})
       |> Map.merge(
@@ -4093,7 +4047,7 @@ defmodule Portal.Catalog do
         files != nil,
         foreign = foreign_files(d, stored, sources.present_shas),
         foreign != :absent do
-      {version, at, entry} = sibling_build_v2(build, files)
+      {version, at, entry} = sibling_build(build, files)
 
       {version, at, put_in(entry, ["build", "erl_compiler_options"], d.erl_compiler_options)}
       |> put_foreign(d, foreign, sources)
@@ -4105,10 +4059,10 @@ defmodule Portal.Catalog do
   defp relocated_source?({:toolchain, tb}), do: Relocated.counted(tb) != nil
   defp relocated_source?(_build), do: false
 
-  defp sibling_build_v2({:toolchain, tb}, files), do: toolchain_build_v2(tb, files)
-  defp sibling_build_v2({:pinned, pb, keys}, files), do: pinned_build_v2(pb, files, keys)
+  defp sibling_build({:toolchain, tb}, files), do: toolchain_build(tb, files)
+  defp sibling_build({:pinned, pb, keys}, files), do: pinned_build(pb, files, keys)
 
-  defp sibling_build_v2({:result, version, at, target, build}, files),
+  defp sibling_build({:result, version, at, target, build}, files),
     do: {version, at, Map.merge(files, %{"target" => target, "build" => build})}
 
   # The served firmware results that own a sibling, by id and run: each
@@ -4151,7 +4105,7 @@ defmodule Portal.Catalog do
   # only where its env closure is exactly the build's `deps`, and a client
   # before 0.7.0 or a device never reads that list. Their own `deps_lock`,
   # which ingest held to the set, is the published `deps`.
-  defp pinned_builds_v2(sources) do
+  defp pinned_builds(sources) do
     for pb <- sources.pinned_builds,
         stored = Map.get(sources.shas_by_pinned_id, pb.id, MapSet.new()),
         files = toolchain_files(pb.file_manifest, stored, sources.present_shas),
@@ -4159,13 +4113,13 @@ defmodule Portal.Catalog do
         foreign = foreign_files(pb, stored, sources.present_shas),
         foreign != :absent,
         keys = Map.get(sources.own_config_keys, pb.version, %{}),
-        do: pb |> pinned_build_v2(files, keys) |> put_foreign(pb, foreign, sources)
+        do: pb |> pinned_build(files, keys) |> put_foreign(pb, foreign, sources)
   end
 
   # A firmware one (phase 2) is rendered as its target's build at its
   # release (`run_builds/1`'s shape), with its own lock as `deps`, and ABI
   # facts that keep it to that release (`put_pinned_abi_facts/2`).
-  defp pinned_build_v2(%{target: "nerves_system_" <> _} = pb, files, keys) do
+  defp pinned_build(%{target: "nerves_system_" <> _} = pb, files, keys) do
     build =
       %{
         "elixir" => pb.elixir,
@@ -4190,7 +4144,7 @@ defmodule Portal.Catalog do
      Map.merge(files, %{"target" => pb.target, "build" => build, closure_only: true})}
   end
 
-  defp pinned_build_v2(pb, files, _keys) do
+  defp pinned_build(pb, files, _keys) do
     {version, at, entry} =
       pb
       |> Map.take([:version, :finished_at, :elixir, :otp, :deps_lock, :compile_env])
@@ -4201,7 +4155,7 @@ defmodule Portal.Catalog do
         compile_inputs: pb.compile_inputs,
         defined_modules: Map.get(pb, :defined_modules)
       })
-      |> toolchain_build_v2(files)
+      |> toolchain_build(files)
 
     {version, at, Map.put(entry, :closure_only, true)}
   end
@@ -4341,7 +4295,7 @@ defmodule Portal.Catalog do
   # A served host-native build whose files this host holds and a client can
   # match: its triple, NIF version, full OTP version and ELF needs known.
   # One per version, triple, toolchain and dependency lock, the newest.
-  defp host_native_v2(sources) do
+  defp host_native_builds(sources) do
     for hn <- sources.host_native_builds,
         stored = Map.get(sources.shas_by_host_native_id, hn.id, MapSet.new()),
         files = toolchain_files(hn.file_manifest, stored, sources.present_shas),
@@ -4411,11 +4365,10 @@ defmodule Portal.Catalog do
   defp closure_build?({_version, _at, %{"build" => build}}),
     do: ToolchainBuild.world?(build["variant"])
 
-  # Every result format 1 could publish, not only the newest per system:
-  # format 2 keeps one per toolchain, so an older build under another
-  # toolchain stays reachable. Dated by the run that built it. A result's
-  # published variants (`variant_builds/5`) are builds of their own beside
-  # it; format 1 never lists them.
+  # Every publishable result, not only the newest per system: the manifest
+  # keeps one per toolchain, so an older build under another toolchain stays
+  # reachable. Dated by the run that built it. A result's published variants
+  # (`variant_builds/5`) are builds of their own beside it.
   defp run_builds(sources) do
     runs_by_id = Map.new(sources.runs, &{&1.id, &1})
 
@@ -4437,8 +4390,8 @@ defmodule Portal.Catalog do
   # A target that publishes a build without kept the optional deps, so its
   # own files were built against its own lock. Without that lock (malformed,
   # so dropped at ingest) the run's would stand in, and that is the lock of
-  # the build without them: its own build is refused, in both formats,
-  # rather than published under it. A world build alone
+  # the build without them: its own build is refused rather than published
+  # under it. A world build alone
   # (`NccWorker.WorldTargets`) says nothing about the row's own build: a
   # target with no optional deps of its own has no lock of its own, and its
   # build is the run lock's.
@@ -4538,14 +4491,14 @@ defmodule Portal.Catalog do
 
   # The portal makes every build with the dependency compiled as `prod`, which
   # is what Mix compiles any dependency as unless the project overrides it.
-  defp toolchain_builds_v2(sources) do
+  defp toolchain_builds(sources) do
     for tb <- sources.toolchain_builds,
         stored = Map.get(sources.shas_by_toolchain_build_id, tb.id, MapSet.new()),
         files = toolchain_files(listed_manifest(tb), stored, sources.present_shas),
         files != nil,
         foreign = foreign_files(tb, stored, sources.present_shas),
         foreign != :absent,
-        listed = tb |> toolchain_build_v2(files) |> put_foreign(tb, foreign, sources),
+        listed = tb |> toolchain_build(files) |> put_foreign(tb, foreign, sources),
         listed = put_relocated(listed, tb),
         listed != nil,
         do: listed
@@ -4575,7 +4528,7 @@ defmodule Portal.Catalog do
     end
   end
 
-  defp toolchain_build_v2(tb, files) do
+  defp toolchain_build(tb, files) do
     build = %{
       "elixir" => tb.elixir,
       "otp" => tb.otp,
@@ -4601,7 +4554,7 @@ defmodule Portal.Catalog do
     {tb.version, tb.finished_at, Map.merge(files, %{"target" => "pure_elixir", "build" => build})}
   end
 
-  # Informational, and only for a world build, which `manifest_v2/1` lists
+  # Informational, and only for a world build, which `manifest/1` lists
   # under `builds_closure` by it: a client matches the build by its `deps`
   # and ignores this key. Left out for `with` and `without`, so a package
   # without world builds renders the bytes it always did.
@@ -4615,8 +4568,8 @@ defmodule Portal.Catalog do
   defp put_config_variant(build, name), do: Map.put(build, "config_variant", name)
 
   # Every dependency the package declares, as the build's lock listed it.
-  # Format 2 only, and left out when the row has none, so a build made before
-  # it was recorded renders the bytes it always did.
+  # Left out when the row has none, so a build made before it was recorded
+  # renders the bytes it always did.
   defp put_declared(build, nil), do: build
   defp put_declared(build, declared), do: Map.put(build, "declared", declared)
 
@@ -4640,8 +4593,8 @@ defmodule Portal.Catalog do
   defp put_defined(build, nil), do: build
   defp put_defined(build, modules), do: Map.put(build, "defined_modules", modules)
 
-  # Format 2 only, each left out while unknown, so a build made before they
-  # were recorded renders the bytes it always did: whether its priv holds ELF
+  # Each left out while unknown, so a build made before they were recorded
+  # renders the bytes it always did: whether its priv holds ELF
   # files (`native`), whether those can be judged on another release of the
   # system (`portable`), the system's full OTP version, the toolchain its
   # lock resolved, and for a native build what its ELF files need.
@@ -4804,36 +4757,6 @@ defmodule Portal.Catalog do
 
   defp toolchain_files(_manifest, _stored_shas, _present_shas), do: nil
 
-  # Runs come newest first, and an entry is taken from the first run that has
-  # one: each (version, system) is published from exactly one build, its
-  # newest. Merging every run over the result made the oldest one win. An
-  # entry whose files are not all on this host yet counts as none, so the
-  # version falls back to its newest build that a client can fetch whole.
-  defp precompiled_versions(runs, results, shas_by_system_result_id, present_shas) do
-    runs_by_id = Map.new(runs, &{&1.id, &1})
-
-    Enum.reduce(runs, %{}, fn run, acc ->
-      # Format 1 has no inputs: a result whose compile read one a client must
-      # check is never listed there.
-      run_results =
-        Enum.filter(
-          results,
-          &(&1.run_id == run.id and &1.system_pkg != "host" and
-              not CompileInputs.needs_check?(&1.compile_inputs) and
-              not own_build_refused?(&1))
-        )
-
-      systems =
-        precompiled_systems(runs_by_id, run_results, shas_by_system_result_id, present_shas)
-
-      if systems == %{} do
-        acc
-      else
-        Map.update(acc, run.version_tested, systems, &Map.merge(systems, &1))
-      end
-    end)
-  end
-
   # The newest run first, with what a client needs to know about how it was
   # built: a precompiled file is usable only with the exact Elixir, OTP and
   # system it was built against.
@@ -4867,7 +4790,7 @@ defmodule Portal.Catalog do
   # true builder in `carried_from_run_id` (see `built_by/2`). Revoking that
   # builder must still hide the result everywhere it was carried forward to,
   # so the manifest rejects any carried result whose builder is in this set
-  # before `precompiled_versions/4` ever sees it.
+  # before `run_builds/1` ever sees it.
   defp revoked_run_ids(package_id) do
     Run
     |> Ash.Query.filter(package_id == ^package_id and not is_nil(revoked_at))
@@ -5078,22 +5001,4 @@ defmodule Portal.Catalog do
   defp generated_at, do: DateTime.utc_now() |> DateTime.truncate(:second) |> DateTime.to_iso8601()
   defp iso8601(nil), do: nil
   defp iso8601(%DateTime{} = datetime), do: DateTime.to_iso8601(datetime)
-
-  defp precompiled_systems(runs_by_id, run_results, shas_by_system_result_id, present_shas) do
-    Enum.reduce(run_results, %{}, fn result, system_acc ->
-      stored_shas = Map.get(shas_by_system_result_id, result.id, MapSet.new())
-
-      case file_manifest(result, stored_shas, present_shas) do
-        nil ->
-          system_acc
-
-        manifest ->
-          Map.put(
-            system_acc,
-            result.system_pkg,
-            Map.put(manifest, "build", build_inputs(built_by(runs_by_id, result), result))
-          )
-      end
-    end)
-  end
 end

@@ -7,18 +7,19 @@ Related: `PRECOMPILED_API.md` for the wire format.
 
 ## Since this RFC
 
-This document was written on 2026-10-23, before manifest format 2 shipped on
-2026-10-24. The body below is left as written; what has changed since:
+This document was written on 2026-10-23, before the build-list manifest
+shipped on 2026-10-24. The body below is left as written; what has changed
+since:
 
 - **Client.** The client is no longer a pull request against `nerves`. It is
   [elixir_precompiled](https://github.com/TomHoenderdos/elixir_precompiled),
   which verifies the signed chain in "Trust". The root document travels in
   the elixir_precompiled archive instead of the `nerves` package, and the
   portal also serves it at `/api/precompiled/root.json`.
-- **Format 2.** `/api/precompiled/v2/manifests/<package>.json` publishes a
+- **Manifest.** `/api/precompiled/manifests/<package>.json` publishes a
   build list rather than one entry per target, and relaxes or adds rules to
-  "What makes a build reusable" (`PRECOMPILED_API.md`, "Matching a format-2
-  build to a project", has them in order):
+  "What makes a build reusable" (`PRECOMPILED_API.md`, "Matching a build to
+  a project", has them in order):
   - Elixir matches on major.minor, with the running patch at least the built
     patch, instead of exactly. OTP stays an exact major match.
   - Each build records `dep_env`, the Mix env it compiled the package under
@@ -27,7 +28,7 @@ This document was written on 2026-10-23, before manifest format 2 shipped on
   - Every dependency the package declares, optional ones included, that is
     in the project's lock must also be in the build's lock.
 - **Toolchain builds.** Pure-BEAM package versions are also built on plain
-  Elixir/OTP images and served in format 2 as `pure_elixir` builds, for
+  Elixir/OTP images and served in the manifest as `pure_elixir` builds, for
   `Mix.install` and projects that are not Nerves projects. Native code on
   hosts stays out of scope, as in "Limits".
 

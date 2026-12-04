@@ -4,7 +4,7 @@ defmodule Portal.Deterministic do
   build's package compiled again in the same run with
   `ERL_COMPILER_OPTIONS=deterministic` (`NccWorker.Deterministic`), stored as
   `Portal.Catalog.DeterministicBuild` and published under a version's
-  `deterministic` key in the format-2 manifest, which only a client whose
+  `deterministic` key in the manifest, which only a client whose
   project sets exactly that option reads, in place of the version's other
   lists.
 

@@ -13,7 +13,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
   defp on!, do: {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: true})
   defp off!, do: {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: false})
 
-  defp manifest(name), do: Catalog.precompiled_manifest_v2(name)
+  defp manifest(name), do: Catalog.precompiled_manifest(name)
 
   setup do
     {:ok, writer} = F.ingest!()
@@ -39,7 +39,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
              ~w(app mode path sha256 size)
            ]
 
-    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "ManifestV2")
+    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
   end
 
   test "setting off: no foreign object, and the writer's version is not listed" do
@@ -72,7 +72,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     assert %{"builds" => [entry]} = m["versions"]["0.19.1"]["foreign_priv"]
     assert entry["build"]["foreign_priv_target"] == "kino"
     refute Map.has_key?(entry, "foreign_priv")
-    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "ManifestV2")
+    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
   end
 
   test "a foreign blob that is not stored leaves the build out whole", %{writer: writer} do
@@ -118,7 +118,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     on!()
     m = manifest("kino_vega_lite")
     assert_contract!(m)
-    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "ManifestV2")
+    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
     d = m["versions"]["0.1.13"]["deterministic"]
     assert d["builds"] == []
     assert %{"builds" => [], "builds_with_inputs" => [entry]} = d["foreign_priv"]
@@ -149,7 +149,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     on!()
     m = manifest("kino_vega_lite")
     assert_contract!(m)
-    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "ManifestV2")
+    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
     %{"builds_with_inputs" => entries} = m["versions"]["0.1.13"]["foreign_priv"]
     assert length(entries) == 2
     assert Enum.all?(entries, &(length(&1["foreign_priv"]) == 2))
@@ -160,7 +160,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
 
   # A full run of kino whose one published file is on a `pure_elixir`
   # result that records its config reads (rule 1) and has no compile input
-  # to check: a result `Withheld` serves and format 1 would list.
+  # to check: a result `Withheld` serves and a plain build would list.
   defp kino_pure_run do
     result =
       [__DIR__, "..", "..", "support", "fixtures", "result.json"]
@@ -184,27 +184,26 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     end)
   end
 
-  # Phase 0b (plan ruling 1) for format 1: every client up to 0.7.3 reads a
-  # package's format-1 document when the batch names no format-2 one, and
-  # turns its entries into builds. kino's own run results are never in it,
-  # setting or not; with the setting on they are under format 2's
-  # `foreign_priv` object, where only 0.8.0 reads.
+  # Phase 0b (plan ruling 1): kino's own run results are listed only under a
+  # version's `foreign_priv` object, which only 0.8.0 and later read, and only
+  # while the setting is on; with it off kino has no manifest at all, and the
+  # batch names none.
   @tag :tmp_dir
-  test "format 1 never carries kino's own builds, setting or not", %{tmp_dir: dir} do
+  test "kino's own builds are listed under foreign_priv only, with the setting on",
+       %{tmp_dir: dir} do
     ingest_with_artifact(kino_pure_run())
     BatchHooks.signing_key!(dir)
 
-    for on? <- [false, true] do
-      {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: on?})
-      assert Catalog.precompiled_manifest("kino") == nil, inspect(on?)
-      assert Catalog.precompiled_manifests("kino").v1 == nil, inspect(on?)
+    {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: false})
+    assert manifest("kino") == nil
+    {:ok, batch} = Batches.build_and_sign()
+    refute Map.has_key?(Batches.manifests(batch), "kino")
 
-      {:ok, batch} = Batches.build_and_sign()
-      refute Map.has_key?(Batches.manifests(batch), "kino"), inspect(on?)
-      assert_contract!(manifest("kino"))
-    end
+    {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: true})
+    {:ok, batch} = Batches.build_and_sign()
+    assert Map.has_key?(Batches.manifests(batch), "kino")
+    assert_contract!(manifest("kino"))
 
-    # With it on, the run result is listed, under `foreign_priv` only.
     builds = get_in(manifest("kino"), ["versions", "0.19.1", "foreign_priv", "builds"])
     assert Enum.any?(builds, &(&1["target"] == "pure_elixir")), inspect(builds)
   end
@@ -359,7 +358,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
 
         {:ok, b2} = Batches.build_and_sign()
 
-        case {Batches.manifests_v2(b2)[name], Manifests.render_v2(name)} do
+        case {Batches.manifests(b2)[name], Manifests.render(name)} do
           {nil, :none} ->
             :ok
 

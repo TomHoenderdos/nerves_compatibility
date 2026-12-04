@@ -6,7 +6,7 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
 
   @browser_accept "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 
-  defp insert_batch(manifests_v2) do
+  defp insert_batch(manifests) do
     now = DateTime.utc_now()
 
     Batch
@@ -14,9 +14,9 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
       sequence: 1,
       issued_at: now,
       expires_at: DateTime.add(now, 1, :day),
-      payload: JSON.encode!(%{"manifests" => %{}, "manifests_v2" => manifests_v2}),
+      payload: JSON.encode!(%{"manifests" => manifests}),
       signatures: [],
-      manifest_count: 0
+      manifest_count: map_size(manifests)
     })
     |> Ash.create!(domain: Portal.Precompiled)
   end
@@ -178,7 +178,7 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
     end
   end
 
-  test "package_count/1 counts format-2 manifests and is nil without a batch" do
+  test "package_count/1 counts the batch's manifests and is nil without a batch" do
     assert PrecompiledHomeController.package_count(nil) == nil
     assert PrecompiledHomeController.package_count(insert_batch(%{"a" => "x"})) == 1
   end

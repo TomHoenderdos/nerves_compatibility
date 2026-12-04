@@ -66,7 +66,7 @@ defmodule Portal.Pins do
   of the set asks for its sibling as any build does while the setting is
   on, and its sibling is listed in the version's `deterministic` key, the
   only lists a client whose project sets `ERL_COMPILER_OPTIONS=deterministic`
-  reads. A set then counts as `served` only when the format-2 manifest
+  reads. A set then counts as `served` only when the manifest
   lists a sibling of exactly its closure on the path's toolchain, at
   `pure_elixir` or, on the firmware path, at its target and release: the
   manifest's own selection, so whatever keeps a sibling out of it
@@ -828,8 +828,8 @@ defmodule Portal.Pins do
     Portal.Repo.query!(@served_target_sql, params).rows != []
   end
 
-  # Whether the format-2 manifest lists a deterministic sibling of exactly
-  # this closure (`Portal.Catalog.precompiled_manifest_v2/1`, under the
+  # Whether the manifest lists a deterministic sibling of exactly
+  # this closure (`Portal.Catalog.precompiled_manifest/1`, under the
   # version's `deterministic` key): the manifest's own selection, so a
   # sibling the setting, a revocation, a withdrawal of its build, a withheld
   # closure or a missing file keeps out, or a firmware one beside a build
@@ -840,7 +840,7 @@ defmodule Portal.Pins do
   defp sibling_listed?(set, path) do
     lock = Set.to_lock(set.pins["deps"])
 
-    case Portal.Catalog.precompiled_manifest_v2(set.package) do
+    case Portal.Catalog.precompiled_manifest(set.package) do
       %{"versions" => %{} = versions} ->
         lists = get_in(versions, [set.version, "deterministic"]) || %{}
 

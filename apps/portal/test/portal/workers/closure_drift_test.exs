@@ -173,7 +173,7 @@ defmodule Portal.Workers.ClosureDriftTest do
     assert [%{"deps_lock" => kept}] = row.earlier_builds
     assert kept == lock("2.18.0")
 
-    %{"versions" => %{"0.4.0" => %{"builds" => builds}}} = Catalog.precompiled_manifest_v2(name)
+    %{"versions" => %{"0.4.0" => %{"builds" => builds}}} = Catalog.precompiled_manifest(name)
     assert [%{"build" => %{"deps" => deps}}] = builds
     assert deps == lock("2.18.0")
   end

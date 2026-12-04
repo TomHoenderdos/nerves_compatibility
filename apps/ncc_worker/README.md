@@ -198,7 +198,7 @@ The worker runs inside the Docker container — it never invokes Docker itself. 
    For a firmware run, the run-level `deps_lock` and `package_checksum` are the status build's, read before the
    per-target optional pass in step 4; a system that pass kept its optional dependencies for carries its own
    `deps_lock` instead (same shape), which the precompiled API prefers over the run's for that system's entries;
-   its `published_variants` entry, the first build, carries the run's `deps_lock` and is a second format-2 build
+   its `published_variants` entry, the first build, carries the run's `deps_lock` and is a second manifest build
    of that system.
    - `declared` — the package's declared dependencies from its own lock entry,
      `[{"app", "name", "requirement", "optional"}]` sorted by app, optional ones

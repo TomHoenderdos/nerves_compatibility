@@ -146,7 +146,7 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawalTest do
   defp published_versions do
     case Catalog.precompiled_manifest("jason") do
       nil -> []
-      manifest -> manifest.versions |> Map.keys() |> Enum.sort()
+      manifest -> manifest["versions"] |> Map.keys() |> Enum.sort()
     end
   end
 

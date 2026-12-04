@@ -98,7 +98,7 @@ defmodule Portal.Catalog.FirmwareWorldTest do
   defp kinds(row), do: Enum.map(row.published_variants || [], & &1["variant"])
 
   defp rpi4_builds(list) do
-    %{"versions" => %{"1.4.1" => version}} = Catalog.precompiled_manifest_v2("jason")
+    %{"versions" => %{"1.4.1" => version}} = Catalog.precompiled_manifest("jason")
     version |> Map.get(list, []) |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
   end
 
@@ -182,7 +182,7 @@ defmodule Portal.Catalog.FirmwareWorldTest do
     end
   end
 
-  describe "manifest_v2" do
+  describe "the manifest" do
     test "three builds of one target: with in builds, without and world in builds_closure" do
       ingest!(run([without(), world()]))
 
@@ -194,11 +194,7 @@ defmodule Portal.Catalog.FirmwareWorldTest do
 
       refute Enum.any?(closure, &Map.has_key?(&1["build"], "variant"))
 
-      assert_api_schema(Catalog.precompiled_manifest_v2("jason"), "ManifestV2")
-
-      v1 = Catalog.precompiled_manifest("jason")
-      assert v1.versions["1.4.1"]["nerves_system_rpi4"]["build"]["deps"] == @with_lock
-      refute Jason.encode!(v1) =~ sha256(@world_bytes)
+      assert_api_schema(Catalog.precompiled_manifest("jason"), "Manifest")
     end
 
     # The jason class: no with pass, so no own lock and no without variant.
@@ -210,10 +206,6 @@ defmodule Portal.Catalog.FirmwareWorldTest do
       assert kinds(rpi4_row()) == ["world_nerves"]
       assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds("builds")
       assert [%{"build" => %{"deps" => @world_lock}}] = rpi4_builds("builds_closure")
-
-      v1 = Catalog.precompiled_manifest("jason")
-      assert v1.versions["1.4.1"]["nerves_system_rpi4"]["build"]["deps"] == @run_lock
-      refute Jason.encode!(v1) =~ sha256(@world_bytes)
     end
   end
 end

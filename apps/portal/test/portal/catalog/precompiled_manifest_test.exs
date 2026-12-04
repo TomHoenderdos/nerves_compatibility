@@ -1,4 +1,4 @@
-defmodule Portal.Catalog.PrecompiledManifestV2Test do
+defmodule Portal.Catalog.PrecompiledManifestTest do
   use Portal.DataCase, async: false
 
   alias Portal.{ArtifactStore, Catalog}
@@ -9,7 +9,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
   @deps %{"decimal" => %{"version" => "2.1.1", "checksum" => "abc"}}
 
   # The fixture run has no deps lock, package checksum or compile_env, which
-  # format 2 requires; this is the same run with all three.
+  # a manifest build requires; this is the same run with all three.
   defp keyed_run do
     @fixture
     |> File.read!()
@@ -29,20 +29,16 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
 
   defp by_target(manifest, version), do: Enum.group_by(builds(manifest, version), & &1["target"])
 
-  test "a full run and a toolchain build are both builds; format 1 is unchanged" do
+  test "a full run and a toolchain build are both builds" do
     ingest_with_artifact(keyed_run())
-    v1_before = Catalog.precompiled_manifest("jason")
-
     ingest_toolchain_build("jason", "1.4.1", finished_at: "2026-10-24T10:00:00Z")
 
-    assert Catalog.precompiled_manifest("jason") == v1_before
-    assert Map.keys(v1_before.versions["1.4.1"]) == ["nerves_system_rpi4"]
+    manifest = Catalog.precompiled_manifest("jason")
+    assert manifest["format"] == 2
+    assert manifest["updated_at"] == "2026-10-24T10:00:00.000000Z"
 
-    v2 = Catalog.precompiled_manifest_v2("jason")
-    assert v2["format"] == 2
-    assert v2["updated_at"] == "2026-10-24T10:00:00.000000Z"
-
-    assert %{"nerves_system_rpi4" => [rpi4], "pure_elixir" => [tc]} = by_target(v2, "1.4.1")
+    assert %{"nerves_system_rpi4" => [rpi4], "pure_elixir" => [tc]} =
+             by_target(manifest, "1.4.1")
 
     assert [%{"path" => "ebin/jason.beam"}] = rpi4["ebin"]
     assert rpi4["priv"] == []
@@ -80,48 +76,63 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
     assert "tc-" <> _ = tc["build"]["run_id"]
   end
 
-  test "format 2 records the MIX_TARGET each build was compiled under; format 1 does not" do
+  test "the manifest records the MIX_TARGET each build was compiled under" do
     ingest_with_artifact(keyed_run())
     ingest_toolchain_build("jason", "1.4.1", finished_at: "2026-10-24T10:00:00Z")
 
-    v2 = Catalog.precompiled_manifest_v2("jason")
-    assert %{"nerves_system_rpi4" => [rpi4], "pure_elixir" => [tc]} = by_target(v2, "1.4.1")
+    manifest = Catalog.precompiled_manifest("jason")
+
+    assert %{"nerves_system_rpi4" => [rpi4], "pure_elixir" => [tc]} =
+             by_target(manifest, "1.4.1")
+
     assert rpi4["build"]["mix_target"] == "rpi4"
     assert tc["build"]["mix_target"] == "host"
-
-    v1 = Catalog.precompiled_manifest("jason")
-    refute Map.has_key?(v1.versions["1.4.1"]["nerves_system_rpi4"]["build"], "mix_target")
   end
 
-  test "a package with only a toolchain build has a format-2 manifest and no format-1 one" do
+  test "a package with only a toolchain build has a manifest" do
     name = "tc_only_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.3.0")
 
     assert name in Catalog.packages_with_precompiled_files()
-    assert Catalog.precompiled_manifest(name) == nil
 
     assert %{"versions" => %{"0.3.0" => %{"builds" => [_]}}} =
-             Catalog.precompiled_manifest_v2(name)
+             Catalog.precompiled_manifest(name)
   end
 
   test "a revoked toolchain build is gone at the next render" do
     name = "tc_revoked_#{System.unique_integer([:positive])}"
     build = ingest_toolchain_build(name, "0.3.0")
-    assert Catalog.precompiled_manifest_v2(name)
+    assert Catalog.precompiled_manifest(name)
 
     revoke!(build)
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
     refute name in Catalog.packages_with_precompiled_files()
   end
 
-  test "a run without a toolchain record or keys stays in format 1 only" do
-    ingest_with_artifact()
+  # Nothing a client matches on is missing from a listed build: a run
+  # without a package checksum, a target's compile_env or a toolchain record
+  # has files, but lists nothing. (A run without a lock is withheld outright,
+  # `Portal.Precompiled.WithheldTest`.)
+  test "a run without a toolchain record or keys lists no build" do
+    for drop <- [
+          &Map.delete(&1, "package_checksum"),
+          &Map.delete(&1, "toolchain"),
+          &update_in(&1, ["systems", "nerves_system_rpi4"], fn s ->
+            Map.delete(s, "compile_env")
+          end)
+        ] do
+      name = "keyless_#{System.unique_integer([:positive])}"
 
-    assert %{versions: %{"1.4.1" => %{"nerves_system_rpi4" => _}}} =
-             Catalog.precompiled_manifest("jason")
+      keyed_run()
+      |> drop.()
+      |> put_in(["package", "name"], name)
+      |> Map.put("run_id", "#{name}-run")
+      |> ingest_with_artifact()
 
-    assert Catalog.precompiled_manifest_v2("jason") == nil
+      assert name in Catalog.packages_with_precompiled_files()
+      assert Catalog.precompiled_manifest(name) == nil
+    end
   end
 
   test "a toolchain build whose blob this host lacks is left out" do
@@ -130,7 +141,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
     [%{"sha256" => sha}] = build.file_manifest["ebin"]
     File.rm!(ArtifactStore.blob_path(sha))
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
   end
 
   test "one build per target, toolchain and deps: the newest wins" do
@@ -166,8 +177,8 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
         finished_at: "2026-09-01T00:00:00Z"
       )
 
-    v2 = Catalog.precompiled_manifest_v2(name)
-    builds = builds(v2, "0.3.0")
+    manifest = Catalog.precompiled_manifest(name)
+    builds = builds(manifest, "0.3.0")
 
     assert length(builds) == 3
 
@@ -175,14 +186,14 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
              Enum.filter(builds, &(&1["build"]["otp"] == "28" and &1["build"]["deps"] == @deps))
 
     assert winner["build"]["run_id"] == new.run_id
-    assert v2["updated_at"] == "2026-10-20T00:00:00.000000Z"
+    assert manifest["updated_at"] == "2026-10-20T00:00:00.000000Z"
   end
 
   test "a toolchain build without a package checksum is left out" do
     name = "tc_nochecksum_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.3.0", package_checksum: nil)
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
   end
 
   test "two system versions of one target are two builds" do
@@ -200,7 +211,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
     )
 
     assert %{"nerves_system_rpi4" => rpi4} =
-             by_target(Catalog.precompiled_manifest_v2("jason"), "1.4.1")
+             by_target(Catalog.precompiled_manifest("jason"), "1.4.1")
 
     assert rpi4 |> Enum.map(& &1["build"]["system_version"]) |> Enum.sort() == [
              "1.24.0",
@@ -224,14 +235,14 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
       )
 
     assert [%{"build" => %{"run_id" => run_id}}] =
-             builds(Catalog.precompiled_manifest_v2(name), "0.3.0")
+             builds(Catalog.precompiled_manifest(name), "0.3.0")
 
     assert run_id == new.run_id
 
     revoke!(new)
 
     assert [%{"build" => %{"run_id" => run_id}}] =
-             builds(Catalog.precompiled_manifest_v2(name), "0.3.0")
+             builds(Catalog.precompiled_manifest(name), "0.3.0")
 
     assert run_id == old.run_id
   end
@@ -240,7 +251,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
     name = "tc_failed_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.3.0", status: "fail")
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
     refute name in Catalog.packages_with_precompiled_files()
   end
 
@@ -248,17 +259,17 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
     name = "tc_nocompileenv_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.3.0", compile_env: nil)
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
   end
 
   test "unknown package" do
-    assert Catalog.precompiled_manifest_v2("no_such_package") == nil
+    assert Catalog.precompiled_manifest("no_such_package") == nil
   end
 
   # The per-target optional-dependency pass can leave a passing target with
-  # its own lock (the run's plus the optional deps it kept); format 2 must
-  # match against that, not the run's.
-  test "a system's own deps_lock wins over the run's in format 2 as well" do
+  # its own lock (the run's plus the optional deps it kept); the manifest
+  # must match against that, not the run's.
+  test "a system's own deps_lock wins over the run's" do
     system_deps = Map.put(@deps, "jason", %{"version" => "1.4.4", "checksum" => "xyz"})
 
     ingest_with_artifact(
@@ -266,8 +277,8 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
       |> put_in(["systems", "nerves_system_rpi4", "deps_lock"], system_deps)
     )
 
-    v2 = Catalog.precompiled_manifest_v2("jason")
-    assert %{"nerves_system_rpi4" => [rpi4]} = by_target(v2, "1.4.1")
+    manifest = Catalog.precompiled_manifest("jason")
+    assert %{"nerves_system_rpi4" => [rpi4]} = by_target(manifest, "1.4.1")
     assert rpi4["build"]["deps"] == system_deps
   end
 
@@ -291,7 +302,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
 
     defp rpi4_build do
       assert %{"nerves_system_rpi4" => [rpi4]} =
-               by_target(Catalog.precompiled_manifest_v2("jason"), "1.4.1")
+               by_target(Catalog.precompiled_manifest("jason"), "1.4.1")
 
       rpi4
     end
@@ -350,9 +361,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
 
       facts = ~w(native portable otp_full toolchain elf)
       assert Map.drop(rpi4["build"], facts) == Map.drop(before["build"], facts)
-
-      v2 = Catalog.precompiled_manifest_v2("jason")
-      assert v2["format"] == 2
+      assert Catalog.precompiled_manifest("jason")["format"] == 2
     end
 
     test "a beam-only build says so and carries no elf" do
@@ -374,9 +383,8 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
       refute Map.has_key?(build, "elf")
     end
 
-    test "unknown facts are left out, and format 1 never carries them" do
+    test "unknown facts are left out" do
       ingest_with_artifact(keyed_run())
-      v1_before = Catalog.precompiled_manifest("jason")
       # As a build made before the facts were recorded.
       set_facts!(%{native: nil, portable: nil, elf_needs: nil})
 
@@ -385,10 +393,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
       for key <- ~w(native portable otp_full toolchain elf),
           do: refute(Map.has_key?(build, key), key)
 
-      assert Catalog.precompiled_manifest_v2("jason")["format"] == 2
-
-      set_facts!(@native)
-      assert Catalog.precompiled_manifest("jason") == v1_before
+      assert Catalog.precompiled_manifest("jason")["format"] == 2
     end
 
     test "a toolchain without its package or version is left out" do
@@ -413,8 +418,8 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
       ingest_with_artifact(keyed_run())
       set_facts!(@native)
 
-      manifest = Catalog.precompiled_manifest_v2("jason")
-      PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "ManifestV2")
+      manifest = Catalog.precompiled_manifest("jason")
+      PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "Manifest")
       Portal.Test.ForeignPrivFixtures.assert_contract!(manifest)
     end
   end
@@ -451,7 +456,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
         )
       end
 
-      builds = builds(Catalog.precompiled_manifest_v2("cvm"), "1.0.0")
+      builds = builds(Catalog.precompiled_manifest("cvm"), "1.0.0")
       assert length(builds) == 4
 
       by_variant = Map.new(builds, &{&1["build"]["config_variant"] || "default", &1})
@@ -467,16 +472,15 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
 
     test "a package without named variants renders exactly as before" do
       ingest_toolchain_build("cvn", "1.0.0", compile_env: [], compile_env_rule: 1)
-      [build] = builds(Catalog.precompiled_manifest_v2("cvn"), "1.0.0")
+      [build] = builds(Catalog.precompiled_manifest("cvn"), "1.0.0")
 
       assert Map.keys(build["build"]) |> Enum.sort() ==
                ~w(compile_env dep_env deps elixir image_digest mix_target otp package_checksum run_id system_version)
     end
 
-    test "format 1 never lists a toolchain build, variant or not" do
+    test "a run's build, a toolchain build and its variant are listed side by side" do
       drop_legacy_identity_index!()
       ingest_with_artifact(keyed_run())
-      before = Catalog.precompiled_manifest("jason")
       ingest_toolchain_build("jason", "1.4.1", compile_env: lv_default_env(), compile_env_rule: 1)
 
       ingest_toolchain_build("jason", "1.4.1",
@@ -485,8 +489,7 @@ defmodule Portal.Catalog.PrecompiledManifestV2Test do
         compile_env_rule: 1
       )
 
-      assert Catalog.precompiled_manifest("jason") == before
-      assert length(builds(Catalog.precompiled_manifest_v2("jason"), "1.4.1")) == 3
+      assert length(builds(Catalog.precompiled_manifest("jason"), "1.4.1")) == 3
     end
   end
 end

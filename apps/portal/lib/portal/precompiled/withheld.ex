@@ -2,10 +2,19 @@ defmodule Portal.Precompiled.Withheld do
   @moduledoc """
   Packages whose presence in a build's dependency closure keeps that build
   from being served: the one rule every precompiled selector applies
-  (`Portal.Catalog.precompiled_manifest/1`, `precompiled_manifest_v2/1`,
-  `precompiled_manifests/1`, `packages_with_precompiled_files/0` and
-  `published_sha256?/1`), so the manifests, the batch and the file route
-  agree on what is published.
+  (`Portal.Catalog.precompiled_manifest/1`,
+  `precompiled_manifest_with_absent/1`, `packages_with_precompiled_files/0`
+  and `published_sha256?/1`), so a build this rule withholds is in no
+  manifest, its package is in the batch's package list only through other
+  builds, and the file route serves none of its files.
+
+  The selectors do not agree beyond this rule. The manifest also leaves out
+  a build a client cannot match (no toolchain record, dependency lock,
+  package checksum or `compile_env`: runs from before those were recorded),
+  while the package list and the file route still count it: the batch
+  renders the package, leaves that build out of its manifest (and names no
+  manifest at all when every build of the package is such a build), and
+  `files/<sha256>` serves files that no manifest names.
 
   A build is withheld when it has no recorded lock at all and so an unknown
   closure, or when the package itself is on the list or its recorded
@@ -87,8 +96,8 @@ defmodule Portal.Precompiled.Withheld do
   empty) or a relocated one (`Portal.Precompiled.Relocated.counted/1`)
   whose own package is on the list is withheld whatever it records.
 
-  A build with no lock (`nil`: format 1's `"deps": null`, from before builds
-  recorded one, or a lock ingest rejected) has an unknown closure, so it is
+  A build with no lock (`nil`: a run from before builds recorded one, or a
+  lock ingest rejected) has an unknown closure, so it is
   withheld whenever the list is not empty, whatever it records. The portal
   stores no other record of a build's closure: the package's declared
   dependencies live only in the Hex registry, which a render must not depend

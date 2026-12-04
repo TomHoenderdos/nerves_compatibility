@@ -1,5 +1,5 @@
 defmodule PortalWeb.ApiSchemas.ForeignLists do
-  @moduledoc "A format-2 version's `foreign_priv` object."
+  @moduledoc "A manifest version's `foreign_priv` object."
   require OpenApiSpex
   alias OpenApiSpex.Schema
   alias PortalWeb.ApiSchemas.ForeignManifestBuild

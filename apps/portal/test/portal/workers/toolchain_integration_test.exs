@@ -3,7 +3,7 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   End-to-end test of a toolchain build: `Portal.Builder.build/2` with
   `mode: "toolchain"` against two real worker images, then
   `Portal.Catalog.Ingestion.ingest_toolchain/2` into Postgres, then the
-  format-2 manifest that the client reads.
+  manifest that the client reads.
 
   jason 1.4.5 is built on `ncc-worker:elixir-1.19-otp-28` (1.19/28) and on
   `ncc-worker:local` (1.20/29). Excluded from `mix test` by default; run with:
@@ -13,7 +13,7 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   Requires: Docker running, both images built (`make build` and
   `make build-toolchains`), and network access to Hex.pm.
 
-  The rendered v2 document is written to `ncc-toolchain-it/jason-v2.json` under the system tmp dir
+  The rendered manifest is written to `ncc-toolchain-it/jason.json` under the system tmp dir
   together with a script, `match_check.exs`, that feeds it to the client's
   `ElixirPrecompiled.Match.select/2`. The test prints the command that runs it
   from an `elixir_precompiled` checkout.
@@ -50,8 +50,8 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   test "builds jason on two toolchains and publishes both as pure_elixir builds" do
     rows = Enum.map(@toolchains, &build_and_ingest/1)
 
-    v2 = Catalog.precompiled_manifest_v2(@package)
-    assert %{"format" => 2, "versions" => %{@version => %{"builds" => builds}}} = v2
+    manifest = Catalog.precompiled_manifest(@package)
+    assert %{"format" => 2, "versions" => %{@version => %{"builds" => builds}}} = manifest
 
     pure = Enum.filter(builds, &(&1["target"] == "pure_elixir"))
     assert length(pure) == 2
@@ -70,10 +70,7 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
       assert is_list(build["ebin"]) and build["ebin"] != []
     end
 
-    # A toolchain build is not a full run, so format 1 has nothing for jason.
-    assert Catalog.precompiled_manifest(@package) == nil
-
-    write_client_check(v2, Enum.find(rows, &(&1.toolchain == "1.19/28")))
+    write_client_check(manifest, Enum.find(rows, &(&1.toolchain == "1.19/28")))
   end
 
   # A package that ships static priv data: its priv files are published with
@@ -127,7 +124,7 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
              })
 
     assert %{"versions" => %{^version => %{"builds" => builds}}} =
-             Catalog.precompiled_manifest_v2(package)
+             Catalog.precompiled_manifest(package)
 
     assert [served] =
              Enum.filter(builds, &(&1["target"] == "pure_elixir" and &1["build"]["otp"] == otp))
@@ -203,16 +200,16 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
     row
   end
 
-  # Writes the v2 document and a script for the client's Match.select/2,
+  # Writes the manifest and a script for the client's Match.select/2,
   # with the lock tuples a project locking this jason and decimal would have.
   # Match reads only the version and outer checksum of each lock entry and
   # jason's declared deps, so the inner checksum is a placeholder.
-  defp write_client_check(v2, row) do
+  defp write_client_check(manifest, row) do
     dir = Path.join(System.tmp_dir!(), "ncc-toolchain-it")
     File.mkdir_p!(dir)
-    doc_path = Path.join(dir, "jason-v2.json")
+    doc_path = Path.join(dir, "jason.json")
     script_path = Path.join(dir, "match_check.exs")
-    File.write!(doc_path, Jason.encode!(v2, pretty: true))
+    File.write!(doc_path, Jason.encode!(manifest, pretty: true))
 
     %{"decimal" => %{"version" => decimal_version, "checksum" => decimal_checksum}} =
       row.deps_lock
@@ -248,7 +245,7 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
     """
 
     File.write!(script_path, script)
-    IO.puts("v2 document: #{doc_path}")
+    IO.puts("manifest: #{doc_path}")
     IO.puts("client check: cd ~/Projects/elixir_precompiled && mix run --no-start #{script_path}")
   end
 

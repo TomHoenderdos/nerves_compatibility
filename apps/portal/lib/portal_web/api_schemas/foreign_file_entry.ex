@@ -1,5 +1,5 @@
 defmodule PortalWeb.ApiSchemas.ForeignFileEntry do
-  @moduledoc "One foreign priv file a format-2 foreign build lists."
+  @moduledoc "One foreign priv file a foreign build lists."
   require OpenApiSpex
   alias OpenApiSpex.Schema
 

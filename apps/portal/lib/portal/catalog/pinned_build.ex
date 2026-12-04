@@ -12,8 +12,8 @@ defmodule Portal.Catalog.PinnedBuild do
   (backlog, closure drift, coverage, stats) reads. Nothing that reads runs
   or toolchain builds sees a pinned build, so it never shadows a default
   build, and it is served only in a version's `builds_closure` list
-  (`Portal.Catalog.manifest_v2/1`), which only clients that compare the
-  whole env closure read (0.7.0 and later, never a device).
+  (`Portal.Catalog.precompiled_manifest/1`), which only clients that compare
+  the whole env closure read (0.7.0 and later, never a device).
 
   The identity is `(package_id, version, pin_hash, target, system_version,
   toolchain, builder_version, config_variant)`: a new build of the same key

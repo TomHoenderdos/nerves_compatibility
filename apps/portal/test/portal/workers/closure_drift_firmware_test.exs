@@ -491,7 +491,7 @@ defmodule Portal.Workers.ClosureDriftFirmwareTest do
     )
 
     %{"versions" => %{"1.4.1" => %{"builds" => builds}}} =
-      Catalog.precompiled_manifest_v2("jason")
+      Catalog.precompiled_manifest("jason")
 
     assert builds
            |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))

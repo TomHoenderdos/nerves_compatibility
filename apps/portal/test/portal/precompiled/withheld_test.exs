@@ -14,8 +14,8 @@ defmodule Portal.Precompiled.WithheldTest do
   @decimal %{"decimal" => %{"version" => "2.1.1", "checksum" => "abc"}}
   @liveview Map.put(@decimal, "phoenix_live_view", %{"version" => "1.1.0", "checksum" => "def"})
 
-  # A full run with every key format 2 needs, its rpi4 result publishing one
-  # file (`@run_sha`).
+  # A full run with every key a manifest build needs, its rpi4 result
+  # publishing one file (`@run_sha`).
   defp run(deps_lock, system_deps_lock \\ nil) do
     result =
       @fixture
@@ -90,8 +90,8 @@ defmodule Portal.Precompiled.WithheldTest do
     refute Withheld.withheld?("x", @liveview, [])
   end
 
-  # A build with no recorded lock (format 1's `"deps": null`) has an unknown
-  # closure: fail closed while anything is withheld at all.
+  # A build with no recorded lock has an unknown closure: fail closed while
+  # anything is withheld at all.
   test "withheld? withholds an unknown closure unless nothing is withheld" do
     assert Withheld.withheld?("x", nil, ["phoenix_live_view"])
     refute Withheld.withheld?("x", nil, [])
@@ -100,20 +100,18 @@ defmodule Portal.Precompiled.WithheldTest do
   describe "a full run without a recorded lock" do
     test "is in no manifest and its file is not served" do
       ingest_with_artifact(run(nil))
-
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
     end
 
-    test "is published when nothing is withheld" do
+    # Not withheld, but a client matches a build on its lock, so no manifest
+    # lists one without.
+    test "is not withheld when nothing is, and still in no manifest" do
       put_withheld(packages: [])
       ingest_with_artifact(run(nil))
 
-      assert %{versions: %{"1.4.1" => %{"nerves_system_rpi4" => _}}} =
-               Catalog.precompiled_manifest("jason")
-
+      assert Catalog.precompiled_manifest("jason") == nil
       assert "jason" in Catalog.packages_with_precompiled_files()
       assert Catalog.published_sha256?(@run_sha)
     end
@@ -123,7 +121,7 @@ defmodule Portal.Precompiled.WithheldTest do
     name = "tc_nolock_#{System.unique_integer([:positive])}"
     build = ingest_toolchain_build(name, "0.1.0", deps_lock: nil)
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
     refute name in Catalog.packages_with_precompiled_files()
     refute Catalog.published_sha256?(toolchain_sha(build))
   end
@@ -131,31 +129,24 @@ defmodule Portal.Precompiled.WithheldTest do
   describe "a full run's system result" do
     test "whose run lock has phoenix_live_view is in no manifest and its file is not served" do
       ingest_with_artifact(run(@liveview))
-
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
-      assert %{v1: nil, v2: nil} = Catalog.precompiled_manifests("jason")
+      assert %{manifest: nil} = Catalog.precompiled_manifest_with_absent("jason")
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
     end
 
     test "whose own system lock has phoenix_live_view is withheld too" do
       ingest_with_artifact(run(@decimal, @liveview))
-
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
     end
 
-    test "without phoenix_live_view is published in both formats" do
+    test "without phoenix_live_view is published" do
       ingest_with_artifact(run(@decimal))
 
-      assert %{versions: %{"1.4.1" => %{"nerves_system_rpi4" => _}}} =
-               Catalog.precompiled_manifest("jason")
-
       assert %{"versions" => %{"1.4.1" => %{"builds" => [_]}}} =
-               Catalog.precompiled_manifest_v2("jason")
+               Catalog.precompiled_manifest("jason")
 
       assert "jason" in Catalog.packages_with_precompiled_files()
       assert Catalog.published_sha256?(@run_sha)
@@ -166,12 +157,10 @@ defmodule Portal.Precompiled.WithheldTest do
       ingest_with_artifact(run(@liveview))
 
       assert Catalog.precompiled_manifest("jason")
-      assert Catalog.precompiled_manifest_v2("jason")
       assert Catalog.published_sha256?(@run_sha)
 
       put_withheld(packages: ["decimal"])
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
     end
@@ -184,13 +173,13 @@ defmodule Portal.Precompiled.WithheldTest do
       withheld_build = ingest_toolchain_build(withheld, "0.1.0", deps_lock: @liveview)
       kept_build = ingest_toolchain_build(kept, "0.1.0", deps_lock: @decimal)
 
-      assert Catalog.precompiled_manifest_v2(withheld) == nil
-      assert %{v2: nil} = Catalog.precompiled_manifests(withheld)
+      assert Catalog.precompiled_manifest(withheld) == nil
+      assert %{manifest: nil} = Catalog.precompiled_manifest_with_absent(withheld)
       refute withheld in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(toolchain_sha(withheld_build))
 
       assert %{"versions" => %{"0.1.0" => %{"builds" => [_]}}} =
-               Catalog.precompiled_manifest_v2(kept)
+               Catalog.precompiled_manifest(kept)
 
       assert kept in Catalog.packages_with_precompiled_files()
       assert Catalog.published_sha256?(toolchain_sha(kept_build))
@@ -199,7 +188,7 @@ defmodule Portal.Precompiled.WithheldTest do
     test "of phoenix_live_view itself is withheld" do
       build = ingest_toolchain_build("phoenix_live_view", "1.1.0", deps_lock: @decimal)
 
-      assert Catalog.precompiled_manifest_v2("phoenix_live_view") == nil
+      assert Catalog.precompiled_manifest("phoenix_live_view") == nil
       refute "phoenix_live_view" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(toolchain_sha(build))
     end
@@ -207,10 +196,10 @@ defmodule Portal.Precompiled.WithheldTest do
     test "follows the configured list" do
       name = "tc_cfg_#{System.unique_integer([:positive])}"
       build = ingest_toolchain_build(name, "0.1.0", deps_lock: @decimal)
-      assert Catalog.precompiled_manifest_v2(name)
+      assert Catalog.precompiled_manifest(name)
 
       put_withheld(packages: ["decimal"])
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute name in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(toolchain_sha(build))
     end
@@ -232,10 +221,8 @@ defmodule Portal.Precompiled.WithheldTest do
       ingest_with_artifact(run(@decimal))
       before = Catalog.precompiled_fingerprints()["jason"]
       withdraw!("nerves_system_rpi4")
-
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
-      assert %{v1: nil, v2: nil} = Catalog.precompiled_manifests("jason")
+      assert %{manifest: nil} = Catalog.precompiled_manifest_with_absent("jason")
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
       assert Catalog.precompiled_fingerprints()["jason"] != before
@@ -245,9 +232,7 @@ defmodule Portal.Precompiled.WithheldTest do
       put_withheld(packages: [])
       ingest_with_artifact(run(@decimal))
       withdraw!("nerves_system_rpi4")
-
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
     end
@@ -277,7 +262,6 @@ defmodule Portal.Precompiled.WithheldTest do
 
       assert [%{unpublished_at: %DateTime{}}] = carried
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
       refute Catalog.published_sha256?(@run_sha)
     end
 
@@ -286,9 +270,7 @@ defmodule Portal.Precompiled.WithheldTest do
     # closure and withheld, exactly as before.
     test "leaves a lockless result withheld" do
       ingest_with_artifact(run(nil))
-
       assert Catalog.precompiled_manifest("jason") == nil
-      assert Catalog.precompiled_manifest_v2("jason") == nil
       refute "jason" in Catalog.packages_with_precompiled_files()
       refute Catalog.published_sha256?(@run_sha)
     end
@@ -552,29 +534,26 @@ defmodule Portal.Precompiled.WithheldTest do
   defp sql!(sql, ids), do: Portal.Repo.query!(sql, [Enum.map(ids, &Ecto.UUID.dump!/1)])
 
   defp assert_run_served(name, sha) do
-    assert %{versions: %{"1.4.1" => %{"pure_elixir" => _}}} = Catalog.precompiled_manifest(name)
-
     assert %{"versions" => %{"1.4.1" => %{"builds" => [%{"target" => "pure_elixir"}]}}} =
-             Catalog.precompiled_manifest_v2(name)
+             Catalog.precompiled_manifest(name)
 
-    assert %{v1: %{}, v2: %{}} = Catalog.precompiled_manifests(name)
+    assert %{manifest: %{}} = Catalog.precompiled_manifest_with_absent(name)
     assert name in Catalog.packages_with_precompiled_files()
     assert Catalog.published_sha256?(sha)
   end
 
   defp assert_toolchain_served(name, sha) do
     assert %{"versions" => %{"0.1.0" => %{"builds" => [_]}}} =
-             Catalog.precompiled_manifest_v2(name)
+             Catalog.precompiled_manifest(name)
 
-    assert %{v2: %{}} = Catalog.precompiled_manifests(name)
+    assert %{manifest: %{}} = Catalog.precompiled_manifest_with_absent(name)
     assert name in Catalog.packages_with_precompiled_files()
     assert Catalog.published_sha256?(sha)
   end
 
   defp assert_withheld(name, sha) do
     assert Catalog.precompiled_manifest(name) == nil
-    assert Catalog.precompiled_manifest_v2(name) == nil
-    assert %{v1: nil, v2: nil} = Catalog.precompiled_manifests(name)
+    assert %{manifest: nil} = Catalog.precompiled_manifest_with_absent(name)
     refute name in Catalog.packages_with_precompiled_files()
     refute Catalog.published_sha256?(sha)
   end
@@ -639,7 +618,7 @@ defmodule Portal.Precompiled.WithheldTest do
       assert_toolchain_served("phoenix_live_view", toolchain_sha(build))
     end
 
-    test "a pure_elixir result with phoenix_live_view in its lock is served in both formats" do
+    test "a pure_elixir result with phoenix_live_view in its lock is served" do
       ingest_with_artifact(pure_run(@liveview, 1))
 
       assert [%{compile_env_rule: 1}] = results("pure_elixir")
@@ -872,7 +851,7 @@ defmodule Portal.Precompiled.WithheldTest do
       assert {plain.compile_env_rule, plain.compile_env_run_id} == {nil, nil}
     end
 
-    test "is withheld again, in both formats and for the blob" do
+    test "is withheld again, in the manifest and for the blob" do
       name = "tc_stale_mark_#{System.unique_integer([:positive])}"
       build = ingest_toolchain_build(name, "0.1.0", deps_lock: @liveview, compile_env_rule: 1)
       assert_toolchain_served(name, toolchain_sha(build))

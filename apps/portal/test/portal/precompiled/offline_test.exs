@@ -10,28 +10,28 @@ defmodule Portal.Precompiled.OfflineTest do
     key = Keys.generate()
     root = signed_root(1, ~U[2030-01-01 00:00:00Z], [key], [key])
     File.write!(Path.join(dir, "root.json"), root)
-    File.mkdir_p!(Path.join(dir, "v2/manifests"))
-    File.write!(Path.join(dir, "v2/manifests/recon.json"), @manifest)
+    File.mkdir_p!(Path.join(dir, "manifests"))
+    File.write!(Path.join(dir, "manifests/recon.json"), @manifest)
     sha = sha256(@manifest)
-    write_batch!(dir, key, %{"manifests" => %{}, "manifests_v2" => %{"recon" => sha}})
+    write_batch!(dir, key, %{"manifests" => %{"recon" => sha}})
     %{key: key, sha: sha, trusted: root}
   end
 
   describe "check_bundle/2" do
     test "a verified bundle yields its batch payload", %{tmp_dir: dir, sha: sha, trusted: t} do
-      assert {:ok, %{batch: %{"manifests_v2" => %{"recon" => ^sha}}, root: %{"version" => 1}}} =
+      assert {:ok, %{batch: %{"manifests" => %{"recon" => ^sha}}, root: %{"version" => 1}}} =
                Offline.check_bundle(dir, t)
     end
 
     test "a manifest that does not hash to the batch's sha is refused",
          %{tmp_dir: dir, trusted: t} do
-      File.write!(Path.join(dir, "v2/manifests/recon.json"), ~s({"format":2}))
+      File.write!(Path.join(dir, "manifests/recon.json"), ~s({"format":2}))
       assert {:error, "manifest recon does not match the batch"} = Offline.check_bundle(dir, t)
     end
 
     test "a batch signed by another key is refused", %{tmp_dir: dir, trusted: t} do
       other = Keys.generate()
-      write_batch!(dir, other, %{"manifests_v2" => %{}})
+      write_batch!(dir, other, %{"manifests" => %{}})
 
       assert {:error, "batch.json does not verify under the trusted root"} =
                Offline.check_bundle(dir, t)
@@ -47,7 +47,7 @@ defmodule Portal.Precompiled.OfflineTest do
         signed_root(2, ~U[2030-01-01 00:00:00Z], [evil], [evil])
       )
 
-      write_batch!(dir, evil, %{"manifests_v2" => %{"recon" => sha256(@manifest)}})
+      write_batch!(dir, evil, %{"manifests" => %{"recon" => sha256(@manifest)}})
 
       assert {:error, "bundle root.json does not chain from the trusted root"} =
                Offline.check_bundle(dir, t)
@@ -61,7 +61,7 @@ defmodule Portal.Precompiled.OfflineTest do
         signed_root(1, ~U[2030-01-01 00:00:00Z], [evil], [evil])
       )
 
-      write_batch!(dir, evil, %{"manifests_v2" => %{"recon" => sha256(@manifest)}})
+      write_batch!(dir, evil, %{"manifests" => %{"recon" => sha256(@manifest)}})
 
       assert {:error, "bundle root.json does not match the trusted root"} =
                Offline.check_bundle(dir, t)
@@ -105,7 +105,7 @@ defmodule Portal.Precompiled.OfflineTest do
         root_env(99, %{root: [k_old], batch: [k_old], offline: [offline]}, [k_old])
 
       File.write!(Path.join(dir, "root.json"), v99)
-      write_batch!(dir, k_old, %{"manifests_v2" => %{"recon" => sha256(@manifest)}})
+      write_batch!(dir, k_old, %{"manifests" => %{"recon" => sha256(@manifest)}})
 
       # The bundle root follows v1, so v1 is stale: refused outright.
       assert {:error, "bundle root.json is version 99, newer than the trusted root (1): " <> _} =
@@ -120,7 +120,7 @@ defmodule Portal.Precompiled.OfflineTest do
       v2 = root_env(2, %{root: [k_new], batch: [k_new], offline: [offline]}, [k_old, k_new])
       v99 = root_env(99, %{root: [k_old], batch: [k_old], offline: [offline]}, [k_old])
       File.write!(Path.join(dir, "root.json"), v99)
-      write_batch!(dir, k_old, %{"manifests_v2" => %{"recon" => sha256(@manifest)}})
+      write_batch!(dir, k_old, %{"manifests" => %{"recon" => sha256(@manifest)}})
 
       assert {:error, "bundle root.json does not chain from the trusted root"} =
                Offline.check_bundle(dir, v2)
@@ -146,27 +146,43 @@ defmodule Portal.Precompiled.OfflineTest do
       b = Keys.generate()
       trusted = root_env(1, %{root: [r], batch: [b]}, [r])
       File.write!(Path.join(dir, "root.json"), trusted)
-      write_batch!(dir, r, %{"manifests_v2" => %{"recon" => sha256(@manifest)}})
+      write_batch!(dir, r, %{"manifests" => %{"recon" => sha256(@manifest)}})
 
       assert {:error, "batch.json does not verify under the trusted root"} =
                Offline.check_bundle(dir, trusted)
 
-      write_batch!(dir, b, %{"manifests_v2" => %{"recon" => sha256(@manifest)}})
+      write_batch!(dir, b, %{"manifests" => %{"recon" => sha256(@manifest)}})
       assert {:ok, _} = Offline.check_bundle(dir, trusted)
     end
 
-    test "a format-1 manifest that does not hash to the batch's sha is refused",
+    # A batch an older release signed names documents of a retired shape in
+    # `manifests` and carries `manifests_v2`; no client reads an offline
+    # document made from it, which can never be withdrawn.
+    test "a batch that still carries manifests_v2 is refused",
          %{tmp_dir: dir, key: key, sha: sha, trusted: t} do
-      File.mkdir_p!(Path.join(dir, "manifests"))
-      File.write!(Path.join(dir, "manifests/recon.json"), ~s({"versions":{"x":1}}))
+      write_batch!(dir, key, %{"manifests" => %{"recon" => sha}, "manifests_v2" => %{}})
 
-      write_batch!(dir, key, %{
-        "manifests" => %{"recon" => sha256(~s({"versions":{}}))},
-        "manifests_v2" => %{"recon" => sha}
-      })
-
-      assert {:error, "format-1 manifest recon does not match the batch"} =
+      assert {:error, "batch.json is from a portal before the single manifest format"} =
                Offline.check_bundle(dir, t)
+    end
+
+    test "a held manifest whose format is not 2 is refused",
+         %{tmp_dir: dir, key: key, trusted: t} do
+      for bytes <- [
+            ~s({"versions":{"1.0.0":{"pure_elixir":{"ebin":[],"priv":[]}}}}),
+            ~s({"format":1,"versions":{}}),
+            ~s({"format":3,"versions":{}}),
+            ~s({"format":"2","versions":{}}),
+            ~s({"format":2.0,"versions":{}}),
+            "not json"
+          ] do
+        File.write!(Path.join(dir, "manifests/recon.json"), bytes)
+        write_batch!(dir, key, %{"manifests" => %{"recon" => sha256(bytes)}})
+
+        assert {:error, "manifest recon is not a manifest of format 2"} =
+                 Offline.check_bundle(dir, t),
+               bytes
+      end
     end
 
     test "a bundle root older than the trusted root is refused", %{tmp_dir: dir, key: key} do
@@ -191,18 +207,12 @@ defmodule Portal.Precompiled.OfflineTest do
       sha: sha,
       trusted: t
     } do
-      v1 = ~s({"versions":{}})
-      File.mkdir_p!(Path.join(dir, "manifests"))
-      File.write!(Path.join(dir, "manifests/recon.json"), v1)
-
       write_batch!(dir, key, %{
-        "manifests" => %{"recon" => sha256(v1), "jason" => String.duplicate("a", 64)},
-        "manifests_v2" => %{"recon" => sha, "jason" => String.duplicate("b", 64)}
+        "manifests" => %{"recon" => sha, "jason" => String.duplicate("a", 64)}
       })
 
       assert {:ok, %{batch: batch}} = Offline.check_bundle(dir, t)
-      assert batch["manifests"] == %{"recon" => sha256(v1)}
-      assert batch["manifests_v2"] == %{"recon" => sha}
+      assert batch["manifests"] == %{"recon" => sha}
     end
 
     test "a package name that is not a plain name is never read", %{
@@ -214,16 +224,16 @@ defmodule Portal.Precompiled.OfflineTest do
       File.write!(Path.join(dir, "outside.json"), @manifest)
 
       write_batch!(dir, key, %{
-        "manifests_v2" => %{"recon" => sha, "../../outside" => sha256(@manifest)}
+        "manifests" => %{"recon" => sha, "../../outside" => sha256(@manifest)}
       })
 
-      assert {:ok, %{batch: %{"manifests_v2" => v2}}} = Offline.check_bundle(dir, t)
-      assert v2 == %{"recon" => sha}
+      assert {:ok, %{batch: %{"manifests" => kept}}} = Offline.check_bundle(dir, t)
+      assert kept == %{"recon" => sha}
     end
 
     test "a bundle that holds none of the batch's manifests is refused",
          %{tmp_dir: dir, trusted: t} do
-      File.rm!(Path.join(dir, "v2/manifests/recon.json"))
+      File.rm!(Path.join(dir, "manifests/recon.json"))
 
       assert {:error, "the bundle holds none of the batch's manifests"} =
                Offline.check_bundle(dir, t)
@@ -235,9 +245,9 @@ defmodule Portal.Precompiled.OfflineTest do
       sha: sha,
       trusted: t
     } do
-      write_batch!(dir, key, %{"manifests_v2" => %{"recon" => sha}}, "2020-01-08T00:00:00Z")
+      write_batch!(dir, key, %{"manifests" => %{"recon" => sha}}, "2020-01-08T00:00:00Z")
 
-      assert {:ok, %{batch: %{"manifests_v2" => %{"recon" => ^sha}}}} =
+      assert {:ok, %{batch: %{"manifests" => %{"recon" => ^sha}}}} =
                Offline.check_bundle(dir, t)
     end
 
@@ -253,7 +263,7 @@ defmodule Portal.Precompiled.OfflineTest do
     test "the offline payload has no expiry and names the batch's manifests", %{sha: sha} do
       doc =
         Offline.payload(
-          %{"manifests" => %{}, "manifests_v2" => %{"recon" => sha}},
+          %{"manifests" => %{"recon" => sha}, "content" => ["https://cdn.example"]},
           1_762_646_400,
           ~U[2026-11-09 00:00:00Z]
         )
@@ -264,11 +274,8 @@ defmodule Portal.Precompiled.OfflineTest do
       assert doc["sequence"] == 1_762_646_400
       assert doc["issued"] == "2026-11-09T00:00:00Z"
       refute Map.has_key?(doc, "expires")
-      assert doc["manifests"] == %{}
-      assert doc["manifests_v2"] == %{"recon" => sha}
-
-      assert Map.keys(doc) |> Enum.sort() ==
-               ~w(issued kind manifests manifests_v2 sequence version)
+      assert doc["manifests"] == %{"recon" => sha}
+      assert Map.keys(doc) |> Enum.sort() == ~w(issued kind manifests sequence version)
     end
   end
 
@@ -283,7 +290,7 @@ defmodule Portal.Precompiled.OfflineTest do
          %{offline: offline, root: root, sha: sha} do
       env = offline_env(offline, sha)
 
-      assert {:ok, %{"kind" => "offline", "manifests_v2" => %{"recon" => ^sha}}} =
+      assert {:ok, %{"kind" => "offline", "manifests" => %{"recon" => ^sha}}} =
                Offline.verify(env, root)
     end
 
@@ -310,7 +317,7 @@ defmodule Portal.Precompiled.OfflineTest do
   end
 
   defp offline_env(key, sha) do
-    payload = Offline.payload(%{"manifests_v2" => %{"recon" => sha}}, 1, ~U[2026-11-09 00:00:00Z])
+    payload = Offline.payload(%{"manifests" => %{"recon" => sha}}, 1, ~U[2026-11-09 00:00:00Z])
     Envelope.sign(payload, [{key.keyid, key.private}])
   end
 

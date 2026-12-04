@@ -70,8 +70,12 @@ defmodule Portal.Catalog.ManifestModeRepairTest do
     result =
       %{
         "run_id" => Keyword.get(opts, :run_id, "mmr-#{name}"),
-        # A recorded (empty) closure: a build without one is withheld.
+        # A recorded (empty) closure: a build without one is withheld. The
+        # toolchain, the package checksum and each target's compile_env are
+        # what a manifest needs to list a build.
         "deps_lock" => %{},
+        "toolchain" => %{"elixir" => "1.16.0", "erlang" => "26"},
+        "package_checksum" => "outer",
         "package" => %{"name" => name, "version" => "1.0.0", "footprint" => footprint},
         "finished_at" => Keyword.get(opts, :finished_at, "2026-10-20T10:00:00Z"),
         "systems" =>
@@ -80,6 +84,7 @@ defmodule Portal.Catalog.ManifestModeRepairTest do
              %{
                "status" => "pass",
                "system_version" => "1.24.0",
+               "compile_env" => [],
                "beam_scan" => %{"footprint" => %{"file_manifest" => published}}
              }}
           end)
@@ -113,8 +118,14 @@ defmodule Portal.Catalog.ManifestModeRepairTest do
     |> get_in(["footprint", "file_manifest"])
   end
 
-  defp published_priv(name, system \\ @rpi4),
-    do: Catalog.precompiled_manifest(name).versions["1.0.0"][system]["priv"]
+  # The one build of `system` the manifest lists.
+  defp published(name, system) do
+    builds = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]["builds"]
+    [build] = Enum.filter(builds, &(&1["target"] == system))
+    build
+  end
+
+  defp published_priv(name, system \\ @rpi4), do: published(name, system)["priv"]
 
   test "copies the footprint's mode into the published manifest by path and sha" do
     name = "mmr_fix_#{System.unique_integer([:positive])}"
@@ -129,7 +140,7 @@ defmodule Portal.Catalog.ManifestModeRepairTest do
     assert [%{"path" => "priv/if_monitor", "mode" => @rwx}] = manifest["priv"]
     assert [%{"mode" => @rw}] = manifest["ebin"]
 
-    published = Catalog.precompiled_manifest(name).versions["1.0.0"][@rpi4]
+    published = published(name, @rpi4)
     assert [%{"path" => "priv/if_monitor", "mode" => @rwx}] = published["priv"]
     assert [%{"mode" => @rw}] = published["ebin"]
   end

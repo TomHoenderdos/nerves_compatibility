@@ -58,6 +58,7 @@ defmodule Portal.Builders.AgentE2ETest do
       @fixture
       |> File.read!()
       |> Jason.decode!()
+      |> Portal.PrecompiledFixtures.keyed()
       |> put_in(["package", "version"], "1.4.4")
       |> Jason.encode!()
 
@@ -119,7 +120,9 @@ defmodule Portal.Builders.AgentE2ETest do
     # A new builder does not publish until an admin has inspected its runs.
     assert Catalog.precompiled_manifest("jason") == nil
     {:ok, _builder} = Builders.set_publishing(builder, true)
-    assert %{versions: %{"1.4.4" => _}} = Catalog.precompiled_manifest("jason")
+
+    assert %{"versions" => %{"1.4.4" => %{"builds" => [_ | _]}}} =
+             Catalog.precompiled_manifest("jason")
   end
 
   # The read-only L2 path end to end: the portal offers the lease's image

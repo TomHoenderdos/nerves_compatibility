@@ -1,4 +1,4 @@
-defmodule Portal.Catalog.ManifestV2ManagerTest do
+defmodule Portal.Catalog.ManifestManagerTest do
   use Portal.DataCase, async: false
 
   import Portal.PrecompiledFixtures
@@ -7,7 +7,7 @@ defmodule Portal.Catalog.ManifestV2ManagerTest do
   alias Portal.Catalog
 
   defp builds(name) do
-    %{"versions" => versions} = Catalog.precompiled_manifest_v2(name)
+    %{"versions" => versions} = Catalog.precompiled_manifest(name)
     versions |> Map.values() |> Enum.flat_map(& &1["builds"])
   end
 
@@ -19,7 +19,7 @@ defmodule Portal.Catalog.ManifestV2ManagerTest do
     assert tb.manager == "rebar3"
     assert [build] = builds(name)
     assert build["build"]["manager"] == "rebar3"
-    assert_api_schema(Catalog.precompiled_manifest_v2(name), "ManifestV2")
+    assert_api_schema(Catalog.precompiled_manifest(name), "Manifest")
   end
 
   test "an unknown or missing manager is stored as nil and renders no key" do

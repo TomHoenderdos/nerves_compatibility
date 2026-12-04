@@ -164,7 +164,7 @@ defmodule Portal.Catalog.FirmwareHoldTest do
   defp rpi4_of(run), do: result_of(run, "nerves_system_rpi4")
 
   defp served_rpi4?(version) do
-    case Catalog.precompiled_manifest_v2("jason") do
+    case Catalog.precompiled_manifest("jason") do
       nil ->
         false
 

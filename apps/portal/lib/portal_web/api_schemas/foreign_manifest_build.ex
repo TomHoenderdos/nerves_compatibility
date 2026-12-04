@@ -1,8 +1,8 @@
 defmodule PortalWeb.ApiSchemas.ForeignManifestBuild do
-  @moduledoc "One build under a format-2 version's `foreign_priv` object."
+  @moduledoc "One build under a manifest version's `foreign_priv` object."
   require OpenApiSpex
   alias OpenApiSpex.Schema
-  alias PortalWeb.ApiSchemas.{FileEntry, ForeignBuildInfoV2, ForeignFileEntry}
+  alias PortalWeb.ApiSchemas.{FileEntry, ForeignBuildInfo, ForeignFileEntry}
 
   OpenApiSpex.schema(
     %{
@@ -17,7 +17,7 @@ defmodule PortalWeb.ApiSchemas.ForeignManifestBuild do
         ebin: %Schema{type: :array, items: FileEntry},
         priv: %Schema{type: :array, items: FileEntry},
         foreign_priv: %Schema{type: :array, items: ForeignFileEntry},
-        build: ForeignBuildInfoV2
+        build: ForeignBuildInfo
       },
       required: [:target, :ebin, :priv, :build],
       additionalProperties: false

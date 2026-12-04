@@ -11,7 +11,8 @@ defmodule Portal.PrecompiledFixtures do
   @fixture Path.join([__DIR__, "..", "fixtures", "result.json"])
 
   @doc """
-  Ingests a result with a precompiled artifact file.
+  Ingests a result with a precompiled artifact file: by default the fixture
+  run, keyed (`keyed/1`).
   """
   def ingest_with_artifact(result \\ result_fixture()) do
     sha = "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
@@ -363,7 +364,25 @@ defmodule Portal.PrecompiledFixtures do
     end)
   end
 
+  @doc """
+  `result` with what a manifest build needs and the fixture run lacks: the
+  package's outer checksum (`"outer"`) and each target's `compile_env` (`[]`),
+  each only where the result has none. A run without them has no build a
+  client can match, so no manifest lists it.
+  """
+  def keyed(result) do
+    result
+    |> Map.put_new("package_checksum", "outer")
+    |> Map.update!("systems", fn systems ->
+      Map.new(systems, fn
+        {"host", system} -> {"host", system}
+        {name, system} -> {name, Map.put_new(system, "compile_env", [])}
+      end)
+    end)
+  end
+
+  # The fixture run, keyed (`keyed/1`) so that its passing target is listed.
   defp result_fixture do
-    @fixture |> File.read!() |> Jason.decode!()
+    @fixture |> File.read!() |> Jason.decode!() |> keyed()
   end
 end

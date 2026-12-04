@@ -5,7 +5,7 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
   config, is built in `default` and then in each named variant
   (`Compatibility.ConfigVariants.names/0`) with `Portal.Builder.build/2`,
   ingested with `Portal.Catalog.Ingestion.ingest_toolchain/2`, and served by
-  `Portal.Catalog.precompiled_manifest_v2/1` beside the default.
+  `Portal.Catalog.precompiled_manifest/1` beside the default.
 
   Built on `ncc-worker:elixir-1.19-otp-28` (1.19/28) and on
   `ncc-worker:local` (1.20/29). Excluded from `mix test` by default; run with:
@@ -91,7 +91,7 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
     end
 
     assert %{"versions" => %{@version => %{"builds" => builds}}} =
-             Catalog.precompiled_manifest_v2(@package)
+             Catalog.precompiled_manifest(@package)
 
     served =
       Enum.filter(builds, &(&1["target"] == "pure_elixir" and &1["build"]["otp"] == otp))

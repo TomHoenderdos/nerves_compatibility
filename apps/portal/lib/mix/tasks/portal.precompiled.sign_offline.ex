@@ -52,7 +52,7 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
     ok!(Offline.verify(env, root), "; nothing written")
 
     File.write!(out, JSON.encode!(env))
-    count = map_size(batch["manifests"]) + map_size(batch["manifests_v2"])
+    count = map_size(batch["manifests"])
     Mix.shell().info("offline.json sequence #{sequence}, #{count} manifests")
   end
 

@@ -77,7 +77,7 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsPropertyTest do
 
   # The list the build of `certifi` and `config` is in, or nil.
   defp listed(name, certifi, config) do
-    with %{"versions" => %{@version => version}} <- Catalog.precompiled_manifest_v2(name) do
+    with %{"versions" => %{@version => version}} <- Catalog.precompiled_manifest(name) do
       Enum.find(["builds", "builds_with_inputs", "builds_closure"], fn list ->
         Enum.any?(
           version[list] || [],

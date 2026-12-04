@@ -1,16 +1,16 @@
-defmodule PortalWeb.ApiSchemas.ForeignBuildInfoV2 do
-  @moduledoc "What a format-2 foreign priv build was built with."
+defmodule PortalWeb.ApiSchemas.ForeignBuildInfo do
+  @moduledoc "What a foreign priv build was built with."
   require OpenApiSpex
   alias OpenApiSpex.Schema
-  alias PortalWeb.ApiSchemas.BuildInfoV2
+  alias PortalWeb.ApiSchemas.BuildInfo
 
-  @base BuildInfoV2.schema()
+  @base BuildInfo.schema()
 
   OpenApiSpex.schema(
     %{
-      title: "ForeignBuildInfoV2",
+      title: "ForeignBuildInfo",
       description:
-        "`BuildInfoV2` plus the foreign priv fields, only on a build under a version's " <>
+        "`BuildInfo` plus the foreign priv fields, only on a build under a version's " <>
           "`foreign_priv` object.",
       type: :object,
       properties:

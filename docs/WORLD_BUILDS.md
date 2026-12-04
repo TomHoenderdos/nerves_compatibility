@@ -12,11 +12,11 @@ app. Its rows are stored as toolchain build variant `world_phx`.
 
 ## Where they are served
 
-Only under `versions[v].builds_closure` in the format-2 manifest
+Only under `versions[v].builds_closure` in the manifest
 (`PRECOMPILED_API.md`). Clients 0.7.0 and later, which check a build's whole
 `deps` closure against their env closure, read that list. A world build never
-appears in `builds`, in `builds_with_inputs`, in format 1, or in the signed
-batch's payload; the batch only holds the format-2 manifest's hash.
+appears in `builds`, in `builds_with_inputs`, or in the signed batch's
+payload; the batch only holds the manifest's hash.
 
 A world build whose `deps` comes out equal to the version's `with` or `without`
 build is stored as `skipped` with reason `same closure as the with build` (or

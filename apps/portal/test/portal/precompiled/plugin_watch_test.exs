@@ -149,7 +149,7 @@ defmodule Portal.Precompiled.PluginWatchTest do
     defp ebin_sha(build), do: hd(build.file_manifest["ebin"])["sha256"]
 
     defp served?(name) do
-      case Catalog.precompiled_manifest_v2(name) do
+      case Catalog.precompiled_manifest(name) do
         nil ->
           false
 

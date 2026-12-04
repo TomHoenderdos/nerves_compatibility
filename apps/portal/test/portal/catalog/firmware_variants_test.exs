@@ -2,7 +2,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
   # A firmware target that kept its optional dependencies also publishes its
   # first build, the one without them (`NccWorker.OptionalDepsTargets`,
   # `published_variants`): stored on the target's own row, never as a row of
-  # its own, and listed in format 2 beside the build with them.
+  # its own, and listed in the manifest beside the build with them.
   use Portal.DataCase, async: false
 
   require Ash.Query
@@ -92,7 +92,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
 
   # The rpi4 builds of one list of version 1.4.1 ("builds" by default).
   defp rpi4_builds(list \\ "builds") do
-    %{"versions" => %{"1.4.1" => version}} = Catalog.precompiled_manifest_v2("jason")
+    %{"versions" => %{"1.4.1" => version}} = Catalog.precompiled_manifest("jason")
     version |> Map.get(list, []) |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
   end
 
@@ -100,7 +100,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
   # (`Precompiled.Device.Rules`: builds ++ builds_with_inputs) and every
   # client before 0.7.0 reads it.
   defp device_visible do
-    %{"versions" => versions} = Catalog.precompiled_manifest_v2("jason")
+    %{"versions" => versions} = Catalog.precompiled_manifest("jason")
 
     Enum.flat_map(versions, fn {_version, v} ->
       v["builds"] ++ Map.get(v, "builds_with_inputs", [])
@@ -196,7 +196,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
     end
   end
 
-  describe "manifest_v2" do
+  describe "the manifest" do
     # Stream S11: on the firmware image's Elixir minor, both builds carry
     # Logger's compile-time keys with the values a project with no config
     # reads (`Portal.Catalog.UntracedConfig`), as the client compares them.
@@ -257,7 +257,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
 
       refute Map.has_key?(without_build["build"], "variant")
 
-      assert_api_schema(Catalog.precompiled_manifest_v2("jason"), "ManifestV2")
+      assert_api_schema(Catalog.precompiled_manifest("jason"), "Manifest")
     end
 
     test "an old-shape result renders one build per target, as before" do
@@ -267,7 +267,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       assert [%{published_variants: nil}] = rows("nerves_system_rpi4")
 
       refute Map.has_key?(
-               Catalog.precompiled_manifest_v2("jason")["versions"]["1.4.1"],
+               Catalog.precompiled_manifest("jason")["versions"]["1.4.1"],
                "builds_closure"
              )
     end
@@ -312,21 +312,6 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       assert rpi4_builds() == []
       refute sha256(@with_bytes) in shas(device_visible())
       assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds("builds_closure")
-
-      v1 = Catalog.precompiled_manifest("jason")
-      refute get_in(v1 || %{}, [:versions, "1.4.1", "nerves_system_rpi4"])
-    end
-
-    test "format 1 publishes only the build with the optional dependency" do
-      ingest!(kept_run([variant()]))
-
-      v1 = Catalog.precompiled_manifest("jason")
-
-      assert %{"ebin" => [%{"sha256" => sha}], "build" => %{"deps" => @with_lock}} =
-               v1.versions["1.4.1"]["nerves_system_rpi4"]
-
-      assert sha == sha256(@with_bytes)
-      refute Jason.encode!(v1) =~ sha256(@without_bytes)
     end
 
     test "a variant whose blob the run did not deliver is left out; the target's own build stays" do

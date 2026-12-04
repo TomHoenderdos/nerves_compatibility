@@ -85,7 +85,7 @@ defmodule Portal.Catalog.WorldConfigVariantsTest do
 
     assert %{status: :pass, variant: :world_phx, config_variant: "phx_dev"} = named
 
-    version = Catalog.precompiled_manifest_v2(name)["versions"]["1.0.0"]
+    version = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
 
     assert version["builds"] == []
 
@@ -108,7 +108,7 @@ defmodule Portal.Catalog.WorldConfigVariantsTest do
     # A with default of the same version does not stand in for it.
     ingest_toolchain_build(name, "1.0.0", compile_env: lv_default_env(), compile_env_rule: 1)
 
-    version = Catalog.precompiled_manifest_v2(name)["versions"]["1.0.0"]
+    version = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
     refute Map.has_key?(version, "builds_closure")
   end
 end

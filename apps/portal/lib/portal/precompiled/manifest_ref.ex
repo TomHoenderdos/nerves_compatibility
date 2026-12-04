@@ -1,10 +1,12 @@
 defmodule Portal.Precompiled.ManifestRef do
   @moduledoc """
-  A manifest sha some signed batch named, per format (1 or 2). The by-sha
-  manifest routes serve a stored blob only when it is here: the artifact store
-  holds file blobs too, which only the files route serves, behind its
-  publication gate. Written by `Portal.Precompiled.ManifestRefs.record/3` in
-  the transaction that inserts the batch naming it; never updated or deleted.
+  A manifest sha some signed batch named, with the `format` of the document
+  it names (`Portal.Precompiled.Manifests.format/0`). The by-sha manifest
+  route serves a stored blob only when it is here under the current format:
+  the artifact store holds file blobs too, which only the files route serves,
+  behind its publication gate, and rows of a retired format name documents no
+  client reads. Written by `Portal.Precompiled.ManifestRefs.record/2` in the
+  transaction that inserts the batch naming it; never updated or deleted.
   """
   use Ash.Resource, domain: Portal.Precompiled, data_layer: AshPostgres.DataLayer
 

@@ -50,7 +50,7 @@ mix format
 - `/api/packages`, `/api/packages/:name`, `/api/stats` — schema-v2 JSON API
 - `/api/failing?sort=recent|all&limit=&system=` — failing packages ranked by downloads (see `docs/INDEX_FORMAT.md`)
 - `/api/packages/hex?query=` — Hex.pm package search used by the scan request form
-- `/api/precompiled/manifests/:package.json` (format 1), `/api/precompiled/v2/manifests/:package.json` (format 2), `/api/precompiled/files/:sha256` — precompiled artifact API
+- `/api/precompiled/manifests/:package.json`, `/api/precompiled/manifests/by-sha/:sha256.json`, `/api/precompiled/files/:sha256` — precompiled artifact API
 - `/api/precompiled/root.json`, `/api/precompiled/batch.json`, `/api/precompiled/batches/:sequence.json` — signed precompiled trust root and batches
 - `/api/docs` — the JSON API documented as a page; `/api/openapi.json` — the same as an OpenAPI 3 document
 

@@ -21,7 +21,7 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsTest do
   defp lock(certifi), do: %{"certifi" => %{"version" => certifi, "checksum" => "c-#{certifi}"}}
 
   defp builds(name) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       nil -> []
       %{"versions" => versions} -> versions |> Map.values() |> Enum.flat_map(& &1["builds"])
     end
@@ -281,7 +281,7 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsTest do
       [Ecto.UUID.dump!(built.id), [%{"kind" => "env_all"}]]
     )
 
-    version = Catalog.precompiled_manifest_v2(name)["versions"]["0.4.0"]
+    version = Catalog.precompiled_manifest(name)["versions"]["0.4.0"]
 
     assert version["builds"] == []
     assert [%{"build" => %{"run_id" => "tc-old-release"}}] = version["builds_with_inputs"]

@@ -1,7 +1,7 @@
 defmodule Portal.Precompiled.ConfigVariantServingTest do
   # A named config variant of a toolchain build is served only while it
   # records its own config reads and its default build is served: by the
-  # format-2 manifest, the package list and the file route alike.
+  # manifest, the package list and the file route alike.
   use Portal.DataCase, async: false
 
   import Portal.PrecompiledFixtures
@@ -47,7 +47,7 @@ defmodule Portal.Precompiled.ConfigVariantServingTest do
   defp ebin_sha(build), do: hd(build.file_manifest["ebin"])["sha256"]
 
   defp served_variants(name) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       nil ->
         []
 
