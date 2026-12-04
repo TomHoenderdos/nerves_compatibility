@@ -15,8 +15,10 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
   An existing `offline.json` is never overwritten. Nothing is
   signed that `Portal.Precompiled.Offline.check_bundle/2` did not verify.
   Run it on the offline key holder's machine, never on a portal host.
+  `--key -` reads the key file's JSON from stdin, for a key kept in a
+  password manager: it never lands on disk.
 
-      mix portal.precompiled.sign_offline --bundle DIR --key FILE --root FILE \\
+      mix portal.precompiled.sign_offline --bundle DIR --key FILE|- --root FILE \\
         [--allow-expired-root]
   """
   use Mix.Task
@@ -99,6 +101,17 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
     case File.read(path) do
       {:ok, body} -> body
       {:error, reason} -> Mix.raise("cannot read #{path}: #{:file.format_error(reason)}")
+    end
+  end
+
+  # `-`: the key file's JSON on stdin, so a key kept in a password manager
+  # never lands on disk.
+  defp read_key!("-") do
+    with data when is_binary(data) and byte_size(data) <= 4096 <- IO.read(:stdio, :eof),
+         {:ok, key} <- Keys.parse(data) do
+      key
+    else
+      _ -> Mix.raise("stdin holds no Ed25519 key file")
     end
   end
 

@@ -458,6 +458,77 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       assert {:ok, %{"version" => 2}, ^payload} = Root.follows(File.read!(final), v1_root)
     end
 
+    test "a draft with an offline role: the chain verifies, and only the offline key signs offline documents",
+         ctx do
+      o = Keys.generate()
+
+      %{code: 0, out: out} =
+        run(ctx.draft_args ++ ["--offline-key" <> ctx.pub.(o), "--offline-threshold", "1"])
+
+      assert out =~ "  offline role: threshold - -> 1"
+      assert out =~ "    + #{o.keyid} (added)"
+      payload_path = Path.join(ctx.dir, "v2.payload")
+      payload = File.read!(payload_path)
+
+      confirm =
+        payload
+        |> then(&:crypto.hash(:sha256, &1))
+        |> Base.encode16(case: :lower)
+        |> String.slice(0, 16)
+
+      partial = Path.join(ctx.dir, "v2.partial.json")
+      final = Path.join(ctx.dir, "v2.json")
+
+      %{code: 0} =
+        run([
+          "sign",
+          "--dir",
+          ctx.roots,
+          "--payload",
+          payload_path,
+          "--key",
+          Path.join(ctx.dir, "ra.key"),
+          "--out",
+          partial,
+          "--confirm",
+          confirm
+        ])
+
+      %{code: 0} =
+        run([
+          "add-signature",
+          "--dir",
+          ctx.roots,
+          "--payload",
+          payload_path,
+          "--envelope",
+          partial,
+          "--signature",
+          JSON.encode!(PrecompiledRoot.signature(payload, ctx.k1)),
+          "--out",
+          final
+        ])
+
+      assert %{code: 0} = run(["verify", "--dir", ctx.roots, "--candidate", final])
+
+      {:ok, v2, _} = Root.verify_self(File.read!(final))
+
+      doc =
+        Portal.Precompiled.Offline.payload(
+          %{"manifests" => %{"recon" => String.duplicate("a", 64)}},
+          1,
+          DateTime.utc_now()
+        )
+
+      assert {:ok, _} =
+               Portal.Precompiled.Offline.verify(Envelope.sign(doc, [{o.keyid, o.private}]), v2)
+
+      for k <- [ctx.ra, ctx.rb, ctx.b1, ctx.k1] do
+        assert {:error, _} =
+                 Portal.Precompiled.Offline.verify(Envelope.sign(doc, [{k.keyid, k.private}]), v2)
+      end
+    end
+
     test "sign refuses a key in neither root role, and a second signature by one key", ctx do
       %{code: 0} = run(ctx.draft_args)
       payload_path = Path.join(ctx.dir, "v2.payload")

@@ -310,6 +310,92 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     refute File.exists?(Path.join(dir, "elsewhere.key"))
   end
 
+  describe "the split root of the key ceremony: offline root keys, one batch key, one offline key" do
+    setup %{tmp_dir: dir} do
+      [ra, rb, b1, o] = for _ <- 1..4, do: Keys.generate()
+      now = DateTime.utc_now()
+
+      root2 =
+        Portal.PrecompiledTrust.root_payload(%{
+          version: 2,
+          issued: now,
+          expires: DateTime.add(now, 365, :day),
+          root: [ra, rb],
+          batch: [b1],
+          offline: [o]
+        })
+
+      write_env!(Path.join(dir, "split.json"), root2, [ra])
+      Keys.write!(Path.join(dir, "o.key"), o)
+      %{ra: ra, b1: b1, o: o}
+    end
+
+    test "the offline key, read from stdin, signs an offline.json the split root verifies",
+         %{tmp_dir: dir, b1: b1, o: o} do
+      bundle = make_bundle!(dir, b1, "split.json")
+
+      ExUnit.CaptureIO.capture_io(File.read!(Path.join(dir, "o.key")), fn ->
+        SignOffline.run([
+          "--bundle",
+          bundle,
+          "--key",
+          "-",
+          "--root",
+          Path.join(dir, "split.json")
+        ])
+      end)
+
+      assert_received {:mix_shell, :info, ["offline.json sequence " <> _]}
+      {:ok, root, _} = dir |> Path.join("split.json") |> File.read!() |> Root.verify_self()
+      env = bundle |> Path.join("offline.json") |> File.read!() |> JSON.decode!()
+      assert {:ok, %{"kind" => "offline"}} = Offline.verify(env, root)
+      assert [%{"keyid" => keyid}] = env["signatures"]
+      assert keyid == o.keyid
+    end
+
+    test "a root key or the batch key is no offline key", %{tmp_dir: dir, ra: ra, b1: b1} do
+      for {name, k} <- [ra: ra, b1: b1] do
+        Keys.write!(Path.join(dir, "#{name}.key"), k)
+        bundle = make_bundle!(dir, b1, "split.json")
+
+        assert_raise Mix.Error, ~r/is not an offline key of the root in use/, fn ->
+          SignOffline.run([
+            "--bundle",
+            bundle,
+            "--key",
+            Path.join(dir, "#{name}.key"),
+            "--root",
+            Path.join(dir, "split.json")
+          ])
+        end
+
+        refute File.exists?(Path.join(bundle, "offline.json"))
+      end
+    end
+
+    test "stdin that holds no key file is refused before anything is written", %{
+      tmp_dir: dir,
+      b1: b1
+    } do
+      bundle = make_bundle!(dir, b1, "split.json")
+
+      assert_raise Mix.Error, ~r/stdin holds no Ed25519 key file/, fn ->
+        ExUnit.CaptureIO.capture_io("not a key", fn ->
+          SignOffline.run([
+            "--bundle",
+            bundle,
+            "--key",
+            "-",
+            "--root",
+            Path.join(dir, "split.json")
+          ])
+        end)
+      end
+
+      refute File.exists?(Path.join(bundle, "offline.json"))
+    end
+  end
+
   defp keygen!(dir) do
     OfflineKeygen.run(["--out", Path.join(dir, "off")])
     assert_received {:mix_shell, :info, ["public: " <> public]}

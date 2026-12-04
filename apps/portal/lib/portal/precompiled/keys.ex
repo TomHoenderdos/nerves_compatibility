@@ -112,11 +112,24 @@ defmodule Portal.Precompiled.Keys do
   # sobelow_skip ["Traversal.FileModule"]
   # Path comes from PRECOMPILED_SIGNING_KEY config or the operator's command line, not a request.
   def read(path) do
-    with {:ok, body} <- File.read(path),
-         {:ok, %{"type" => "ed25519", "public" => pub, "private" => priv}} <- JSON.decode(body),
+    case File.read(path) do
+      {:ok, body} -> parse(body)
+      _ -> {:error, :unreadable}
+    end
+  end
+
+  @doc """
+  A key file's JSON text as a key. Refuses one whose private half does not
+  give its public half: a mixed-up file never signs.
+  """
+  @spec parse(binary()) :: {:ok, t()} | {:error, :unreadable}
+  def parse(text) when is_binary(text) do
+    with {:ok, %{"type" => "ed25519", "public" => pub, "private" => priv}} <-
+           JSON.decode(String.trim(text)),
          {:ok, public} <- Base.url_decode64(pub, padding: false),
          {:ok, private} <- Base.url_decode64(priv, padding: false),
-         true <- byte_size(public) == 32 and byte_size(private) == 32 do
+         true <- byte_size(public) == 32 and byte_size(private) == 32,
+         {^public, _} <- :crypto.generate_key(:eddsa, :ed25519, private) do
       {:ok, %{keyid: keyid(public), public: public, private: private}}
     else
       _ -> {:error, :unreadable}

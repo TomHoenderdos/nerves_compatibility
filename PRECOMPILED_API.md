@@ -1566,6 +1566,19 @@ least the highest offline sequence it has seen.
   signer: the batch is the signer's only input, so a bundle built from a
   compromised portal gets an offline document that never expires.
 
+The offline key is kept off every portal host, like the root keys, and is
+used only to sign `offline.json`. `--key -` reads it from stdin.
+
+What its loss or theft costs. An offline document never expires. A lost
+offline key signs nothing more, while every document it signed keeps
+working; a new root names a new offline key. A stolen offline key can sign
+offline documents naming any manifest bytes, which a device installs from a
+bundle it is handed (only from a `file://` source; network clients never
+read `offline.json`). It is revoked only by a new root that replaces the
+`offline` role, and a device learns that root only when it adopts one: from
+a newer bundle's `root.json` or online. A device that never reconnects stays
+exposed to bundles signed with the stolen key.
+
 ## Deduplication
 
 Files are content-addressed, so identical files across packages, versions, or systems share a single artifact blob.
