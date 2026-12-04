@@ -92,6 +92,25 @@ defmodule PortalWeb.AdminKitTest do
       assert LazyHTML.query(doc, "#today > .n-kpi--text") |> Enum.count() == 1
     end
 
+    test "class and style merge with the kit's own" do
+      assigns = %{}
+
+      doc =
+        doc(~H"""
+        <.kpis cols={3} style="margin-top: 4px" class="extra">
+          <.kpi value="1" label="One" class="cell" />
+          <.kpi value="2" label="Two" href="/admin" class="cell" />
+        </.kpis>
+        """)
+
+      grid = LazyHTML.query(doc, ".n-kpis.extra")
+      assert attr_of(grid, "style") == ["--n-kpis: 3; margin-top: 4px"]
+      assert LazyHTML.query(doc, "div.n-kpi.cell, a.n-kpi.cell") |> Enum.count() == 2
+
+      plain = doc(~H|<.kpis style="gap: 0"><.kpi value="1" label="One" /></.kpis>|)
+      assert LazyHTML.query(plain, ".n-kpis") |> attr_of("style") == ["gap: 0"]
+    end
+
     test "without cols the grid keeps the CSS default" do
       assigns = %{}
       doc = doc(~H|<.kpis><.kpi value="1" label="One" /></.kpis>|)
@@ -155,6 +174,80 @@ defmodule PortalWeb.AdminKitTest do
       assert LazyHTML.query(group, "a[aria-current]") |> attr_of("aria-current") == ["true"]
       assert texts(LazyHTML.query(group, "a.is-on")) == ["toolchains"]
       assert LazyHTML.query(doc, "button") |> Enum.count() == 0
+    end
+  end
+
+  describe "seg/1 as form fields" do
+    test "a radio input per option, named for the form, the chosen one checked" do
+      assigns = %{}
+
+      doc =
+        doc(~H"""
+        <.seg
+          id="mode-seg"
+          name="remote_form[remote_mode]"
+          label="Mode"
+          value={:auto}
+          options={[{"off", "off"}, {"auto", "auto"}, {"on", "on"}]}
+          form
+        />
+        """)
+
+      group = LazyHTML.query(doc, ~s(div#mode-seg.n-seg[role="radiogroup"][aria-label="Mode"]))
+      assert Enum.count(group) == 1
+
+      inputs =
+        LazyHTML.query(
+          group,
+          ~s(label.n-seg__opt > input.sr-only[type="radio"][name="remote_form[remote_mode]"])
+        )
+
+      assert attr_of(inputs, "value") == ["off", "auto", "on"]
+      assert texts(LazyHTML.query(group, "label.n-seg__opt > span")) == ["off", "auto", "on"]
+      assert LazyHTML.query(group, "input[checked]") |> attr_of("value") == ["auto"]
+      assert LazyHTML.query(doc, "button") |> Enum.count() == 0
+    end
+
+    test "with no way to act it raises instead of rendering dead buttons" do
+      assigns = %{}
+
+      assert_raise ArgumentError, ~r/needs `event`, `patch_fun` or `form`/, fn ->
+        doc(~H|<.seg name="mode" options={[{"a", "a"}]} value="a" />|)
+      end
+    end
+  end
+
+  describe "switch_input/1" do
+    test "a checkbox drawn as the switch, passing id and attributes through" do
+      assigns = %{}
+
+      doc =
+        doc(~H"""
+        <.switch_input
+          id="argus-enabled"
+          name="argus[enabled]"
+          checked
+          label="Run argus on builds"
+          data-x="y"
+        />
+        <.switch_input name="other" value="on" checked={false} label="Other" />
+        """)
+
+      on =
+        LazyHTML.query(
+          doc,
+          ~s(input#argus-enabled.n-switch[type="checkbox"][role="switch"][name="argus[enabled]"])
+        )
+
+      assert attr_of(on, "value") == ["true"]
+      assert attr_of(on, "aria-label") == ["Run argus on builds"]
+      assert attr_of(on, "data-x") == ["y"]
+      assert LazyHTML.query(doc, "input#argus-enabled[checked]") |> Enum.count() == 1
+
+      off = LazyHTML.query(doc, ~s(input[name="other"]))
+      assert attr_of(off, "value") == ["on"]
+      assert LazyHTML.query(doc, ~s(input[name="other"][checked])) |> Enum.count() == 0
+      assert LazyHTML.query(doc, ~s(input[type="hidden"])) |> Enum.count() == 0
     end
   end
 
