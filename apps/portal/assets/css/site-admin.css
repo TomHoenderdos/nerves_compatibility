@@ -862,30 +862,6 @@
   }
 }
 
-/* The routing mode: a segmented control over native radios, so the form
-   still submits `remote[remote_mode]`; the checked option is the ink pill. */
-.n-site .n-bld-seg .n-seg__opt {
-  position: relative;
-}
-
-.n-site .n-bld-seg input[type="radio"] {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.n-site .n-bld-seg .n-seg__opt:has(input:checked) {
-  background: var(--ink);
-  color: var(--paper);
-}
-
-.n-site .n-bld-seg .n-seg__opt:has(input:focus-visible) {
-  outline: 2px solid var(--sky);
-  outline-offset: 2px;
-}
-
 .n-site .n-bld-threshold {
   width: 120px;
 }

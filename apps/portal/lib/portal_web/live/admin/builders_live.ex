@@ -273,23 +273,14 @@ defmodule PortalWeb.Admin.BuildersLive do
             class="n-adm__form"
           >
             <div class="n-adm__field">
-              <span id="remote-mode-label" class="n-lab">Mode</span>
-              <div class="n-seg n-bld-seg" role="radiogroup" aria-labelledby="remote-mode-label">
-                <label
-                  :for={{label, value} <- remote_modes()}
-                  for={"#{@remote_form[:remote_mode].id}_#{value}"}
-                  class="n-seg__opt"
-                >
-                  <input
-                    type="radio"
-                    id={"#{@remote_form[:remote_mode].id}_#{value}"}
-                    name={@remote_form[:remote_mode].name}
-                    value={value}
-                    checked={to_string(@remote_form[:remote_mode].value) == value}
-                  />
-                  {label}
-                </label>
-              </div>
+              <span class="n-lab" aria-hidden="true">Mode</span>
+              <.seg
+                name={@remote_form[:remote_mode].name}
+                label="Mode"
+                value={@remote_form[:remote_mode].value}
+                options={[{"auto", "Auto (above the backlog)"}, {"on", "On"}, {"off", "Off"}]}
+                form
+              />
             </div>
             <label class="n-adm__field" for={@remote_form[:remote_backlog_threshold].id}>
               <span class="n-lab">Backlog threshold</span>
@@ -569,9 +560,6 @@ defmodule PortalWeb.Admin.BuildersLive do
     </.admin_layout>
     """
   end
-
-  # The options the routing form offers, in the order the select had them.
-  defp remote_modes, do: [{"Auto (above the backlog)", "auto"}, {"On", "on"}, {"Off", "off"}]
 
   defp throughput_line(nil), do: "-"
   defp throughput_line(%{done: done, failed: failed}), do: "#{done} done, #{failed} failed"
