@@ -24,10 +24,9 @@ defmodule PortalWeb.AdminCssScopeTest do
       @css_dir
       |> Path.join("site-admin.css")
       |> selectors()
-      |> Enum.reject(&String.contains?(&1, ".n-adm "))
-      |> Enum.reject(&(&1 =~ ~r/\.n-adm(?![\w-])/))
       |> Enum.reject(fn selector ->
-        selector |> classes() |> Enum.any?(&(not MapSet.member?(public, &1)))
+        selector =~ ~r/\.n-adm(?![\w-])/ or
+          selector |> classes() |> Enum.any?(&(not MapSet.member?(public, &1)))
       end)
 
     assert leaks == [],
@@ -41,8 +40,7 @@ defmodule PortalWeb.AdminCssScopeTest do
     ~r/([^{}]+)\{/
     |> Regex.scan(css, capture: :all_but_first)
     |> Enum.map(fn [selector] -> String.trim(selector) end)
-    |> Enum.reject(&String.starts_with?(&1, "@"))
-    |> Enum.reject(&(&1 =~ ~r/^(from|to|\d+%)$/))
+    |> Enum.reject(&(String.starts_with?(&1, "@") or &1 =~ ~r/^(from|to|\d+%)$/))
     |> Enum.flat_map(&String.split(&1, ","))
     |> Enum.map(&String.trim/1)
   end
