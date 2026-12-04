@@ -63,7 +63,10 @@ defmodule PrecompiledRoot do
     case Base.url_decode64(p, padding: false) do
       {:ok, payload} ->
         valid =
-          sigs |> Enum.filter(&valid?(&1, payload, keys)) |> Enum.map(& &1["keyid"]) |> Enum.uniq()
+          sigs
+          |> Enum.filter(&valid?(&1, payload, keys))
+          |> Enum.map(& &1["keyid"])
+          |> Enum.uniq()
 
         if length(valid) >= t, do: {:ok, payload}, else: {:error, :below_threshold}
 
@@ -74,7 +77,8 @@ defmodule PrecompiledRoot do
 
   def verify(_, _, _), do: {:error, :bad_envelope}
 
-  defp valid?(%{"keyid" => id, "sig" => sig}, payload, keys) when is_binary(id) and is_binary(sig) do
+  defp valid?(%{"keyid" => id, "sig" => sig}, payload, keys)
+       when is_binary(id) and is_binary(sig) do
     with {:ok, pub} <- Map.fetch(keys, id),
          {:ok, raw} <- Base.url_decode64(sig, padding: false),
          true <- byte_size(pub) == 32 and byte_size(raw) == 64 do
@@ -184,7 +188,8 @@ defmodule PrecompiledRoot do
           {:error, "no root in #{dir}"}
 
         versions != Enum.to_list(1..length(versions)) ->
-          {:error, "root versions in #{dir} are not 1..#{length(versions)} without a gap: #{inspect(versions)}"}
+          {:error,
+           "root versions in #{dir} are not 1..#{length(versions)} without a gap: #{inspect(versions)}"}
 
         true ->
           Enum.reduce_while(versions, {:ok, []}, fn v, {:ok, acc} ->
@@ -235,7 +240,8 @@ defmodule PrecompiledRoot do
   defp step(v, env, prev, now) do
     with {:self, {:ok, root, _}} <- {:self, self_verify(env)},
          {:version, ^v} <- {:version, root["version"]},
-         {:chain, {:ok, _, _}} <- {:chain, if(prev, do: follows(env, prev), else: {:ok, root, nil})},
+         {:chain, {:ok, _, _}} <-
+           {:chain, if(prev, do: follows(env, prev), else: {:ok, root, nil})},
          {:dates, :ok} <- {:dates, dates(root, now)} do
       {:ok, root, "v#{v} ok: " <> describe(root, env)}
     else
@@ -275,7 +281,9 @@ defmodule PrecompiledRoot do
       old_ids = (old && old["keyids"]) || []
       new_ids = (new && new["keyids"]) || []
 
-      ["  #{role} role: threshold #{(old && old["threshold"]) || "-"} -> #{(new && new["threshold"]) || "-"}"] ++
+      [
+        "  #{role} role: threshold #{(old && old["threshold"]) || "-"} -> #{(new && new["threshold"]) || "-"}"
+      ] ++
         for(id <- new_ids, id in old_ids, do: "      #{id} (kept)") ++
         for(id <- old_ids, id not in new_ids, do: "    - #{id} (removed)") ++
         for(id <- new_ids, id not in old_ids, do: "    + #{id} (added)")
@@ -306,8 +314,14 @@ defmodule PrecompiledRoot do
 
   def main(argv) do
     case Enum.filter([:ssl, :inets, :httpc], &(:code.is_loaded(&1) != false)) do
-      [] -> run(argv)
-      loaded -> fail("refusing to run with #{Enum.join(loaded, ", ")} loaded: this script must reach no network", 3)
+      [] ->
+        run(argv)
+
+      loaded ->
+        fail(
+          "refusing to run with #{Enum.join(loaded, ", ")} loaded: this script must reach no network",
+          3
+        )
     end
   end
 
@@ -326,14 +340,20 @@ defmodule PrecompiledRoot do
         fail("#{path} exists; refusing to overwrite")
 
       inside_git?(path) ->
-        fail("#{path} is inside a git work tree; write the key outside every repository (a RAM disk)")
+        fail(
+          "#{path} is inside a git work tree; write the key outside every repository (a RAM disk)"
+        )
 
       true ->
         {public, private} = :crypto.generate_key(:eddsa, :ed25519)
         write_key!(path, public, private)
         IO.puts("keyid:  #{keyid(public)}")
         IO.puts("public: #{b64(public)}")
-        IO.puts("wrote #{path} (mode 0600): store it in the password manager, then delete this file")
+
+        IO.puts(
+          "wrote #{path} (mode 0600): store it in the password manager, then delete this file"
+        )
+
         0
     end
   end
@@ -370,6 +390,7 @@ defmodule PrecompiledRoot do
         allow_expired: :boolean,
         now: :string
       )
+
     now = now!(opts)
 
     with {:ok, entries} <- load_dir(required!(opts, :dir)),
@@ -377,7 +398,14 @@ defmodule PrecompiledRoot do
       case fold(entries, now) do
         {:ok, lines, final} ->
           Enum.each(lines, &IO.puts/1)
-          expiry_gate(final, now, opts[:warn_days] || 90, opts[:fail_days] || 0, opts[:allow_expired] == true)
+
+          expiry_gate(
+            final,
+            now,
+            opts[:warn_days] || 90,
+            opts[:fail_days] || 0,
+            opts[:allow_expired] == true
+          )
 
         {:error, lines} ->
           Enum.each(lines, &IO.puts/1)
@@ -411,7 +439,11 @@ defmodule PrecompiledRoot do
 
     with {:ok, current} <- base_root(required!(opts, :dir), now, opts[:genesis] == true),
          :ok <- next_version(current, required!(opts, :version)),
-         :ok <- if(days in 1..@policy_days, do: :ok, else: {:error, "--days must be 1..#{@policy_days}"}),
+         :ok <-
+           if(days in 1..@policy_days,
+             do: :ok,
+             else: {:error, "--days must be 1..#{@policy_days}"}
+           ),
          {:ok, roles, keys} <- roles(opts),
          :ok <- not_exists(out) do
       payload =
@@ -533,17 +565,25 @@ defmodule PrecompiledRoot do
 
         cond do
           DateTime.compare(exp, now) != :gt and allow_expired ->
-            IO.puts("::warning::root v#{v} expired at #{final["expires"]}: clients compile from source until the next root is published")
+            IO.puts(
+              "::warning::root v#{v} expired at #{final["expires"]}: clients compile from source until the next root is published"
+            )
+
             0
 
           DateTime.compare(exp, now) != :gt ->
             fail("::error::root v#{v} expired at #{final["expires"]}")
 
           days < fail_below ->
-            fail("::error::root v#{v} expires in #{days} days (#{final["expires"]}); the gate is #{fail_below} days: sign the next root")
+            fail(
+              "::error::root v#{v} expires in #{days} days (#{final["expires"]}); the gate is #{fail_below} days: sign the next root"
+            )
 
           days < warn ->
-            IO.puts("::warning::root v#{v} expires in #{days} days (#{final["expires"]}): sign the next root")
+            IO.puts(
+              "::warning::root v#{v} expires in #{days} days (#{final["expires"]}): sign the next root"
+            )
+
             0
 
           true ->
@@ -586,7 +626,9 @@ defmodule PrecompiledRoot do
   end
 
   defp not_exists(path) do
-    if match?({:ok, _}, File.lstat(path)), do: {:error, "#{path} exists; refusing to overwrite"}, else: :ok
+    if match?({:ok, _}, File.lstat(path)),
+      do: {:error, "#{path} exists; refusing to overwrite"},
+      else: :ok
   end
 
   defp next_payload(payload, current, now) do
@@ -666,8 +708,11 @@ defmodule PrecompiledRoot do
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
     |> Enum.find(fn {_id, names} -> length(names) > 1 end)
     |> case do
-      nil -> :ok
-      {id, names} -> {:error, "key #{id} is named by more than one role (#{Enum.join(names, ", ")})"}
+      nil ->
+        :ok
+
+      {id, names} ->
+        {:error, "key #{id} is named by more than one role (#{Enum.join(names, ", ")})"}
     end
   end
 
@@ -700,7 +745,9 @@ defmodule PrecompiledRoot do
 
     if in_role?.(current) or in_role?.(next),
       do: :ok,
-      else: {:error, "key #{key.keyid} is in neither v#{current["version"]}'s nor v#{next["version"]}'s root role"}
+      else:
+        {:error,
+         "key #{key.keyid} is in neither v#{current["version"]}'s nor v#{next["version"]}'s root role"}
   end
 
   defp start_envelope(nil, payload), do: {:ok, %{"payload" => b64(payload), "signatures" => []}}
@@ -725,8 +772,11 @@ defmodule PrecompiledRoot do
 
   defp signature_arg(text) do
     case decode(String.trim(text)) do
-      {:ok, %{"keyid" => id, "sig" => s}} when is_binary(id) and is_binary(s) -> {:ok, %{"keyid" => id, "sig" => s}}
-      _ -> {:error, "--signature must be a JSON object {\"keyid\": ..., \"sig\": ...}"}
+      {:ok, %{"keyid" => id, "sig" => s}} when is_binary(id) and is_binary(s) ->
+        {:ok, %{"keyid" => id, "sig" => s}}
+
+      _ ->
+        {:error, "--signature must be a JSON object {\"keyid\": ..., \"sig\": ...}"}
     end
   end
 
@@ -738,7 +788,9 @@ defmodule PrecompiledRoot do
 
     if valid?(sig, payload, keys),
       do: :ok,
-      else: {:error, "the signature does not verify over this payload under a key of either root role"}
+      else:
+        {:error,
+         "the signature does not verify over this payload under a key of either root role"}
   end
 
   # --- keys
@@ -747,13 +799,19 @@ defmodule PrecompiledRoot do
     File.mkdir_p!(Path.dirname(path))
     File.touch!(path)
     File.chmod!(path, 0o600)
-    File.write!(path, encode(%{"type" => "ed25519", "public" => b64(public), "private" => b64(private)}))
+
+    File.write!(
+      path,
+      encode(%{"type" => "ed25519", "public" => b64(public), "private" => b64(private)})
+    )
   end
 
   defp inside_git?(path) do
     dir = path |> Path.expand() |> Path.dirname()
 
-    case System.cmd("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"], stderr_to_stdout: true) do
+    case System.cmd("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"],
+           stderr_to_stdout: true
+         ) do
       {"true\n", 0} -> true
       _ -> false
     end
@@ -770,14 +828,18 @@ defmodule PrecompiledRoot do
 
   def read_key(path) do
     case File.lstat(path) do
-      {:ok, %File.Stat{type: :regular, size: s}} when s <= @max_key_bytes -> path |> File.read!() |> parse_key()
-      _ -> {:error, "#{path} is not a regular key file of at most #{@max_key_bytes} bytes"}
+      {:ok, %File.Stat{type: :regular, size: s}} when s <= @max_key_bytes ->
+        path |> File.read!() |> parse_key()
+
+      _ ->
+        {:error, "#{path} is not a regular key file of at most #{@max_key_bytes} bytes"}
     end
   end
 
   # The private half must give the public half: a mixed-up file fails here.
   defp parse_key(data) do
-    with {:ok, %{"type" => "ed25519", "public" => pub, "private" => priv}} <- decode(String.trim(data)),
+    with {:ok, %{"type" => "ed25519", "public" => pub, "private" => priv}} <-
+           decode(String.trim(data)),
          {:ok, public} <- Base.url_decode64(pub, padding: false),
          {:ok, private} <- Base.url_decode64(priv, padding: false),
          true <- byte_size(public) == 32 and byte_size(private) == 32,
@@ -792,13 +854,18 @@ defmodule PrecompiledRoot do
 
   defp parse(args, switches) do
     case OptionParser.parse(args, strict: switches) do
-      {opts, [], []} -> opts
-      {_, rest, invalid} -> throw({:usage, "unknown arguments: #{inspect(Enum.map(invalid, &elem(&1, 0)) ++ rest)}"})
+      {opts, [], []} ->
+        opts
+
+      {_, rest, invalid} ->
+        throw({:usage, "unknown arguments: #{inspect(Enum.map(invalid, &elem(&1, 0)) ++ rest)}"})
     end
   end
 
   defp required!(opts, key),
-    do: opts[key] || throw({:usage, "--#{key |> Atom.to_string() |> String.replace("_", "-")} is required"})
+    do:
+      opts[key] ||
+        throw({:usage, "--#{key |> Atom.to_string() |> String.replace("_", "-")} is required"})
 
   defp now!(opts) do
     case opts[:now] do
