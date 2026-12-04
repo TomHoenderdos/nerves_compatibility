@@ -29,18 +29,6 @@ defmodule PortalWeb.Layouts do
   def title_suffix, do: @title_suffix
   def default_title, do: @default_title
 
-  @doc """
-  Whether `conn` renders a public page (`site/1`, the nerves-project.org
-  look) rather than an admin page (`app/1`, daisyUI). Both share
-  `root.html.heex`; it adds the public-only head (the paper `theme-color`,
-  the Nunito Sans preload) when this is true. Every admin page is under
-  `/admin`.
-  """
-  @spec public_page?(Plug.Conn.t()) :: boolean()
-  def public_page?(%Plug.Conn{request_path: "/admin"}), do: false
-  def public_page?(%Plug.Conn{request_path: "/admin/" <> _}), do: false
-  def public_page?(%Plug.Conn{}), do: true
-
   @umami_script_host "https://analytics.tomhoenderdos.nl"
 
   @doc """

@@ -10,11 +10,15 @@ defmodule PortalWeb.WarningsLive do
   def render(assigns) do
     ~H"""
     <Layouts.site flash={@flash} active={:warnings} current_user={@current_user}>
-      <section class="space-y-10">
-        <PortalWeb.UI.page_header kicker="Warnings" title="Warnings">
-          <:subtitle>Compiler and dialyzer warnings across packages, coming soon.</:subtitle>
-        </PortalWeb.UI.page_header>
-      </section>
+      <div class="n-wrap n-section--tight">
+        <div class="n-page">
+          <div class="n-page__head">
+            <span class="n-eyebrow">Warnings</span>
+            <h1 class="n-h2">Warnings</h1>
+            <p class="n-lede">Compiler and dialyzer warnings across packages, coming soon.</p>
+          </div>
+        </div>
+      </div>
     </Layouts.site>
     """
   end
