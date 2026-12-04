@@ -462,7 +462,12 @@ after its first `deps.get` (`NccWorker.Project.hex_app/2` reads the application 
 wrote, `declare_as_app/5` replaces the entry and fetches again): under its Hex name Mix builds it and then stops at
 "could not find an app file". Everything under the project (`deps/`, `_build/host/lib/<app>`, the lock's key,
 `deps_lock`) is then the application's, and `package.name` in `result.json` stays the Hex name, as a precompiled
-client looks a manifest up by the lock entry's Hex name and installs it by application.
+client looks a manifest up by the lock entry's Hex name and installs it by application. `package.app` names that
+application (present only when it differs), and `NccWorker.FileArchiver` archives the build's files from
+`_build/host/lib/<app>` and its deterministic sibling's from `_build/deterministic/lib/<app>`, the dirs they were
+judged in: under the Hex name it found none, and the portal refused the pass as `artifacts_unstaged`. Only this
+toolchain run declares a package by its application; a pinned, host-native or firmware run still declares it by its
+Hex name, where Mix stops at "could not find an app file" and nothing is published.
 
 A closure Mix cannot build is not compiled (`NccWorker.Gleam`): a Gleam release carries its `gleam.toml` and the
 Erlang it generated but no `mix.exs`, `rebar.config` or `Makefile`, and Hex locks it with no manager Mix has, so Mix

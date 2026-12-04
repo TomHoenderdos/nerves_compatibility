@@ -622,6 +622,25 @@ defmodule NccWorker.ToolchainModeTest do
     end
   end
 
+  # hpack_erl declared as `{:hpack, hex: :hpack_erl}`: the judged build is
+  # under `_build/host/lib/hpack`, and nothing is under the Hex name.
+  test "the archiver copies a declared application's files from its own host build", %{
+    tmp_dir: work_dir
+  } do
+    {project, built} = project(work_dir, "circular_buffer-1.0.0")
+    build = Worker.toolchain_build(project, "sample", passing_host(), @toolchain, @traced_pass)
+    result = %{result(build) | package: %{name: "sample_erl", version: "1.0.0", app: "sample"}}
+    archive = Path.join(work_dir, "files")
+
+    assert {:ok, %{files_archived: 5, files_skipped: 0}} =
+             FileArchiver.archive_manifest_files(archive, result, work_dir)
+
+    for file <- File.ls!(Path.join(built, "ebin")) do
+      path = Path.join([built, "ebin", file])
+      assert File.read!(Path.join(archive, sha256(path))) == File.read!(path)
+    end
+  end
+
   test "the archiver ignores a toolchain_build outside a toolchain run", %{tmp_dir: work_dir} do
     {project, _built} = project(work_dir, "circular_buffer-1.0.0")
     build = Worker.toolchain_build(project, "sample", passing_host(), @toolchain, @traced_pass)

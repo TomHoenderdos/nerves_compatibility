@@ -35,7 +35,10 @@ defmodule NccWorker.FileArchiver do
 
     stats = %{files_archived: 0, files_skipped: 0, bytes_archived: 0}
     project_dir = Path.join(work_dir, "proj")
-    package_name = get_in(result, [:package, :name])
+    # Mix names a package's build dirs after its application: the package's
+    # `app` when a toolchain run declared it by one of another name
+    # (hpack_erl as hpack), else its Hex name.
+    package_name = get_in(result, [:package, :app]) || get_in(result, [:package, :name])
 
     # Collect all manifests from all systems
     manifests =
