@@ -20,7 +20,7 @@ defmodule Portal.Precompiled.RelocationRevocationTest do
 
   defp listed?(name),
     do:
-      get_in(Catalog.precompiled_manifest_v2(name) || %{}, ["versions", "1.0.0", "relocated"]) !=
+      get_in(Catalog.precompiled_manifest(name) || %{}, ["versions", "1.0.0", "relocated"]) !=
         nil
 
   test "a dry run is the default, counts, and writes nothing", %{a: a, b: b} do

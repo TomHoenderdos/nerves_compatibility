@@ -147,8 +147,9 @@ defmodule Portal.Catalog.Run do
     end
 
     # The package's declared dependencies as the build's lock listed them
-    # (`NccWorker.DepsLock.declared/2`), published as `build.declared` in
-    # format 2 for a client's ranking. Nil for runs before it was recorded.
+    # (`NccWorker.DepsLock.declared/2`), published as the manifest's
+    # `build.declared` for a client's ranking. Nil for runs before it was
+    # recorded.
     attribute :declared, {:array, :map} do
       public?(true)
     end

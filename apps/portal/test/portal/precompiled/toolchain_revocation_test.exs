@@ -95,6 +95,12 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
   defp reload(%ToolchainBuild{} = row), do: Ash.get!(ToolchainBuild, row.id, domain: Catalog)
   defp reload(%SystemResult{} = row), do: Ash.get!(SystemResult, row.id, domain: Catalog)
 
+  # Whether jason's manifest lists a `pure_elixir` build of `version`.
+  defp pure_elixir_listed?(version) do
+    builds = get_in(Catalog.precompiled_manifest("jason") || %{}, ["versions", version, "builds"])
+    Enum.any?(builds || [], &(&1["target"] == "pure_elixir"))
+  end
+
   defp backlog_names,
     do: Enum.map(Catalog.toolchain_backlog("1.19/28", 1, 100), & &1.package)
 
@@ -235,17 +241,17 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       ingest_toolchain_build("phoenix", "1.8.16", portability_rule: 2, rule1_reason: @cmd)
       before = Catalog.precompiled_fingerprints()["phoenix"]
       {:ok, b1} = Batches.build_and_sign()
-      assert Map.has_key?(Batches.manifests_v2(b1), "phoenix")
+      assert Map.has_key?(Batches.manifests(b1), "phoenix")
 
       {:revoked, 1, _, at} = ToolchainRevocation.revoke(dry_run: false, package: "phoenix")
 
       assert Catalog.precompiled_fingerprints()["phoenix"] != before
       {:ok, b2} = Batches.build_and_sign()
-      refute Map.has_key?(Batches.manifests_v2(b2), "phoenix")
+      refute Map.has_key?(Batches.manifests(b2), "phoenix")
 
       {:ok, 1} = ToolchainRevocation.undo(at)
       {:ok, b3} = Batches.build_and_sign()
-      assert Map.has_key?(Batches.manifests_v2(b3), "phoenix")
+      assert Map.has_key?(Batches.manifests(b3), "phoenix")
     end
   end
 
@@ -317,7 +323,7 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
                 }
               ]} = ToolchainRevocation.revoke(all: true)
 
-      assert Map.has_key?(Catalog.precompiled_manifest("jason").versions["1.4.1"], "pure_elixir")
+      assert pure_elixir_listed?("1.4.1")
       before = Catalog.precompiled_fingerprints()["jason"]
 
       assert {:revoked, 1, [%{kind: :system_result, id: ^result_id}], at} =
@@ -326,7 +332,7 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       assert %{unpublished_at: %DateTime{}} = reload(result)
       assert Enum.all?(results("nerves_system_rpi4"), &is_nil(&1.unpublished_at))
       assert Catalog.precompiled_fingerprints()["jason"] != before
-      refute Map.has_key?(Catalog.precompiled_manifest("jason").versions["1.4.1"], "pure_elixir")
+      refute pure_elixir_listed?("1.4.1")
       assert [{^at, 1}] = ToolchainRevocation.revocations()
       assert {:revoked, 0, [], _} = ToolchainRevocation.revoke(dry_run: false, all: true)
 
@@ -447,9 +453,8 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       assert Enum.all?(held, &(&1.unpublished_reason == "rule 2 revoked"))
       assert Enum.all?(held, &(&1.unpublished_at == at))
       assert [%{unpublished_at: nil}] = other
-      versions = Catalog.precompiled_manifest("jason").versions
-      refute Map.has_key?(versions["1.4.1"], "pure_elixir")
-      assert Map.has_key?(versions["1.4.2"], "pure_elixir")
+      refute pure_elixir_listed?("1.4.1")
+      assert pure_elixir_listed?("1.4.2")
       assert [{^at, 3}] = ToolchainRevocation.revocations()
 
       assert {:ok, 3} = ToolchainRevocation.undo(at)

@@ -32,7 +32,7 @@ defmodule Portal.Precompiled.ForeignPrivRevocationTest do
     assert {:revoked, 1, [_], at} = R.revoke(js_sha256: js_sha, dry_run: false)
     refute Catalog.published_sha256?(sha)
 
-    refute get_in(Catalog.precompiled_manifest_v2("kino_vega_lite") || %{}, [
+    refute get_in(Catalog.precompiled_manifest("kino_vega_lite") || %{}, [
              "versions",
              "0.1.13",
              "foreign_priv"

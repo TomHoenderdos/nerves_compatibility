@@ -2,7 +2,7 @@ defmodule Portal.HostNative do
   @moduledoc """
   Host-native builds (board #85): a NIF package version built on a
   toolchain image for one glibc Linux triple (`Compatibility.HostTriple`),
-  stored as `Portal.Catalog.HostNativeBuild`, and published in the format-2
+  stored as `Portal.Catalog.HostNativeBuild`, and published in the
   manifest's `builds_host_native` list, which only a client that opted in
   (`config :precompiled, host_native: true`) reads.
 

@@ -28,9 +28,9 @@ defmodule Portal.Catalog.FirmwareDrift do
       reads it within the hour, so the target waits rather than rebuilds.
 
   A third is a one-off: a target built before firmware runs recorded their
-  lock has none, and format 2 never lists a build without one, so it serves
-  no current client at all. Such a target is rebuilt once (a change naming
-  `"*"` as its `dep`, `"unrecorded"` -> `"recorded"`).
+  lock has none, and the manifest never lists a build without one, so it
+  serves no current client at all. Such a target is rebuilt once (a change
+  naming `"*"` as its `dep`, `"unrecorded"` -> `"recorded"`).
 
   A beam-only target of a version that a passing host build of the same
   Elixir minor and OTP major also serves is left out: a client on a Nerves
@@ -54,8 +54,8 @@ defmodule Portal.Catalog.FirmwareDrift do
 
   # Firmware runs record their lock since a worker release of 2026-10-20,
   # which reached the last build host late on 10-21; no passing run since
-  # lacks one. A target built before has none, and format 2 never lists a
-  # build without one. After it, a missing lock is one the worker could not
+  # lacks one. A target built before has none, and the manifest never lists
+  # a build without one. After it, a missing lock is one the worker could not
   # read, which a rebuild would not read either.
   @locks_recorded_from ~U[2026-10-22 00:00:00Z]
 

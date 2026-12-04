@@ -13,7 +13,7 @@ defmodule Portal.PinnedManifestTest do
   @b String.duplicate("b", 64)
 
   defp version(name) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       %{"versions" => %{"1.0.0" => version}} -> version
       other -> other
     end
@@ -39,9 +39,6 @@ defmodule Portal.PinnedManifestTest do
     assert entry["build"]["variant"] == "pinned"
     assert entry["build"]["run_id"] == row.run_id
     refute Map.has_key?(entry, :closure_only)
-
-    # Format 1 never lists one.
-    assert Catalog.precompiled_manifest(name) == nil
     assert name in Catalog.packages_with_precompiled_files()
   end
 
@@ -271,7 +268,6 @@ defmodule Portal.PinnedManifestTest do
       assert [%{"path" => "ebin/m0.beam", "sha256" => ^sha}] = entry["ebin"]
       refute Map.has_key?(entry, :closure_only)
 
-      assert Catalog.precompiled_manifest(name) == nil
       assert Catalog.published_sha256?(sha)
       assert name in Catalog.packages_with_precompiled_files()
       assert Catalog.precompiled_fingerprints()[name] =~ "|pinned:"

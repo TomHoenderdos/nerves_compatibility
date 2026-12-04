@@ -14,8 +14,8 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   fresh `mix deps.get` now resolves `2.19.0`. A client takes a build only when
   its lock agrees with the build's `deps`, so replacing it would trade the
   hits of every locked project for those of fresh ones. Keeping it serves
-  both: format 2 already lists one build per dependency lock
-  (`Portal.Catalog.precompiled_manifest_v2/1`), and an earlier build is one
+  both: the manifest already lists one build per dependency lock
+  (`Portal.Catalog.precompiled_manifest/1`), and an earlier build is one
   more such build, at its own `finished_at`.
 
   ## Shape and cost
@@ -43,7 +43,7 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   compile inputs, `compile_env`, config reads, file manifest and
   `finished_at`. Every reader of published toolchain builds judges it by
   the same predicate as a row, and only beside a row that predicate
-  serves: `Portal.Catalog.precompiled_manifest_v2/1` (`builds`,
+  serves: `Portal.Catalog.precompiled_manifest/1` (`builds`,
   `builds_with_inputs` and `builds_closure` alike), the files route
   (`Portal.Catalog.published_sha256?/1`, which serves a file only for a
   build whose own manifest lists it) and the package list the batch is
@@ -62,7 +62,7 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
 
   @max 3
 
-  # The columns `Portal.Catalog.precompiled_manifest_v2/1` serves a toolchain
+  # The columns `Portal.Catalog.precompiled_manifest/1` serves a toolchain
   # build from, and those `Portal.Precompiled.Withheld` reads it by.
   @fields [
     :elixir,

@@ -1,4 +1,4 @@
-defmodule Portal.Catalog.ManifestV2DeclaredTest do
+defmodule Portal.Catalog.ManifestDeclaredTest do
   use Portal.DataCase, async: false
 
   require Ash.Query
@@ -16,8 +16,8 @@ defmodule Portal.Catalog.ManifestV2DeclaredTest do
     %{"app" => "jason", "name" => "jason", "requirement" => "~> 1.0", "optional" => true}
   ]
 
-  # The fixture run with what format 2 requires (lock, checksum, compile_env)
-  # and, when given, the package's declared dependencies.
+  # The fixture run with what a manifest build requires (lock, checksum,
+  # compile_env) and, when given, the package's declared dependencies.
   defp keyed_run(declared) do
     @fixture
     |> File.read!()
@@ -43,7 +43,7 @@ defmodule Portal.Catalog.ManifestV2DeclaredTest do
   end
 
   defp builds(name) do
-    %{"versions" => versions} = Catalog.precompiled_manifest_v2(name)
+    %{"versions" => versions} = Catalog.precompiled_manifest(name)
     versions |> Map.values() |> Enum.flat_map(& &1["builds"])
   end
 
@@ -57,7 +57,7 @@ defmodule Portal.Catalog.ManifestV2DeclaredTest do
     name = publish_toolchain_build!(nil)
     assert [build] = builds(name)
     refute Map.has_key?(build["build"], "declared")
-    refute Catalog.precompiled_manifest_v2(name) |> Jason.encode!() =~ "declared"
+    refute Catalog.precompiled_manifest(name) |> Jason.encode!() =~ "declared"
   end
 
   test "a run's system build publishes the run's declared" do
@@ -71,13 +71,6 @@ defmodule Portal.Catalog.ManifestV2DeclaredTest do
     name = publish_run_build!(nil)
     assert [build] = builds(name)
     refute Map.has_key?(build["build"], "declared")
-  end
-
-  test "format 1 never carries it" do
-    name = publish_run_build!(@declared)
-    v1 = Catalog.precompiled_manifest(name)
-    assert %{versions: %{"1.4.1" => %{"nerves_system_rpi4" => _}}} = v1
-    refute Jason.encode!(v1) =~ "declared"
   end
 
   # A carried result describes the run that built it, so it publishes that
@@ -116,13 +109,13 @@ defmodule Portal.Catalog.ManifestV2DeclaredTest do
 
   test "the manifest validates against the OpenAPI schema" do
     assert_api_schema(
-      Catalog.precompiled_manifest_v2(publish_toolchain_build!(@declared)),
-      "ManifestV2"
+      Catalog.precompiled_manifest(publish_toolchain_build!(@declared)),
+      "Manifest"
     )
 
     assert_api_schema(
-      Catalog.precompiled_manifest_v2(publish_run_build!(@declared)),
-      "ManifestV2"
+      Catalog.precompiled_manifest(publish_run_build!(@declared)),
+      "Manifest"
     )
   end
 

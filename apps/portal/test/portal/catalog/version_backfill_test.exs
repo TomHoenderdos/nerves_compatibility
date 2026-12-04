@@ -352,16 +352,17 @@ defmodule Portal.Catalog.VersionBackfillTest do
     end
   end
 
-  describe "the format-2 manifest" do
+  describe "the manifest" do
     test "lists a toolchain build of a version the catalog has no run of" do
       run!("old_pkg", "2.0.0")
       ingest_toolchain_build("old_pkg", "2.0.0")
       ingest_toolchain_build("old_pkg", "1.0.0")
 
       assert %{"versions" => %{"1.0.0" => %{"builds" => [_]}, "2.0.0" => %{"builds" => [_]}}} =
-               Catalog.precompiled_manifest_v2("old_pkg")
+               Catalog.precompiled_manifest("old_pkg")
 
-      assert %{v2: %{"versions" => %{"1.0.0" => _}}} = Catalog.precompiled_manifests("old_pkg")
+      assert %{manifest: %{"versions" => %{"1.0.0" => _}}} =
+               Catalog.precompiled_manifest_with_absent("old_pkg")
     end
   end
 end

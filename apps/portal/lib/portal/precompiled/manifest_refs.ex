@@ -1,6 +1,6 @@
 defmodule Portal.Precompiled.ManifestRefs do
   @moduledoc """
-  Which stored blobs are manifests a signed batch named, per format; see
+  Which stored blobs are manifests a signed batch named; see
   `Portal.Precompiled.ManifestRef`. A batch records every sha it names in one
   statement (`unnest`), so the batch's query count does not grow with the
   catalog. Conflicts do nothing: a row keeps the sequence of the first batch
@@ -12,43 +12,64 @@ defmodule Portal.Precompiled.ManifestRefs do
   """
   require Ash.Query
   alias Portal.ArtifactStore
-  alias Portal.Precompiled.ManifestRef
+  alias Portal.Precompiled.{ManifestRef, Manifests}
 
   @insert """
   INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence, inserted_at)
-  SELECT s, f, $3, (now() AT TIME ZONE 'utc')
-  FROM unnest($1::text[], $2::bigint[]) AS t(s, f)
+  SELECT s, $2::bigint, $3, (now() AT TIME ZONE 'utc')
+  FROM unnest($1::text[]) AS t(s)
   ON CONFLICT (sha256, format) DO NOTHING
   """
 
-  @doc """
-  Records the shas a batch names. `Portal.Precompiled.Batches` calls it in the
-  transaction that inserts the batch, so no batch exists without its refs:
-  an `{:error, _}` here must roll that transaction back, never raise out of it.
+  @current """
+  SELECT sha256 FROM precompiled_manifest_refs WHERE format = $1 AND sha256 = ANY($2::text[])
   """
-  @spec record(pos_integer(), %{String.t() => String.t()}, %{String.t() => String.t()}) ::
-          :ok | {:error, term()}
-  def record(sequence, v1, v2) when is_integer(sequence) do
-    pairs =
-      (for(sha <- Map.values(v1), do: {sha, 1}) ++ for(sha <- Map.values(v2), do: {sha, 2}))
-      |> Enum.uniq()
 
-    case Enum.unzip(pairs) do
-      {[], []} ->
+  @doc """
+  Records the shas a batch names (its `manifests`, package name to sha).
+  `Portal.Precompiled.Batches` calls it in the transaction that inserts the
+  batch, so no batch exists without its refs: an `{:error, _}` here must roll
+  that transaction back, never raise out of it.
+  """
+  @spec record(pos_integer(), %{String.t() => String.t()}) :: :ok | {:error, term()}
+  def record(sequence, manifests) when is_integer(sequence) do
+    case manifests |> Map.values() |> Enum.uniq() do
+      [] ->
         :ok
 
-      {shas, formats} ->
+      shas ->
         # sobelow_skip ["SQL.Query"]
-        # The statement is a module constant; shas, formats and sequence are bound parameters.
-        case Portal.Repo.query(@insert, [shas, formats, sequence]) do
+        # The statement is a module constant; shas, format and sequence are bound parameters.
+        case Portal.Repo.query(@insert, [shas, Manifests.format(), sequence]) do
           {:ok, _result} -> :ok
           {:error, reason} -> {:error, reason}
         end
     end
   end
 
-  @spec named?(String.t(), 1 | 2) :: boolean()
-  def named?(sha, format) when format in [1, 2] do
+  @doc """
+  Which of `shas` a signed batch named as manifests of the current `format`
+  (`Portal.Precompiled.Manifests.format/0`), in one query.
+  """
+  @spec current([String.t()]) :: MapSet.t(String.t())
+  def current([]), do: MapSet.new()
+
+  def current(shas) when is_list(shas) do
+    # sobelow_skip ["SQL.Query"]
+    # The statement is a module constant; format and shas are bound parameters.
+    %{rows: rows} = Portal.Repo.query!(@current, [Manifests.format(), shas])
+    MapSet.new(rows, fn [sha] -> sha end)
+  end
+
+  @doc """
+  Whether a signed batch named `sha` as a manifest of the current `format`
+  (`Portal.Precompiled.Manifests.format/0`). A row of any other format names a
+  document no client reads, so it is never served.
+  """
+  @spec named?(String.t()) :: boolean()
+  def named?(sha) do
+    format = Manifests.format()
+
     ArtifactStore.valid_sha256?(sha) and
       ManifestRef
       |> Ash.Query.filter(sha256 == ^sha and format == ^format)

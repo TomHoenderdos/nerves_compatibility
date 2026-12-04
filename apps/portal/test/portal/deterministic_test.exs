@@ -128,7 +128,7 @@ defmodule Portal.DeterministicTest do
   end
 
   defp version(name) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       %{"versions" => %{"1.0.0" => version}} -> version
       other -> other
     end
@@ -323,9 +323,9 @@ defmodule Portal.DeterministicTest do
     end
 
     test "with it on the sibling is listed under deterministic alone, with its own files", ctx do
-      off = Catalog.precompiled_manifest_v2(ctx.name)
+      off = Catalog.precompiled_manifest(ctx.name)
       on!()
-      manifest = Catalog.precompiled_manifest_v2(ctx.name)
+      manifest = Catalog.precompiled_manifest(ctx.name)
       version = manifest["versions"]["1.0.0"]
 
       assert Map.delete(version, "deterministic") == off["versions"]["1.0.0"]
@@ -337,7 +337,7 @@ defmodule Portal.DeterministicTest do
       [%{"build" => normal}] = version["builds"]
       assert Map.delete(build, "erl_compiler_options") == normal
 
-      PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "ManifestV2")
+      PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "Manifest")
       assert Catalog.published_sha256?(sha(ctx.sibling))
     end
 
@@ -350,7 +350,7 @@ defmodule Portal.DeterministicTest do
       assert now[other] == before[other]
       refute now[ctx.name] == before[ctx.name]
 
-      assert Catalog.precompiled_manifest_v2(plain.name)["versions"]["1.0.0"] |> Map.keys() == [
+      assert Catalog.precompiled_manifest(plain.name)["versions"]["1.0.0"] |> Map.keys() == [
                "builds"
              ]
     end
@@ -399,8 +399,8 @@ defmodule Portal.DeterministicTest do
       assert BatchHooks.flipped?(hook)
 
       {:ok, b2} = Batches.build_and_sign()
-      {:ok, bytes} = Manifests.read(Batches.manifests_v2(b2)[name])
-      assert {:ok, ^bytes} = Manifests.render_v2(name)
+      {:ok, bytes} = Manifests.read(Batches.manifests(b2)[name])
+      assert {:ok, ^bytes} = Manifests.render(name)
       refute bytes =~ "erl_compiler_options"
     end
 

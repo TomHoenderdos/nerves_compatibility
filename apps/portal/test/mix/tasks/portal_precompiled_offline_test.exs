@@ -161,7 +161,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     assert_received {:mix_shell, :error, ["warning: --root (version 2) expired at " <> _]}
     {:ok, root2, _} = dir |> Path.join("root2.json") |> File.read!() |> Root.verify_self()
     off_env = bundle |> Path.join("offline.json") |> File.read!() |> JSON.decode!()
-    assert {:ok, %{"manifests_v2" => %{"recon" => _}}} = Offline.verify(off_env, root2)
+    assert {:ok, %{"manifests" => %{"recon" => _}}} = Offline.verify(off_env, root2)
   end
 
   test "sign_offline refuses a batch issued more than a day ago", %{tmp_dir: dir, online: online} do
@@ -556,9 +556,9 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
   # A bundle: the named root as root.json, a batch signed by `key`, one manifest.
   defp make_bundle!(dir, key, root_file, issued \\ DateTime.utc_now()) do
     b = Path.join(dir, "bundle")
-    File.mkdir_p!(Path.join(b, "v2/manifests"))
+    File.mkdir_p!(Path.join(b, "manifests"))
     File.cp!(Path.join(dir, root_file), Path.join(b, "root.json"))
-    File.write!(Path.join(b, "v2/manifests/recon.json"), @manifest)
+    File.write!(Path.join(b, "manifests/recon.json"), @manifest)
     sha = Base.encode16(:crypto.hash(:sha256, @manifest), case: :lower)
 
     batch =
@@ -567,8 +567,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
         "sequence" => 1,
         "issued" => DateTime.to_iso8601(issued),
         "expires" => DateTime.to_iso8601(DateTime.add(issued, 24, :hour)),
-        "manifests" => %{},
-        "manifests_v2" => %{"recon" => sha}
+        "manifests" => %{"recon" => sha}
       })
 
     write_env!(Path.join(b, "batch.json"), batch, [key])

@@ -1,15 +1,16 @@
-defmodule PortalWeb.ApiSchemas.ManifestV2 do
-  @moduledoc "Precompiled manifest, format 2."
+defmodule PortalWeb.ApiSchemas.Manifest do
+  @moduledoc "Precompiled manifest."
   require OpenApiSpex
   alias OpenApiSpex.Schema
   alias PortalWeb.ApiSchemas.{ForeignLists, ManifestBuild, RelocatedLists}
 
   OpenApiSpex.schema(
     %{
-      title: "ManifestV2",
+      title: "Manifest",
       description:
-        "Format 2: a list of builds per version, one per target and toolchain. A client " <>
-          "that gets a `format` it does not know must fail rather than guess.",
+        "A list of builds per version, one per target and toolchain. `format` is always " <>
+          "`2`; a client refuses a document with any other `format`, or none, rather than " <>
+          "guess.",
       type: :object,
       properties: %{
         format: %Schema{type: :integer, enum: [2]},

@@ -1,7 +1,7 @@
 defmodule Portal.Pins.DeterministicTest do
   # `Portal.Pins.from_lock/2`'s `deterministic: true`: while the
   # `deterministic_builds_enabled` setting is on, a closure counts as served
-  # only when the format-2 manifest lists a deterministic sibling of it, and
+  # only when the manifest lists a deterministic sibling of it, and
   # one served without is queued as a pinned build (`no_sibling`), once.
   use Portal.DataCase, async: false
   use Oban.Testing, repo: Portal.Repo
@@ -235,7 +235,7 @@ defmodule Portal.Pins.DeterministicTest do
       Map.put(result, "deterministic_build", %{"status" => "skipped", "reason" => "did not hold"})
 
   defp deterministic_listed(name, version) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       %{"versions" => %{^version => %{"deterministic" => lists}}} -> lists
       _ -> nil
     end

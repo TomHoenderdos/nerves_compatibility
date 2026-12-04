@@ -11,8 +11,7 @@ defmodule PortalWeb.CatalogApiController do
   alias PortalWeb.ApiSchemas.{
     Error,
     FailingResponse,
-    ManifestV1,
-    ManifestV2,
+    Manifest,
     PackagesResponse,
     ReleaseIndexDoc,
     SignedEnvelope,
@@ -136,56 +135,33 @@ defmodule PortalWeb.CatalogApiController do
 
   operation :precompiled_manifest,
     tags: ["Precompiled"],
-    operation_id: "getManifestV1",
-    summary: "Precompiled manifest, format 1",
-    description:
-      "Every published version and target of a package with its files. Kept for existing " <>
-        "clients; new clients use format 2. Once a batch is signed, these are the exact bytes " <>
-        "the newest batch names, with their SHA-256 as the `etag`.",
-    parameters: [package: @package_param],
-    responses: [
-      ok: {"The manifest", "application/json", ManifestV1, headers: @etag_header},
-      not_modified: @not_modified,
-      not_found: {"The package has no precompiled files", "application/json", Error}
-    ]
-
-  def precompiled_manifest(conn, %{"package" => raw_package}) do
-    serve_manifest(conn, raw_package, &Batches.manifests/1, &Catalog.precompiled_manifest/1)
-  end
-
-  operation :precompiled_manifest_v2,
-    tags: ["Precompiled"],
-    operation_id: "getManifestV2",
-    summary: "Precompiled manifest, format 2",
+    operation_id: "getManifest",
+    summary: "Precompiled manifest",
     description:
       "A build list per version: one build per target, toolchain, system version, " <>
         "dependency lock and config variant, including toolchain builds for projects that " <>
         "are not Nerves projects. A named config variant (`build.config_variant`) is listed " <>
-        "only beside its served default build. Once a batch is signed, these are " <>
-        "the exact bytes its `manifests_v2` names, with their SHA-256 as the `etag`.",
+        "only beside its served default build. Once a batch is signed, these are the exact " <>
+        "bytes its `manifests` names, with their SHA-256 as the `etag`.",
     parameters: [package: @package_param],
     responses: [
-      ok: {"The manifest", "application/json", ManifestV2, headers: @etag_header},
+      ok: {"The manifest", "application/json", Manifest, headers: @etag_header},
       not_modified: @not_modified,
-      not_found: {"The package has no build format 2 can publish", "application/json", Error}
+      not_found: {"The package has no build a manifest can publish", "application/json", Error}
     ]
-
-  def precompiled_manifest_v2(conn, %{"package" => raw_package}) do
-    serve_manifest(conn, raw_package, &Batches.manifests_v2/1, &Catalog.precompiled_manifest_v2/1)
-  end
 
   # Per-name manifests change with every batch, so shared caches (a CDN) must
   # not store them: clients fetch by-sha manifests from content origins and
   # only these from the source.
-  defp serve_manifest(conn, raw_package, batch_map, live) do
+  def precompiled_manifest(conn, %{"package" => raw_package}) do
     package = String.replace_suffix(raw_package, ".json", "")
 
-    case stored_manifest(package, batch_map) do
+    case stored_manifest(package) do
       {:ok, sha, bytes} ->
         PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.quote_sha(sha), :private_short)
 
       :none ->
-        case live.(package) do
+        case Catalog.precompiled_manifest(package) do
           nil ->
             conn
             |> PrecompiledHTTP.no_store()
@@ -200,14 +176,14 @@ defmodule PortalWeb.CatalogApiController do
     end
   end
 
-  # The bytes the newest batch signed over, when a batch exists, from the map
-  # of the format asked for (`Batches.manifests/1` or `Batches.manifests_v2/1`).
-  # Before the first batch, or for a package the newest batch does not name,
-  # the live render stands in, without an etag; a client that verifies
-  # batches (elixir_precompiled) cannot use it, one that does not still can.
-  defp stored_manifest(package, batch_map) do
+  # The bytes the newest batch signed over, when a batch exists
+  # (`Batches.manifests/1`). Before the first batch, or for a package the
+  # newest batch does not name, the live render stands in, without an etag; a
+  # client that verifies batches (elixir_precompiled) cannot use it, one that
+  # does not still can.
+  defp stored_manifest(package) do
     with %{} = batch <- Batches.latest(),
-         sha when is_binary(sha) <- batch_map.(batch)[package],
+         sha when is_binary(sha) <- Batches.manifests(batch)[package],
          {:ok, bytes} <- Manifests.read(sha) do
       {:ok, sha, bytes}
     else
@@ -224,45 +200,27 @@ defmodule PortalWeb.CatalogApiController do
 
   operation :precompiled_manifest_by_sha,
     tags: ["Precompiled"],
-    operation_id: "getManifestV1BySha",
-    summary: "Precompiled manifest, format 1, by SHA-256",
+    operation_id: "getManifestBySha",
+    summary: "Precompiled manifest by SHA-256",
     description:
-      "The format-1 manifest bytes a signed batch named with this SHA-256 in `manifests`. " <>
+      "The manifest bytes a signed batch named with this SHA-256 in `manifests`. " <>
         "Content-addressed and immutable, so caches and content origins may keep it forever.",
     parameters: [sha: @by_sha_param],
     responses: [
-      ok: {"The manifest", "application/json", ManifestV1, headers: @etag_header},
+      ok: {"The manifest", "application/json", Manifest, headers: @etag_header},
       not_modified: @not_modified,
-      not_found:
-        {"No batch named a format-1 manifest with this digest", "application/json", Error}
+      not_found: {"No batch named a manifest with this digest", "application/json", Error}
     ]
 
-  def precompiled_manifest_by_sha(conn, %{"sha" => raw}), do: serve_by_sha(conn, raw, 1)
+  def precompiled_manifest_by_sha(conn, %{"sha" => raw}), do: serve_by_sha(conn, raw)
 
-  operation :precompiled_manifest_v2_by_sha,
-    tags: ["Precompiled"],
-    operation_id: "getManifestV2BySha",
-    summary: "Precompiled manifest, format 2, by SHA-256",
-    description:
-      "The format-2 manifest bytes a signed batch named with this SHA-256 in `manifests_v2`. " <>
-        "Content-addressed and immutable, so caches and content origins may keep it forever.",
-    parameters: [sha: @by_sha_param],
-    responses: [
-      ok: {"The manifest", "application/json", ManifestV2, headers: @etag_header},
-      not_modified: @not_modified,
-      not_found:
-        {"No batch named a format-2 manifest with this digest", "application/json", Error}
-    ]
-
-  def precompiled_manifest_v2_by_sha(conn, %{"sha" => raw}), do: serve_by_sha(conn, raw, 2)
-
-  # Only a sha some signed batch named in this format (`ManifestRefs`), and
-  # only bytes that still hash to it: a CDN pins whatever this returns for a
+  # Only a sha some signed batch named (`ManifestRefs`), and only bytes that
+  # still hash to it: a CDN pins whatever this returns for a
   # year, and the store also holds file blobs that only `files/` may serve.
   # Every miss looks the same, so the route is no oracle for what the store holds.
-  defp serve_by_sha(conn, raw, format) do
+  defp serve_by_sha(conn, raw) do
     with sha when is_binary(sha) <- by_sha_name(raw),
-         true <- ManifestRefs.named?(sha, format),
+         true <- ManifestRefs.named?(sha),
          {:ok, bytes} <- Manifests.read_intact(sha) do
       PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.quote_sha(sha), :immutable)
     else

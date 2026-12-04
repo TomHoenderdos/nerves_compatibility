@@ -1,5 +1,5 @@
 defmodule PortalWeb.ApiSchemas.RelocatedLists do
-  @moduledoc "A format-2 version's `relocated` object."
+  @moduledoc "A manifest version's `relocated` object."
   require OpenApiSpex
   alias OpenApiSpex.Schema
   alias PortalWeb.ApiSchemas.RelocatedManifestBuild

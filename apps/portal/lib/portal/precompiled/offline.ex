@@ -8,20 +8,18 @@ defmodule Portal.Precompiled.Offline do
 
   `check_bundle/2` is the signer's check and never trusts the bundle on its
   own: trust comes from the root the operator names. The batch must verify
-  under that root's `batch` role, and every manifest the bundle holds must
-  hash to the batch's entry; only those manifests are signed. The bundle's
+  under that root's `batch` role and carry no `manifests_v2` (a portal
+  before the single manifest format signed such a batch), and every
+  manifest the bundle holds must hash to the batch's entry and be a document
+  of `"format": 2`; only those manifests are signed. The bundle's
   `root.json` must be that same root, byte for byte in its payload, and is
   never used to verify.
   """
-  alias Portal.Precompiled.{Envelope, Root}
+  alias Portal.Precompiled.{Envelope, Manifests, Root}
 
   # A Hex package name; anything else in a batch is never turned into a path.
   @package ~r/\A[a-z][a-z0-9_]*\z/
   @sha ~r/\A[0-9a-f]{64}\z/
-  @maps [
-    {"manifests", ["manifests"], "format-1 manifest"},
-    {"manifests_v2", ["v2", "manifests"], "manifest"}
-  ]
 
   @spec payload(map(), pos_integer(), DateTime.t()) :: binary()
   def payload(batch, sequence, %DateTime{} = issued)
@@ -31,8 +29,7 @@ defmodule Portal.Precompiled.Offline do
       "kind" => "offline",
       "sequence" => sequence,
       "issued" => DateTime.to_iso8601(issued),
-      "manifests" => Map.get(batch, "manifests") || %{},
-      "manifests_v2" => Map.get(batch, "manifests_v2") || %{}
+      "manifests" => Map.get(batch, "manifests") || %{}
     })
   end
 
@@ -129,35 +126,34 @@ defmodule Portal.Precompiled.Offline do
          {:ok, {keys, t}} <- Root.role_keys(root, "batch"),
          {:ok, bytes} <- Envelope.verify(env, keys, t),
          {:ok, %{} = batch} <- JSON.decode(bytes) do
-      {:ok, batch}
+      current_batch(batch)
     else
       _ -> {:error, "batch.json does not verify under the trusted root"}
     end
   end
 
-  # Keeps the entries whose manifest the bundle holds and whose bytes hash to
-  # the entry. A bundle need not hold every manifest the batch names, only
-  # those its install needs; a held one that does not match refuses the bundle.
+  # A batch an older release signed carries `manifests_v2`, and its
+  # `manifests` names documents of a retired shape: the client refuses both
+  # such a batch and an offline document made from it, as it would this one.
+  defp current_batch(%{"manifests_v2" => _}),
+    do: {:error, "batch.json is from a portal before the single manifest format"}
+
+  defp current_batch(batch), do: {:ok, batch}
+
+  # Keeps the entries whose manifest the bundle holds (`manifests/<pkg>.json`)
+  # and whose bytes hash to the entry. A bundle need not hold every manifest
+  # the batch names, only those its install needs; a held one that does not
+  # match refuses the bundle.
   defp scope(dir, batch) do
-    result =
-      Enum.reduce_while(@maps, {:ok, batch}, fn {key, subdir, label}, {:ok, acc} ->
-        case held(dir, subdir, label, entries(batch, key)) do
-          {:ok, kept} -> {:cont, {:ok, Map.put(acc, key, kept)}}
-          error -> {:halt, error}
-        end
-      end)
-
-    case result do
-      {:ok, %{"manifests" => m1, "manifests_v2" => m2}} when m1 == %{} and m2 == %{} ->
-        {:error, "the bundle holds none of the batch's manifests"}
-
-      other ->
-        other
+    case held(dir, entries(batch)) do
+      {:ok, kept} when kept == %{} -> {:error, "the bundle holds none of the batch's manifests"}
+      {:ok, kept} -> {:ok, Map.put(batch, "manifests", kept)}
+      error -> error
     end
   end
 
-  defp entries(batch, key) do
-    case Map.get(batch, key) do
+  defp entries(batch) do
+    case Map.get(batch, "manifests") do
       %{} = map -> Enum.filter(map, &plain_entry?/1)
       _ -> []
     end
@@ -166,19 +162,35 @@ defmodule Portal.Precompiled.Offline do
   defp plain_entry?({name, sha}),
     do: is_binary(name) and is_binary(sha) and name =~ @package and sha =~ @sha
 
-  defp held(dir, subdir, label, entries) do
+  defp held(dir, entries) do
     Enum.reduce_while(entries, {:ok, %{}}, fn {name, sha}, {:ok, acc} ->
-      case read(dir, subdir ++ [name <> ".json"]) do
-        {:ok, bytes} -> keep(acc, name, sha, sha256(bytes) == sha, label)
+      case read(dir, ["manifests", name <> ".json"]) do
+        {:ok, bytes} -> keep(acc, name, sha, bytes)
         {:error, _} -> {:cont, {:ok, acc}}
       end
     end)
   end
 
-  defp keep(acc, name, sha, true, _label), do: {:cont, {:ok, Map.put(acc, name, sha)}}
+  # A held manifest must be the batch's bytes, and a document of the one
+  # format clients read: a signed offline document never expires, so one
+  # that names anything else would be dead on every device.
+  defp keep(acc, name, sha, bytes) do
+    cond do
+      sha256(bytes) != sha ->
+        {:halt, {:error, "manifest #{name} does not match the batch"}}
 
-  defp keep(_acc, name, _sha, false, label),
-    do: {:halt, {:error, "#{label} #{name} does not match the batch"}}
+      not current_format?(bytes) ->
+        {:halt, {:error, "manifest #{name} is not a manifest of format #{Manifests.format()}"}}
+
+      true ->
+        {:cont, {:ok, Map.put(acc, name, sha)}}
+    end
+  end
+
+  defp current_format?(bytes) do
+    format = Manifests.format()
+    match?({:ok, %{"format" => ^format, "versions" => %{}}}, JSON.decode(bytes))
+  end
 
   defp read_json(dir, parts) do
     with {:ok, body} <- read(dir, parts),

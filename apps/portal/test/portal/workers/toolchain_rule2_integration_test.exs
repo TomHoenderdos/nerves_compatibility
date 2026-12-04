@@ -8,7 +8,7 @@ defmodule Portal.Workers.ToolchainRule2IntegrationTest do
   without its optional dependencies, LiveView passes without them, and
   LiveView's `include` build stays skipped because a closure dependency
   (fine) observed the host. Each build goes through
-  `Portal.Builder.build/1`, `Ingestion.ingest_toolchain/2` and the format-2
+  `Portal.Builder.build/1`, `Ingestion.ingest_toolchain/2` and the
   manifest, on both toolchain images. Excluded from `mix test` by default:
 
       mix test --include integration apps/portal/test/portal/workers/toolchain_rule2_integration_test.exs
@@ -156,7 +156,7 @@ defmodule Portal.Workers.ToolchainRule2IntegrationTest do
 
   defp served(package, version) do
     assert %{"versions" => %{^version => %{"builds" => builds}}} =
-             Catalog.precompiled_manifest_v2(package)
+             Catalog.precompiled_manifest(package)
 
     Enum.filter(builds, &(&1["target"] == "pure_elixir"))
   end

@@ -122,7 +122,9 @@ defmodule Portal.Builders.RemoteIntegrationTest do
 
     assert Catalog.precompiled_manifest("jason") == nil
     {:ok, _builder} = Builders.set_publishing(builder, true)
-    assert %{versions: %{"1.4.4" => _}} = Catalog.precompiled_manifest("jason")
+
+    assert %{"versions" => %{"1.4.4" => %{"builds" => [_ | _]}}} =
+             Catalog.precompiled_manifest("jason")
   end
 
   defp docker_running? do

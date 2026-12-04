@@ -20,14 +20,7 @@ defmodule PortalWeb.ApiSchemas.BatchPayload do
         expires: %Schema{type: :string, format: :"date-time"},
         manifests: %Schema{
           type: :object,
-          description: "Format-1 manifest SHA-256 keyed by package name.",
-          additionalProperties: %Schema{type: :string}
-        },
-        manifests_v2: %Schema{
-          type: :object,
-          description:
-            "Format-2 manifest SHA-256 keyed by package name. Absent from batches signed " <>
-              "before format 2.",
+          description: "Manifest SHA-256 keyed by package name.",
           additionalProperties: %Schema{type: :string}
         },
         content: %Schema{

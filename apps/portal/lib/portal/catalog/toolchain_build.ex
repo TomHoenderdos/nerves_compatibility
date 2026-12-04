@@ -35,7 +35,7 @@ defmodule Portal.Catalog.ToolchainBuild do
   of that shape. Its `optional_deps` also records `world` and `rounds`. A
   world row is served only in a manifest's `builds_closure` list, which
   only clients that check the whole env closure read
-  (`Portal.Catalog.manifest_v2/1`); it is wanted only while the
+  (`Portal.Catalog.precompiled_manifest/1`); it is wanted only while the
   `world_variants_enabled` setting is on (`Portal.Toolchains.worlds/0`).
 
   A newer release may store a variant this one does not know (`variants/0`).
@@ -481,7 +481,7 @@ defmodule Portal.Catalog.ToolchainBuild do
     # S10 fix round 1: the modules a passing build's compile defined outside
     # its ebin (`NccWorker.Portability.DefinedModules`), sorted; nil when
     # they cannot be told, or before they were recorded. With the ebin they
-    # are the package's exact module list, which format 2 serves.
+    # are the package's exact module list, which the manifest serves.
     attribute :defined_modules, {:array, :string} do
       public?(true)
     end
@@ -557,7 +557,7 @@ defmodule Portal.Catalog.ToolchainBuild do
 
     # The manager Mix built the package with ("mix", "rebar3" or "make"), as
     # the worker's trace recorded it (precompiled judge refinements, item
-    # 1); nil when unknown. Published as the format-2 `build.manager`, which
+    # 1); nil when unknown. Published as the manifest's `build.manager`, which
     # a client compares with its own `Mix.Dep.manager`.
     attribute :manager, :string do
       public?(true)

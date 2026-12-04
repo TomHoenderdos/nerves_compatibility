@@ -22,7 +22,8 @@ defmodule Portal.Catalog.CompileInputsTest do
 
   defp name, do: "ci_tc_#{System.unique_integer([:positive])}"
 
-  # The fixture run with the deps lock and package checksum format 2 requires.
+  # The fixture run with the deps lock and package checksum a manifest build
+  # requires.
   defp result_fixture do
     @fixture
     |> File.read!()
@@ -36,10 +37,10 @@ defmodule Portal.Catalog.CompileInputsTest do
     tb = ingest_toolchain_build(name, "0.3.0", compile_inputs: @host)
     assert tb.compile_inputs == @host
 
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert %{"builds" => [], "builds_with_inputs" => [build]} = manifest["versions"]["0.3.0"]
     assert build["build"]["compile_inputs"] == @host
-    assert_api_schema(manifest, "ManifestV2")
+    assert_api_schema(manifest, "Manifest")
   end
 
   test "a build with a config_order item is published under builds_with_inputs" do
@@ -58,9 +59,9 @@ defmodule Portal.Catalog.CompileInputsTest do
 
     tb = ingest_toolchain_build(name, "0.3.0", compile_inputs: order)
     assert tb.compile_inputs == order
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert %{"builds" => [], "builds_with_inputs" => [_]} = manifest["versions"]["0.3.0"]
-    assert_api_schema(manifest, "ManifestV2")
+    assert_api_schema(manifest, "Manifest")
   end
 
   test "a build with a platform_define item is published under builds_with_inputs" do
@@ -69,10 +70,10 @@ defmodule Portal.Catalog.CompileInputsTest do
 
     tb = ingest_toolchain_build(name, "0.3.0", compile_inputs: define)
     assert tb.compile_inputs == define
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert %{"builds" => [], "builds_with_inputs" => [build]} = manifest["versions"]["0.3.0"]
     assert build["build"]["compile_inputs"] == define
-    assert_api_schema(manifest, "ManifestV2")
+    assert_api_schema(manifest, "Manifest")
   end
 
   test "a build with an endian item is published under builds_with_inputs" do
@@ -81,10 +82,10 @@ defmodule Portal.Catalog.CompileInputsTest do
 
     tb = ingest_toolchain_build(name, "0.3.0", compile_inputs: endian)
     assert tb.compile_inputs == endian
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert %{"builds" => [], "builds_with_inputs" => [build]} = manifest["versions"]["0.3.0"]
     assert build["build"]["compile_inputs"] == endian
-    assert_api_schema(manifest, "ManifestV2")
+    assert_api_schema(manifest, "Manifest")
   end
 
   test "a build with an os_type item, with or without the name, is published under builds_with_inputs" do
@@ -95,33 +96,32 @@ defmodule Portal.Catalog.CompileInputsTest do
       name = name()
       tb = ingest_toolchain_build(name, version, compile_inputs: [os_type])
       assert tb.compile_inputs == [os_type]
-      manifest = Catalog.precompiled_manifest_v2(name)
+      manifest = Catalog.precompiled_manifest(name)
       assert %{"builds" => [], "builds_with_inputs" => [build]} = manifest["versions"][version]
       assert build["build"]["compile_inputs"] == [os_type]
-      assert_api_schema(manifest, "ManifestV2")
+      assert_api_schema(manifest, "Manifest")
     end
   end
 
-  # Review S5 N6: a client before 0.6.0 reads `builds` and format 1 only,
-  # and compares no compile input, so a build whose only input is
-  # `config_all` must never be there.
+  # Review S5 N6: a client before 0.6.0 reads `builds` only, and compares no
+  # compile input, so a build whose only input is `config_all` must never be
+  # there.
   test "a build whose only input is config_all is published under builds_with_inputs only" do
     name = name()
     all = [%{"kind" => "config_all", "app" => "tz", "entries" => []}]
     tb = ingest_toolchain_build(name, "0.3.0", compile_inputs: all)
     assert tb.compile_inputs == all
 
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert %{"builds" => [], "builds_with_inputs" => [build]} = manifest["versions"]["0.3.0"]
     assert build["build"]["compile_inputs"] == all
-    assert_api_schema(manifest, "ManifestV2")
-    assert Catalog.precompiled_manifest(name) == nil
+    assert_api_schema(manifest, "Manifest")
   end
 
   test "a build whose inputs need no check stays under builds, with the field" do
     name = name()
     ingest_toolchain_build(name, "0.3.0", compile_inputs: @own)
-    version = Catalog.precompiled_manifest_v2(name)["versions"]["0.3.0"]
+    version = Catalog.precompiled_manifest(name)["versions"]["0.3.0"]
     assert [%{"build" => %{"compile_inputs" => @own}}] = version["builds"]
     refute Map.has_key?(version, "builds_with_inputs")
   end
@@ -129,7 +129,7 @@ defmodule Portal.Catalog.CompileInputsTest do
   test "a build made before the field renders exactly as before" do
     name = name()
     ingest_toolchain_build(name, "0.3.0")
-    [build] = Catalog.precompiled_manifest_v2(name)["versions"]["0.3.0"]["builds"]
+    [build] = Catalog.precompiled_manifest(name)["versions"]["0.3.0"]["builds"]
     refute Map.has_key?(build["build"], "compile_inputs")
   end
 
@@ -155,11 +155,11 @@ defmodule Portal.Catalog.CompileInputsTest do
       tb = ingest_toolchain_build(name, "0.3.0", compile_env: [], compile_inputs: bad)
       assert tb.compile_inputs == [%{"kind" => "config_unrecorded"}]
       assert tb.compile_env == nil
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
     end
   end
 
-  test "format 1 and format 2's builds never list a run result with malformed inputs" do
+  test "the manifest's builds never list a run result with malformed inputs" do
     bad = @host ++ [%{"kind" => "config_order", "app" => "", "path" => ["k"]}]
 
     result =
@@ -170,10 +170,9 @@ defmodule Portal.Catalog.CompileInputsTest do
     ingest_with_artifact(result)
     name = result["package"]["name"]
     version = result["package"]["version"]
-    %{v1: v1, v2: v2} = Catalog.precompiled_manifests(name)
+    manifest = Catalog.precompiled_manifest(name)
 
-    refute v1 && Map.has_key?(v1.versions[version] || %{}, "nerves_system_rpi4")
-    builds = (v2 && v2["versions"][version]["builds"]) || []
+    builds = (manifest && manifest["versions"][version]["builds"]) || []
     refute Enum.any?(builds, &(&1["target"] == "nerves_system_rpi4"))
   end
 
@@ -184,7 +183,7 @@ defmodule Portal.Catalog.CompileInputsTest do
     assert tb.compile_env == env
   end
 
-  test "format 1 never lists a run result that needs a check" do
+  test "a run result that needs a check is listed under builds_with_inputs only" do
     result =
       result_fixture()
       |> put_in(["systems", "nerves_system_rpi4", "compile_inputs"], [%{"kind" => "env_all"}])
@@ -193,16 +192,17 @@ defmodule Portal.Catalog.CompileInputsTest do
     ingest_with_artifact(result)
     name = result["package"]["name"]
     version = result["package"]["version"]
-    %{v1: v1, v2: v2} = Catalog.precompiled_manifests(name)
-
-    refute v1 && Map.has_key?(v1.versions[version] || %{}, "nerves_system_rpi4")
+    manifest = Catalog.precompiled_manifest(name)
 
     assert Enum.any?(
-             v2["versions"][version]["builds_with_inputs"] || [],
+             manifest["versions"][version]["builds_with_inputs"] || [],
              &(&1["target"] == "nerves_system_rpi4")
            )
 
-    refute Enum.any?(v2["versions"][version]["builds"], &(&1["target"] == "nerves_system_rpi4"))
+    refute Enum.any?(
+             manifest["versions"][version]["builds"],
+             &(&1["target"] == "nerves_system_rpi4")
+           )
   end
 
   test "a change to compile_inputs changes the package's fingerprint" do
@@ -233,7 +233,7 @@ defmodule Portal.Catalog.CompileInputsTest do
       compile_inputs: @host
     )
 
-    version = Catalog.precompiled_manifest_v2(name)["versions"]["0.3.0"]
+    version = Catalog.precompiled_manifest(name)["versions"]["0.3.0"]
     assert [%{"build" => plain}] = version["builds"]
     assert plain["compile_inputs"] == []
     assert [%{"build" => checked}] = version["builds_with_inputs"]

@@ -69,24 +69,48 @@ defmodule Portal.Precompiled.BatchesTest do
     assert Batches.manifests(batch) == %{name => sha}
   end
 
-  test "the payload keeps version 1 and names format-2 manifests in manifests_v2" do
+  # One map, `manifests`, names every package's manifest, a run's and a
+  # toolchain build's alike; the payload has no other manifest map.
+  test "the payload keeps version 1 and names every manifest in manifests alone" do
     run = ingest_with_artifact()
     name = run["package"]["name"]
     tc_only = "tc_batch_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(tc_only, "0.3.0")
+    raw = "raw_#{System.unique_integer([:positive])}"
 
-    assert {:ok, batch} = Batches.build_and_sign()
+    # The fixture run as it is: no package checksum or compile_env, so no
+    # build a client can match and no manifest at all.
+    "../../support/fixtures/result.json"
+    |> Path.expand(__DIR__)
+    |> File.read!()
+    |> Jason.decode!()
+    |> put_in(["package", "name"], raw)
+    |> Map.put("run_id", "#{raw}-run")
+    |> ingest_with_artifact()
+
+    # The package with files and no manifest is left out quietly: legacy
+    # runs like it would otherwise log a line each in every batch.
+    {{:ok, batch}, log} = with_log(fn -> Batches.build_and_sign() end)
+    refute log =~ raw
+    refute log =~ "Dropping"
+    assert raw in Portal.Catalog.packages_with_precompiled_files()
     doc = JSON.decode!(batch.payload)
 
     assert doc["version"] == 1
-    assert Map.keys(doc["manifests"]) == [name]
-    # The fixture run has no toolchain keys, so only the toolchain build is in format 2.
-    assert Map.keys(doc["manifests_v2"]) == [tc_only]
 
-    {:ok, bytes} = Manifests.read(doc["manifests_v2"][tc_only])
-    assert {:ok, ^bytes} = Manifests.render_v2(tc_only)
-    assert JSON.decode!(bytes)["format"] == 2
-    assert Batches.manifests_v2(batch) == doc["manifests_v2"]
+    assert doc |> Map.drop(["content", "systems", "release_index"]) |> Map.keys() |> Enum.sort() ==
+             ["expires", "issued", "manifests", "sequence", "version"]
+
+    assert doc["manifests"] |> Map.keys() |> Enum.sort() == Enum.sort([name, tc_only])
+
+    for package <- [name, tc_only] do
+      {:ok, bytes} = Manifests.read(doc["manifests"][package])
+      assert {:ok, ^bytes} = Manifests.render(package)
+      assert JSON.decode!(bytes)["format"] == 2
+    end
+
+    assert Batches.manifests(batch) == doc["manifests"]
+    assert batch.manifest_count == 2
   end
 
   test "sequence increments and latest is the newest" do
@@ -128,8 +152,7 @@ defmodule Portal.Precompiled.BatchesTest do
       {second, {:ok, b2}} = count_queries(fn -> Batches.build_and_sign() end)
 
       assert Batches.manifests(b2) == Batches.manifests(b1)
-      assert Batches.manifests_v2(b2) == Batches.manifests_v2(b1)
-      assert map_size(Batches.manifests_v2(b2)) == 2
+      assert map_size(Batches.manifests(b2)) == 3
       assert_stored_bytes_are_fresh_renders(b2)
       assert Map.has_key?(Batches.manifests(b2), name)
 
@@ -186,8 +209,7 @@ defmodule Portal.Precompiled.BatchesTest do
       blob = ArtifactStore.blob_path(@artifact_sha)
       File.rm!(blob)
 
-      {{:ok, b1}, log} = with_log(fn -> Batches.build_and_sign() end)
-      assert log =~ "Dropping #{name}"
+      {:ok, b1} = Batches.build_and_sign()
       refute Map.has_key?(Batches.manifests(b1), name)
 
       File.write!(blob, "precompiled-beam")
@@ -243,8 +265,8 @@ defmodule Portal.Precompiled.BatchesTest do
       Application.put_env(:portal, Batches, lanes: 4)
       {:ok, b2} = Batches.build_and_sign()
 
-      assert Batches.manifests_v2(b2) == Batches.manifests_v2(b1)
-      assert names -- Map.keys(Batches.manifests_v2(b2)) == []
+      assert Batches.manifests(b2) == Batches.manifests(b1)
+      assert names -- Map.keys(Batches.manifests(b2)) == []
       assert_stored_bytes_are_fresh_renders(b2)
     end
 
@@ -315,6 +337,59 @@ defmodule Portal.Precompiled.BatchesTest do
       {within, {:ok, _}} = render_spans(fn -> Batches.build_and_sign() end)
       assert most_at_once(within) > 1
     end
+
+    # The first batch after the single manifest format deploys renders
+    # everything (an empty memo) while the newest batch is still one an older
+    # release signed: its `manifests` named documents of a retired, much
+    # smaller shape. Weighed by those, every package would look light and the
+    # renders would start together. Only a sha a batch named under the current
+    # format weighs; any other is a size nobody knows.
+    test "a newest batch of a retired format weighs no render", %{names: names} do
+      retired =
+        Map.new(names, fn name ->
+          {:ok, sha} = Manifests.store(~s({"versions":{"0.1.0":{}},"name":"#{name}"}))
+
+          Portal.Repo.query!(
+            "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) " <>
+              "VALUES ($1, 1, 1) ON CONFLICT DO NOTHING",
+            [sha]
+          )
+
+          {name, sha}
+        end)
+
+      insert_retired_batch!(retired)
+
+      # The retired documents are far under `heavy_bytes`; every current one
+      # is over it, and over the budget too.
+      Application.put_env(:portal, Batches, lanes: 3, heavy_bytes: 200, heavy_budget_bytes: 200)
+      {spans, {:ok, batch}} = render_spans(fn -> Batches.build_and_sign() end)
+
+      assert map_size(spans) >= 6
+      assert most_at_once(spans) == 1
+
+      for name <- names do
+        {:ok, bytes} = Manifests.read(Batches.manifests(batch)[name])
+        assert byte_size(bytes) > 200
+      end
+    end
+  end
+
+  # A batch row as an older release signed it, its `manifests` naming
+  # `retired`, without a signature anyone checks here.
+  defp insert_retired_batch!(retired) do
+    now = DateTime.utc_now()
+
+    Portal.Precompiled.Batch
+    |> Ash.Changeset.for_create(:create, %{
+      sequence: 1,
+      issued_at: now,
+      expires_at: DateTime.add(now, 1, :day),
+      payload: JSON.encode!(%{"version" => 1, "sequence" => 1, "manifests" => retired}),
+      signatures: [],
+      manifest_count: map_size(retired)
+    })
+    |> Ash.create!(domain: Portal.Precompiled)
   end
 
   defp build, do: Batches.build_and_sign()
@@ -446,8 +521,8 @@ defmodule Portal.Precompiled.BatchesTest do
       %{name: name, default: default}
     end
 
-    defp v2_builds(batch, name) do
-      case Batches.manifests_v2(batch)[name] do
+    defp signed_builds(batch, name) do
+      case Batches.manifests(batch)[name] do
         nil ->
           []
 
@@ -466,45 +541,45 @@ defmodule Portal.Precompiled.BatchesTest do
       )
     end
 
-    test "the batch signs the bytes the format-2 route serves", %{name: name} do
+    test "the batch signs the bytes the manifest route serves", %{name: name} do
       variant!(name, "phx_dev")
 
       assert {:ok, batch} = Batches.build_and_sign()
-      sha = JSON.decode!(batch.payload)["manifests_v2"][name]
+      sha = JSON.decode!(batch.payload)["manifests"][name]
       {:ok, bytes} = Manifests.read(sha)
       assert length(JSON.decode!(bytes)["versions"]["1.0.0"]["builds"]) == 2
-      assert {:ok, ^bytes} = Manifests.render_v2(name)
+      assert {:ok, ^bytes} = Manifests.render(name)
       assert_stored_bytes_are_fresh_renders(batch)
     end
 
     test "adding a variant renders the package again", %{name: name} do
       {:ok, b1} = Batches.build_and_sign()
-      assert length(v2_builds(b1, name)) == 1
+      assert length(signed_builds(b1, name)) == 1
 
       variant!(name, "phx_prod")
 
       {:ok, b2} = Batches.build_and_sign()
-      assert Batches.manifests_v2(b2)[name] != Batches.manifests_v2(b1)[name]
-      assert length(v2_builds(b2, name)) == 2
+      assert Batches.manifests(b2)[name] != Batches.manifests(b1)[name]
+      assert length(signed_builds(b2, name)) == 2
       assert_stored_bytes_are_fresh_renders(b2)
     end
 
     test "revoking the default withdraws its variants in the same batch", ctx do
       variant!(ctx.name, "phx_prod")
       {:ok, b1} = Batches.build_and_sign()
-      assert length(v2_builds(b1, ctx.name)) == 2
+      assert length(signed_builds(b1, ctx.name)) == 2
 
       ctx.default |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update!(domain: Portal.Catalog)
 
       {:ok, b2} = Batches.build_and_sign()
-      assert v2_builds(b2, ctx.name) == []
-      refute Map.has_key?(Batches.manifests_v2(b2), ctx.name)
+      assert signed_builds(b2, ctx.name) == []
+      refute Map.has_key?(Batches.manifests(b2), ctx.name)
     end
 
     test "a default whose mark is lost in another transaction withdraws its variants", ctx do
       variant!(ctx.name, "phx_prod")
       {:ok, b1} = Batches.build_and_sign()
-      assert length(v2_builds(b1, ctx.name)) == 2
+      assert length(signed_builds(b1, ctx.name)) == 2
 
       # A raw upsert's leftover mark: `updated_at` stays as it was.
       {:ok, _} =
@@ -516,14 +591,14 @@ defmodule Portal.Precompiled.BatchesTest do
         end)
 
       {:ok, b2} = Batches.build_and_sign()
-      assert v2_builds(b2, ctx.name) == []
-      refute Map.has_key?(Batches.manifests_v2(b2), ctx.name)
+      assert signed_builds(b2, ctx.name) == []
+      refute Map.has_key?(Batches.manifests(b2), ctx.name)
     end
 
     test "a variant whose own mark is lost is withdrawn alone", ctx do
       variant = variant!(ctx.name, "phx_prod")
       {:ok, b1} = Batches.build_and_sign()
-      assert length(v2_builds(b1, ctx.name)) == 2
+      assert length(signed_builds(b1, ctx.name)) == 2
 
       {:ok, _} =
         Repo.transaction(fn ->
@@ -534,7 +609,7 @@ defmodule Portal.Precompiled.BatchesTest do
         end)
 
       {:ok, b2} = Batches.build_and_sign()
-      assert [build] = v2_builds(b2, ctx.name)
+      assert [build] = signed_builds(b2, ctx.name)
       refute Map.has_key?(build["build"], "config_variant")
       assert_stored_bytes_are_fresh_renders(b2)
     end
@@ -674,23 +749,17 @@ defmodule Portal.Precompiled.BatchesTest do
       assert systems.(b2) != systems.(b1)
       assert {:ok, _} = Portal.Precompiled.SystemAbi.stored(systems.(b1))
       assert {:ok, _} = Portal.Precompiled.SystemAbi.stored(systems.(b2))
-      assert map_size(Batches.manifests_v2(b2)) > 0
-      assert Batches.manifests_v2(b2) == Batches.manifests_v2(b1)
+      assert map_size(Batches.manifests(b2)) == 2
       assert Batches.manifests(b2) == Batches.manifests(b1)
     end
   end
 
-  # Every manifest the batch names, in both formats, is in the store as exactly
-  # the bytes a fresh render of the package gives now.
+  # Every manifest the batch names is in the store as exactly the bytes a
+  # fresh render of the package gives now.
   defp assert_stored_bytes_are_fresh_renders(batch) do
     for {name, sha} <- Batches.manifests(batch) do
       assert {:ok, bytes} = Manifests.read(sha)
       assert {:ok, ^bytes} = Manifests.render(name)
-    end
-
-    for {name, sha} <- Batches.manifests_v2(batch) do
-      assert {:ok, bytes} = Manifests.read(sha)
-      assert {:ok, ^bytes} = Manifests.render_v2(name)
     end
   end
 

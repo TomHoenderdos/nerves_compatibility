@@ -30,7 +30,12 @@ defmodule PortalWeb.CatalogApiControllerTest do
     :ok
   end
 
-  defp result_fixture, do: @fixture |> File.read!() |> Jason.decode!()
+  defp result_fixture, do: @fixture |> File.read!() |> Jason.decode!() |> keyed()
+
+  # The builds of `target` the manifest lists for `version`.
+  defp target_builds(body, version, target) do
+    body["versions"][version]["builds"] |> Enum.filter(&(&1["target"] == target))
+  end
 
   test "unknown badge names are escaped as XML text", %{conn: conn} do
     name = "</title><script>window.badge_marker=1</script><title>&"
@@ -174,11 +179,11 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     conn = get(conn, "/api/precompiled/manifests/jason.json")
     body = json_response(conn, 200)
-    assert_documented_response(conn, "getManifestV1")
+    assert_documented_response(conn, "getManifest")
 
+    assert body["format"] == 2
     assert is_binary(body["updated_at"])
-    assert %{"1.4.1" => version} = body["versions"]
-    assert %{"nerves_system_rpi4" => rpi4} = version
+    assert [rpi4] = target_builds(body, "1.4.1", "nerves_system_rpi4")
     assert [%{"path" => "ebin/jason.beam", "sha256" => ^sha}] = rpi4["ebin"]
     assert rpi4["priv"] == []
   end
@@ -190,17 +195,21 @@ defmodule PortalWeb.CatalogApiControllerTest do
     ingest_fixture_with_artifact()
 
     body = conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
-    rpi4 = body["versions"]["1.4.1"]["nerves_system_rpi4"]
+    assert [rpi4] = target_builds(body, "1.4.1", "nerves_system_rpi4")
 
     assert rpi4["build"] == %{
              "elixir" => "1.16.0",
              "otp" => "26",
+             "dep_env" => "prod",
+             "mix_target" => "rpi4",
              "system_version" => "1.24.0",
              "run_id" => "fixture-jason-1.4.1",
              "image_digest" => "sha256:precompiled",
              "deps" => %{},
-             "compile_env" => nil,
-             "package_checksum" => nil
+             "compile_env" => [],
+             "package_checksum" => "outer",
+             "native" => false,
+             "portable" => true
            }
   end
 
@@ -218,10 +227,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     resp = get(conn, "/api/precompiled/manifests/#{result["package"]["name"]}.json")
     body = json_response(resp, 200)
-    assert_documented_response(resp, "getManifestV1")
+    assert_documented_response(resp, "getManifest")
 
-    build =
-      get_in(body, ["versions", result["package"]["version"], "nerves_system_rpi4", "build"])
+    assert [%{"build" => build}] =
+             target_builds(body, result["package"]["version"], "nerves_system_rpi4")
 
     assert build["package_checksum"] == "deadbeef"
 
@@ -230,7 +239,9 @@ defmodule PortalWeb.CatalogApiControllerTest do
            ]
   end
 
-  test "a malformed compile_env entry stores none for that system", %{conn: conn} do
+  # A client cannot match a build without its compile_env, so the manifest
+  # lists none: the run's only passing target leaves the package without one.
+  test "a malformed compile_env entry stores none and lists no build", %{conn: conn} do
     result =
       result_fixture()
       |> update_in(
@@ -240,18 +251,15 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     ingest_fixture_with_artifact(result)
 
-    body =
-      conn
-      |> get("/api/precompiled/manifests/#{result["package"]["name"]}.json")
-      |> json_response(200)
+    assert %{rows: [[nil]]} =
+             Portal.Repo.query!(
+               "SELECT compile_env FROM catalog_system_results WHERE system_pkg = $1",
+               ["nerves_system_rpi4"]
+             )
 
-    assert get_in(body, [
-             "versions",
-             result["package"]["version"],
-             "nerves_system_rpi4",
-             "build",
-             "compile_env"
-           ]) == nil
+    assert conn
+           |> get("/api/precompiled/manifests/#{result["package"]["name"]}.json")
+           |> json_response(404)
   end
 
   # Dependencies' macros are expanded into the package's BEAMs, so an entry is
@@ -278,8 +286,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     resp = get(conn, "/api/precompiled/manifests/jason.json")
     body = json_response(resp, 200)
-    assert_documented_response(resp, "getManifestV1")
-    assert body["versions"]["1.4.1"]["nerves_system_rpi4"]["build"]["deps"] == deps_lock
+    assert_documented_response(resp, "getManifest")
+
+    assert [%{"build" => %{"deps" => ^deps_lock}}] =
+             target_builds(body, "1.4.1", "nerves_system_rpi4")
   end
 
   # The per-target optional-dependency pass can leave a passing target with
@@ -320,9 +330,9 @@ defmodule PortalWeb.CatalogApiControllerTest do
       })
 
     body = conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
-    version = body["versions"]["1.4.1"]
 
-    assert version["nerves_system_rpi4"]["build"]["deps"] == system_lock
+    assert [%{"build" => %{"deps" => ^system_lock}}] =
+             target_builds(body, "1.4.1", "nerves_system_rpi4")
   end
 
   # A partial run copies the systems it did not rebuild from the previous run.
@@ -383,22 +393,27 @@ defmodule PortalWeb.CatalogApiControllerTest do
     end
 
     body = conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
-    version = body["versions"]["1.4.1"]
+    assert [rpi4] = target_builds(body, "1.4.1", "nerves_system_rpi4")
 
-    assert version["nerves_system_rpi4"]["build"] == %{
+    assert rpi4["build"] == %{
              "elixir" => "1.16.0",
              "otp" => "26",
+             "dep_env" => "prod",
+             "mix_target" => "rpi4",
              "system_version" => "1.24.0",
              "run_id" => "builder",
              "image_digest" => "sha256:first",
              "deps" => old_lock,
-             "compile_env" => nil,
-             "package_checksum" => nil
+             "compile_env" => [],
+             "package_checksum" => "outer",
+             "native" => false,
+             "portable" => true
            }
 
-    assert version["nerves_system_x86_64"]["build"]["run_id"] == "carrier"
-    assert version["nerves_system_x86_64"]["build"]["elixir"] == "1.18.4"
-    assert version["nerves_system_x86_64"]["build"]["deps"] == new_lock
+    assert [x86_64] = target_builds(body, "1.4.1", "nerves_system_x86_64")
+    assert x86_64["build"]["run_id"] == "carrier"
+    assert x86_64["build"]["elixir"] == "1.18.4"
+    assert x86_64["build"]["deps"] == new_lock
   end
 
   # Runs are read newest first; merging each older one over the result made
@@ -432,7 +447,9 @@ defmodule PortalWeb.CatalogApiControllerTest do
     end
 
     body = conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
-    assert body["versions"]["1.4.1"]["nerves_system_rpi4"]["build"]["run_id"] == "new-run"
+
+    assert [%{"build" => %{"run_id" => "new-run"}}] =
+             target_builds(body, "1.4.1", "nerves_system_rpi4")
   end
 
   # Builders ingest into the shared database but keep blobs in their own
@@ -529,7 +546,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     File.rm!(ArtifactStore.blob_path(new_sha))
 
     body = conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
-    rpi4 = body["versions"]["1.4.1"]["nerves_system_rpi4"]
+    assert [rpi4] = target_builds(body, "1.4.1", "nerves_system_rpi4")
     assert rpi4["build"]["run_id"] == "old-run"
     assert [%{"sha256" => ^old_sha}] = rpi4["ebin"]
   end
@@ -605,10 +622,11 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     resp = get(conn, "/api/precompiled/manifests/jason.json")
     body = json_response(resp, 200)
-    assert_documented_response(resp, "getManifestV1")
-    assert %{"pure_elixir" => entry} = body["versions"]["1.4.1"]
+    assert_documented_response(resp, "getManifest")
+    assert [entry] = target_builds(body, "1.4.1", "pure_elixir")
     assert [%{"path" => "ebin/jason.beam", "sha256" => ^sha}] = entry["ebin"]
     assert entry["build"]["elixir"] == "1.16.0"
+    assert entry["build"]["mix_target"] == "host"
   end
 
   # The bug this guards: a `.beam` is routinely byte-identical across targets,
@@ -629,9 +647,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     on_exit(fn -> File.rm_rf(dir) end)
 
     result =
-      @fixture
-      |> File.read!()
-      |> Jason.decode!()
+      result_fixture()
       |> update_in(["systems", "nerves_system_x86_64"], fn sys ->
         sys
         |> Map.put("status", "pass")
@@ -657,20 +673,18 @@ defmodule PortalWeb.CatalogApiControllerTest do
       |> get("/api/precompiled/manifests/jason.json")
       |> json_response(200)
 
-    assert %{"1.4.1" => version} = body["versions"]
-
     for system <- ["nerves_system_rpi4", "nerves_system_x86_64"] do
-      assert %{^system => manifest} = version
-      assert [%{"path" => "ebin/jason.beam", "sha256" => ^sha}] = manifest["ebin"]
+      assert [build] = target_builds(body, "1.4.1", system)
+      assert [%{"path" => "ebin/jason.beam", "sha256" => ^sha}] = build["ebin"]
     end
   end
 
-  test "GET /api/precompiled/v2/manifests/:package.json returns format 2", %{conn: conn} do
+  test "GET /api/precompiled/manifests/:package.json lists a toolchain build", %{conn: conn} do
     ingest_toolchain_build("jason", "1.4.1")
 
-    resp = get(conn, "/api/precompiled/v2/manifests/jason.json")
+    resp = get(conn, "/api/precompiled/manifests/jason.json")
     body = json_response(resp, 200)
-    assert_documented_response(resp, "getManifestV2")
+    assert_documented_response(resp, "getManifest")
 
     assert body["format"] == 2
     assert is_binary(body["updated_at"])
@@ -678,7 +692,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     assert build["build"]["dep_env"] == "prod"
   end
 
-  test "GET /api/precompiled/v2/manifests/:package.json documents a named config variant", %{
+  test "GET /api/precompiled/manifests/:package.json documents a named config variant", %{
     conn: conn
   } do
     drop_legacy_identity_index!()
@@ -690,9 +704,9 @@ defmodule PortalWeb.CatalogApiControllerTest do
       compile_env_rule: 1
     )
 
-    resp = get(conn, "/api/precompiled/v2/manifests/jason.json")
+    resp = get(conn, "/api/precompiled/manifests/jason.json")
     body = json_response(resp, 200)
-    assert_documented_response(resp, "getManifestV2")
+    assert_documented_response(resp, "getManifest")
 
     assert %{"1.4.1" => %{"builds" => builds}} = body["versions"]
 
@@ -702,12 +716,14 @@ defmodule PortalWeb.CatalogApiControllerTest do
            ]
   end
 
-  test "GET /api/precompiled/v2/manifests is 404 without format-2 builds", %{conn: conn} do
-    ingest_fixture_with_artifact()
+  # A run without a package checksum or a target's compile_env has no build a
+  # client can match.
+  test "GET /api/precompiled/manifests is 404 for a run with no build to list", %{conn: conn} do
+    ingest_fixture_with_artifact(@fixture |> File.read!() |> Jason.decode!())
 
-    resp = get(conn, "/api/precompiled/v2/manifests/jason.json")
+    resp = get(conn, "/api/precompiled/manifests/jason.json")
     assert json_response(resp, 404)
-    assert_documented_response(resp, "getManifestV2")
+    assert_documented_response(resp, "getManifest")
   end
 
   test "GET /api/precompiled/manifests is a documented 404 for an unknown package", %{
@@ -715,7 +731,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
   } do
     resp = get(conn, "/api/precompiled/manifests/no_such_package.json")
     assert json_response(resp, 404)
-    assert_documented_response(resp, "getManifestV1")
+    assert_documented_response(resp, "getManifest")
   end
 
   test "GET /api/precompiled/files/:sha256 serves artifact blob", %{conn: conn} do
@@ -769,7 +785,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
           "/api/precompiled/files/#{unknown}",
           "/api/precompiled/files/not-a-digest",
           "/api/precompiled/manifests/no_such_package.json",
-          "/api/precompiled/v2/manifests/no_such_package.json"
+          "/api/precompiled/manifests/by-sha/#{unknown}.json"
         ] do
       resp = get(conn, path)
       assert resp.status == 404, path
@@ -810,26 +826,18 @@ defmodule PortalWeb.CatalogApiControllerTest do
     name = first["package"]["name"]
     second = first |> Map.put("run_id", "run-2") |> Map.put("finished_at", "2026-10-21T12:00:00Z")
     ingest_with_artifact(second)
+    version = first["package"]["version"]
     body = conn |> get("/api/precompiled/manifests/#{name}.json") |> json_response(200)
 
-    assert get_in(body, [
-             "versions",
-             first["package"]["version"],
-             "nerves_system_rpi4",
-             "build",
-             "run_id"
-           ]) == "run-2"
+    assert [%{"build" => %{"run_id" => "run-2"}}] =
+             target_builds(body, version, "nerves_system_rpi4")
 
     assert {:ok, _} = Portal.Catalog.revoke_run("run-2")
     body = conn |> get("/api/precompiled/manifests/#{name}.json") |> json_response(200)
+    first_run = first["run_id"]
 
-    assert get_in(body, [
-             "versions",
-             first["package"]["version"],
-             "nerves_system_rpi4",
-             "build",
-             "run_id"
-           ]) == first["run_id"]
+    assert [%{"build" => %{"run_id" => ^first_run}}] =
+             target_builds(body, version, "nerves_system_rpi4")
 
     assert {:ok, _} = Portal.Catalog.revoke_run(first["run_id"])
     assert conn |> get("/api/precompiled/manifests/#{name}.json") |> json_response(404)
@@ -869,8 +877,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     body = conn |> get("/api/precompiled/manifests/#{name}.json") |> json_response(200)
 
-    assert get_in(body, ["versions", version, "nerves_system_rpi4", "build", "run_id"]) ==
-             first["run_id"]
+    first_run = first["run_id"]
+
+    assert [%{"build" => %{"run_id" => ^first_run}}] =
+             target_builds(body, version, "nerves_system_rpi4")
 
     assert {:ok, _} = Portal.Catalog.revoke_run(first["run_id"])
 
@@ -1079,24 +1089,24 @@ defmodule PortalWeb.CatalogApiControllerTest do
       resp = conn |> get("/api/precompiled/manifests/#{name}.json")
       assert Base.encode16(:crypto.hash(:sha256, response(resp, 200)), case: :lower) == sha
       assert get_resp_header(resp, "etag") == [~s("#{sha}")]
-      assert_documented_response(resp, "getManifestV1")
+      assert_documented_response(resp, "getManifest")
     end
 
-    test "the v2 manifest endpoint serves the batch's format-2 bytes", %{conn: conn} do
+    test "a toolchain build's manifest is served as the batch signed it", %{conn: conn} do
       name = "tc_api_#{System.unique_integer([:positive])}"
       ingest_toolchain_build(name, "0.3.0")
       {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
-      sha = Portal.Precompiled.Batches.manifests_v2(batch)[name]
+      sha = Portal.Precompiled.Batches.manifests(batch)[name]
       assert is_binary(sha)
 
       # A newer build after the batch: the endpoint still serves what was signed.
       ingest_toolchain_build(name, "0.3.0", finished_at: "2026-10-25T10:00:00Z")
 
-      resp = conn |> get("/api/precompiled/v2/manifests/#{name}.json")
+      resp = conn |> get("/api/precompiled/manifests/#{name}.json")
       assert Base.encode16(:crypto.hash(:sha256, response(resp, 200)), case: :lower) == sha
       assert get_resp_header(resp, "etag") == [~s("#{sha}")]
       assert json_response(resp, 200)["format"] == 2
-      assert_documented_response(resp, "getManifestV2")
+      assert_documented_response(resp, "getManifest")
     end
 
     test "a per-name manifest is private to the client and answers 304 by its sha" do
@@ -1112,12 +1122,12 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       again = build_conn() |> put_req_header("if-none-match", ~s("#{sha}")) |> get(path)
       assert response(again, 304) == ""
-      assert_documented_response(again, "getManifestV1")
+      assert_documented_response(again, "getManifest")
     end
 
     defp sha_of(body), do: Base.encode16(:crypto.hash(:sha256, body), case: :lower)
 
-    test "a format-1 manifest by sha: the batch's bytes, immutable, 304 on its etag" do
+    test "a manifest by sha: the batch's bytes, immutable, 304 on its etag" do
       name = ingest_with_artifact()["package"]["name"]
       {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
       sha = Portal.Precompiled.Batches.manifests(batch)[name]
@@ -1125,31 +1135,34 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       resp = build_conn() |> get(path)
       assert sha_of(response(resp, 200)) == sha
+      assert json_response(resp, 200)["format"] == 2
       assert get_resp_header(resp, "cache-control") == ["public, max-age=31536000, immutable"]
       assert get_resp_header(resp, "etag") == [~s("#{sha}")]
-      assert_documented_response(resp, "getManifestV1BySha")
+      assert_documented_response(resp, "getManifestBySha")
 
       again = build_conn() |> put_req_header("if-none-match", ~s("#{sha}")) |> get(path)
       assert response(again, 304) == ""
-      assert_documented_response(again, "getManifestV1BySha")
+      assert_documented_response(again, "getManifestBySha")
     end
 
-    test "a format-2 manifest by sha, and not under the format-1 path" do
-      name = "tc_bysha_#{System.unique_integer([:positive])}"
-      ingest_toolchain_build(name, "0.3.0")
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
-      sha = Portal.Precompiled.Batches.manifests_v2(batch)[name]
+    # Older batches also recorded the shas of a retired document shape, under
+    # another `format` in `precompiled_manifest_refs`. Their bytes are still
+    # in the store, but no client reads them: by sha they answer as a sha no
+    # batch named.
+    test "a sha recorded only for a retired format is not served" do
+      bytes = ~s({"versions":{"1.0.0":{"nerves_system_rpi4":{"ebin":[],"priv":[]}}}})
+      {:ok, sha} = Portal.Precompiled.Manifests.store(bytes)
 
-      resp = build_conn() |> get("/api/precompiled/v2/manifests/by-sha/#{sha}.json")
-      assert sha_of(response(resp, 200)) == sha
-      assert json_response(resp, 200)["format"] == 2
-      assert_documented_response(resp, "getManifestV2BySha")
+      Portal.Repo.query!(
+        "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) VALUES ($1, 1, 1)",
+        [sha]
+      )
 
-      wrong = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
-      assert response(wrong, 404)
-      assert get_resp_header(wrong, "cache-control") == ["no-store"]
-      assert get_resp_header(wrong, "etag") == []
-      assert_documented_response(wrong, "getManifestV1BySha")
+      resp = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
+      assert response(resp, 404)
+      assert get_resp_header(resp, "cache-control") == ["no-store"]
+      assert get_resp_header(resp, "etag") == []
+      assert_documented_response(resp, "getManifestBySha")
     end
 
     test "a manifest an older batch named stays servable by sha" do
@@ -1182,8 +1195,8 @@ defmodule PortalWeb.CatalogApiControllerTest do
       ingest_toolchain_build(tc_name, "0.3.0")
       {:ok, b1} = Portal.Precompiled.Batches.build_and_sign()
       old = Portal.Precompiled.Batches.manifests(b1)[name]
-      old_v2 = Portal.Precompiled.Batches.manifests_v2(b1)[tc_name]
-      assert is_binary(old) and is_binary(old_v2)
+      old_tc = Portal.Precompiled.Batches.manifests(b1)[tc_name]
+      assert is_binary(old) and is_binary(old_tc)
 
       # A newer build of each, so that b2 names neither of b1's shas and
       # only the deleted batch ever named them.
@@ -1197,10 +1210,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       {:ok, b2} = Portal.Precompiled.Batches.build_and_sign()
       new = Portal.Precompiled.Batches.manifests(b2)[name]
-      new_v2 = Portal.Precompiled.Batches.manifests_v2(b2)[tc_name]
+      new_tc = Portal.Precompiled.Batches.manifests(b2)[tc_name]
       refute new == old
-      assert is_binary(new_v2)
-      refute new_v2 == old_v2
+      assert is_binary(new_tc)
+      refute new_tc == old_tc
 
       Portal.Repo.query!(
         "UPDATE precompiled_batches SET inserted_at = inserted_at - interval '8 days' " <>
@@ -1240,13 +1253,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       assert JSON.decode!(pl)["sequence"] == b2.sequence
 
-      for sha <- [old, new] do
+      for sha <- [old, new, old_tc, new_tc] do
         resp = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
         assert sha_of(response(resp, 200)) == sha
       end
-
-      resp = build_conn() |> get("/api/precompiled/v2/manifests/by-sha/#{old_v2}.json")
-      assert sha_of(response(resp, 200)) == old_v2
 
       per_name = build_conn() |> get("/api/precompiled/manifests/#{name}.json")
       assert get_resp_header(per_name, "etag") == [~s("#{new}")]
@@ -1283,7 +1293,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       assert response(again, 304) == ""
 
       # Without the suffix, an unknown sha, or a manifest's sha: 404, no-store.
-      manifest_sha = Portal.Precompiled.Batches.manifests_v2(batch) |> Map.values() |> hd()
+      manifest_sha = Portal.Precompiled.Batches.manifests(batch) |> Map.values() |> hd()
 
       for raw <- [sha, "#{String.duplicate("a", 64)}.json", "#{manifest_sha}.json"] do
         miss = build_conn() |> get("/api/precompiled/systems/by-sha/#{raw}")
@@ -1302,15 +1312,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
       file_sha = "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
       assert Portal.ArtifactStore.present?(file_sha)
 
-      for prefix <- [
-            "/api/precompiled/manifests/by-sha/",
-            "/api/precompiled/v2/manifests/by-sha/"
-          ] do
-        resp = build_conn() |> get(prefix <> file_sha <> ".json")
-        assert response(resp, 404)
-        assert get_resp_header(resp, "cache-control") == ["no-store"]
-        assert get_resp_header(resp, "etag") == []
-      end
+      resp = build_conn() |> get("/api/precompiled/manifests/by-sha/" <> file_sha <> ".json")
+      assert response(resp, 404)
+      assert get_resp_header(resp, "cache-control") == ["no-store"]
+      assert get_resp_header(resp, "etag") == []
     end
 
     test "bytes that no longer hash to the name are never served" do

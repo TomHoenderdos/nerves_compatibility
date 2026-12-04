@@ -21,7 +21,7 @@ defmodule Portal.Catalog.PrecompiledKeyPrefixTest do
   defp beam_entry(build), do: build.file_manifest["ebin"] |> hd()
 
   defp served?(name, version) do
-    case Catalog.precompiled_manifest_v2(name) do
+    case Catalog.precompiled_manifest(name) do
       %{"versions" => %{^version => %{"builds" => [_ | _]}}} -> true
       _ -> false
     end

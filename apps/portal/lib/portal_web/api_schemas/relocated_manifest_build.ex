@@ -1,8 +1,8 @@
 defmodule PortalWeb.ApiSchemas.RelocatedManifestBuild do
-  @moduledoc "One build under a format-2 version's `relocated` object."
+  @moduledoc "One build under a manifest version's `relocated` object."
   require OpenApiSpex
   alias OpenApiSpex.Schema
-  alias PortalWeb.ApiSchemas.{BuildInfoV2, FileEntry, Relocation}
+  alias PortalWeb.ApiSchemas.{BuildInfo, FileEntry, Relocation}
 
   OpenApiSpex.schema(
     %{
@@ -16,7 +16,7 @@ defmodule PortalWeb.ApiSchemas.RelocatedManifestBuild do
         ebin: %Schema{type: :array, items: FileEntry},
         priv: %Schema{type: :array, items: FileEntry},
         relocation: Relocation,
-        build: BuildInfoV2
+        build: BuildInfo
       },
       required: [:target, :ebin, :priv, :relocation, :build],
       additionalProperties: false

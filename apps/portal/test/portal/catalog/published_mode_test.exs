@@ -83,12 +83,9 @@ defmodule Portal.Catalog.PublishedModeTest do
       "priv/bare-rwx" => 0o100755
     }
 
-    v1 = Catalog.precompiled_manifest(name).versions["1.0.0"]["nerves_system_rpi4"]
-    assert published_modes(v1) == expected
-    assert [%{"mode" => 0o100644}] = v1["ebin"]
-
-    [v2] = Catalog.precompiled_manifest_v2(name)["versions"]["1.0.0"]["builds"]
-    assert published_modes(v2) == expected
+    [build] = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]["builds"]
+    assert published_modes(build) == expected
+    assert [%{"mode" => 0o100644}] = build["ebin"]
   end
 
   # A client installing the package without that file would ship it broken;
@@ -99,7 +96,6 @@ defmodule Portal.Catalog.PublishedModeTest do
       ingest_run(name, [{"priv/port", 0o100755}, {"priv/bad", mode}])
 
       assert Catalog.precompiled_manifest(name) == nil, "mode #{inspect(mode)} was published"
-      assert Catalog.precompiled_manifest_v2(name) == nil, "mode #{inspect(mode)} was published"
     end
   end
 
@@ -107,15 +103,15 @@ defmodule Portal.Catalog.PublishedModeTest do
     name = "pm_unowned_#{System.unique_integer([:positive])}"
     ingest_run(name, [{"priv/port", 0o100755}], [{"priv/elsewhere", nil}, {"../evil", 0o100644}])
 
-    v1 = Catalog.precompiled_manifest(name).versions["1.0.0"]["nerves_system_rpi4"]
-    assert published_modes(v1) == %{"priv/port" => 0o100755}
+    [build] = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]["builds"]
+    assert published_modes(build) == %{"priv/port" => 0o100755}
   end
 
   test "a toolchain build's files are normalised the same way" do
     name = "pm_tc_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.3.0", mode: 0o100664)
 
-    [build] = Catalog.precompiled_manifest_v2(name)["versions"]["0.3.0"]["builds"]
+    [build] = Catalog.precompiled_manifest(name)["versions"]["0.3.0"]["builds"]
     assert [%{"mode" => 0o100644}] = build["ebin"]
   end
 
@@ -123,6 +119,6 @@ defmodule Portal.Catalog.PublishedModeTest do
     name = "pm_tc_nil_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.3.0", mode: nil)
 
-    assert Catalog.precompiled_manifest_v2(name) == nil
+    assert Catalog.precompiled_manifest(name) == nil
   end
 end

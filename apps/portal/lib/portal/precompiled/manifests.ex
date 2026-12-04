@@ -8,26 +8,31 @@ defmodule Portal.Precompiled.Manifests do
   """
   alias Portal.{ArtifactStore, Catalog}
 
+  @doc """
+  The `"format"` value of every manifest document
+  (`Portal.Catalog.precompiled_manifest/1`): a client reads a document only
+  when it carries exactly this value. It is also the `format` a
+  `Portal.Precompiled.ManifestRef` row records for the shas it names.
+  """
+  @spec format() :: pos_integer()
+  def format, do: 2
+
+  @doc "The manifest (`Portal.Catalog.precompiled_manifest/1`) as bytes."
   @spec render(String.t()) :: {:ok, binary()} | :none
   def render(package_name), do: package_name |> Catalog.precompiled_manifest() |> encode()
 
-  @doc "The format-2 manifest (`Portal.Catalog.precompiled_manifest_v2/1`) as bytes."
-  @spec render_v2(String.t()) :: {:ok, binary()} | :none
-  def render_v2(package_name), do: package_name |> Catalog.precompiled_manifest_v2() |> encode()
-
   @doc """
-  Both formats from one load of the package's catalog data, the same bytes
-  `render/1` and `render_v2/1` give, and the package's stored shas this host
-  lacked (`Portal.Catalog.precompiled_manifests/1`).
+  The manifest from one load of the package's catalog data, the same bytes
+  `render/1` gives, and the package's stored shas this host lacked
+  (`Portal.Catalog.precompiled_manifest_with_absent/1`).
   """
-  @spec render_both(String.t()) :: %{
-          v1: {:ok, binary()} | :none,
-          v2: {:ok, binary()} | :none,
+  @spec render_with_absent(String.t()) :: %{
+          manifest: {:ok, binary()} | :none,
           absent: [String.t()]
         }
-  def render_both(package_name) do
-    %{v1: v1, v2: v2, absent: absent} = Catalog.precompiled_manifests(package_name)
-    %{v1: encode(v1), v2: encode(v2), absent: absent}
+  def render_with_absent(package_name) do
+    %{manifest: manifest, absent: absent} = Catalog.precompiled_manifest_with_absent(package_name)
+    %{manifest: encode(manifest), absent: absent}
   end
 
   defp encode(nil), do: :none

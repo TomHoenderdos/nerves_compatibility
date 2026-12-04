@@ -13,7 +13,7 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
   defp on!, do: {:ok, _} = Portal.Settings.save(%{relocated_enabled: true})
   defp off!, do: {:ok, _} = Portal.Settings.save(%{relocated_enabled: false})
 
-  defp manifest(name), do: Catalog.precompiled_manifest_v2(name)
+  defp manifest(name), do: Catalog.precompiled_manifest(name)
 
   defp record(name), do: Portal.Test.RelocationFixtures.record(name)
 
@@ -65,12 +65,12 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
     assert entry["relocation"] == record(name)
     assert entry["build"]["run_id"] == row.run_id
     assert Enum.map(entry["ebin"], & &1["path"]) == ["ebin/#{name}.beam", "ebin/#{name}.app"]
-    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "ManifestV2")
+    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
   end
 
   # The umbrella re-review's Q1: a dependent that passed because a
   # dependency was held carries the record with no file to rewrite, and is
-  # gated as a relocated build: never in a regular list or format 1, only
+  # gated as a relocated build: never in a regular list, only
   # under `relocated` while the setting is on.
   test "a dependent's relocated pass is listed only under relocated, only while on" do
     dep = "fine_dep_#{System.unique_integer([:positive])}"
@@ -95,8 +95,7 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
     assert %{"builds" => [%{"relocation" => %{"files" => []}}]} =
              m["versions"]["0.2.0"]["relocated"]
 
-    assert Catalog.precompiled_manifest(dep) == nil
-    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "ManifestV2")
+    PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
   end
 
   # The ruling on Q1: with relocation in builds on and serving off, no row
@@ -118,14 +117,12 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
     assert no_client_sees?(dep, dependent)
   end
 
-  # Neither manifest format, the files route nor the batch's package list
-  # lists the row or serves a file of it.
+  # Neither the manifest, the files route nor the batch's package list lists
+  # the row or serves a file of it.
   defp no_client_sees?(name, row) do
-    v2 = manifest(name)
-    v1 = Catalog.precompiled_manifest(name)
+    m = manifest(name)
 
-    assert v2 == nil or not Map.has_key?(v2["versions"], "0.2.0"), inspect(v2)
-    assert v1 == nil or not Map.has_key?(v1["versions"] || %{}, "0.2.0"), inspect(v1)
+    assert m == nil or not Map.has_key?(m["versions"], "0.2.0"), inspect(m)
     refute Enum.any?(all_shas(row), &Catalog.published_sha256?/1)
     refute name in Catalog.packages_with_precompiled_files()
     true

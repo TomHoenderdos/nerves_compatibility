@@ -23,99 +23,45 @@ Serving the content-addressed paths through a CDN: see `docs/PRECOMPILED_CDN.md`
 
 ### GET /api/precompiled/manifests/{package_name}.json
 
-Manifest format 1, kept for existing clients. New clients use format 2
-(`/api/precompiled/v2/manifests`, below), which also lists the toolchain builds
-format 1 cannot express.
-
-Returns the manifest for a package: all available versions and systems with archived files.
+The manifest of a package: every published build of every version, as a
+build list per version. See "Manifest" below for the shape and how a client
+matches a build.
 
 Example: `/api/precompiled/manifests/circuits_gpio.json`
 
-Response:
-
-```json
-{
-  "versions": {
-    "2.1.3": {
-      "nerves_system_rpi4": {
-        "ebin": [
-          {
-            "path": "ebin/Elixir.Circuits.GPIO.beam",
-            "sha256": "96b613f9050e8e3fba6639d9695a65386c699ccac6608d2e972f9e25a4fc81a7",
-            "size": 1234,
-            "mode": 33188
-          }
-        ],
-        "priv": [
-          {
-            "path": "priv/gpio_nif.so",
-            "sha256": "...",
-            "size": 45678,
-            "mode": 33261
-          }
-        ],
-        "build": {
-          "elixir": "1.18.4",
-          "otp": "27",
-          "system_version": "1.31.0",
-          "run_id": "...",
-          "image_digest": "sha256:...",
-          "deps": {
-            "elixir_make": {"version": "0.9.0", "checksum": "..."}
-          }
-        }
-      }
-    }
-  },
-  "updated_at": "2026-01-04T15:23:45Z"
-}
-```
-
 Served with `cache-control: private, max-age=60`: the bytes change with
 every batch, so shared caches must not keep them. `If-None-Match` with the
-`etag` answers `304`. A `404` is `no-store`.
+`etag` answers `304`. A `404` is `no-store`. Once a batch is signed, these are
+the exact bytes the newest batch names in `manifests`, with their SHA256 as
+the `etag`; before the first batch, or for a package the newest batch does not
+name, the live render stands in without an `etag`.
 
 Status codes:
 
 - `200` — manifest found
 - `304` — `If-None-Match` names the current bytes
-- `404` — package has no precompiled manifest
+- `404` — the package has no build a manifest can list
 
-### GET /api/precompiled/v2/manifests/{package_name}.json
+### GET /api/precompiled/manifests/by-sha/{sha256}.json
 
-Manifest format 2: see "Manifest format 2" below for the shape and how a
-client matches a build.
-
-Served with `cache-control: private, max-age=60`: the bytes change with
-every batch, so shared caches must not keep them. `If-None-Match` with the
-`etag` answers `304`. A `404` is `no-store`.
-
-Status codes:
-
-- `200` — manifest found
-- `304` — `If-None-Match` names the current bytes
-- `404` — package has no build that format 2 can publish
-
-### GET /api/precompiled/manifests/by-sha/{sha256}.json and /api/precompiled/v2/manifests/by-sha/{sha256}.json
-
-The manifest bytes whose SHA256 a signed batch named, in `manifests` (first
-path) or `manifests_v2` (second path). Content-addressed: the URL never
-changes meaning, so the response is `cache-control: public,
-max-age=31536000, immutable` with the quoted SHA256 as `etag` (`304` on
-`If-None-Match`). Any sha a batch has named since these routes exist stays
-servable, so a client holding an older (still fresh) batch can fetch what it
-names; a sha named only by batches signed before then answers `404` (those
-batches carry no `content`, so clients never ask for it by sha). A batch that
-lists `content` origins (see `batch.json`) is the signal that these paths
-exist, at the source and at each content origin; the reference client tries
-each content origin, then the source's by-sha path, then the per-name path,
-and keeps only bytes that hash to the batch entry.
+The manifest bytes whose SHA256 a signed batch named in `manifests`.
+Content-addressed: the URL never changes meaning, so the response is
+`cache-control: public, max-age=31536000, immutable` with the quoted SHA256
+as `etag` (`304` on `If-None-Match`). Any sha a batch has named in
+`manifests` since the single manifest format stays servable, so a client
+holding an older (still fresh) batch can fetch what it names; a sha that
+only batches signed before it named in `manifests` (a document of the
+retired shape) answers `404`. A batch that lists `content` origins (see
+`batch.json`) is the signal that this path exists, at the source and at each
+content origin; the reference client tries each content origin, then the
+source's by-sha path, then the per-name path, and keeps only bytes that hash
+to the batch entry.
 
 Status codes:
 
 - `200` — the manifest bytes
 - `304` — `If-None-Match` names them
-- `404` — malformed digest, no batch named it in this format, or the stored
+- `404` — malformed digest, no batch named it as a manifest, or the stored
   bytes no longer hash to it; `cache-control: no-store`
 
 ### GET /api/precompiled/systems/by-sha/{sha256}.json
@@ -211,6 +157,11 @@ Status codes:
 - `304` — `If-None-Match` names the current bytes
 - `404` — no published file with that SHA256
 
+A file is published when a build that owns it is served by every rule but
+matchability: the route also serves the files of a legacy build (one with no
+toolchain record, dependency lock, package checksum or `compile_env`) that no
+manifest lists, so no verifying client ever asks for them.
+
 ### GET /api/precompiled/root.json
 
 Returns the signed root document: which key(s) may sign batches and roots, and the thresholds. See Trust.
@@ -256,10 +207,7 @@ Response: a signed envelope wrapping:
   "issued": "2026-10-21T00:00:00Z",
   "expires": "2026-10-28T00:00:00Z",
   "manifests": {
-    "circuits_gpio": "96b613f9050e8e3fba6639d9695a65386c699ccac6608d2e972f9e25a4fc81a7"
-  },
-  "manifests_v2": {
-    "circuits_gpio": "1f0c...",
+    "circuits_gpio": "96b613f9050e8e3fba6639d9695a65386c699ccac6608d2e972f9e25a4fc81a7",
     "jason": "8a2e..."
   },
   "content": ["https://cdn.example"],
@@ -267,24 +215,25 @@ Response: a signed envelope wrapping:
 }
 ```
 
-`manifests` names format-1 manifests and `manifests_v2` format-2 ones
-(served at `/api/precompiled/v2/manifests/<package>.json`). `version` stays
-`1`: format 2 is an added map, not a new batch format, so clients that only
-know `manifests` keep verifying. A package can be in one map and not the
-other: a run without a recorded toolchain, dependency lock or package checksum
-is format 1 only, and a toolchain build is format 2 only. A batch signed before
-format 2 has no `manifests_v2`; a client falls back to `manifests`.
+`manifests` names every package that has a manifest (see "Manifest" below),
+by the SHA256 of its bytes, served at
+`/api/precompiled/manifests/<package>.json` and by that SHA256 at
+`/api/precompiled/manifests/by-sha/<sha256>.json`. A package with files but
+no build a client can match (every build of it lacks a toolchain record,
+dependency lock, package checksum or `compile_env`) has no manifest and is
+not named.
 
 `content`, when present, lists content origins: https URLs that serve this
 API's content-addressed paths under their own prefix
 (`<origin>/files/<sha256>`, `<origin>/manifests/by-sha/<sha256>.json`,
-`<origin>/v2/manifests/by-sha/<sha256>.json`,
-`<origin>/systems/by-sha/<sha256>.json`). It is signed with the rest of
+`<origin>/systems/by-sha/<sha256>.json`,
+`<origin>/release-index/by-sha/<sha256>.json`). It is signed with the rest of
 the payload, so only the portal's key can add an origin. A client may fetch
 those paths there first and must fall back to the source; everything is
 checked against the hashes the batch and manifests name. Its presence also
 says the source serves the by-sha paths. Absent when no origin is
-configured. `version` stays `1`: like `manifests_v2`, it is an added field.
+configured. An added field: `version` stays `1`, and a client that does not
+know it ignores it.
 
 `systems`, when present, is the SHA256 of the systems table bytes, served at
 `/api/precompiled/systems/by-sha/<sha256>.json` (and at each content
@@ -339,9 +288,8 @@ nothing is archived. No client needs an older batch: the reference client
 refuses a batch issued more than 24 hours ago (see "Trust" below), so an
 old batch is audit material only, such as the `batch_sequence` a client
 records for an installed dependency. Deleting a batch removes only that
-batch: the manifests it named stay servable by their SHA-256
-(`manifests/by-sha/`, `v2/manifests/by-sha/`), and the files they list are
-served as before.
+batch: the manifests it named in the current format stay servable by their
+SHA-256 (`manifests/by-sha/`), and the files they list are served as before.
 
 Same `etag`, `304` and `cache-control` as `batch.json`; a `404` carries
 `cache-control: no-store`.
@@ -352,145 +300,10 @@ Status codes:
 - `304` — `If-None-Match` names the current bytes
 - `404` — no batch with that sequence: never signed, or deleted after 7 days
 
-## Response fields (format 1, kept for existing clients)
+## Manifest
 
-- `versions` — map of version strings to system data.
-- `versions[version][system]` — file manifest for a specific version/system combination.
-  - `ebin` — compiled BEAM files and app files.
-  - `priv` — priv directory files such as NIFs/resources.
-  - `build` — what the files were built with: `elixir`, `otp`, `system_version`,
-    `run_id`, `image_digest`. A client should use an entry only when `elixir`
-    and `otp` equal its own; `elixir` and `otp` are `null` for runs from before
-    the toolchain was recorded. `image_digest` names the worker image the run
-    ran in; for a remote build that is the image's platform digest for the
-    builder's architecture, so x86_64 and arm64 builds of the same worker
-    image name different digests. It identifies the run and is no
-    compatibility condition.
-    - `deps` — the dependency tree the files were compiled against: every
-      package in the package's transitive dependency closure (the package
-      itself excluded), as `name => {"version", "checksum"}`, where `checksum`
-      is the outer Hex checksum, the last element of a `mix.lock` entry. `{}`
-      for a package with no dependencies. `deps` is per entry: the worker
-      resolves the package's own optional dependencies too, when they build
-      (decimal under jason, jason under ecto), for a `pure_elixir` entry's
-      host build and, after the firmware builds, per passing Nerves target of
-      a firmware run; a client whose lock lacks one of them does not match,
-      because the package compiled differently with it loadable. Optional dev
-      tooling (igniter, ex_doc and the like) and alternatives an application
-      picks one of are never added. A firmware run's targets are tried
-      independently, so one target's entry can list an optional dependency
-      that another target's entry (of the same run) lacks, when the pass
-      failed for that target — a client should check `deps` per entry, never
-      assume it is the same across a package's targets. In format 2, a target
-      the pass kept them for also publishes its first build, made without
-      them under the run's lock (the build the firmware image was made
-      from), with its own files, `deps` and `compile_env`, in
-      `versions[v].builds_closure` only (below): a client that checks the
-      env closure takes it only where Mix compiles the package without the
-      optional dependencies, while a device, which ranks an installed build
-      first and never refuses one for an optional dependency it has, and a
-      client before 0.7.0, which compares only the dependencies it locks,
-      never see it. `builds` and format 1 list only the build with them. A
-      target whose own lock was unusable lists no build of its own in either
-      format, rather than one under the run's lock. A target can also list,
-      in `builds_closure` only, a third build: the package compiled with the
-      optional dependencies, at any depth of its closure, that a default
-      `mix nerves.new` app has (the `nerves` world, for example muontrap and
-      nerves_time for nerves_motd, or jason, which nerves 1.x brings in), when
-      that closure differs from both other builds'. It carries no `variant`
-      key; a client matches it by its `deps` like any other closure build.
-    - `package_checksum` — the package's own outer Hex checksum from the
-      build's `mix.lock`, a string, or `null` for runs from before it was
-      recorded and for argus-only runs.
-    - `compile_env` — the compile-time application config the files depend
-      on, one item per `{app, path, value}` triple: `app` and the elements of
-      `path` are strings, and `value` is `base64url(:erlang.term_to_binary({:ok, v} |
-      :error, [:deterministic]))`. It lists the package's `.app` file
-      `compile_env` reads and, for builds since 2026-11 whose compile was
-      traced, the package's and its dependencies' compile-time config reads
-      the builder records while they compile, with
-      the value the build project's config gave for that key before any
-      dependency was loaded (`:error`: unset). `null` for runs from before it
-      was recorded or when the worker could not read the `.app` file; `[]`
-      when there are no such reads. A value a dependency or the project's own
-      `mix.exs` sets with `Application.put_env` while compiling is not seen:
-      the item records the config value, so such a project may match a build
-      compiled without its value. Every `value` is uncompressed ETF, at most
-      65,536 bytes, containing no funs, pids, ports or references
-      (`Compatibility.RecordedValue.acceptable?/1`, checked by a tag-level
-      walk of the raw bytes, never `binary_to_term`, so acceptance never
-      depends on which atoms happen to be loaded in whichever VM decides
-      it): because a client's own match (`precompiled`'s
-      `Match.recorded_equals?/2`) decodes a value with
-      `:erlang.binary_to_term(bin, [:safe])`, which inflates compressed ETF
-      before `:safe` runs and still admits a fun of an already-loaded
-      module. A value that fails this check is handled differently
-      depending on where it is caught:
-      - during the worker's own compile-time trace (R5), it is one of the
-        read's problems, and any problem forces that `pure_elixir`
-        package's whole verdict to could-not-judge: no files are published
-        for it at all, not merely a dropped `compile_env`;
-      - read back from a built `.app` file, or re-checked at portal ingest
-        against what the container's `result.json` reported, it drops the
-        whole `compile_env` list to `null` for that build or system
-        instead, the same as an unreadable `.app`: the files still publish,
-        but rule 4 above means no client can ever match that entry, so
-        every client falls back to building it from source.
-    - A carried-forward entry (a partial rebuild of the version that left this
-      system out) describes the run that actually built the files, so its
-      `run_id` can be older than the version's newest run.
-
-### Matching an entry to a project
-
-A BEAM file contains more than its package's own code: every macro it calls
-from a dependency was expanded into it at compile time, with whatever that
-dependency's version produced. Matching the platform (Elixir, OTP, Nerves
-system) is therefore not enough, the way it is for a Python wheel; the
-dependency tree has to match too. A client should use an entry only when:
-
-1. `build.elixir` and `build.otp` equal its own, and
-2. `build.deps` is not `null`, and every dependency it names is in the
-   client's `mix.lock` with the same version and the same outer checksum.
-3. `build.package_checksum` is non-null and equals the outer checksum of
-   your own `mix.lock` entry for the package. An entry whose
-   `package_checksum` is `null` never matches.
-4. `build.compile_env` is non-null and every item decodes to the value
-   your project's config gives for that app and path (`:error` meaning
-   unset). An entry whose `compile_env` is `null` never matches.
-
-Extra dependencies in the client's lock do not matter. A missing dependency,
-a different version or a different checksum means building from source.
-- `versions[version]["pure_elixir"]` — files of a package whose whole dependency
-  closure is pure Elixir. No firmware is built for such a package; its files
-  come from the host compile and are the same for every target, so a client
-  without an entry for its own system can use this one. `system_version` is
-  `null`. Such files are published only when the builder's compile-time trace
-  and its native-code checks pass; a publication the trace later refuses on
-  the same toolchain, because the package's own compile read the host or
-  baked the build path into its beams, is withdrawn, and its files stop
-  being served.
-- Each file entry contains:
-  - `path` — relative path within the package, e.g. `ebin/myapp.beam`. An
-    entry is published only under the key its path names: `ebin/...` under
-    `ebin`, `priv/...` under `priv`. A build whose stored manifest lists an
-    entry under the other key is left out whole, as one with an unsafe path
-    is, so a client never installs a `priv/` file as code or a beam as data.
-  - `sha256` — lowercase hexadecimal SHA256 of the file.
-  - `size` — file size in bytes when reported by the worker.
-  - `mode` — the file's mode as built, published as exactly `33188` (0o100644)
-    or `33261` (0o100755): 0755 when the build saw any execute bit, 0644
-    otherwise. A system whose build owns a file without a usable mode or
-    path is left out of the manifest whole, so a client compiles the package
-    rather than installing it without that file. Manifests published before
-    2026-10-25 carried 0644 for every file, executables under `priv/`
-    included, until repaired or rebuilt.
-- `updated_at` — ISO 8601 timestamp of the newest run represented in the manifest.
-
-## Manifest format 2 (`/api/precompiled/v2/manifests`)
-
-Format 1 is a map, `versions[v][target] = entry`, so it holds one entry per
-target. Format 2 is a build list, which can hold one build per target *and*
-toolchain:
+A manifest is a build list per version, which can hold one build per target
+*and* toolchain:
 
 ```json
 {
@@ -525,18 +338,113 @@ toolchain:
 }
 ```
 
-- `format` — `2`. A client that gets a higher number than it knows must fail
-  rather than guess.
+- `format` — always `2`, the version of this document's shape. A client
+  refuses a document whose `format` is any other value, or absent, rather
+  than guess.
 - `versions[version].builds` — the builds of that version. An empty or absent
   list, or a `target` the client does not know, is a miss, not an error.
-- `target` — what format 1 used as the map key: a Nerves system package, or
-  `pure_elixir` for files that are the same on every target.
-- `ebin`, `priv` and their file entries — as in format 1.
-- `build` — the format-1 `build` fields (`elixir`, `otp`, `system_version`,
-  `deps`, `compile_env`, `package_checksum`, `run_id`, `image_digest`, same
-  meaning) plus `dep_env`, the Mix env the package was compiled under as a
-  dependency. Every build the portal makes is `"prod"`, which is what Mix
-  compiles a dependency as unless the project overrides its `env:`.
+- `target` — a Nerves system package, or `pure_elixir` for files that are the
+  same on every target. A `pure_elixir` build is of a package whose whole
+  dependency closure is pure Elixir: no firmware is built for it, its files
+  come from the host compile, so a client without a build for its own system
+  can use one. `system_version` is `null`. A run's `pure_elixir` files are
+  published only when the builder's compile-time trace and its native-code
+  checks pass; a publication the trace later refuses on the same toolchain,
+  because the package's own compile read the host or baked the build path
+  into its beams, is withdrawn, and its files stop being served.
+- `ebin` — compiled BEAM files and app files; `priv` — files under `priv/`,
+  such as NIFs and resources. Each file entry contains:
+  - `path` — relative path within the package, e.g. `ebin/myapp.beam`. An
+    entry is published only under the key its path names: `ebin/...` under
+    `ebin`, `priv/...` under `priv`. A build whose stored manifest lists an
+    entry under the other key is left out whole, as one with an unsafe path
+    is, so a client never installs a `priv/` file as code or a beam as data.
+  - `sha256` — lowercase hexadecimal SHA256 of the file.
+  - `size` — file size in bytes when reported by the worker.
+  - `mode` — the file's mode as built, published as exactly `33188` (0o100644)
+    or `33261` (0o100755): 0755 when the build saw any execute bit, 0644
+    otherwise. A build that owns a file without a usable mode or path is left
+    out of the manifest whole, so a client compiles the package rather than
+    installing it without that file.
+- `build` — what the files were built with:
+  - `elixir`, `otp` — the Elixir version and the OTP major.
+  - `system_version` — the Nerves system's version; `null` for `pure_elixir`.
+  - `run_id`, `image_digest` — the run and the worker image it ran in; for a
+    remote build `image_digest` is the image's platform digest for the
+    builder's architecture, so x86_64 and arm64 builds of the same worker
+    image name different digests. They identify the build and are no
+    compatibility condition. A carried-forward build (a partial rebuild of
+    the version that left this target out) describes the run that actually
+    built the files, so its `run_id` can be older than the version's newest
+    run.
+  - `deps` — the dependency tree the files were compiled against: every
+    package in the package's transitive dependency closure (the package
+    itself excluded), as `name => {"version", "checksum"}`, where `checksum`
+    is the outer Hex checksum, the last element of a `mix.lock` entry. `{}`
+    for a package with no dependencies. `deps` is per build: the worker
+    resolves the package's own optional dependencies too, when they build
+    (decimal under jason, jason under ecto), for a `pure_elixir` build's host
+    compile and, after the firmware builds, per passing Nerves target of a
+    firmware run; a client whose lock lacks one of them does not match,
+    because the package compiled differently with it loadable. Optional dev
+    tooling (igniter, ex_doc and the like) and alternatives an application
+    picks one of are never added. A firmware run's targets are tried
+    independently, so one target's build can list an optional dependency
+    that another target's build (of the same run) lacks, when the pass
+    failed for that target: a client checks `deps` per build, never assumes
+    it is the same across a package's targets. A target the pass kept them
+    for also publishes its first build, made without them under the run's
+    lock (the build the firmware image was made from), with its own files,
+    `deps` and `compile_env`, in `versions[v].builds_closure` only (below): a
+    client that checks the env closure takes it only where Mix compiles the
+    package without the optional dependencies, while a device, which ranks
+    an installed build first and never refuses one for an optional dependency
+    it has, and a client before 0.7.0, which compares only the dependencies
+    it locks, never see it. `builds` lists only the build with them. A target
+    whose own lock was unusable lists no build of its own, rather than one
+    under the run's lock. A target can also list, in `builds_closure` only, a
+    third build: the package compiled with the optional dependencies, at any
+    depth of its closure, that a default `mix nerves.new` app has (the
+    `nerves` world, for example muontrap and nerves_time for nerves_motd, or
+    jason, which nerves 1.x brings in), when that closure differs from both
+    other builds'. It carries no `variant` key; a client matches it by its
+    `deps` like any other closure build.
+  - `package_checksum` — the package's own outer Hex checksum from the
+    build's `mix.lock`.
+  - `compile_env` — the compile-time application config the files depend
+    on, one item per `{app, path, value}` triple: `app` and the elements of
+    `path` are strings, and `value` is `base64url(:erlang.term_to_binary({:ok, v} |
+    :error, [:deterministic]))`. It lists the package's `.app` file
+    `compile_env` reads and, for builds since 2026-11 whose compile was
+    traced, the package's and its dependencies' compile-time config reads
+    the builder records while they compile, with the value the build
+    project's config gave for that key before any dependency was loaded
+    (`:error`: unset). `[]` when there are no such reads. A value a
+    dependency or the project's own `mix.exs` sets with `Application.put_env`
+    while compiling is not seen: the item records the config value, so such
+    a project may match a build compiled without its value. Every `value` is
+    uncompressed ETF, at most 65,536 bytes, containing no funs, pids, ports
+    or references (`Compatibility.RecordedValue.acceptable?/1`, checked by a
+    tag-level walk of the raw bytes, never `binary_to_term`, so acceptance
+    never depends on which atoms happen to be loaded in whichever VM decides
+    it): because a client's own match (`precompiled`'s
+    `Match.recorded_equals?/2`) decodes a value with
+    `:erlang.binary_to_term(bin, [:safe])`, which inflates compressed ETF
+    before `:safe` runs and still admits a fun of an already-loaded module. A
+    value that fails this check is handled differently depending on where it
+    is caught:
+    - during the worker's own compile-time trace (R5), it is one of the
+      read's problems, and any problem forces that `pure_elixir` package's
+      whole verdict to could-not-judge: no files are published for it at
+      all;
+    - read back from a built `.app` file, or re-checked at portal ingest
+      against what the container's `result.json` reported, it drops the
+      build's whole `compile_env` instead, the same as an unreadable `.app`:
+      no client can match such a build, so no manifest lists it, and every
+      client builds the package from source.
+  - `dep_env` — the Mix env the package was compiled under as a dependency.
+    Every build the portal makes is `"prod"`, which is what Mix compiles a
+    dependency as unless the project overrides its `env:`.
 - `build.mix_target` — the `MIX_TARGET` the files were compiled under: the
   Nerves system's target name (`nerves_system_rpi4` → `rpi4`) or `host` for
   `pure_elixir`. A client compares it with its own target only for a
@@ -556,7 +464,7 @@ toolchain:
   without an optional dependency it has (that integration is off in the
   build) from one made with it. Absent on builds made before it was recorded,
   and on builds of a package that declares no dependencies; a client that
-  does not know the field ignores it. Format 1 never carries it.
+  does not know the field ignores it.
 - `build.manager` — optional: the manager Mix built the package with
   (`mix`, `rebar3` or `make`), from the build's compile-time trace. A client
   skips, as a miss, a build whose `manager` differs from its own
@@ -566,8 +474,7 @@ toolchain:
   does not know the field ignores it.
 - `build.native`, `build.portable`, `build.otp_full`, `build.toolchain`,
   `build.elf` — optional, Nerves system builds only, each absent while
-  unknown (builds made before they were recorded). Format 1 never carries
-  them, and every other key keeps its meaning.
+  unknown (builds made before they were recorded).
   - `native` — whether any `priv` file is ELF; `false` for a beam-only
     build, including one with an empty `priv`.
   - `portable` — `false` when an ELF file is neither a shared object
@@ -587,8 +494,9 @@ toolchain:
 
 What it lists:
 
-- Every build format 1 publishes, with `target` set to its format-1 key.
-  Format 1 keeps only the newest per target; format 2 keeps each toolchain's.
+- Every passing run result of a target whose files are all on this host, the
+  newest per key (the last item of this list), so an older build under
+  another toolchain stays listed.
 - Toolchain builds: a pure-BEAM package version built on a plain Elixir/OTP
   image for `Mix.install` and non-Nerves projects, `target` `pure_elixir` and
   `system_version` `null`. Only passing, unrevoked builds whose files can all
@@ -661,7 +569,7 @@ What it lists:
   project whose config sets one of those keys differently compiles the
   package itself.
 - A build whose `elixir`, `otp`, `deps`, `package_checksum` or `compile_env`
-  is `null` is left out, since no client can match it (it stays in format 1).
+  is `null` is left out, since no client can match it.
 - `build.defined_modules` (optional, S10, toolchain and pinned host builds since 2026-11-26): the
   modules the build's compile defined that its `ebin` does not hold (in memory: what the package's
   `mix.exs` defines or loads, a module created at compile time outside a compiled file), from the
@@ -772,9 +680,9 @@ What it lists:
 
   A `compile_env` value may also be `"unrecordable"`, which matches no config. A list the portal
   rejects as malformed is stored as `[{"kind": "config_unrecorded"}]` with the build's `compile_env`
-  dropped, so neither format lists that build.
+  dropped, so the manifest does not list that build.
 - A build with any input to check (anything but `set_by: "build"` with `inputs: "recorded"`) is
-  listed under `versions[v].builds_with_inputs`, never under `builds`, and never in format 1. Every
+  listed under `versions[v].builds_with_inputs`, never under `builds`. Every
   version keeps a `builds` list, possibly empty. Clients before 0.6.0 read `builds` alone: they
   do not know `compile_inputs`, so they would use such a build without comparing its environment
   or config reads, and to them it does not exist. They also refuse the whole manifest when a
@@ -782,7 +690,7 @@ What it lists:
 - `versions[v].builds_closure` also lists pinned builds (`"variant": "pinned"`): the package
   compiled against exactly one closure from a project's `mix.lock`, whose `deps` is the lock Mix
   resolved, checked equal to that closure before it is stored; at most 8 closures per version,
-  target and system version are listed, and format 1 never lists one. A pinned firmware build (a
+  target and system version are listed. A pinned firmware build (a
   `nerves_system_*` target) was made on the project's exact system release and carries neither
   `portable` nor `native: false`, so a client takes it at that `system_version` only, unless the
   firmware judge passed it with its `compile_inputs` recorded: its trace ran with the Nerves
@@ -803,8 +711,8 @@ What it lists:
   no world build, so a package without one renders the bytes it did before; a version with only
   world builds still has `"builds": []`. The same list also holds a firmware target's build
   without the package's optional dependencies (see `deps` above), which carries no
-  `build.variant`. A world build is never listed in `builds`,
-  `builds_with_inputs` or format 1: a client before 0.7.0 compares only the dependencies it
+  `build.variant`. A world build is never listed in `builds` or
+  `builds_with_inputs`: a client before 0.7.0 compares only the dependencies it
   locks, so it would take one in a project that has, say, `decimal` only in `:test`, where Mix
   compiles the package against a closure without it. A world build whose `deps` came out equal
   to the version's build with or without its optional dependencies is not listed at all.
@@ -939,20 +847,20 @@ What it lists:
   up to 0.7.3 reads this key at the version level or inside `deterministic`, so to them a writer
   whose only builds are here shows `MISS not built`. It is an object of the same lists as the
   version itself, `builds` (always present), `builds_with_inputs` and `builds_closure`, split,
-  picked (newest per key) and matched by the same rules, and it is never in format 1. A writer's
+  picked (newest per key) and matched by the same rules. A writer's
   entry is its build's usual entry plus `foreign_priv`, the archives to place, each
   `{"app": "kino", "path": "priv/assets/<d>/<h>.tar.gz", "sha256", "size", "mode": 33188}` with the
   path relative to kino's build dir and the file fetched from `/api/precompiled/files/{sha256}`, and
   `build.foreign_priv_rule: "kino_js_v1"`. A build of kino itself carries
   `build.foreign_priv_target: "kino"` and no `foreign_priv`, and is listed only here, its toolchain
-  builds and its run results alike: kino has no format-1 manifest at all (`manifests` in a batch
-  never names it), and none of its builds is in a version's other lists. A client before 0.8.0
+  builds and its run results alike: none of its builds is in a version's other lists. A client
+  before 0.8.0
   replaces an installed kino whole and loses every writer's archives in it.
   `versions[v].deterministic.foreign_priv` holds the siblings of foreign builds the same way, each
   with its own archives (its compile stamped other tar times; the portal checked that it holds the
   same members). Listed only while the portal's `foreign_priv_enabled` setting is on, and only when
   every file the entry lists, foreign ones included, is held; absent otherwise. While it is off,
-  kino's own builds are listed nowhere, in neither format, so kino has no manifest; a version with
+  kino's own builds are listed nowhere, so kino has no manifest; a version with
   no foreign build renders the bytes it did before. The worker accepts exactly the reviewed Kino.JS calls into kino's `priv/assets/<d>` for
   `d` one of the writer's own modules, proves each archive against the writer's beam (its
   `__assets_info__/0` hash and `assets_path`) and its Hex tarball's files
@@ -994,7 +902,7 @@ What it lists:
   missed; no client up to 0.8.x reads this key, so to them a package whose only builds are here
   shows `MISS not built`. It is an object of the same lists as the version itself, `builds`
   (always present), `builds_with_inputs` and `builds_closure`, split, picked (newest per key) and
-  matched by the same rules, and it is never in format 1, in a version's other lists, in
+  matched by the same rules, and it is never in a version's other lists, in
   `deterministic` (a relocated build has no sibling) or in `foreign_priv`. An entry is its
   toolchain build's usual entry, its `ebin` files the served bytes and their `sha256`, plus
   `relocation`:
@@ -1134,7 +1042,7 @@ What it lists:
   still locked at the older dependency matches that one, a fresh project the
   new one. A client needs no rule for them either.
 
-### Matching a format-2 build to a project
+### Matching a build to a project
 
 The client checks each build in this order, and reports the first rule a
 build fails as the reason it was not used:
@@ -1480,8 +1388,8 @@ both report tables.
 
 A manifest or file is only as trustworthy as the chain that names it: `root.json`
 says which key may sign a batch; a batch, signed by that key, names the SHA256
-of every package's manifest bytes; `manifests/{package}.json` (and
-`v2/manifests/{package}.json` for `manifests_v2`) serves exactly those bytes, so a client can hash what it downloaded and compare it to the
+of every package's manifest bytes; `manifests/{package}.json` serves exactly
+those bytes, so a client can hash what it downloaded and compare it to the
 batch entry instead of trusting the connection; `files/{sha256}` is
 content-addressed, so each file is its own proof once its manifest entry is
 trusted. The reference client,
@@ -1517,19 +1425,19 @@ the same stored bytes, just without the batch to check them against.
   the first batch is signed, and for a package the newest batch does not name
   yet, the endpoint serves a fresh render instead, without an `etag`; a client
   that verifies batches cannot use it. The same bytes stay reachable by
-  digest at `manifests/by-sha/{sha256}.json` and
-  `v2/manifests/by-sha/{sha256}.json` after newer batches name other bytes.
+  digest at `manifests/by-sha/{sha256}.json` after newer batches name other
+  bytes.
 - **Revocation** — there is no separate revoke endpoint. When a build is
-  withdrawn, the next signed batch drops the package from `manifests` and
-  `manifests_v2` or points at a different hash in each. A client that verifies
+  withdrawn, the next signed batch drops the package from `manifests` or
+  points at a different hash. A client that verifies
   against the newest batch stops being told to fetch the withdrawn bytes from
   the moment that batch is signed.
 
 ## Offline bundles
 
 A bundle is a static copy of this API's layout for a device without
-network: `root.json`, `batch.json`, `v2/manifests/<package>.json` (and
-`manifests/<package>.json` for format 1) and `files/<sha256>` under one
+network: `root.json`, `batch.json`, `manifests/<package>.json` and
+`files/<sha256>` under one
 directory, read by a client through a `file://` source. Every byte is
 checked exactly as over https.
 
@@ -1539,7 +1447,7 @@ a device that stays offline longer, the bundle may also carry
 `offline.json`: an envelope signed by the root's `offline` role over
 
     {"version": 1, "kind": "offline", "sequence": <int>, "issued": "<time>",
-     "manifests": {...}, "manifests_v2": {...}}
+     "manifests": {...}}
 
 with no expiry. `sequence` is the signing time in Unix seconds. A client
 honours it only from a source the user named as a bundle (`file://`), only
@@ -1549,7 +1457,7 @@ least the highest offline sequence it has seen.
 - **What it signs** — only the manifests the bundle holds, each with the
   hash the batch gives it; a manifest the batch names but the bundle leaves
   out is not in `offline.json`. A client refuses a manifest that is not in
-  the offline maps, or whose bytes do not hash to its entry.
+  its `manifests`, or whose bytes do not hash to its entry.
 - **The root in use** — a bundle's `root.json` may be newer than the root a
   device has. The client adopts it by the usual chain rule: it verifies
   under its own `root` role and under the `root` role of the root the
@@ -1574,7 +1482,9 @@ least the highest offline sequence it has seen.
   `--root`; a newer one means `--root` is stale and is refused (devices
   still adopt newer roots on their side). The task also refuses an expired
   `--root` unless `--allow-expired-root` is given, a held manifest that
-  does not match the batch, a batch issued more than a day before the
+  does not match the batch, a held manifest whose `format` is not exactly
+  `2`, a batch that carries `manifests_v2` (one a portal before the single
+  manifest format signed), a batch issued more than a day before the
   signer's clock or more than five minutes after it, and an existing
   `offline.json`. A batch can expire after it was signed into
   `offline.json`; the offline document stays valid.
@@ -1612,12 +1522,11 @@ them.
 - Not every Nerves system is available for every package.
 - Artifacts come only from successful builds with BEAM scan manifests.
 - Manifests list the package's own files, not its dependencies'.
-- Entries from runs before 2026-09-16 have no toolchain stored, so their
-  `build.elixir` and `build.otp` are `null` and a client should skip them.
-- Entries from runs before 2026-10-20 have no dependency lock stored, so their
-  `build.deps` is `null` and a client should skip them. Since 2026-11-06 such
-  entries are not served at all while any package is withheld (below): their
-  closure is unknown, so it may include one.
+- Runs before 2026-09-16 have no toolchain stored, and runs before
+  2026-10-20 no dependency lock, so no manifest lists their builds. Since
+  2026-11-06 the files of a run without a lock are not served at all while
+  any package is withheld (below): its closure is unknown, so it may include
+  one.
 - `pure_elixir` entries from runs before 2026-10-24 were built without the
   package's optional dependencies, so their `build.deps` lacks them and a
   client whose lock has them (decimal next to jason, for example) does not
@@ -1627,7 +1536,7 @@ them.
   as a `pure_elixir` entry from before 2026-10-24; the per-target pass
   added on 2026-10-27 only covers runs from then on, and only the targets
   it kept them for. Until 2026-11-15 such a target published only its build
-  with them; the format-2 build without them appears for runs from then on.
+  with them; the build without them appears for runs from then on.
 - Pure Elixir packages have `pure_elixir` entries only from runs after
   2026-10-20; earlier ones archived no files.
 - Toolchain builds before 2026-11-05 were made only with the package's
@@ -1643,7 +1552,7 @@ them.
   build may be delayed; until then the manifest keeps offering that version's
   previous complete build, if it has one.
 - No build whose dependency closure includes a withheld package is served,
-  in either manifest format or by `files/{sha256}`; the list is
+  in the manifest or by `files/{sha256}`; the list is
   `phoenix_live_view` (`Portal.Precompiled.Withheld`), and the package itself
   counts. A build with no recorded lock (`build.deps` `null`) has an unknown
   closure and is withheld too: the portal keeps no other record of it, and a
@@ -1666,7 +1575,7 @@ them.
   unserved. LiveView-closure builds published before that come back as the
   builder rebuilds them.
 - No toolchain, pinned or host-native build that ran a rebar3 plugin is
-  served, in either manifest format or by `files/{sha256}`, while Hex has a
+  served, in the manifest or by `files/{sha256}`, while Hex has a
   release of that plugin package, or of a plugin dependency the build ran,
   that the builder's plugin review does not cover
   (`Portal.Precompiled.PluginWatch`, read from the registry every hour): a
@@ -1680,9 +1589,8 @@ them.
   dependencies must itself be served (passing, not revoked, not withheld),
   and the variant must record its own config reads. Revoking, refusing or
   withholding the default
-  withdraws its variants in the same batch, in the format-2 manifest, the
-  package list and `files/{sha256}` alike. Format 1 never lists a toolchain
-  build, so it never lists a variant.
+  withdraws its variants in the same batch, in the manifest, the package
+  list and `files/{sha256}` alike.
 - A `pure_elixir` entry is published only when the run's compile-time trace
   passes, the same trace a toolchain build gets: a compile that read the
   build host, wrote outside its own `ebin`, baked the build path into code,

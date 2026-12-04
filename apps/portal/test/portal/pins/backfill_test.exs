@@ -505,7 +505,7 @@ defmodule Portal.Pins.BackfillTest do
         assert run_id == rebuilt.run_id
 
         assert %{"builds_closure" => [_]} =
-                 Catalog.precompiled_manifest_v2(set.package)["versions"][set.version][
+                 Catalog.precompiled_manifest(set.package)["versions"][set.version][
                    "deterministic"
                  ]
 

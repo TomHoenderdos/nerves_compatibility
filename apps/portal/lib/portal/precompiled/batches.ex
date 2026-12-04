@@ -45,14 +45,15 @@ defmodule Portal.Precompiled.Batches do
   four at once by default (`config :portal, Portal.Precompiled.Batches,
   lanes:`, `NCC_PRECOMPILED_BATCH_LANES`). A render's memory grows with its
   manifest (the largest, near 50 MB of manifest, peaked near 0.9 GB), so a
-  package whose manifests the newest batch named at 1 MB or more
+  package whose manifest the newest batch named at 1 MB or more
   (`heavy_bytes:`) is heavy, weighing those bytes, and heavy packages render
   at once only while they weigh 24 MB or less together
   (`heavy_budget_bytes:`); a heavier one, or one the newest batch did not
-  name, renders as the only heavy one. The lanes share the node's database
+  name under the current manifest format (`ManifestRefs.current/1`), renders
+  as the only heavy one. The lanes share the node's database
   pool, holding a connection only while a query runs, so they open no
   connection to Postgres. Results do not depend on the lanes: each package's
-  manifests are its own render, and the batch maps them by name.
+  manifest is its own render, and the batch maps them by name.
 
   Content origins (`Portal.Precompiled.Content`) are read for every batch and
   go into the payload only; no manifest depends on them, so they are not part
@@ -72,7 +73,6 @@ defmodule Portal.Precompiled.Batches do
     Batch,
     Content,
     Envelope,
-    ForeignPriv,
     Keys,
     Lanes,
     ManifestRefs,
@@ -80,11 +80,11 @@ defmodule Portal.Precompiled.Batches do
     SystemAbi
   }
 
-  # `{name, fingerprint, v1_sha | nil, v2_sha | nil, absent_shas}` per package.
+  # `{name, fingerprint, sha | nil, absent_shas}` per package.
   @memo Module.concat(__MODULE__, Memo)
 
-  # Packages rendered at once; the manifest bytes (both formats, as the newest
-  # batch named them) from which a package renders as heavy; and the most
+  # Packages rendered at once; the manifest bytes (as the newest batch named
+  # them) from which a package renders as heavy; and the most
   # manifest bytes of heavy packages rendered at once, unless one alone weighs
   # more. See the moduledoc.
   @lanes 4
@@ -116,7 +116,7 @@ defmodule Portal.Precompiled.Batches do
   end
 
   @doc """
-  Creates the ETS table that remembers each package's manifests between
+  Creates the ETS table that remembers each package's manifest between
   batches (see the moduledoc). Called once from `Portal.Application.start/2`,
   whose process owns it for the life of the application.
   """
@@ -144,7 +144,7 @@ defmodule Portal.Precompiled.Batches do
 
     rendered = render_packages(stale, lanes)
 
-    {manifests, manifests_v2} = Enum.reduce(reused ++ rendered, {%{}, %{}}, &put_package/2)
+    manifests = Enum.reduce(reused ++ rendered, %{}, &put_package/2)
 
     # Nothing rendered, nothing to remember: skip the second full read.
     if rendered != [], do: remember(rendered, Catalog.precompiled_fingerprints())
@@ -178,8 +178,7 @@ defmodule Portal.Precompiled.Batches do
         "sequence" => sequence,
         "issued" => DateTime.to_iso8601(issued),
         "expires" => DateTime.to_iso8601(expires),
-        "manifests" => manifests,
-        "manifests_v2" => manifests_v2
+        "manifests" => manifests
       }
       |> put_content(Content.origins())
       |> put_systems(systems)
@@ -202,7 +201,7 @@ defmodule Portal.Precompiled.Batches do
     # servable by sha, and a batch whose insert fails leaves no refs behind.
     result =
       Portal.Repo.transaction(fn ->
-        with :ok <- ManifestRefs.record(sequence, manifests, manifests_v2),
+        with :ok <- ManifestRefs.record(sequence, manifests),
              :ok <- store_systems(systems),
              :ok <- store_release_index(release_index),
              {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do
@@ -222,8 +221,8 @@ defmodule Portal.Precompiled.Batches do
     result
   end
 
-  # Each `{name, fingerprint}` as `{name, v1_sha, v2_sha}` when the memo
-  # vouches for its manifests, else as it is, to be rendered. Each remembered
+  # Each `{name, fingerprint}` as `{name, sha}` when the memo vouches for its
+  # manifest, else as it is, to be rendered. Each remembered
   # manifest is read back and hashed, so the checks run in `lanes` processes,
   # each handed one share of the packages: a process gets a copy of what its
   # function closes over, made one after another by the process that starts
@@ -243,7 +242,7 @@ defmodule Portal.Precompiled.Batches do
   defp check_remembered(items) do
     Enum.reduce(items, {[], []}, fn {name, fingerprint} = item, {reused, stale} ->
       case remembered(name, fingerprint) do
-        {:ok, v1_sha, v2_sha} -> {[{name, v1_sha, v2_sha} | reused], stale}
+        {:ok, sha} -> {[{name, sha} | reused], stale}
         :render -> {reused, [item | stale]}
       end
     end)
@@ -252,17 +251,17 @@ defmodule Portal.Precompiled.Batches do
   defp remembered(_name, nil), do: :render
 
   defp remembered(name, fingerprint) do
-    with [{^name, ^fingerprint, v1_sha, v2_sha, absent}] <- :ets.lookup(@memo, name),
+    with [{^name, ^fingerprint, sha, absent}] <- :ets.lookup(@memo, name),
          false <- Enum.any?(absent, &ArtifactStore.present?/1),
-         true <- [v1_sha, v2_sha] |> Enum.reject(&is_nil/1) |> Enum.all?(&Manifests.intact?/1) do
-      {:ok, v1_sha, v2_sha}
+         true <- sha == nil or Manifests.intact?(sha) do
+      {:ok, sha}
     else
       _ -> :render
     end
   end
 
   # Renders and stores each package in `Portal.Precompiled.Lanes`, by the
-  # size the newest batch named its manifests at: a render's memory grows
+  # size the newest batch named its manifest at: a render's memory grows
   # with its manifest, so the heavy ones running at once are bounded by the
   # sum of those sizes.
   # Each item is `{name, fingerprint}`, so a lane is handed its own package's
@@ -278,66 +277,47 @@ defmodule Portal.Precompiled.Batches do
     |> Enum.map(&elem(&1, 1))
   end
 
-  # Both formats of one package from one catalog load. A package can have one
-  # format and not the other (a run without toolchain keys is format 1 only, a
-  # toolchain build format 2 only), so only a package with neither, or a
-  # manifest that fails to store, is worth a warning. A failed store is not
-  # remembered, so the next batch renders and stores the package again.
+  # One package's manifest from one catalog load. A manifest that fails to
+  # store is worth a warning (`store/2`); a failed store is not remembered,
+  # so the next batch renders and stores the package again.
   defp render_package({name, fingerprint}) do
-    %{v1: v1, v2: v2, absent: absent} = Manifests.render_both(name)
+    %{manifest: manifest, absent: absent} = Manifests.render_with_absent(name)
 
-    %{
-      name: name,
-      fingerprint: fingerprint,
-      v1: store(name, v1, "format 1"),
-      v2: store(name, v2, "format 2"),
-      absent: absent,
-      none?: v1 == :none and v2 == :none
-    }
+    %{name: name, fingerprint: fingerprint, sha: store(name, manifest), absent: absent}
   end
 
-  defp put_package({name, nil, nil}, acc), do: drop_none(acc, name)
-  defp put_package({name, v1_sha, v2_sha}, acc), do: put_shas(acc, name, v1_sha, v2_sha)
-  defp put_package(%{none?: true, name: name}, acc), do: drop_none(acc, name)
+  # A package with stored files can still have no manifest, which is expected,
+  # not news: every build it has lacks what a client matches on (a run from
+  # before its package checksum or compile_env was recorded), or it is kino
+  # (`Portal.Precompiled.ForeignPriv.target?/1`) while the
+  # `foreign_priv_enabled` setting is off (phase 0b). The batch leaves it out.
+  defp put_package({_name, nil}, acc), do: acc
+  defp put_package({name, sha}, acc), do: Map.put(acc, name, sha)
+  defp put_package(%{sha: sha}, acc) when sha in [nil, :error], do: acc
+  defp put_package(%{name: name, sha: sha}, acc), do: Map.put(acc, name, sha)
 
-  defp put_package(%{name: name, v1: v1, v2: v2}, acc),
-    do: put_shas(acc, name, ok_sha(v1), ok_sha(v2))
+  defp store(_name, :none), do: nil
 
-  # kino (`Portal.Precompiled.ForeignPriv.target?/1`) has no manifest at all
-  # while the `foreign_priv_enabled` setting is off (phase 0b), which is
-  # expected, not news.
-  defp drop_none(acc, name) do
-    unless ForeignPriv.target?(name),
-      do: Logger.warning("Dropping #{name} from precompiled batch: :none")
-
-    acc
-  end
-
-  defp put_shas({v1_acc, v2_acc}, name, v1_sha, v2_sha),
-    do: {put_sha(v1_acc, name, v1_sha), put_sha(v2_acc, name, v2_sha)}
-
-  defp put_sha(acc, _name, nil), do: acc
-  defp put_sha(acc, name, sha), do: Map.put(acc, name, sha)
-
-  defp store(_name, :none, _format), do: nil
-
-  defp store(name, {:ok, bytes}, format) do
+  defp store(name, {:ok, bytes}) do
     case Manifests.store(bytes) do
       {:ok, sha} ->
         sha
 
       reason ->
-        Logger.warning("Dropping #{name} (#{format}) from precompiled batch: #{inspect(reason)}")
+        Logger.warning("Dropping #{name} from precompiled batch: #{inspect(reason)}")
         :error
     end
   end
 
-  defp ok_sha(:error), do: nil
-  defp ok_sha(sha), do: sha
-
-  # The bytes of each of `names`' manifests in the newest batch, both formats
-  # summed. A package that batch did not name, or one of whose manifests is
-  # not in the store, has no size, and so renders as heavy.
+  # The bytes of each of `names`' manifests in the newest batch. A package
+  # that batch did not name, or whose manifest is not in the store, has no
+  # size, and so renders as heavy.
+  #
+  # Only a sha some batch named under the current format weighs
+  # (`ManifestRefs.current/1`): the newest batch can be one an older release
+  # signed, whose `manifests` named documents of a retired shape, far smaller
+  # than what the render builds now. Weighed by those, the biggest renders
+  # would start together; unknown, each renders as the only heavy one.
   defp last_sizes(names) do
     case latest() do
       nil -> %{}
@@ -346,18 +326,14 @@ defmodule Portal.Precompiled.Batches do
   end
 
   defp sizes_named(doc, names) do
-    formats = [doc["manifests"] || %{}, doc["manifests_v2"] || %{}]
+    manifests = doc["manifests"] || %{}
+    named = for name <- names, sha = manifests[name], is_binary(sha), do: {name, sha}
+    current = named |> Enum.map(&elem(&1, 1)) |> ManifestRefs.current()
 
-    for name <- names,
-        shas = Enum.flat_map(formats, &List.wrap(&1[name])),
-        shas != [],
+    for {name, sha} <- named,
+        MapSet.member?(current, sha),
         into: %{},
-        do: {name, stored_size(shas)}
-  end
-
-  defp stored_size(shas) do
-    sizes = Enum.map(shas, &blob_size/1)
-    if nil in sizes, do: nil, else: Enum.sum(sizes)
+        do: {name, blob_size(sha)}
   end
 
   defp blob_size(sha) do
@@ -422,14 +398,13 @@ defmodule Portal.Precompiled.Batches do
   defp store_release_index({_object, docs}), do: Portal.Catalog.ReleaseIndex.store_docs(docs)
 
   # Packages whose fingerprint changed during the batch are left for the next
-  # one to render again, and so is a package one of whose manifests failed to
-  # store.
+  # one to render again, and so is a package whose manifest failed to store.
   defp remember(rendered, fingerprints_after) do
-    for %{name: name, fingerprint: fingerprint, v1: v1, v2: v2, absent: absent} <- rendered,
+    for %{name: name, fingerprint: fingerprint, sha: sha, absent: absent} <- rendered,
         fingerprint != nil,
-        v1 != :error and v2 != :error,
+        sha != :error,
         Map.get(fingerprints_after, name) == fingerprint do
-      true = :ets.insert(@memo, {name, fingerprint, v1, v2, absent})
+      true = :ets.insert(@memo, {name, fingerprint, sha, absent})
     end
 
     :ok
@@ -440,7 +415,7 @@ defmodule Portal.Precompiled.Batches do
     keep = MapSet.new(names)
 
     @memo
-    |> :ets.select([{{:"$1", :_, :_, :_, :_}, [], [:"$1"]}])
+    |> :ets.select([{{:"$1", :_, :_, :_}, [], [:"$1"]}])
     |> Enum.reject(&MapSet.member?(keep, &1))
     |> Enum.each(&:ets.delete(@memo, &1))
   end
@@ -467,10 +442,7 @@ defmodule Portal.Precompiled.Batches do
     })
   end
 
+  @doc "The manifest sha of each package a batch names."
   @spec manifests(Batch.t()) :: %{String.t() => String.t()}
   def manifests(%Batch{payload: payload}), do: JSON.decode!(payload)["manifests"]
-
-  @doc "Format-2 manifest shas of a batch; `%{}` for a batch made before format 2."
-  @spec manifests_v2(Batch.t()) :: %{String.t() => String.t()}
-  def manifests_v2(%Batch{payload: payload}), do: JSON.decode!(payload)["manifests_v2"] || %{}
 end

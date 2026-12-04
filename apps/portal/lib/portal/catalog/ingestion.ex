@@ -1070,7 +1070,7 @@ defmodule Portal.Catalog.Ingestion do
 
   # A client installs `ebin` entries as code and `priv` entries as data, and
   # an entry is served only under the key its own path names
-  # (`Portal.Catalog.precompiled_manifest_v2/1`). No build writes an entry
+  # (`Portal.Catalog.precompiled_manifest/1`). No build writes an entry
   # under the other key, so a pass build that does is stored as a `fail`
   # with no files rather than as a pass the manifest would never serve.
   defp keyed(%{"file_manifest" => %{} = manifest} = build) do
@@ -2658,9 +2658,9 @@ defmodule Portal.Catalog.Ingestion do
   # A build's compile-time inputs (`Compatibility.CompileInputs`), checked
   # whole. A malformed list still says the compile read something it could
   # not record: it is stored as one `config_unrecorded` item, which needs a
-  # check, so format 1 and format 2's `builds` both leave the build out (none
-  # would make it a plain build there). The build's `compile_env` is dropped
-  # too, so format 2 leaves it out of `builds_with_inputs` as well. `context`
+  # check, so the manifest's `builds` leaves the build out (none would make
+  # it a plain build there). The build's `compile_env` is dropped too, so the
+  # manifest leaves it out of `builds_with_inputs` as well. `context`
   # is used only for the warning; never a value.
   @malformed_inputs [%{"kind" => "config_unrecorded"}]
 
@@ -2679,7 +2679,7 @@ defmodule Portal.Catalog.Ingestion do
     do:
       Logger.warning(
         "compile_inputs malformed for #{package} #{version}: stored as config_unrecorded and " <>
-          "compile_env dropped, so neither format publishes the build"
+          "compile_env dropped, so the manifest does not publish the build"
       )
 
   defp warn_unrecordable(nil), do: :ok

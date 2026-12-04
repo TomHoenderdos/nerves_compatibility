@@ -13,16 +13,18 @@ defmodule Portal.Precompiled.ManifestsTest do
     assert Manifests.render("no_such_package") == :none
   end
 
-  test "render_v2 gives the bytes of the live format-2 manifest" do
+  test "render_with_absent gives render's bytes and the shas this host lacks" do
     name = "tc_render_#{System.unique_integer([:positive])}"
-    ingest_toolchain_build(name, "0.3.0")
+    build = ingest_toolchain_build(name, "0.3.0")
+    [%{"sha256" => sha}] = build.file_manifest["ebin"]
 
-    assert {:ok, bytes} = Manifests.render_v2(name)
+    assert {:ok, bytes} = Manifests.render(name)
+    assert JSON.decode!(bytes)["format"] == Manifests.format()
+    assert %{manifest: {:ok, ^bytes}, absent: []} = Manifests.render_with_absent(name)
 
-    assert JSON.decode!(bytes) ==
-             JSON.decode!(JSON.encode!(Catalog.precompiled_manifest_v2(name)))
-
-    assert Manifests.render_v2("no_such_package") == :none
+    File.rm!(ArtifactStore.blob_path(sha))
+    assert %{manifest: :none, absent: [^sha]} = Manifests.render_with_absent(name)
+    assert Manifests.render_with_absent("no_such_package") == %{manifest: :none, absent: []}
   end
 
   test "store writes by sha256 and is idempotent" do

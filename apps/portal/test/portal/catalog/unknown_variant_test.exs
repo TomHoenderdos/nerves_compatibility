@@ -163,20 +163,18 @@ defmodule Portal.Catalog.UnknownVariantTest do
   end
 
   describe "manifests" do
-    test "both formats leave the unknown row out and render the rest" do
+    test "the manifest leaves the unknown row out and renders the rest" do
       name = name()
       tb = served!(name, "1.0.0")
-      v1 = Catalog.precompiled_manifest(name)
-      v2 = Catalog.precompiled_manifest_v2(name)
-      both = Catalog.precompiled_manifests(name)
-      assert [_build] = v2["versions"]["1.0.0"]["builds"]
+      manifest = Catalog.precompiled_manifest(name)
+      with_absent = Catalog.precompiled_manifest_with_absent(name)
+      assert [_build] = manifest["versions"]["1.0.0"]["builds"]
 
       copy_as!(tb.id, @world)
       assert variants_in_table(name) == ["with", @world]
 
-      assert Catalog.precompiled_manifest(name) == v1
-      assert Catalog.precompiled_manifest_v2(name) == v2
-      assert Catalog.precompiled_manifests(name) == both
+      assert Catalog.precompiled_manifest(name) == manifest
+      assert Catalog.precompiled_manifest_with_absent(name) == with_absent
     end
 
     test "a package whose only build is of an unknown variant publishes nothing" do
@@ -185,7 +183,7 @@ defmodule Portal.Catalog.UnknownVariantTest do
       copy_as!(tb.id, @world)
       delete!(tb.id)
 
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute name in Catalog.packages_with_precompiled_files()
     end
 
@@ -204,13 +202,13 @@ defmodule Portal.Catalog.UnknownVariantTest do
     test "a variant whose name is an existing atom is left out too" do
       name = name()
       tb = served!(name, "1.0.0")
-      v2 = Catalog.precompiled_manifest_v2(name)
+      manifest = Catalog.precompiled_manifest(name)
 
       # `default` is an atom in every VM; Ash would load it without its
       # `one_of` check.
       copy_as!(tb.id, "default")
 
-      assert Catalog.precompiled_manifest_v2(name) == v2
+      assert Catalog.precompiled_manifest(name) == manifest
     end
 
     test "the fingerprint does not move for an unknown-variant row" do

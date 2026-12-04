@@ -1,7 +1,7 @@
 defmodule Portal.Catalog.DefinedModulesTest do
   # S10 fix round 1: a passing toolchain build's modules its compile defined
   # outside its ebin (`NccWorker.Portability.DefinedModules`), stored and
-  # served in format 2 beside the ebin, so client 0.10 reads a dependency's
+  # served in the manifest beside the ebin, so client 0.10 reads a dependency's
   # exact module list.
   use Portal.DataCase, async: false
 
@@ -14,22 +14,22 @@ defmodule Portal.Catalog.DefinedModulesTest do
 
   defp name, do: "dm_tc_#{System.unique_integer([:positive])}"
 
-  test "a pass stores the list and format 2 serves it beside the ebin" do
+  test "a pass stores the list and the manifest serves it beside the ebin" do
     name = name()
     list = ["Elixir.Pkg.MixHelper", "Elixir.Pkg.MixProject"]
     tb = ingest_toolchain_build(name, "0.3.0", defined_modules: list)
     assert tb.defined_modules == list
 
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert [entry] = manifest["versions"]["0.3.0"]["builds"]
     assert entry["build"]["defined_modules"] == list
     assert [%{"path" => "ebin/" <> _}] = entry["ebin"]
-    assert_api_schema(manifest, "ManifestV2")
+    assert_api_schema(manifest, "Manifest")
 
     # An empty list is a list: the ebin is the whole module set.
     other = name()
     ingest_toolchain_build(other, "0.3.0", defined_modules: [])
-    [entry] = Catalog.precompiled_manifest_v2(other)["versions"]["0.3.0"]["builds"]
+    [entry] = Catalog.precompiled_manifest(other)["versions"]["0.3.0"]["builds"]
     assert entry["build"]["defined_modules"] == []
   end
 
@@ -45,7 +45,7 @@ defmodule Portal.Catalog.DefinedModulesTest do
       name = name()
       tb = ingest_toolchain_build(name, "0.3.0", opts)
       assert tb.defined_modules == nil, label
-      [entry] = Catalog.precompiled_manifest_v2(name)["versions"]["0.3.0"]["builds"]
+      [entry] = Catalog.precompiled_manifest(name)["versions"]["0.3.0"]["builds"]
       refute Map.has_key?(entry["build"], "defined_modules"), label
     end
 
@@ -61,15 +61,15 @@ defmodule Portal.Catalog.DefinedModulesTest do
     {:ok, row} = PinnedFixtures.ingest(name, PinnedFixtures.pins(name), defined_modules: list)
     assert row.defined_modules == list
 
-    manifest = Catalog.precompiled_manifest_v2(name)
+    manifest = Catalog.precompiled_manifest(name)
     assert [entry] = manifest["versions"]["1.0.0"]["builds_closure"]
     assert entry["build"]["defined_modules"] == list
-    assert_api_schema(manifest, "ManifestV2")
+    assert_api_schema(manifest, "Manifest")
 
     plain = PinnedFixtures.unique()
     {:ok, row} = PinnedFixtures.ingest(plain, PinnedFixtures.pins(plain))
     assert row.defined_modules == nil
-    [entry] = Catalog.precompiled_manifest_v2(plain)["versions"]["1.0.0"]["builds_closure"]
+    [entry] = Catalog.precompiled_manifest(plain)["versions"]["1.0.0"]["builds_closure"]
     refute Map.has_key?(entry["build"], "defined_modules")
   end
 end

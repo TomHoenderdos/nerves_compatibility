@@ -26,7 +26,6 @@ defmodule PortalWeb.ApiSpec do
   # spec names that path, and the parameter is the bare value.
   @json_suffixed %{
     "/api/precompiled/manifests/{package}" => "/api/precompiled/manifests/{package}.json",
-    "/api/precompiled/v2/manifests/{package}" => "/api/precompiled/v2/manifests/{package}.json",
     "/api/precompiled/batches/{sequence}" => "/api/precompiled/batches/{sequence}.json"
   }
 

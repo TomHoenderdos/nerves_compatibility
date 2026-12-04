@@ -131,7 +131,7 @@ defmodule Portal.Precompiled.FirmwareRefusalTest do
   defp put_judge(rpi4, {:ok, judge}), do: Map.put(rpi4, "firmware_judge", judge)
 
   defp served_rpi4(version) do
-    case Catalog.precompiled_manifest_v2("jason") do
+    case Catalog.precompiled_manifest("jason") do
       nil ->
         []
 
@@ -140,13 +140,6 @@ defmodule Portal.Precompiled.FirmwareRefusalTest do
         |> Map.get(version, %{})
         |> Map.get("builds", [])
         |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
-    end
-  end
-
-  defp served_v1?(version) do
-    case Catalog.precompiled_manifest("jason") do
-      nil -> false
-      %{versions: versions} -> get_in(versions, [version, "nerves_system_rpi4"]) != nil
     end
   end
 
@@ -159,12 +152,10 @@ defmodule Portal.Precompiled.FirmwareRefusalTest do
   test "a newer run's refusal withdraws an older run's build of the version and target" do
     old = run!("1.4.0", "2026-11-01T10:00:00Z", "old-beam")
     assert [_] = served_rpi4("1.4.0")
-    assert served_v1?("1.4.0")
 
     new = run!("1.4.0", "2026-11-02T10:00:00Z", "new-beam", refused: @refused)
 
     assert served_rpi4("1.4.0") == []
-    refute served_v1?("1.4.0")
 
     withdrawn = rpi4_of(old)
     assert withdrawn.unpublished_at
@@ -313,7 +304,6 @@ defmodule Portal.Precompiled.FirmwareRefusalTest do
 
     assert rpi4_of(old).unpublished_reason == SystemResult.superseded_by_refusal()
     assert served_rpi4("1.4.0") == []
-    refute served_v1?("1.4.0")
   end
 
   test "an operator sweep withdraws what a release without the rule left served, idempotently" do
@@ -324,7 +314,7 @@ defmodule Portal.Precompiled.FirmwareRefusalTest do
       "UPDATE catalog_system_results SET unpublished_at = NULL, unpublished_reason = NULL"
     )
 
-    assert served_rpi4("1.4.0") != [] or served_v1?("1.4.0")
+    assert served_rpi4("1.4.0") != []
 
     assert FirmwareRefusal.withdraw_superseded() == 1
     assert FirmwareRefusal.withdraw_superseded() == 0

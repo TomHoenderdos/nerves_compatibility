@@ -1,5 +1,5 @@
 defmodule PortalWeb.PrecompiledWithheldTest do
-  # The per-name manifest routes and the file route apply
+  # The per-name manifest route and the file route apply
   # `Portal.Precompiled.Withheld` like the batch does, with and without a
   # signed batch.
   use PortalWeb.ConnCase, async: false
@@ -32,15 +32,14 @@ defmodule PortalWeb.PrecompiledWithheldTest do
 
   defp assert_withheld(conn, name, shas) do
     assert conn |> get("/api/precompiled/manifests/#{name}.json") |> json_response(404)
-    assert conn |> get("/api/precompiled/v2/manifests/#{name}.json") |> json_response(404)
 
     for sha <- shas do
       assert get(conn, "/api/precompiled/files/#{sha}").status == 404
     end
   end
 
-  # A lock naming phoenix_live_view, and no lock at all (format 1's
-  # `"deps": null`, an unknown closure), on a full run and a toolchain build.
+  # A lock naming phoenix_live_view, and no lock at all (an unknown
+  # closure), on a full run and a toolchain build.
   for {label, lock} <- [{"a phoenix_live_view lock", @liveview}, {"no lock", nil}] do
     @tag lock: lock
     test "a full run with #{label} is not served by name or by file", %{conn: conn, lock: lock} do
@@ -60,7 +59,6 @@ defmodule PortalWeb.PrecompiledWithheldTest do
       {:ok, batch} = Batches.build_and_sign()
 
       refute Map.has_key?(Batches.manifests(batch), "jason")
-      refute Map.has_key?(Batches.manifests_v2(batch), "jason")
       assert_withheld(conn, "jason", [@run_sha])
     end
 
@@ -75,14 +73,11 @@ defmodule PortalWeb.PrecompiledWithheldTest do
     end
   end
 
-  test "a full run with a clean lock is served by name in both formats", %{conn: conn} do
+  test "a full run with a clean lock is served by name", %{conn: conn} do
     ingest_with_artifact(run(@decimal))
 
-    assert %{"versions" => %{"1.4.1" => _}} =
-             conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
-
     assert %{"versions" => %{"1.4.1" => %{"builds" => [_]}}} =
-             conn |> get("/api/precompiled/v2/manifests/jason.json") |> json_response(200)
+             conn |> get("/api/precompiled/manifests/jason.json") |> json_response(200)
 
     assert get(conn, "/api/precompiled/files/#{@run_sha}").status == 200
   end

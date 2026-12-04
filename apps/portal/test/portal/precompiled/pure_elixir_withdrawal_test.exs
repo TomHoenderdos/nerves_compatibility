@@ -108,7 +108,23 @@ defmodule Portal.Precompiled.PureElixirWithdrawalTest do
   defp published_versions do
     case Catalog.precompiled_manifest("jason") do
       nil -> []
-      manifest -> manifest.versions |> Map.keys() |> Enum.sort()
+      manifest -> manifest["versions"] |> Map.keys() |> Enum.sort()
+    end
+  end
+
+  # The targets the manifest lists a build of for jason `version`.
+  defp listed_targets(version) do
+    case Catalog.precompiled_manifest("jason") do
+      nil ->
+        []
+
+      %{"versions" => versions} ->
+        versions
+        |> Map.get(version, %{})
+        |> Map.get("builds", [])
+        |> Enum.map(& &1["target"])
+        |> Enum.uniq()
+        |> Enum.sort()
     end
   end
 
@@ -144,9 +160,7 @@ defmodule Portal.Precompiled.PureElixirWithdrawalTest do
     assert [%{unpublished_at: nil}] = results("nerves_system_rpi4")
     assert Catalog.published_sha256?(@sha)
 
-    assert Map.keys(Catalog.precompiled_manifest("jason").versions["1.4.1"]) == [
-             "nerves_system_rpi4"
-           ]
+    assert listed_targets("1.4.1") == ["nerves_system_rpi4"]
   end
 
   test "the run's only published file stops being served" do
@@ -283,12 +297,11 @@ defmodule Portal.Precompiled.PureElixirWithdrawalTest do
 
     assert [%{results: [_, _, _]}] = PureElixirWithdrawal.candidates()
 
-    assert Map.has_key?(Catalog.precompiled_manifest("jason").versions["1.4.1"], "pure_elixir")
+    assert "pure_elixir" in listed_targets("1.4.1")
     assert {:withdrawn, 3, [_]} = PureElixirWithdrawal.withdraw(dry_run: false, before: @later)
     assert Enum.all?(results("pure_elixir"), & &1.unpublished_at)
 
-    systems = Catalog.precompiled_manifest("jason").versions["1.4.1"]
-    refute Map.has_key?(systems, "pure_elixir")
+    refute "pure_elixir" in listed_targets("1.4.1")
     assert Enum.all?(results("nerves_system_rpi4"), &is_nil(&1.unpublished_at))
   end
 
@@ -337,7 +350,7 @@ defmodule Portal.Precompiled.PureElixirWithdrawalTest do
 
     [kept] = Enum.reject(results("pure_elixir"), & &1.unpublished_at)
     assert is_nil(kept.carried_from_run_id)
-    assert Map.has_key?(Catalog.precompiled_manifest("jason").versions["1.4.1"], "pure_elixir")
+    assert "pure_elixir" in listed_targets("1.4.1")
 
     # Nothing left before the cutoff: no write and no log line.
     log =

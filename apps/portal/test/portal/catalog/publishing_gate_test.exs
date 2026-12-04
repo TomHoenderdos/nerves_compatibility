@@ -27,7 +27,13 @@ defmodule Portal.Catalog.PublishingGateTest do
     on_exit(fn -> File.rm_rf(dir) end)
     File.write!(Path.join(dir, @sha), "precompiled-beam")
     _ = File.rm(Portal.ArtifactStore.blob_path(@sha))
-    result = @fixture |> File.read!() |> Jason.decode!() |> Map.put("run_id", run_id)
+
+    result =
+      @fixture
+      |> File.read!()
+      |> Jason.decode!()
+      |> Portal.PrecompiledFixtures.keyed()
+      |> Map.put("run_id", run_id)
 
     {:ok, run} =
       Catalog.Ingestion.ingest(result, %{
@@ -46,11 +52,10 @@ defmodule Portal.Catalog.PublishingGateTest do
     builder = builder!("gate")
     _remote = ingest!(builder.id, "remote-1")
     assert Catalog.precompiled_manifest("jason") == nil
-    assert Catalog.precompiled_manifest_v2("jason") == nil
     assert Catalog.packages_with_precompiled_files() == []
 
     {:ok, builder} = Builders.set_publishing(builder, true)
-    assert %{versions: %{"1.4.1" => _}} = Catalog.precompiled_manifest("jason")
+    assert %{"versions" => %{"1.4.1" => _}} = Catalog.precompiled_manifest("jason")
     assert Catalog.packages_with_precompiled_files() == ["jason"]
 
     {:ok, _} = Builders.revoke(builder)
@@ -80,7 +85,7 @@ defmodule Portal.Catalog.PublishingGateTest do
     builder = builder!("gate2")
     _remote = ingest!(builder.id, "remote-2")
     _local = ingest!(nil, "local-1")
-    assert %{versions: %{"1.4.1" => _}} = Catalog.precompiled_manifest("jason")
+    assert %{"versions" => %{"1.4.1" => _}} = Catalog.precompiled_manifest("jason")
     assert Catalog.packages_with_precompiled_files() == ["jason"]
   end
 

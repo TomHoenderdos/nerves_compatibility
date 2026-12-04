@@ -30,7 +30,7 @@ defmodule Portal.BatchHooks do
     task =
       Task.async(fn ->
         receive do
-          :go -> Portal.Precompiled.Manifests.render_both(name)
+          :go -> Portal.Precompiled.Manifests.render_with_absent(name)
         end
       end)
 

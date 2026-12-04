@@ -110,10 +110,10 @@ defmodule PortalWeb.PrecompiledHomeController do
   # newest batch's payload is over a megabyte of JSON to decode.
   defp live, do: %{packages: package_count(Batches.latest()), systems: systems()}
 
-  @doc "Packages with format-2 builds in `batch`, or nil before the first batch."
+  @doc "Packages `batch` names a manifest for, or nil before the first batch."
   @spec package_count(Portal.Precompiled.Batch.t() | nil) :: non_neg_integer() | nil
   def package_count(nil), do: nil
-  def package_count(batch), do: batch |> Batches.manifests_v2() |> map_size()
+  def package_count(batch), do: batch |> Batches.manifests() |> map_size()
 
   defp systems do
     Portal.Catalog.SystemAbi

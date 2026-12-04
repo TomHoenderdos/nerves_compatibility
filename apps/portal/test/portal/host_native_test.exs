@@ -481,13 +481,13 @@ defmodule Portal.HostNativeTest do
 
     test "listed under builds_host_native and served only while the setting is on", %{name: name} do
       refute Catalog.published_sha256?(sha(nif()))
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute Map.has_key?(Catalog.precompiled_fingerprints(), name)
       refute name in Catalog.packages_with_precompiled_files()
 
       on!()
 
-      assert %{"versions" => %{"1.0.0" => version}} = Catalog.precompiled_manifest_v2(name)
+      assert %{"versions" => %{"1.0.0" => version}} = Catalog.precompiled_manifest(name)
       assert version["builds"] == []
 
       assert [%{"target" => "host_native", "build" => build, "priv" => [priv]}] =
@@ -527,7 +527,7 @@ defmodule Portal.HostNativeTest do
       assert {:dry_run, []} = Revocation.revoke(package: name, judge_revision: 10_000)
 
       assert {:revoked, 1, [_], at} = Revocation.revoke(package: name, dry_run: false)
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute Catalog.published_sha256?(sha(nif()))
       refute name in Catalog.packages_with_precompiled_files()
       refute Map.get(Catalog.precompiled_fingerprints(), name) == before
@@ -536,12 +536,12 @@ defmodule Portal.HostNativeTest do
       # A rebuild of the same identity stays revoked.
       {tarball, origins, blobs} = downloader()
       assert {:ok, %{revoked_at: %DateTime{}}} = ingest(name, tarball, origins, blobs)
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
 
       assert {:ok, 1} = Revocation.undo(at)
 
       assert %{"versions" => %{"1.0.0" => %{"builds_host_native" => [_]}}} =
-               Catalog.precompiled_manifest_v2(name)
+               Catalog.precompiled_manifest(name)
     end
 
     test "the manifest route serves the documented shape", %{name: name} do
@@ -552,11 +552,11 @@ defmodule Portal.HostNativeTest do
         |> Phoenix.ConnTest.dispatch(
           PortalWeb.Endpoint,
           :get,
-          "/api/precompiled/v2/manifests/#{name}.json"
+          "/api/precompiled/manifests/#{name}.json"
         )
 
       assert conn.status == 200
-      PortalWeb.ApiSpecAssertions.assert_documented_response(conn, "getManifestV2")
+      PortalWeb.ApiSpecAssertions.assert_documented_response(conn, "getManifest")
 
       blob =
         Phoenix.ConnTest.build_conn()
@@ -614,8 +614,8 @@ defmodule Portal.HostNativeTest do
       assert BatchHooks.flipped?(hook)
 
       {:ok, b2} = Batches.build_and_sign()
-      {:ok, bytes} = Manifests.read(Batches.manifests_v2(b2)[name])
-      assert {:ok, ^bytes} = Manifests.render_v2(name)
+      {:ok, bytes} = Manifests.read(Batches.manifests(b2)[name])
+      assert {:ok, ^bytes} = Manifests.render(name)
       refute bytes =~ "builds_host_native"
     end
 
@@ -652,13 +652,13 @@ defmodule Portal.HostNativeTest do
       watch = &Portal.Precompiled.PluginWatch.refresh(plugin_registry([{"rebar3_hex", &1}]))
 
       watch.(reviewed ++ ["9.0.0"])
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute name in Catalog.packages_with_precompiled_files()
 
       watch.(reviewed)
 
       assert %{"versions" => %{"1.0.0" => %{"builds_host_native" => [_]}}} =
-               Catalog.precompiled_manifest_v2(name)
+               Catalog.precompiled_manifest(name)
 
       assert name in Catalog.packages_with_precompiled_files()
     end
@@ -686,14 +686,14 @@ defmodule Portal.HostNativeTest do
       Portal.Precompiled.PluginWatch.refresh(plugin_registry())
 
       # Marked by its own ingest (review S5 final N1), before any sweep.
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute name in Catalog.packages_with_precompiled_files()
 
       # One an older release ingested is marked by the sweep.
       Portal.Repo.query!("DELETE FROM rebar3_plugin_runs WHERE package = '*'", [])
       assert name in Catalog.packages_with_precompiled_files()
       assert :ok = Portal.Precompiled.PluginWatch.mark_unrecorded()
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute name in Catalog.packages_with_precompiled_files()
     end
 
@@ -713,7 +713,7 @@ defmodule Portal.HostNativeTest do
         )
 
         assert HostNative.served(row.package_id, name) == [], column
-        assert Catalog.precompiled_manifest_v2(name) == nil
+        assert Catalog.precompiled_manifest(name) == nil
         refute Catalog.published_sha256?(sha(nif()))
         refute name in Catalog.packages_with_precompiled_files()
 
@@ -754,7 +754,7 @@ defmodule Portal.HostNativeTest do
     test "a revoked build is not served", %{name: name, row: row} do
       on!()
       row |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update!(domain: Catalog)
-      assert Catalog.precompiled_manifest_v2(name) == nil
+      assert Catalog.precompiled_manifest(name) == nil
       refute Catalog.published_sha256?(sha(nif()))
 
       assert [%HostNativeBuild{}] =

@@ -5,8 +5,8 @@ defmodule Portal.Precompiled.Content do
   batch payload), before the source. Each one serves this API's
   content-addressed paths under its own prefix: `<origin>/files/<sha>`,
   `<origin>/manifests/by-sha/<sha>.json`,
-  `<origin>/v2/manifests/by-sha/<sha>.json`,
-  `<origin>/systems/by-sha/<sha>.json`. Clients hash everything they
+  `<origin>/systems/by-sha/<sha>.json`,
+  `<origin>/release-index/by-sha/<sha>.json`. Clients hash everything they
   fetch, so an origin can only cause a fallback, never a wrong install.
 
   Set by `NCC_PRECOMPILED_CONTENT_ORIGINS`, comma-separated. Each origin is

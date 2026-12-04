@@ -1,8 +1,8 @@
 defmodule PortalWeb.ApiSchemas.ManifestBuild do
-  @moduledoc "One build in a format-2 manifest."
+  @moduledoc "One build in a manifest."
   require OpenApiSpex
   alias OpenApiSpex.Schema
-  alias PortalWeb.ApiSchemas.{BuildInfoV2, FileEntry}
+  alias PortalWeb.ApiSchemas.{BuildInfo, FileEntry}
 
   OpenApiSpex.schema(
     %{
@@ -17,7 +17,7 @@ defmodule PortalWeb.ApiSchemas.ManifestBuild do
         },
         ebin: %Schema{type: :array, items: FileEntry},
         priv: %Schema{type: :array, items: FileEntry},
-        build: BuildInfoV2
+        build: BuildInfo
       },
       required: [:target, :ebin, :priv, :build],
       additionalProperties: false
