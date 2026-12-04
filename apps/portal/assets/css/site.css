@@ -777,7 +777,10 @@ a.n-tag:hover {
   text-decoration: none;
 }
 
-.n-nav a.is-on {
+/* "Admin" is current only on admin pages, where every nav link is
+   regular. The fold widths below count "Precompiled ↗" at 800, so the
+   row with "Admin" at 800 and "Precompiled ↗" regular stays inside them. */
+.n-nav a.is-on, .n-header__account a.is-on {
   color: var(--blue);
   font-weight: 800;
   text-decoration: underline 2px;
@@ -1430,6 +1433,19 @@ a.n-tag:hover {
   background: var(--pass-bg);
   color: var(--pass-ink);
   border: 1.5px dashed var(--pass-bd);
+}
+
+/* Not results: `info` marks running or admin, `warn` something unverified
+   or needing a look (the admin pages). */
+.n-pill--info {
+  background: var(--sky-tint);
+  color: var(--blue-dark);
+}
+
+.n-pill--warn {
+  background: var(--err-bg);
+  color: var(--err-ink);
+  border: 1.5px dashed var(--err-bd);
 }
 
 /* ---------------------------------------------------------------------- */

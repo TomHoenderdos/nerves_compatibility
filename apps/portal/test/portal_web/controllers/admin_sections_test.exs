@@ -10,7 +10,8 @@ defmodule PortalWeb.AdminSectionsTest do
     {"/admin/builders", "Builders"},
     {"/admin/users", "Users"},
     {"/admin/failures", "Failures"},
-    {"/admin/argus", "Argus"},
+    # The rail lists it as "Settings" under its group "Argus".
+    {"/admin/argus", "Settings"},
     {"/admin/maintenance", "Maintenance"}
   ]
 
