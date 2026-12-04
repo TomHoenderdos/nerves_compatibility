@@ -4,6 +4,10 @@ defmodule PortalWeb.SiteHeader do
   `docs/DESIGN_SYSTEM.md` section 6). `PortalWeb.Layouts.site/1` renders this;
   no other layout does. Not imported into `PortalWeb.html_helpers/0` (that
   would be circular, since this module `use`s `PortalWeb, :html`).
+
+  It wraps like the `/precompiled` header and has no menu button: on a narrow
+  screen the nav flows onto more lines and the right-hand group drops under
+  the logo and the nav, so every link stays on the page at every width.
   """
 
   use PortalWeb, :html
@@ -45,24 +49,6 @@ defmodule PortalWeb.SiteHeader do
             >
               {label}
             </a>
-            <%!-- The right-hand group again, for the burger panel: below
-                 1200px `.n-header__right` hides these links, and this copy
-                 only shows while the panel is open (`.n-nav__account`). --%>
-            <div class="n-nav__account">
-              <a href={@github_url}>GitHub</a>
-              <%= if @current_user do %>
-                <a href="/settings" aria-current={if @active == :settings, do: "page"}>
-                  Settings
-                </a>
-                <form method="post" action="/logout">
-                  <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-                  <button type="submit">Log out</button>
-                </form>
-                <a :if={Portal.Accounts.admin?(@current_user)} href="/admin">Admin</a>
-              <% else %>
-                <a href="/login">Sign in</a>
-              <% end %>
-            </div>
           </nav>
         </div>
 
@@ -74,9 +60,8 @@ defmodule PortalWeb.SiteHeader do
                 d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"
               />
             </svg>
-            <span class="n-header__ghlabel">GitHub</span>
+            GitHub
           </a>
-          <span class="n-header__div"></span>
           <%= if @current_user do %>
             <a
               class="n-header__signin"
@@ -95,28 +80,7 @@ defmodule PortalWeb.SiteHeader do
           <% else %>
             <a class="n-header__signin" href="/login">Sign in</a>
           <% end %>
-          <a class="n-btn n-btn--sm n-header__cta" href="/request-scan">Request a scan</a>
-          <button
-            id="site-menu-toggle"
-            type="button"
-            class="n-header__burger"
-            aria-label="Open menu"
-            aria-controls="site-nav"
-            aria-expanded="false"
-            phx-click={
-              JS.toggle_class("is-open", to: "#site-header")
-              |> JS.toggle_attribute({"aria-expanded", "true", "false"})
-            }
-          >
-            <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true">
-              <path
-                d="M3 6h16M3 11h16M3 16h16"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-              />
-            </svg>
-          </button>
+          <a class="n-btn n-btn--sm" href="/request-scan">Request a scan</a>
         </div>
       </div>
     </header>
