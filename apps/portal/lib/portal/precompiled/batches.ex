@@ -77,6 +77,8 @@ defmodule Portal.Precompiled.Batches do
     Lanes,
     ManifestRefs,
     Manifests,
+    Root,
+    Roots,
     SystemAbi
   }
 
@@ -97,21 +99,68 @@ defmodule Portal.Precompiled.Batches do
   @ttl_hours 24
 
   @spec build_and_sign() ::
-          {:ok, Batch.t()} | {:error, :no_signing_key | :signing_key_unreadable | term()}
+          {:ok, Batch.t()}
+          | {:error,
+             :no_signing_key
+             | :signing_key_unreadable
+             | :no_served_root
+             | :batch_keys_below_threshold
+             | term()}
   def build_and_sign do
-    case Keys.load() do
-      {:ok, key} ->
-        do_build(key)
+    with {:ok, keys} <- signing_keys(),
+         {:ok, version, root} <- served_root(),
+         {:ok, role} <- batch_role(root, version, keys) do
+      do_build(keys, role)
+    end
+  end
+
+  defp signing_keys do
+    case Keys.load_all() do
+      {:ok, keys} ->
+        {:ok, keys}
 
       {:error, :no_key} ->
         {:error, :no_signing_key}
 
-      {:error, :unreadable} ->
-        Logger.error(
-          "Precompiled signing key at #{inspect(Keys.key_path())} is configured but unreadable"
-        )
-
+      {:error, {:unreadable, path}} ->
+        Logger.error("Precompiled signing key at #{inspect(path)} is configured but unreadable")
         {:error, :signing_key_unreadable}
+    end
+  end
+
+  defp served_root do
+    case Roots.latest() do
+      {:ok, version, _bytes, root} ->
+        {:ok, version, root}
+
+      {:error, why} ->
+        Logger.error("Precompiled batch not signed: no served root (#{why})")
+        {:error, :no_served_root}
+    end
+  end
+
+  # A batch the served root's batch role cannot verify would be refused by
+  # every client that holds that root: sign none, and the last good batch
+  # keeps serving until it is 24 hours old.
+  defp batch_role(root, version, keys) do
+    case Root.role_keys(root, "batch") do
+      {:ok, {named, t} = role} ->
+        meeting = Enum.count(keys, &(Map.get(named, &1.keyid) == &1.public))
+
+        if meeting >= t do
+          {:ok, role}
+        else
+          Logger.error(
+            "Precompiled batch not signed: the loaded keys (#{Enum.map_join(keys, ", ", & &1.keyid)}) " <>
+              "meet #{meeting} of the #{t} signatures root version #{version}'s batch role needs"
+          )
+
+          {:error, :batch_keys_below_threshold}
+        end
+
+      :error ->
+        Logger.error("Precompiled batch not signed: root version #{version} has no batch role")
+        {:error, :batch_keys_below_threshold}
     end
   end
 
@@ -126,7 +175,7 @@ defmodule Portal.Precompiled.Batches do
     :ok
   end
 
-  defp do_build(key) do
+  defp do_build(keys, {named, threshold}) do
     started = System.monotonic_time(:millisecond)
     lanes = lanes()
 
@@ -185,7 +234,8 @@ defmodule Portal.Precompiled.Batches do
       |> put_release_index(release_index)
       |> JSON.encode!()
 
-    %{"signatures" => signatures} = Envelope.sign(payload, [{key.keyid, key.private}])
+    envelope = Envelope.sign(payload, Enum.map(keys, &{&1.keyid, &1.private}))
+    %{"signatures" => signatures} = envelope
 
     changeset =
       Ash.Changeset.for_create(Batch, :create, %{
@@ -200,16 +250,26 @@ defmodule Portal.Precompiled.Batches do
     # One transaction: once a client can see the batch, every sha it names is
     # servable by sha, and a batch whose insert fails leaves no refs behind.
     result =
-      Portal.Repo.transaction(fn ->
-        with :ok <- ManifestRefs.record(sequence, manifests),
-             :ok <- store_systems(systems),
-             :ok <- store_release_index(release_index),
-             {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do
-          batch
-        else
-          {:error, error} -> Portal.Repo.rollback(error)
-        end
-      end)
+      case Envelope.verify(envelope, named, threshold) do
+        {:ok, ^payload} ->
+          Portal.Repo.transaction(fn ->
+            with :ok <- ManifestRefs.record(sequence, manifests),
+                 :ok <- store_systems(systems),
+                 :ok <- store_release_index(release_index),
+                 {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do
+              batch
+            else
+              {:error, error} -> Portal.Repo.rollback(error)
+            end
+          end)
+
+        _ ->
+          Logger.error(
+            "Precompiled batch #{sequence} not stored: it does not verify under the served root"
+          )
+
+          {:error, :batch_keys_below_threshold}
+      end
 
     with {:ok, _batch} <- result do
       Logger.info(

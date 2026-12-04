@@ -68,6 +68,28 @@ defmodule Portal.PrecompiledTrust do
   @doc "Points the portal's served roots at `dir` for this test."
   def roots_dir!(dir), do: put_env!(Portal.Precompiled.Roots, dir: dir)
 
+  @doc """
+  A fresh batch key at `dir/signing.key`, configured as the only signing
+  key, and `dir/roots/1.json`: a root naming that key in its root and batch
+  roles, self-signed, with `issued` (so a 1.0 client accepts it too),
+  expiring `opts[:expires]` (default a year from now). The portal serves
+  that root.
+  """
+  def signing_key!(dir, opts \\ []) do
+    key = key()
+    path = Path.join(dir, "signing.key")
+    Keys.write!(path, key)
+    expires = Keyword.get(opts, :expires, DateTime.add(DateTime.utc_now(), 365, :day))
+    root = root_envelope(%{version: 1, expires: expires, root: [key], batch: [key]}, [key])
+    roots = Path.join(dir, "roots")
+    write_roots!(roots, [root])
+    key_paths!([path])
+    %{key: key, key_path: path, roots_dir: roots, root: root}
+  end
+
+  @doc "Configures `paths` as the batch signing keys for this test (`[]`: none)."
+  def key_paths!(paths), do: put_env!(:precompiled_signing, key_paths: paths)
+
   @doc false
   def put_env!(key, value) do
     old = Application.fetch_env(:portal, key)

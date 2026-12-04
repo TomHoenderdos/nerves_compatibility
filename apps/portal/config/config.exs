@@ -399,8 +399,8 @@ config :portal, :sponsor_url, "https://github.com/sponsors/TomHoenderdos"
 # The Build worker moves the worker's files_dir outputs here.
 config :portal, :artifact_store, path: Path.expand("~/.ncc-artifacts")
 
-# Precompiled signing: Ed25519 online key and root document.
-config :portal, :precompiled_signing, key_path: nil
+# Precompiled batch signing: the online Ed25519 batch key(s). Root documents come from priv/precompiled/roots.
+config :portal, :precompiled_signing, key_paths: []
 
 # Admin data tables render through Cinder; this makes PortalWeb.CinderTheme
 # their default, so every one renders as the admin kit's ledger table

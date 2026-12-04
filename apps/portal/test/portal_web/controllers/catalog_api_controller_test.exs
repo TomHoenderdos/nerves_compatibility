@@ -900,11 +900,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     @describetag :tmp_dir
 
     setup %{tmp_dir: dir} do
-      old = Application.get_env(:portal, :precompiled_signing)
-      on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-      key = Portal.Precompiled.Keys.generate()
-      Portal.Precompiled.Keys.write!(Path.join(dir, "signing.key"), key)
-      Application.put_env(:portal, :precompiled_signing, key_path: Path.join(dir, "signing.key"))
+      %{key: key} = Portal.PrecompiledTrust.signing_key!(dir)
 
       expires = DateTime.add(DateTime.utc_now(), 365, :day)
 
@@ -976,7 +972,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     end
 
     test "root.json does not depend on the signing key", %{conn: conn, v2: v2} do
-      Application.put_env(:portal, :precompiled_signing, key_path: nil)
+      Portal.PrecompiledTrust.key_paths!([])
       assert response(get(conn, "/api/precompiled/root.json"), 200) == v2
     end
 

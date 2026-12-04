@@ -399,11 +399,7 @@ defmodule Portal.Catalog.ReleaseIndexTest do
     assert %{read: 4} = ReleaseIndex.refresh(opts)
     :ok = ReleaseIndex.record_probed(["Elixir.Jason.Encoder"])
 
-    path = Path.join(dir, "signing.key")
-    Portal.Precompiled.Keys.write!(path, Portal.Precompiled.Keys.generate())
-    previous = Application.get_env(:portal, :precompiled_signing)
-    Application.put_env(:portal, :precompiled_signing, key_path: path)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, previous) end)
+    Portal.PrecompiledTrust.signing_key!(dir)
 
     {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
     payload = JSON.decode!(batch.payload)

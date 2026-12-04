@@ -93,11 +93,7 @@ defmodule Portal.Catalog.ManifestWorldTest do
 
   @tag :tmp_dir
   test "the signed batch carries a world row only in its manifest's hash", %{tmp_dir: dir} do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    key_path = Path.join(dir, "signing.key")
-    Portal.Precompiled.Keys.write!(key_path, Portal.Precompiled.Keys.generate())
-    Application.put_env(:portal, :precompiled_signing, key_path: key_path)
+    Portal.PrecompiledTrust.signing_key!(dir)
 
     name = name("batch")
     ingest_toolchain_build(name, "1.0.0", deps_lock: @world_lock, variant: :world_phx)

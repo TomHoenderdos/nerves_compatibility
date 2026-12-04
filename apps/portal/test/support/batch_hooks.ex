@@ -8,16 +8,8 @@ defmodule Portal.BatchHooks do
 
   import ExUnit.Callbacks
 
-  alias Portal.Precompiled.Keys
-
-  @doc "Configures a fresh signing key under `dir` for the test."
-  def signing_key!(dir) do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    path = Path.join(dir, "signing.key")
-    Keys.write!(path, Keys.generate())
-    Application.put_env(:portal, :precompiled_signing, key_path: path)
-  end
+  @doc "Configures a fresh signing key under `dir`, and a served root naming it, for the test."
+  def signing_key!(dir), do: Portal.PrecompiledTrust.signing_key!(dir)
 
   @doc """
   How many times a render of `name` reads the settings now, from a process

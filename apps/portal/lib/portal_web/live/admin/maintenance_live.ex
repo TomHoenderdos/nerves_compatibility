@@ -79,7 +79,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     assign(socket,
       update_check: Portal.Admin.update_check_status(),
       precompiled: %{
-        key_loaded?: match?({:ok, _}, Portal.Precompiled.Keys.load()),
+        key_loaded?: match?({:ok, _}, Portal.Precompiled.Keys.load_all()),
         batch: Portal.Precompiled.Batches.latest()
       },
       toolchains: toolchain_settings(),
@@ -644,7 +644,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
               <dd>
                 {if @precompiled.key_loaded?,
                   do: "loaded",
-                  else: "no signing key (PRECOMPILED_SIGNING_KEY unset or unreadable)"}
+                  else: "no signing key (PRECOMPILED_SIGNING_KEY unset, or a key unreadable)"}
               </dd>
             </div>
             <div>

@@ -4,7 +4,7 @@ defmodule PortalWeb.PrecompiledWithheldTest do
   # signed batch.
   use PortalWeb.ConnCase, async: false
 
-  alias Portal.Precompiled.{Batches, Keys}
+  alias Portal.Precompiled.Batches
 
   import Portal.PrecompiledFixtures
 
@@ -23,11 +23,7 @@ defmodule PortalWeb.PrecompiledWithheldTest do
   end
 
   defp signing_key!(dir) do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    key_path = Path.join(dir, "signing.key")
-    Keys.write!(key_path, Keys.generate())
-    Application.put_env(:portal, :precompiled_signing, key_path: key_path)
+    Portal.PrecompiledTrust.signing_key!(dir)
   end
 
   defp assert_withheld(conn, name, shas) do

@@ -21,7 +21,7 @@ defmodule PortalWeb.PrecompiledRelocatedClientE2ETest do
 
   alias Compatibility.Relocation
   alias Portal.Catalog.Ingestion
-  alias Portal.Precompiled.{Batches, Envelope, Keys, Root}
+  alias Portal.Precompiled.Batches
 
   @moduletag :e2e
   @moduletag timeout: 600_000
@@ -41,14 +41,8 @@ defmodule PortalWeb.PrecompiledRelocatedClientE2ETest do
     {:ok, {_ip, port}} = ThousandIsland.listener_info(server)
 
     # The signing key and its root, as the trust endpoints' tests make them.
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    key = Keys.generate()
-    Keys.write!(Path.join(dir, "signing.key"), key)
-    root = Root.payload(key.keyid, key.public, DateTime.add(DateTime.utc_now(), 300, :day))
-    root_path = Path.join(dir, "root.json")
-    File.write!(root_path, JSON.encode!(Envelope.sign(root, [{key.keyid, key.private}])))
-    Application.put_env(:portal, :precompiled_signing, key_path: Path.join(dir, "signing.key"))
+    %{roots_dir: roots_dir} = Portal.PrecompiledTrust.signing_key!(dir)
+    root_path = Path.join(roots_dir, "1.json")
 
     {:ok, _} = Portal.Settings.save(%{relocated_enabled: true})
 

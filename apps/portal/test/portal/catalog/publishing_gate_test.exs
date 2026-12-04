@@ -4,7 +4,7 @@ defmodule Portal.Catalog.PublishingGateTest do
   alias Portal.Builders
   alias Portal.Builders.Builder
   alias Portal.Catalog
-  alias Portal.Precompiled.{Batches, Keys, Manifests}
+  alias Portal.Precompiled.{Batches, Manifests}
 
   @fixture Path.join([__DIR__, "..", "..", "support", "fixtures", "result.json"])
   @sha "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
@@ -186,11 +186,7 @@ defmodule Portal.Catalog.PublishingGateTest do
   end
 
   defp signing_key!(dir) do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    key_path = Path.join(dir, "signing.key")
-    Keys.write!(key_path, Keys.generate())
-    Application.put_env(:portal, :precompiled_signing, key_path: key_path)
+    Portal.PrecompiledTrust.signing_key!(dir)
   end
 
   # Runs `flip` once, in this process, right after the first fingerprint query

@@ -47,7 +47,7 @@ config :portal, Portal.Builder,
 
 config :portal, :artifact_store, path: Path.join(test_tmp, "artifacts")
 
-config :portal, :precompiled_signing, key_path: nil
+config :portal, :precompiled_signing, key_paths: []
 
 # Controller tests drive the whole sign-in flow without hex.pm or github.com.
 config :portal, :identity_providers, %{

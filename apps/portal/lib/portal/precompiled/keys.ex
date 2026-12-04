@@ -1,8 +1,11 @@
 defmodule Portal.Precompiled.Keys do
   @moduledoc """
-  The portal's online Ed25519 signing key: generation, the key file, and the
-  keyid convention (hex SHA-256 of the 32 public key bytes). The path comes from `config :portal, :precompiled_signing,
-  key_path:` (`PRECOMPILED_SIGNING_KEY`).
+  The portal's online Ed25519 batch keys: generation, the key file, and the
+  keyid convention (hex SHA-256 of the 32 public key bytes). The paths come
+  from `config :portal, :precompiled_signing, key_paths:`
+  (`PRECOMPILED_SIGNING_KEY`: one path, or several separated by commas,
+  which all sign every batch while a new batch key is introduced). None of
+  them signs roots: the root keys are offline (`ops/precompiled-root.exs`).
   """
 
   @type t :: %{keyid: String.t(), public: binary(), private: binary()}
@@ -16,9 +19,6 @@ defmodule Portal.Precompiled.Keys do
   @spec keyid(binary()) :: String.t()
   def keyid(public) when byte_size(public) == 32,
     do: Base.encode16(:crypto.hash(:sha256, public), case: :lower)
-
-  @spec key_path() :: Path.t() | nil
-  def key_path, do: Application.get_env(:portal, :precompiled_signing, [])[:key_path]
 
   @spec write!(Path.t(), t()) :: :ok
   # sobelow_skip ["Traversal.FileModule"]
@@ -42,12 +42,68 @@ defmodule Portal.Precompiled.Keys do
     :ok
   end
 
-  @spec load() :: {:ok, t()} | {:error, :no_key | :unreadable}
-  def load do
-    case key_path() do
-      nil -> {:error, :no_key}
-      path -> read(path)
+  @spec key_paths() :: [Path.t()]
+  def key_paths do
+    case Application.get_env(:portal, :precompiled_signing, [])[:key_paths] do
+      paths when is_list(paths) -> paths
+      _ -> []
     end
+  end
+
+  @doc "`PRECOMPILED_SIGNING_KEY` as paths: split on commas, trimmed, blanks and repeats dropped."
+  @spec parse_paths(String.t() | nil) :: [Path.t()]
+  def parse_paths(nil), do: []
+
+  def parse_paths(value) when is_binary(value) do
+    value
+    |> String.split(",")
+    |> Enum.map(&String.trim/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.uniq()
+  end
+
+  @doc """
+  Every configured key, in configured order. One unreadable key fails the
+  whole load: signing with fewer keys than configured could leave out the
+  one clients need.
+  """
+  @spec load_all() :: {:ok, [t()]} | {:error, :no_key | {:unreadable, Path.t()}}
+  def load_all do
+    case key_paths() do
+      [] ->
+        {:error, :no_key}
+
+      paths ->
+        paths
+        |> Enum.reduce_while({:ok, []}, fn path, {:ok, acc} ->
+          case read(path) do
+            {:ok, key} -> {:cont, {:ok, [key | acc]}}
+            {:error, :unreadable} -> {:halt, {:error, {:unreadable, path}}}
+          end
+        end)
+        |> case do
+          {:ok, keys} -> {:ok, keys |> Enum.reverse() |> Enum.uniq_by(& &1.keyid)}
+          error -> error
+        end
+    end
+  end
+
+  @doc """
+  Writes a new key to `path` and returns what may be shown of it: its keyid
+  and base64url public key. Refuses a path that exists (a dangling link
+  included). For an operator over rpc on the web host: the private half
+  never leaves the file.
+  """
+  @spec generate_file!(Path.t()) :: %{keyid: String.t(), public: String.t()}
+  # sobelow_skip ["Traversal.FileModule"]
+  # The path is the operator's rpc argument, not a request.
+  def generate_file!(path) do
+    if match?({:ok, _}, File.lstat(path)),
+      do: raise(ArgumentError, "#{path} exists; refusing to overwrite")
+
+    key = generate()
+    write!(path, key)
+    %{keyid: key.keyid, public: b64(key.public)}
   end
 
   @doc false

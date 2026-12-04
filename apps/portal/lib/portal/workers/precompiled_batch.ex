@@ -8,8 +8,9 @@ defmodule Portal.Workers.PrecompiledBatch do
   cadence 30 minutes. Runs on `:maintenance`, which only the web host serves:
   the signing key and the rsynced artifact files live there. Without a key
   configured the job cancels; builders never sign. A key that is configured
-  but unreadable (wrong owner, bad path) errors instead, so Oban retries and
-  the failure is visible rather than cancelling quietly.
+  but unreadable, no served root, or loaded keys the served root's batch role
+  does not accept (`Portal.Precompiled.Batches`) error instead, so Oban
+  retries and the failure is visible; the last good batch keeps serving.
   """
   use Oban.Worker,
     queue: :maintenance,

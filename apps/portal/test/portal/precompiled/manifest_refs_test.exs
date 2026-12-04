@@ -2,16 +2,12 @@ defmodule Portal.Precompiled.ManifestRefsTest do
   use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledFixtures
-  alias Portal.Precompiled.{Batches, Keys, ManifestRefs, Manifests}
+  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests}
 
   @artifact_sha "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
 
   setup %{tmp_dir: dir} do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    path = Path.join(dir, "signing.key")
-    Keys.write!(path, Keys.generate())
-    Application.put_env(:portal, :precompiled_signing, key_path: path)
+    Portal.PrecompiledTrust.signing_key!(dir)
     :ok
   end
 

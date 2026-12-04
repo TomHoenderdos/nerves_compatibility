@@ -9,7 +9,7 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
 
   alias Portal.Catalog
   alias Portal.Catalog.{Ingestion, Package, SystemResult, ToolchainBuild}
-  alias Portal.Precompiled.{Batches, Keys, PureElixirWithdrawal, ToolchainRevocation}
+  alias Portal.Precompiled.{Batches, PureElixirWithdrawal, ToolchainRevocation}
 
   @pure %{"nif_language" => nil, "port_languages" => [], "compatibility_basis" => "pure_elixir"}
   @day 86_400
@@ -229,11 +229,7 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
     @describetag :tmp_dir
 
     setup %{tmp_dir: dir} do
-      old = Application.get_env(:portal, :precompiled_signing)
-      on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-      path = Path.join(dir, "signing.key")
-      Keys.write!(path, Keys.generate())
-      Application.put_env(:portal, :precompiled_signing, key_path: path)
+      Portal.PrecompiledTrust.signing_key!(dir)
       :ok
     end
 

@@ -12,17 +12,12 @@ defmodule Portal.Precompiled.BatchesTest do
   @lv_lock %{"phoenix_live_view" => %{"version" => "1.1.0", "checksum" => "lv"}}
 
   setup %{tmp_dir: dir} do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    key = Keys.generate()
-    path = Path.join(dir, "signing.key")
-    Keys.write!(path, key)
-    Application.put_env(:portal, :precompiled_signing, key_path: path)
-    %{key: key}
+    %{key: key} = Portal.PrecompiledTrust.signing_key!(dir)
+    %{key: key, dir: dir}
   end
 
   test "without a key, no batch", %{} do
-    Application.put_env(:portal, :precompiled_signing, key_path: nil)
+    Portal.PrecompiledTrust.key_paths!([])
     assert {:error, :no_signing_key} = Batches.build_and_sign()
     assert Batches.latest() == nil
   end
@@ -31,7 +26,7 @@ defmodule Portal.Precompiled.BatchesTest do
     missing =
       Path.join(System.tmp_dir!(), "missing-signing-key-#{System.unique_integer([:positive])}")
 
-    Application.put_env(:portal, :precompiled_signing, key_path: missing)
+    Portal.PrecompiledTrust.key_paths!([missing])
 
     {result, log} =
       with_log(fn ->
@@ -42,6 +37,66 @@ defmodule Portal.Precompiled.BatchesTest do
     assert Batches.latest() == nil
     assert log =~ "[error]"
     assert log =~ missing
+  end
+
+  describe "keys against the served root" do
+    test "two keys sign every batch; each verifies alone", %{key: key, tmp_dir: dir} do
+      next = Keys.generate()
+      next_path = Path.join(dir, "batch.key")
+      Keys.write!(next_path, next)
+      Portal.PrecompiledTrust.key_paths!([Path.join(dir, "signing.key"), next_path])
+      ingest_with_artifact()
+      assert {:ok, batch} = Batches.build_and_sign()
+      env = batch |> Batches.envelope() |> JSON.decode!()
+      assert Enum.map(env["signatures"], & &1["keyid"]) == [key.keyid, next.keyid]
+      assert {:ok, _} = Envelope.verify(env, %{key.keyid => key.public}, 1)
+      assert {:ok, _} = Envelope.verify(env, %{next.keyid => next.public}, 1)
+    end
+
+    # A key the served root does not name signs nothing.
+    test "refuses to sign when the loaded keys cannot meet the served root's batch threshold",
+         %{tmp_dir: dir} do
+      stranger = Keys.generate()
+      path = Path.join(dir, "stranger.key")
+      Keys.write!(path, stranger)
+      Portal.PrecompiledTrust.key_paths!([path])
+      ingest_with_artifact()
+
+      {result, log} = with_log(fn -> Batches.build_and_sign() end)
+      assert {:error, :batch_keys_below_threshold} = result
+      assert Batches.latest() == nil
+      assert log =~ "[error]"
+      assert log =~ "batch role"
+    end
+
+    test "a batch role of threshold 2 needs both keys loaded", %{tmp_dir: dir} do
+      a = Keys.generate()
+      b = Keys.generate()
+      Keys.write!(Path.join(dir, "a.key"), a)
+      Keys.write!(Path.join(dir, "b.key"), b)
+      expires = DateTime.add(DateTime.utc_now(), 365, :day)
+
+      root =
+        Portal.PrecompiledTrust.root_envelope(
+          %{version: 1, expires: expires, root: [a], batch: [a, b], batch_threshold: 2},
+          [a]
+        )
+
+      Portal.PrecompiledTrust.write_roots!(Path.join(dir, "t2"), [root])
+      ingest_with_artifact()
+      Portal.PrecompiledTrust.key_paths!([Path.join(dir, "a.key")])
+      assert {:error, :batch_keys_below_threshold} = Batches.build_and_sign()
+      Portal.PrecompiledTrust.key_paths!([Path.join(dir, "a.key"), Path.join(dir, "b.key")])
+      assert {:ok, _} = Batches.build_and_sign()
+    end
+
+    test "no served root, no batch", %{tmp_dir: dir} do
+      Portal.PrecompiledTrust.roots_dir!(Path.join(dir, "nothing"))
+      ingest_with_artifact()
+      {result, log} = with_log(fn -> Batches.build_and_sign() end)
+      assert {:error, :no_served_root} = result
+      assert log =~ "no served root"
+    end
   end
 
   test "signs a batch naming every package's manifest hash", %{key: key} do

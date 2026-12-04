@@ -4,15 +4,11 @@ defmodule Portal.Workers.PrecompiledBatchTest do
   @moduletag :tmp_dir
   import Portal.PrecompiledFixtures
   import ExUnit.CaptureLog, only: [with_log: 1]
-  alias Portal.Precompiled.{Batches, Keys}
+  alias Portal.Precompiled.Batches
   alias Portal.Workers.PrecompiledBatch
 
   setup %{tmp_dir: dir} do
-    old = Application.get_env(:portal, :precompiled_signing)
-    on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
-    path = Path.join(dir, "signing.key")
-    Keys.write!(path, Keys.generate())
-    Application.put_env(:portal, :precompiled_signing, key_path: path)
+    Portal.PrecompiledTrust.signing_key!(dir)
     :ok
   end
 
@@ -27,7 +23,7 @@ defmodule Portal.Workers.PrecompiledBatchTest do
   end
 
   test "perform without a key cancels instead of raising" do
-    Application.put_env(:portal, :precompiled_signing, key_path: nil)
+    Portal.PrecompiledTrust.key_paths!([])
     assert {:cancel, :no_signing_key} = perform_job(PrecompiledBatch, %{})
     assert Batches.latest() == nil
   end
@@ -36,7 +32,7 @@ defmodule Portal.Workers.PrecompiledBatchTest do
     missing =
       Path.join(System.tmp_dir!(), "missing-signing-key-#{System.unique_integer([:positive])}")
 
-    Application.put_env(:portal, :precompiled_signing, key_path: missing)
+    Portal.PrecompiledTrust.key_paths!([missing])
 
     {result, log} =
       with_log(fn ->
