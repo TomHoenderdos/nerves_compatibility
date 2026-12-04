@@ -440,6 +440,47 @@ defmodule PortalWeb.PageControllerTest do
     assert Portal.Settings.get().argus_analyses == [:default, :unsafe_input]
   end
 
+  test "the argus switch in the panel head submits argus[enabled] with the form", %{conn: conn} do
+    {_conn, admin} = signed_in_admin(conn, "admin_argus_switch")
+
+    settings = fn enabled ->
+      build_conn()
+      |> init_test_session(user_id: admin.id, login_method: :passkey)
+      |> post(~p"/admin/argus", %{
+        "argus" => %{
+          "enabled" => enabled,
+          "analyses" => ["default"],
+          "scope" => "all",
+          "min_severity" => "warning",
+          "timeout_seconds" => "300"
+        }
+      })
+      |> html_response(200)
+      |> LazyHTML.from_document()
+    end
+
+    doc = settings.("true")
+    form = LazyHTML.query(doc, ~s(form#argus-settings-form[method="post"][action="/admin/argus"]))
+
+    assert LazyHTML.query(form, "#argus-settings .n-panel__head input#argus-enabled")
+           |> Enum.count() == 1
+
+    switch = LazyHTML.query(form, ~s(input#argus-enabled[type="checkbox"][role="switch"]))
+    assert LazyHTML.attribute(switch, "name") == ["argus[enabled]"]
+    assert LazyHTML.attribute(switch, "checked") == [""]
+
+    # The hidden "false" comes first, so an unticked switch posts false.
+    assert LazyHTML.query(form, ~s(input[name="argus[enabled]"])) |> LazyHTML.attribute("value") ==
+             ["false", "true"]
+
+    assert LazyHTML.query(form, ~s(input[name="argus[scope]"][value="all"][checked]))
+           |> Enum.count() == 1
+
+    doc = settings.("false")
+    assert LazyHTML.query(doc, "input#argus-enabled") |> LazyHTML.attribute("checked") == []
+    refute Portal.Settings.get().argus_enabled
+  end
+
   test "POST /admin/argus with no analyses flashes an error", %{conn: conn} do
     {conn, _admin} = signed_in_admin(conn, "admin_argus_bad")
 

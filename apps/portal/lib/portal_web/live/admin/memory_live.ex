@@ -10,6 +10,7 @@ defmodule PortalWeb.Admin.MemoryLive do
   use PortalWeb, :live_view
 
   import PortalWeb.AdminComponents
+  import PortalWeb.AdminKit
 
   alias Portal.Catalog.RunMemoryStats
   alias PortalWeb.MemoryFormat
@@ -38,98 +39,118 @@ defmodule PortalWeb.Admin.MemoryLive do
 
   defp view_path(kind, sort), do: ~p"/admin/memory?#{[kind: kind, sort: sort]}"
 
-  attr :sort, :atom, required: true
-  attr :current, :atom, required: true
-  attr :kind, :atom, required: true
-  slot :inner_block, required: true
+  @kind_options [{:all, "All"}, {:firmware, "Firmware"}, {:toolchain, "Toolchain"}]
+  @sort_options [{:peak, "Max peak"}, {:oom, "OOM kills"}, {:runs, "Runs"}, {:name, "Package"}]
 
-  defp sort_link(assigns) do
+  # `PortalWeb.AdminKit.seg/1` in patch mode, with an id per option
+  # (`memory-kind-<kind>`, `memory-sort-<sort>`), which the kit's options
+  # do not take.
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :options, :list, required: true
+  attr :current, :atom, required: true
+  attr :path, :any, required: true, doc: "option -> patch path"
+
+  defp memory_seg(assigns) do
     ~H"""
-    <.link
-      id={"memory-sort-#{@sort}"}
-      patch={view_path(@kind, @sort)}
-      class={["link link-hover", @sort == @current && "font-semibold text-base-content"]}
-    >
-      {render_slot(@inner_block)}
-    </.link>
+    <div class="n-mem__filter">
+      <span class="n-lab" id={"#{@id}-label"}>{@label}</span>
+      <div class="n-seg" role="group" aria-labelledby={"#{@id}-label"}>
+        <.link
+          :for={{value, text} <- @options}
+          id={"#{@id}-#{value}"}
+          patch={@path.(value)}
+          class={["n-seg__opt", value == @current && "is-on"]}
+          aria-current={if value == @current, do: "true"}
+        >
+          {text}
+        </.link>
+      </div>
+    </div>
     """
   end
 
   @impl true
   def render(assigns) do
+    assigns = assign(assigns, kind_options: @kind_options, sort_options: @sort_options)
+
     ~H"""
     <.admin_layout flash={@flash} current_user={@current_user} section={:memory} title="Memory">
       <:subtitle>Peak memory and OOM kills of the worker containers, last 30 days.</:subtitle>
 
-      <section id="admin-memory" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <div class="flex flex-wrap gap-2" role="group" aria-label="Kind">
-            <.link
-              :for={
-                {label, kind} <- [{"All", :all}, {"Firmware", :firmware}, {"Toolchain", :toolchain}]
-              }
-              id={"memory-kind-#{kind}"}
-              patch={view_path(kind, @sort)}
-              class={["btn btn-xs", if(kind == @kind, do: "btn-primary", else: "btn-ghost")]}
-            >
-              {label}
-            </.link>
-          </div>
+      <div class="n-mem__filters">
+        <.memory_seg
+          id="memory-kind"
+          label="Kind"
+          options={@kind_options}
+          current={@kind}
+          path={&view_path(&1, @sort)}
+        />
+        <.memory_seg
+          id="memory-sort"
+          label="Sort"
+          options={@sort_options}
+          current={@sort}
+          path={&view_path(@kind, &1)}
+        />
+      </div>
 
-          <div class="overflow-x-auto">
-            <table id="memory" class="table table-sm">
-              <thead>
-                <tr>
-                  <th><.sort_link sort={:name} current={@sort} kind={@kind}>Package</.sort_link></th>
-                  <th>Kind</th>
-                  <th><.sort_link sort={:runs} current={@sort} kind={@kind}>Runs</.sort_link></th>
-                  <th><.sort_link sort={:oom} current={@sort} kind={@kind}>OOM kills</.sort_link></th>
-                  <th>Last peak</th>
-                  <th>p90 peak</th>
-                  <th><.sort_link sort={:peak} current={@sort} kind={@kind}>Max peak</.sort_link></th>
-                  <th>Last limit</th>
-                  <th>Last run</th>
-                </tr>
-              </thead>
-              <tbody id="memory-rows">
-                <tr :if={@rows == []}>
-                  <td colspan="9" class="text-sm text-base-content/60">
-                    No container runs in the last 30 days.
-                  </td>
-                </tr>
-                <tr :for={row <- @rows} id={"memory-#{row.package}-#{row.kind}"}>
-                  <td class="font-medium">
-                    <.link navigate={~p"/packages/#{row.package}"} class="link link-hover">
-                      {row.package}
-                    </.link>
-                  </td>
-                  <td>{row.kind}</td>
-                  <td>{row.runs}</td>
-                  <td>
-                    <span class={row.oom_kills > 0 && "font-semibold text-error"}>
-                      {row.oom_kills}
-                    </span>
-                  </td>
-                  <td class="whitespace-nowrap">{MemoryFormat.size(row.last_peak_used_bytes)}</td>
-                  <td class="whitespace-nowrap">{MemoryFormat.size(row.p90_peak_used_bytes)}</td>
-                  <td class="whitespace-nowrap">{MemoryFormat.size(row.max_peak_used_bytes)}</td>
-                  <td class="whitespace-nowrap">{MemoryFormat.size(row.last_limit_bytes)}</td>
-                  <td class="whitespace-nowrap">{format_datetime(row.last_finished_at)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-
-          <p id="memory-warm" class="text-sm text-base-content/70">
-            warm runs: {@warm.runs}, max peak {MemoryFormat.size(@warm.max_peak_used_bytes)}
-          </p>
-          <p class="text-xs text-base-content/60">
-            "Peak used" is the guest's used memory, sampled every 5 s from inside the container;
-            OOM-killed runs show the limit they died at.
-          </p>
+      <.panel id="admin-memory" title="Packages" body={false}>
+        <:aside><span class="n-lab">30 days</span></:aside>
+        <div class="n-tblbox">
+          <table id="memory" class="n-lt">
+            <thead>
+              <tr>
+                <th>Package</th>
+                <th>Kind</th>
+                <th class="n-lt__num">Runs</th>
+                <th class="n-lt__num">OOM kills</th>
+                <th class="n-lt__num">Last peak</th>
+                <th class="n-lt__num">p90 peak</th>
+                <th class="n-lt__num">Max peak</th>
+                <th class="n-lt__num">Last limit</th>
+                <th>Last run</th>
+              </tr>
+            </thead>
+            <tbody id="memory-rows">
+              <tr :if={@rows == []}>
+                <td colspan="9" class="n-lt__empty">No container runs in the last 30 days.</td>
+              </tr>
+              <tr :for={row <- @rows} id={"memory-#{row.package}-#{row.kind}"}>
+                <td>
+                  <.link navigate={~p"/packages/#{row.package}"} class="n-lt__pkg">
+                    {row.package}
+                  </.link>
+                </td>
+                <td><span class="n-tag">{row.kind}</span></td>
+                <td class="n-lt__num">{row.runs}</td>
+                <td class="n-lt__num">
+                  <span class={["n-pill", oom_pill(row.oom_kills)]}>{row.oom_kills}</span>
+                </td>
+                <td class="n-lt__num">{MemoryFormat.size(row.last_peak_used_bytes)}</td>
+                <td class="n-lt__num">{MemoryFormat.size(row.p90_peak_used_bytes)}</td>
+                <td class="n-lt__num">{MemoryFormat.size(row.max_peak_used_bytes)}</td>
+                <td class="n-lt__num">{MemoryFormat.size(row.last_limit_bytes)}</td>
+                <td>{format_datetime(row.last_finished_at)}</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-      </section>
+      </.panel>
+
+      <div class="n-mem__notes">
+        <p id="memory-warm" class="n-panel__hint">
+          warm runs: {@warm.runs}, max peak {MemoryFormat.size(@warm.max_peak_used_bytes)}
+        </p>
+        <p class="n-panel__hint">
+          "Peak used" is the guest's used memory, sampled every 5 s from inside the container;
+          OOM-killed runs show the limit they died at.
+        </p>
+      </div>
     </.admin_layout>
     """
   end
+
+  defp oom_pill(0), do: "n-pill--skipped"
+  defp oom_pill(_kills), do: "n-pill--fail"
 end

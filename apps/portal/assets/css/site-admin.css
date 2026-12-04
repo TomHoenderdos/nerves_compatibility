@@ -831,3 +831,115 @@
     animation: none;
   }
 }
+
+/* ---- overview, failures, argus settings, memory ---- */
+
+/* Failures: a request's failure lines under its cause, and a streak's
+   newest versions, one per line. */
+.n-site .n-fail__log {
+  margin: 6px 0 0;
+  font: 400 12px/18px var(--mono);
+  color: var(--pencil-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.n-site .n-fail__chain {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.n-site .n-fail__chain li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.n-site .n-fail__category {
+  font-size: 13px;
+  color: var(--pencil-2);
+}
+
+/* Argus settings: the switch's visible label in the panel head, and the
+   form's fieldsets. */
+.n-site .n-argus__switch {
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.n-site .n-argus__set {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.n-site .n-argus__set legend {
+  margin-bottom: 8px;
+  padding: 0;
+}
+
+.n-site .n-argus__checks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.n-site .n-argus__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.n-site .n-argus__check input {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--ink);
+}
+
+.n-site .n-argus__name {
+  font: 500 14px/20px var(--mono);
+}
+
+.n-site .n-argus__set .n-seg {
+  align-self: flex-start;
+}
+
+.n-site .n-argus__severity .n-select {
+  width: 160px;
+}
+
+.n-site .n-argus__timeout .n-input {
+  width: 120px;
+}
+
+/* Memory: the kind and sort controls over the table, the notes under it. */
+.n-site .n-mem__filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+}
+
+.n-site .n-mem__filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.n-site .n-mem__notes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
