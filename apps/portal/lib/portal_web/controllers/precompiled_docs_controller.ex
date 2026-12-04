@@ -8,7 +8,9 @@ defmodule PortalWeb.PrecompiledDocsController do
   A guide is served only when it is one the portal knows
   (`Portal.PrecompiledDocs.Source.slugs/0`) and the release has it; the
   parameter is only ever a key into the release's pages. With no release
-  read yet, every page answers 503 and points at HexDocs.
+  read yet, every page answers 503 and points at HexDocs. Each page names
+  its one URL as canonical, and `/precompiled/docs/readme` redirects to the
+  README's.
   """
 
   use PortalWeb, :controller
@@ -18,6 +20,13 @@ defmodule PortalWeb.PrecompiledDocsController do
   alias PortalWeb.PrecompiledHomeController
 
   def index(conn, _params), do: serve(conn, "readme")
+
+  # The README has one URL, `/precompiled/docs`, as Render's links say.
+  def show(conn, %{"guide" => "readme"}) do
+    conn
+    |> put_status(:moved_permanently)
+    |> redirect(to: ~p"/precompiled/docs")
+  end
 
   def show(conn, %{"guide" => slug}), do: serve(conn, slug)
 

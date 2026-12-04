@@ -64,22 +64,40 @@ defmodule PortalWeb.PrecompiledDocsHTML do
     end)
   end
 
-  @doc "A page's title: its own `h1`, or the slug's for a page that failed to render."
+  @doc """
+  A page's title: its own `h1`, or for a page that failed to render, its name
+  in the guide list (the README's is Overview, a guide's is its slug's).
+  """
   def title(docs, slug) do
     case Map.fetch!(docs.pages, slug) do
       %{title: title} -> title
-      :failed -> slug |> String.split(["-", "_"]) |> Enum.map_join(" ", &String.capitalize/1)
+      :failed -> fallback_title(slug)
     end
   end
+
+  defp fallback_title("readme"), do: "Overview"
+
+  defp fallback_title(slug),
+    do: slug |> String.split(["-", "_"]) |> Enum.map_join(" ", &String.capitalize/1)
 
   @doc "A page's name in the guide list: the README's is Overview."
   def label(_docs, "readme"), do: "Overview"
   def label(docs, slug), do: title(docs, slug)
 
-  @doc "The pages before and after `slug` in the guide list's order, as pager links."
+  @doc """
+  The pages before and after `slug` in the guide list's order, as pager
+  links; none for a slug the list does not have.
+  """
   def pager(docs, slug) do
     order = docs |> groups() |> Enum.flat_map(& &1.slugs)
-    index = Enum.find_index(order, &(&1 == slug))
+
+    case Enum.find_index(order, &(&1 == slug)) do
+      nil -> []
+      index -> neighbours(docs, order, index)
+    end
+  end
+
+  defp neighbours(docs, order, index) do
     previous = if index > 0, do: Enum.at(order, index - 1)
     next = Enum.at(order, index + 1)
 
@@ -95,8 +113,15 @@ defmodule PortalWeb.PrecompiledDocsHTML do
   def toc(%{toc: toc}), do: toc
   def toc(:failed), do: []
 
+  @doc "A page's path; the README's is `/precompiled/docs`."
   def path("readme"), do: ~p"/precompiled/docs"
   def path(slug), do: ~p"/precompiled/docs/#{slug}"
+
+  @doc """
+  The page's one URL, whatever spelling of it the request used (a trailing
+  slash, `//`): the endpoint's configured host and `path/1`.
+  """
+  def canonical(slug), do: PortalWeb.Endpoint.url() <> path(slug)
 
   @doc "The page's source file at the release's tag on GitHub (from config, never from the release)."
   def edit_url(version, slug), do: "#{external(:github)}/blob/v#{version}/#{file(slug)}"

@@ -45,6 +45,21 @@ defmodule PortalWeb.SitemapControllerTest do
       end
     end
 
+    test "lists the precompiled guides", %{conn: conn} do
+      body = conn |> get(~p"/sitemap.xml") |> response(200)
+
+      for path <-
+            ["/precompiled/docs"] ++
+              for(
+                slug <- Portal.PrecompiledDocs.Source.slugs() -- ["readme"],
+                do: "/precompiled/docs/" <> slug
+              ) do
+        assert body =~ "<loc>#{PortalWeb.Endpoint.url()}#{path}</loc>"
+      end
+
+      refute body =~ "/precompiled/docs/readme"
+    end
+
     test "serves valid XML as application/xml", %{conn: conn} do
       ingest("gamma", "1.0.0")
 

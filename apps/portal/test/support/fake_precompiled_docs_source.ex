@@ -12,13 +12,15 @@ defmodule Portal.Test.FakePrecompiledDocsSource do
     latest: {:ok, "0.10.6"},
     files: {:ok, %{}},
     delay: 0,
+    latest_delay: 0,
     calls: %{latest_version: 0, fetch: 0},
     fetched: []
   }
 
   @doc """
   An agent holding the answers: `:latest` (`latest_version/1`'s, or `:raise`),
-  `:files` (`fetch/2`'s for any version) and `:delay` (ms `fetch/2` sleeps).
+  `:files` (`fetch/2`'s for any version), and the ms `fetch/2` (`:delay`) and
+  `latest_version/1` (`:latest_delay`) sleep before answering.
   """
   def start_link(answers \\ []) do
     Agent.start_link(fn -> Map.merge(@defaults, Map.new(answers)) end)
@@ -37,6 +39,9 @@ defmodule Portal.Test.FakePrecompiledDocsSource do
         {:error, :unreachable}
 
       agent ->
+        delay = Agent.get(agent, & &1.latest_delay)
+        if delay > 0, do: Process.sleep(delay)
+
         case answer(agent, :latest_version, & &1.latest) do
           :raise -> raise "registry exploded"
           answer -> answer

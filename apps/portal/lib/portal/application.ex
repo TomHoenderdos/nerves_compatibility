@@ -115,8 +115,9 @@ defmodule Portal.Application do
       # Oban), so on shutdown its tasks stop before those dependencies do.
       {Task.Supervisor, name: Portal.TaskSupervisor},
       # The precompiled guides `/precompiled/docs` serves. After the task
-      # supervisor, which renders each page in a process of its own; it reads
-      # the newest release off the boot path, and not at all in test.
+      # supervisor, which renders each page in a process of its own. Only the
+      # web host reads the newest release at boot, off the boot path; other
+      # nodes on their first docs request, and test never.
       {Portal.PrecompiledDocs, Application.get_env(:portal, Portal.PrecompiledDocs, [])},
       # Start a worker by calling: Portal.Worker.start_link(arg)
       # {Portal.Worker, arg},
