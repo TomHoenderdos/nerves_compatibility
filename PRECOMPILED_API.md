@@ -1433,6 +1433,30 @@ the same stored bytes, just without the batch to check them against.
   against the newest batch stops being told to fetch the withdrawn bytes from
   the moment that batch is signed.
 
+### A trust chain of your own
+
+A deployment other than this one, or a local portal, needs root documents
+that name its own batch key. Make version 1 with `ops/precompiled-root.exs`,
+whose root key you keep offline:
+
+```bash
+elixir ops/precompiled-root.exs keygen --out /secure/root.key          # outside every repository
+mix portal.precompiled.keygen --out /path/to/batch-key-dir              # batch.key; prints its public key
+mkdir roots
+elixir ops/precompiled-root.exs draft --genesis --dir roots --version 1 \
+  --root-key=<root public> --root-threshold 1 --batch-key=<batch public> --batch-threshold 1 \
+  --out genesis.payload
+elixir ops/precompiled-root.exs sign --genesis --dir roots --payload genesis.payload \
+  --key /secure/root.key --out roots/1.json --confirm <first 16 hex of the printed sha256>
+elixir ops/precompiled-root.exs verify --dir roots
+```
+
+Serve it by committing `roots/` as `apps/portal/priv/precompiled/roots/` in
+your deployment's repository; a local portal outside production may read it
+from `PRECOMPILED_ROOTS_DIR` instead. Point `PRECOMPILED_SIGNING_KEY` at
+`batch.key`. Clients trust it only if they are configured with its version 1
+as their root (`config :precompiled, root: ...`).
+
 ## Offline bundles
 
 A bundle is a static copy of this API's layout for a device without

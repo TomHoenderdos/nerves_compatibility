@@ -552,6 +552,123 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
     end
   end
 
+  describe "genesis: a first root for local development or another deployment" do
+    setup %{tmp_dir: dir} do
+      root_key = Keys.generate()
+      batch_key = Keys.generate()
+      Keys.write!(Path.join(dir, "root.key"), root_key)
+      Keys.write!(Path.join(dir, "batch.key"), batch_key)
+      roots = Path.join(dir, "roots")
+      File.mkdir_p!(roots)
+      pub = &("=" <> Base.url_encode64(&1.public, padding: false))
+
+      draft =
+        [
+          "draft",
+          "--genesis",
+          "--dir",
+          roots,
+          "--version",
+          "1",
+          "--root-key" <> pub.(root_key),
+          "--root-threshold",
+          "1",
+          "--batch-key" <> pub.(batch_key),
+          "--batch-threshold",
+          "1",
+          "--out",
+          Path.join(dir, "genesis.payload")
+        ]
+
+      %{dir: dir, roots: roots, draft: draft}
+    end
+
+    defp confirm(path),
+      do:
+        path
+        |> File.read!()
+        |> then(&:crypto.hash(:sha256, &1))
+        |> Base.encode16(case: :lower)
+        |> String.slice(0, 16)
+
+    test "draft and sign make roots/1.json; verify folds it; the portal serves it and accepts the batch key",
+         ctx do
+      assert %{code: 0, out: out} = run(ctx.draft)
+      assert out =~ "root v0 -> v1"
+      payload = Path.join(ctx.dir, "genesis.payload")
+      assert JSON.decode!(File.read!(payload))["version"] == 1
+
+      sign = [
+        "sign",
+        "--genesis",
+        "--dir",
+        ctx.roots,
+        "--payload",
+        payload,
+        "--key",
+        Path.join(ctx.dir, "root.key"),
+        "--out",
+        Path.join(ctx.roots, "1.json")
+      ]
+
+      assert %{code: 2} = run(sign)
+      assert %{code: 0, out: out} = run(sign ++ ["--confirm", confirm(payload)])
+      assert out =~ "v1's root role (its own): 1 of 1 ok"
+      refute out =~ "the chain"
+
+      assert %{code: 0, out: out} = run(["verify", "--dir", ctx.roots])
+      assert out =~ "v1 ok"
+
+      Portal.PrecompiledTrust.roots_dir!(ctx.roots)
+      Portal.PrecompiledTrust.key_paths!([Path.join(ctx.dir, "batch.key")])
+      assert {:ok, 1, _bytes, _root} = Portal.Precompiled.Roots.latest()
+      assert %{level: :ok, root_version: 1} = Portal.Precompiled.Health.status()
+    end
+
+    test "genesis refuses a dir that holds a root, and a version other than 1", ctx do
+      %{code: 0} = run(ctx.draft)
+      File.write!(Path.join(ctx.roots, "1.json"), "{}")
+
+      out_at = fn args ->
+        List.replace_at(args, -1, Path.join(ctx.dir, "g-#{System.unique_integer([:positive])}"))
+      end
+
+      assert %{code: 1, err: err} = run(out_at.(ctx.draft))
+      assert err =~ "already holds a root"
+      File.rm!(Path.join(ctx.roots, "1.json"))
+      assert %{code: 1, err: err} = run(out_at.(List.replace_at(ctx.draft, 5, "2")))
+      assert err =~ "--version must be 1"
+    end
+
+    test "without --genesis, an empty dir is no chain to draft or sign from", ctx do
+      assert %{code: 1, err: err} = run(List.delete(ctx.draft, "--genesis"))
+      assert err =~ "no root in"
+    end
+
+    test "the genesis signer must be in the payload's own root role", ctx do
+      %{code: 0} = run(ctx.draft)
+      payload = Path.join(ctx.dir, "genesis.payload")
+
+      assert %{code: 1, err: err} =
+               run([
+                 "sign",
+                 "--genesis",
+                 "--dir",
+                 ctx.roots,
+                 "--payload",
+                 payload,
+                 "--key",
+                 Path.join(ctx.dir, "batch.key"),
+                 "--out",
+                 Path.join(ctx.roots, "1.json"),
+                 "--confirm",
+                 confirm(payload)
+               ])
+
+      assert err =~ "in neither"
+    end
+  end
+
   test "the script refuses to run with :ssl loaded" do
     # With -e, elixir runs no script file of its own: -r loads it after
     # -e has started ssl, and the rest is the script's argv.

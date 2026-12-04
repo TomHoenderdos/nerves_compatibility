@@ -10,6 +10,13 @@
 #       [--offline-key=B64 ... --offline-threshold T] [--days D] --out PAYLOAD
 #   elixir ops/precompiled-root.exs sign --dir ROOTS --payload PAYLOAD --key PATH|-
 #       [--envelope PARTIAL] --out ENVELOPE [--confirm SHA16]
+#   elixir ops/precompiled-root.exs draft --genesis --dir EMPTY_DIR --version 1 ... --out PAYLOAD
+#   elixir ops/precompiled-root.exs sign --genesis --dir EMPTY_DIR --payload PAYLOAD --key PATH|- \
+#       --out EMPTY_DIR/1.json [--confirm SHA16]
+#
+# --genesis makes version 1 of a new chain, for local development
+# (PRECOMPILED_ROOTS_DIR) or for a deployment of your own (commit the chain
+# to apps/portal/priv/precompiled/roots). Never for a chain that exists.
 #   elixir ops/precompiled-root.exs add-signature --dir ROOTS --payload PAYLOAD
 #       --envelope PARTIAL --signature JSON --out ENVELOPE
 #
@@ -282,9 +289,8 @@ defmodule PrecompiledRoot do
     for {label, root} <- [
           {"v#{current["version"]}'s root role (the chain)", current},
           {"v#{next["version"]}'s root role (its own)", next}
-        ] do
-      {:ok, {keys, t}} = role_keys(root, "root")
-
+        ],
+        {:ok, {keys, t}} <- [role_keys(root, "root")] do
       n =
         env["signatures"]
         |> Enum.filter(&valid?(&1, payload, keys))
@@ -395,14 +401,15 @@ defmodule PrecompiledRoot do
         offline_threshold: :integer,
         days: :integer,
         out: :string,
-        now: :string
+        now: :string,
+        genesis: :boolean
       )
 
     now = now!(opts)
     out = required!(opts, :out)
     days = opts[:days] || @policy_days
 
-    with {:ok, current} <- current_root(required!(opts, :dir), now),
+    with {:ok, current} <- base_root(required!(opts, :dir), now, opts[:genesis] == true),
          :ok <- next_version(current, required!(opts, :version)),
          :ok <- if(days in 1..@policy_days, do: :ok, else: {:error, "--days must be 1..#{@policy_days}"}),
          {:ok, roles, keys} <- roles(opts),
@@ -435,14 +442,15 @@ defmodule PrecompiledRoot do
         envelope: :string,
         out: :string,
         confirm: :string,
-        now: :string
+        now: :string,
+        genesis: :boolean
       )
 
     now = now!(opts)
     out = required!(opts, :out)
     key_arg = required!(opts, :key)
 
-    with {:ok, current} <- current_root(required!(opts, :dir), now),
+    with {:ok, current} <- base_root(required!(opts, :dir), now, opts[:genesis] == true),
          {:ok, payload} <- read_doc(required!(opts, :payload)),
          {:ok, next} <- next_payload(payload, current, now),
          :ok <- not_exists(out) do
@@ -556,6 +564,18 @@ defmodule PrecompiledRoot do
         {:ok, _lines, final} -> {:ok, final}
         {:error, lines} -> {:error, "the committed chain does not verify: " <> List.last(lines)}
       end
+    end
+  end
+
+  # The root a draft follows: the newest committed one, or for --genesis an
+  # empty "version 0" with no roles, in a dir that must hold no root yet.
+  defp base_root(dir, now, false), do: current_root(dir, now)
+
+  defp base_root(dir, _now, true) do
+    case load_dir(dir) do
+      {:error, "no root in " <> _} -> {:ok, %{"version" => 0, "roles" => %{}, "keys" => %{}}}
+      {:ok, _} -> {:error, "#{dir} already holds a root: --genesis starts a new chain only"}
+      {:error, why} -> {:error, why}
     end
   end
 
