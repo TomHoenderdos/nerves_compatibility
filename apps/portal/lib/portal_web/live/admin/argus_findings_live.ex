@@ -24,6 +24,8 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   use PortalWeb, :live_view
 
   import PortalWeb.Admin.LiveAuth
+  import PortalWeb.AdminComponents, only: [admin_layout: 1]
+  import PortalWeb.AdminKit, only: [panel: 1, bulk_bar: 1]
 
   alias Portal.Catalog
   alias Portal.Catalog.FindingTriage
@@ -706,284 +708,283 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp location(%{file: file}), do: file
 
-  defp severity_class("error"), do: "badge-error"
-  defp severity_class("warning"), do: "badge-warning"
-  defp severity_class(_), do: "badge-ghost"
+  # Pills from the public set: an error is a failure, a warning wants a look.
+  defp severity_class("error"), do: "n-pill--fail"
+  defp severity_class("warning"), do: "n-pill--warn"
+  defp severity_class(_), do: "n-pill--skipped"
+
+  defp view_tabs,
+    do: [
+      {:checks, "By check"},
+      {:findings, "By finding"},
+      {:packages, "By package"},
+      {:types, "By type"}
+    ]
+
+  defp list_title(:checks), do: "Checks"
+  defp list_title(:findings), do: "Findings"
+  defp list_title(:packages), do: "Findings by package"
+  defp list_title(:types), do: "Findings by type"
+
+  # A status count is the current choice when the list shows that status
+  # alone, which is where its link leads.
+  defp only_status?(filters, status), do: Map.get(filters, :status) == [status]
 
   @impl true
   def render(assigns) do
     ~H"""
-    <Layouts.app flash={@flash} current_user={@current_user}>
-      <section class="space-y-5">
-        <PortalWeb.UI.page_header kicker="Admin" title="argus findings">
-          <:subtitle>Internal triage. Nothing here is public or sent to anyone.</:subtitle>
-        </PortalWeb.UI.page_header>
+    <.admin_layout flash={@flash} current_user={@current_user} section={:triage} title="Triage">
+      <:lede>Internal triage. Nothing here is public or sent to anyone.</:lede>
 
-        <PortalWeb.AdminComponents.admin_tabs section={:triage} />
-
-        <p id="triage-counts" class="text-sm text-base-content/60">
-          <%= for {{status, label}, i} <- Enum.with_index(@statuses) do %>
-            <span :if={i > 0} aria-hidden="true"> · </span>
+      <div class="n-tri__controls">
+        <div class="n-tri__bar">
+          <div id="triage-view" class="n-seg" role="group" aria-label="View">
             <.link
+              :for={{view, label} <- view_tabs()}
+              id={"view-#{view}"}
+              patch={switch_path(@filters, @sort, @view, view)}
+              class={["n-seg__opt", @view == view && "is-on"]}
+              aria-current={if @view == view, do: "true"}
+            >
+              {label}
+            </.link>
+          </div>
+
+          <div id="triage-counts" class="n-seg" role="group" aria-label="Status">
+            <.link
+              :for={{status, label} <- @statuses}
               id={"triage-count-#{status}"}
               patch={status_path(@view, @sort, status)}
-              class="transition hover:text-primary"
+              class={["n-seg__opt", only_status?(@filters, status) && "is-on"]}
+              aria-current={if only_status?(@filters, status), do: "true"}
             >
               {Map.get(@counts, status, 0)} {label}
             </.link>
-          <% end %>
-        </p>
+          </div>
 
-        <div class="flex flex-wrap items-center justify-between gap-3">
-          <div id="triage-view" class="join">
-            <.link
-              id="view-checks"
-              patch={switch_path(@filters, @sort, @view, :checks)}
-              class={["btn btn-xs join-item", @view == :checks && "btn-active"]}
-            >
-              By check
-            </.link>
-            <.link
-              id="view-findings"
-              patch={switch_path(@filters, @sort, @view, :findings)}
-              class={["btn btn-xs join-item", @view == :findings && "btn-active"]}
-            >
-              By finding
-            </.link>
-            <.link
-              id="view-packages"
-              patch={switch_path(@filters, @sort, @view, :packages)}
-              class={["btn btn-xs join-item", @view == :packages && "btn-active"]}
-            >
-              By package
-            </.link>
-            <.link
-              id="view-types"
-              patch={switch_path(@filters, @sort, @view, :types)}
-              class={["btn btn-xs join-item", @view == :types && "btn-active"]}
-            >
-              By type
-            </.link>
-          </div>
-          <div :if={@view in [:packages, :types]} class="flex items-center gap-1">
-            <button
-              type="button"
-              id="groups-collapse-all"
-              phx-click={fold_all(false)}
-              class="btn btn-xs btn-ghost"
-            >
-              <.icon name="hero-chevron-double-up-mini" class="size-3.5" /> Collapse all
-            </button>
-            <button
-              type="button"
-              id="groups-expand-all"
-              phx-click={fold_all(true)}
-              class="btn btn-xs btn-ghost"
-            >
-              <.icon name="hero-chevron-double-down-mini" class="size-3.5" /> Expand all
-            </button>
-          </div>
-          <div class="flex items-center gap-2">
-            <form id="triage-sort" phx-change="sort" class="flex items-center gap-2 text-sm">
-              <label for="triage-sort-select" class="text-base-content/60">Sort</label>
-              <select id="triage-sort-select" name="sort" class="select select-xs w-40">
-                <option
-                  :for={{value, atom, label} <- sorts(@view)}
-                  value={value}
-                  selected={atom == @sort}
-                >
-                  {label}
-                </option>
-              </select>
-            </form>
-            <button
-              type="button"
-              id="triage-shortcuts-toggle"
-              phx-click={JS.toggle(to: "#triage-shortcuts")}
-              class="btn btn-xs btn-ghost"
-            >
-              Shortcuts <kbd class="kbd kbd-xs">?</kbd>
-            </button>
-          </div>
+          <%!-- A field of the folded filter form, shown here: `form` ties it to
+          #triage-filters, so every filter change still sends it. --%>
+          <label for={@filter_form[:stale].id} class="n-tri__check">
+            <input
+              type="hidden"
+              name={@filter_form[:stale].name}
+              value="false"
+              form="triage-filters"
+            />
+            <input
+              type="checkbox"
+              id={@filter_form[:stale].id}
+              name={@filter_form[:stale].name}
+              value="true"
+              form="triage-filters"
+              checked={@filter_form[:stale].value == "true"}
+            /> Include no longer seen
+          </label>
         </div>
 
-        <div class="text-sm">
-          <div class="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              id="triage-filters-toggle"
-              phx-click={JS.toggle(to: "#triage-filters-panel")}
-              class="btn btn-xs btn-outline"
-            >
-              <.icon name="hero-funnel-mini" class="size-3.5" /> Filters
-              <.icon name="hero-chevron-down-mini" class="size-3.5" />
-            </button>
-            <span id="triage-filter-summary" class="text-base-content/60">
-              {filter_summary(@filters)}
-            </span>
-          </div>
+        <div class="n-tri__filterbar">
+          <button
+            type="button"
+            id="triage-filters-toggle"
+            phx-click={JS.toggle(to: "#triage-filters-panel")}
+            class="n-btn n-btn--xs n-btn--ghost"
+          >
+            <.icon name="hero-funnel-mini" class="size-3.5" /> Filters
+            <.icon name="hero-chevron-down-mini" class="size-3.5" />
+          </button>
+          <span id="triage-filter-summary" class="n-tri__summary">
+            {filter_summary(@filters)}
+          </span>
+        </div>
 
-          <%!-- Closed by default and on every load; the summary beside the
-          toggle says what is active. JS.toggle keeps it open across patches. --%>
-          <div id="triage-filters-panel" class="hidden pt-3">
-            <.form
-              for={@filter_form}
-              id="triage-filters"
-              phx-change="filter"
-              class="grid items-start gap-4 rounded-xl border border-base-300 p-4 sm:grid-cols-5"
-            >
-              <%!-- Checkbox groups rather than multi-selects: a select box clips its
-              options, so a selected status can sit out of sight. --%>
-              <fieldset>
-                <legend class="label mb-1">Status</legend>
-                <label :for={{atom, label} <- @statuses} class="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    id={"filter-status-#{atom}"}
-                    name="f[status][]"
-                    value={atom}
-                    checked={Atom.to_string(atom) in @filter_form[:status].value}
-                    class="checkbox checkbox-sm"
-                  /> {label}
-                </label>
-              </fieldset>
-              <fieldset>
-                <legend class="label mb-1">Severity</legend>
-                <label :for={severity <- @severities} class="flex items-center gap-2 text-sm">
-                  <input
-                    type="checkbox"
-                    id={"filter-severity-#{severity}"}
-                    name="f[severity][]"
-                    value={severity}
-                    checked={severity in @filter_form[:severity].value}
-                    class="checkbox checkbox-sm"
-                  /> {severity}
-                </label>
-              </fieldset>
-              <%!-- Native datalists: searchable, keyboard-friendly, and still
-              free text, so the package search keeps matching substrings. The
-              value is the plain name; the label carries the count. --%>
-              <.input
-                field={@filter_form[:analysis]}
+        <%!-- Closed by default and on every load; the summary beside the
+        toggle says what is active. JS.toggle keeps it open across patches. --%>
+        <.panel id="triage-filters-panel" label="Filters" class="hidden">
+          <.form
+            for={@filter_form}
+            id="triage-filters"
+            phx-change="filter"
+            class="n-tri__filters"
+          >
+            <%!-- Checkbox groups rather than multi-selects: a select box clips its
+            options, so a selected status can sit out of sight. --%>
+            <fieldset class="n-tri__fieldset">
+              <legend class="n-lab">Status</legend>
+              <label :for={{atom, label} <- @statuses} class="n-tri__check">
+                <input
+                  type="checkbox"
+                  id={"filter-status-#{atom}"}
+                  name="f[status][]"
+                  value={atom}
+                  checked={Atom.to_string(atom) in @filter_form[:status].value}
+                /> {label}
+              </label>
+            </fieldset>
+            <fieldset class="n-tri__fieldset">
+              <legend class="n-lab">Severity</legend>
+              <label :for={severity <- @severities} class="n-tri__check">
+                <input
+                  type="checkbox"
+                  id={"filter-severity-#{severity}"}
+                  name="f[severity][]"
+                  value={severity}
+                  checked={severity in @filter_form[:severity].value}
+                /> {severity}
+              </label>
+            </fieldset>
+            <%!-- Native datalists: searchable, keyboard-friendly, and still
+            free text, so the package search keeps matching substrings. The
+            value is the plain name; the label carries the count. --%>
+            <label for={@filter_form[:analysis].id} class="n-adm__field">
+              <span class="n-lab">Type</span>
+              <input
                 type="text"
-                label="Type"
+                id={@filter_form[:analysis].id}
+                name={@filter_form[:analysis].name}
+                value={@filter_form[:analysis].value}
                 list="triage-type-options"
                 autocomplete="off"
                 phx-debounce="300"
+                class="n-input"
               />
-              <datalist id="triage-type-options">
-                <option
-                  :for={{name, count} <- @filter_options.analyses}
-                  value={name}
-                  label={"#{name} (#{count})"}
-                />
-              </datalist>
-              <.input
-                field={@filter_form[:package]}
+            </label>
+            <datalist id="triage-type-options">
+              <option
+                :for={{name, count} <- @filter_options.analyses}
+                value={name}
+                label={"#{name} (#{count})"}
+              />
+            </datalist>
+            <label for={@filter_form[:package].id} class="n-adm__field">
+              <span class="n-lab">Package</span>
+              <input
                 type="text"
-                label="Package"
+                id={@filter_form[:package].id}
+                name={@filter_form[:package].name}
+                value={@filter_form[:package].value}
                 list="triage-package-options"
                 autocomplete="off"
                 phx-debounce="300"
                 data-triage-search
+                class="n-input"
               />
-              <datalist id="triage-package-options">
-                <option
-                  :for={{name, count} <- @filter_options.packages}
-                  value={name}
-                  label={"#{name} (#{count})"}
-                />
-              </datalist>
-              <.input field={@filter_form[:stale]} type="checkbox" label="Include no longer seen" />
-            </.form>
-          </div>
-        </div>
+            </label>
+            <datalist id="triage-package-options">
+              <option
+                :for={{name, count} <- @filter_options.packages}
+                value={name}
+                label={"#{name} (#{count})"}
+              />
+            </datalist>
+          </.form>
+        </.panel>
 
-        <div
-          id="triage-shortcuts"
-          class="hidden rounded-xl border border-base-300 bg-base-100 p-4 text-sm"
-        >
-          <dl class="grid gap-x-6 gap-y-1 sm:grid-cols-3">
+        <.panel id="triage-shortcuts" label="Keyboard shortcuts" class="hidden">
+          <dl class="n-tri__keys">
             <div>
-              <dt class="inline">
-                <kbd class="kbd kbd-xs">j</kbd> <kbd class="kbd kbd-xs">k</kbd> / arrows
+              <dt><kbd class="n-kbd">j</kbd> <kbd class="n-kbd">k</kbd> / arrows</dt>
+              <dd>next / previous row</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">Enter</kbd> <kbd class="n-kbd">o</kbd></dt>
+              <dd>expand or collapse a check, package or type</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">c</kbd></dt>
+              <dd>confirmed</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">f</kbd></dt>
+              <dd>false positive</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">r</kbd></dt>
+              <dd>reported</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">i</kbd></dt>
+              <dd>ignored</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">n</kbd></dt>
+              <dd>new</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">x</kbd></dt>
+              <dd>select a finding</dd>
+            </div>
+            <div>
+              <dt><kbd class="n-kbd">/</kbd></dt>
+              <dd>search packages</dd>
+            </div>
+            <div>
+              <dt>
+                <kbd class="n-kbd">?</kbd> <kbd class="n-kbd">Ctrl</kbd> <kbd class="n-kbd">?</kbd>
               </dt>
-
-              <dd class="inline text-base-content/60">next / previous row</dd>
-            </div>
-            <div>
-              <dt class="inline">
-                <kbd class="kbd kbd-xs">Enter</kbd> <kbd class="kbd kbd-xs">o</kbd>
-              </dt>
-
-              <dd class="inline text-base-content/60">
-                expand or collapse a check, package or type
-              </dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">c</kbd></dt>
-
-              <dd class="inline text-base-content/60">confirmed</dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">f</kbd></dt>
-
-              <dd class="inline text-base-content/60">false positive</dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">r</kbd></dt>
-
-              <dd class="inline text-base-content/60">reported</dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">i</kbd></dt>
-
-              <dd class="inline text-base-content/60">ignored</dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">n</kbd></dt>
-
-              <dd class="inline text-base-content/60">new</dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">x</kbd></dt>
-
-              <dd class="inline text-base-content/60">select a finding</dd>
-            </div>
-            <div>
-              <dt class="inline"><kbd class="kbd kbd-xs">/</kbd></dt>
-
-              <dd class="inline text-base-content/60">search packages</dd>
-            </div>
-            <div>
-              <dt class="inline">
-                <kbd class="kbd kbd-xs">?</kbd>
-                <kbd class="kbd kbd-xs">Ctrl</kbd> <kbd class="kbd kbd-xs">?</kbd>
-              </dt>
-
-              <dd class="inline text-base-content/60">
-                show or hide this panel (Ctrl+? also while typing)
-              </dd>
+              <dd>show or hide this panel (Ctrl+? also while typing)</dd>
             </div>
           </dl>
-          <p class="mt-2 text-xs text-base-content/50">
+          <p class="n-panel__hint">
             On a finding, a status key sets that finding. On a check row, or a package or type
             header, it sets that group's new findings within the filters, after a confirm; it
             does nothing when there are none. Either way focus moves on: to the next row, or
             past the group's findings.
           </p>
-        </div>
+        </.panel>
+      </div>
 
-        <div id="triage-list" phx-hook=".TriageKeys">
+      <.panel id="triage-panel" title={list_title(@view)} body={false}>
+        <:aside>
+          <button
+            :if={@view in [:packages, :types]}
+            type="button"
+            id="groups-collapse-all"
+            phx-click={fold_all(false)}
+            class="n-btn n-btn--xs n-btn--ghost"
+          >
+            <.icon name="hero-chevron-double-up-mini" class="size-3.5" /> Collapse all
+          </button>
+          <button
+            :if={@view in [:packages, :types]}
+            type="button"
+            id="groups-expand-all"
+            phx-click={fold_all(true)}
+            class="n-btn n-btn--xs n-btn--ghost"
+          >
+            <.icon name="hero-chevron-double-down-mini" class="size-3.5" /> Expand all
+          </button>
+          <form id="triage-sort" phx-change="sort" class="n-tri__sort">
+            <label for="triage-sort-select" class="n-lab">Sort</label>
+            <select id="triage-sort-select" name="sort" class="n-select n-tri__sel">
+              <option
+                :for={{value, atom, label} <- sorts(@view)}
+                value={value}
+                selected={atom == @sort}
+              >
+                {label}
+              </option>
+            </select>
+          </form>
+          <button
+            type="button"
+            id="triage-shortcuts-toggle"
+            phx-click={JS.toggle(to: "#triage-shortcuts")}
+            class="n-btn n-btn--xs n-btn--ghost"
+          >
+            Shortcuts <kbd class="n-kbd">?</kbd>
+          </button>
+        </:aside>
+
+        <%!-- `.TriageKeys` works over every [data-triage-row] in here. --%>
+        <div id="triage-list" phx-hook=".TriageKeys" class="n-tri">
           <%= if @view in [:findings, :packages, :types] do %>
-            <div class="mb-2 flex flex-wrap items-center gap-3 text-sm text-base-content/60">
-              <label class="flex items-center gap-2">
+            <div class="n-tri__selectall">
+              <label class="n-tri__check">
                 <input
                   type="checkbox"
                   id="select-all"
                   phx-click="select_all"
                   checked={@shown_ids != [] and MapSet.size(@selected) == length(@shown_ids)}
-                  class="checkbox checkbox-xs"
                 /> Select all shown
               </label>
               <span :if={@total > @shown} id="triage-shown">
@@ -997,213 +998,235 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
               for={to_form(%{}, as: :bulk)}
               id="bulk-form"
               phx-submit="bulk"
-              class="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-primary/30 bg-primary/5 px-3 py-2 text-sm"
             >
-              <span class="font-medium">{MapSet.size(@selected)} selected</span>
-              <select id="bulk-status" name="bulk[status]" class="select select-xs w-36">
-                <option value="">Set status…</option>
-                {Phoenix.HTML.Form.options_for_select(@status_options, nil)}
-              </select>
-              <input
-                id="bulk-note"
-                name="bulk[note]"
-                type="text"
-                value=""
-                placeholder="Note (optional)"
-                class="input input-xs w-48"
-              />
-              <button
-                type="submit"
-                class="btn btn-xs btn-primary"
-                data-confirm={"Set the status of #{findings(MapSet.size(@selected))}?"}
-              >
-                Apply to selected
-              </button>
+              <.bulk_bar count={MapSet.size(@selected)}>
+                <select
+                  id="bulk-status"
+                  name="bulk[status]"
+                  aria-label="Status for the selected findings"
+                  class="n-select n-tri__sel"
+                >
+                  <option value="">Set status…</option>
+                  {Phoenix.HTML.Form.options_for_select(@status_options, nil)}
+                </select>
+                <input
+                  id="bulk-note"
+                  name="bulk[note]"
+                  type="text"
+                  value=""
+                  placeholder="Note (optional)"
+                  aria-label="Note for the selected findings"
+                  class="n-input n-tri__note"
+                />
+                <button
+                  type="submit"
+                  class="n-btn n-btn--xs"
+                  data-confirm={"Set the status of #{findings(MapSet.size(@selected))}?"}
+                >
+                  Apply to selected
+                </button>
+              </.bulk_bar>
             </.form>
 
-            <div id="findings" phx-update="stream" class="border-y border-base-200">
-              <div
-                id="findings-empty"
-                class="hidden py-6 text-sm text-base-content/60 only:block"
-              >
-                No findings match these filters.
-              </div>
-              <%= for {dom_id, item} <- @streams.findings do %>
-                <%!-- By package: the package leads its findings. A keyboard
-                item like a check row: Enter/o fold it, a status key sets its
-                new findings. `data-new` is 0 when there are none or new is
-                filtered out. --%>
-                <div
-                  :if={item[:header]}
-                  id={dom_id}
-                  data-package-header
-                  data-triage-row
-                  data-package-key={item.header}
-                  data-group-key={item.header}
-                  data-new={
-                    if group_new_scope?(@filters, item.summary), do: item.summary.new, else: 0
-                  }
-                  tabindex="-1"
-                  class={[
-                    "mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-2 py-2 outline-none transition-colors",
-                    "focus:bg-primary/10 focus:ring-2 focus:ring-inset focus:ring-primary"
-                  ]}
-                >
-                  <div class="flex flex-wrap items-center gap-x-2">
-                    <%!-- Folding is client-side: the rows are already on the
-                    page, and JS commands stay applied across patches. --%>
-                    <button
-                      type="button"
-                      id={"package-toggle-#{item.header}"}
-                      data-group-toggle
-                      phx-click={fold_group("package", item.header)}
-                      aria-expanded="true"
-                      aria-label={"Fold #{item.header}"}
-                      class="cursor-pointer rounded p-0.5 text-base-content/40 hover:text-base-content"
-                    >
-                      <span
-                        id={"package-chevron-#{item.header}"}
-                        data-group-chevron
-                        class="inline-flex transition-transform"
-                      >
-                        <.icon name="hero-chevron-down-mini" class="size-4" />
-                      </span>
-                    </button>
-                    <.link
-                      navigate={~p"/packages/#{item.header}"}
-                      class="font-mono text-lg font-semibold text-base-content hover:text-primary"
-                    >
-                      {item.header}
-                    </.link>
-                    <span class="text-xs text-base-content/60">
-                      {findings(item.summary.count)} · {item.summary.new} new
-                      <span :if={item.summary.version}>· {item.summary.version}</span>
-                    </span>
-                    <%!-- A big package is cut off so the others still show;
-                    the package filter gives it the whole page. --%>
-                    <span
-                      :if={item.summary.count > item.shown}
-                      id={"package-shown-#{item.header}"}
-                      class="text-xs text-base-content/60"
-                    >
-                      · Showing {item.shown} of {item.summary.count}.
-                      <.link
-                        patch={triage_path(%{@filters | package: item.header}, :packages, @sort)}
-                        class="link"
-                      >
-                        Show only {item.header}
-                      </.link>
-                    </span>
-                  </div>
-                  <%!-- The package's group action, as on an expanded check: one
-                  button per scope so each confirm names its exact count. --%>
-                  <.form
-                    for={to_form(%{}, as: :package)}
-                    id={"package-form-#{item.header}"}
-                    phx-submit="triage_package"
-                    class="flex flex-wrap items-center gap-2 text-xs"
-                  >
-                    <input type="hidden" name="package[name]" value={item.header} />
-                    <select
-                      id={"package-status-#{item.header}"}
-                      name="package[status]"
-                      aria-label="Status for the package"
-                      class="select select-xs w-36"
-                    >
-                      <option value="">Set package…</option>
-                      {Phoenix.HTML.Form.options_for_select(@status_options, nil)}
-                    </select>
-                    <input
-                      id={"package-note-#{item.header}"}
-                      name="package[note]"
-                      type="text"
-                      value=""
-                      placeholder="Note (optional)"
-                      class="input input-xs w-36"
-                    />
-                    <button
-                      :if={group_new_scope?(@filters, item.summary)}
-                      type="submit"
-                      id={"package-apply-new-#{item.header}"}
-                      name="package[scope]"
-                      value="new"
-                      class="btn btn-xs btn-outline"
-                      data-confirm={"Set the status of #{item.summary.new} new #{noun(item.summary.new)} in #{item.header}?"}
-                    >
-                      Apply to {item.summary.new} new
-                    </button>
-                    <button
-                      type="submit"
-                      id={"package-apply-all-#{item.header}"}
-                      name="package[scope]"
-                      value="all"
-                      class="btn btn-xs btn-ghost"
-                      data-confirm={"Set the status of all #{findings(item.summary.count)} in #{item.header}?"}
-                    >
-                      Apply to all {item.summary.count}
-                    </button>
-                  </.form>
+            <%!-- A ledger of rows rather than a <table>: each row is its own
+            form, and the package and type folds show rows as flex. --%>
+            <div class="n-tblbox">
+              <div class="n-tri__ledger">
+                <div class="n-tri__head" aria-hidden="true">
+                  <span class="n-tri__boxcol"></span>
+                  <span class="n-tri__line">
+                    <span>Severity</span>
+                    <span>{if @view == :packages, do: "Type", else: "Package"}</span>
+                    <span>Finding</span>
+                    <span>Location</span>
+                    <span>Status</span>
+                  </span>
                 </div>
-                <.type_header
-                  :if={item[:type_group]}
-                  id={dom_id}
-                  item={item}
-                  filters={@filters}
-                  sort={@sort}
-                  status_options={@status_options}
-                />
-                <.finding_row
-                  :if={item[:triage]}
-                  id={dom_id}
-                  t={item.triage}
-                  stale?={item.stale?}
-                  selected={MapSet.member?(@selected, item.triage.id)}
-                  selectable
-                  in_package={@view == :packages}
-                  group_row={group_row(@view, item.triage)}
-                  status_options={@status_options}
-                />
-              <% end %>
+                <div id="findings" phx-update="stream" class="n-tri__rows">
+                  <div id="findings-empty" class="n-tri__empty">
+                    No findings match these filters.
+                  </div>
+                  <%= for {dom_id, item} <- @streams.findings do %>
+                    <%!-- By package: the package leads its findings. A keyboard
+                    item like a check row: Enter/o fold it, a status key sets its
+                    new findings. `data-new` is 0 when there are none or new is
+                    filtered out. --%>
+                    <div
+                      :if={item[:header]}
+                      id={dom_id}
+                      data-package-header
+                      data-triage-row
+                      data-package-key={item.header}
+                      data-group-key={item.header}
+                      data-new={
+                        if group_new_scope?(@filters, item.summary), do: item.summary.new, else: 0
+                      }
+                      tabindex="-1"
+                      class="n-tri__group"
+                    >
+                      <div class="n-tri__gname">
+                        <%!-- Folding is client-side: the rows are already on the
+                        page, and JS commands stay applied across patches. --%>
+                        <button
+                          type="button"
+                          id={"package-toggle-#{item.header}"}
+                          data-group-toggle
+                          phx-click={fold_group("package", item.header)}
+                          aria-expanded="true"
+                          aria-label={"Fold #{item.header}"}
+                          class="n-tri__fold"
+                        >
+                          <span
+                            id={"package-chevron-#{item.header}"}
+                            data-group-chevron
+                            class="n-tri__chev"
+                          >
+                            <.icon name="hero-chevron-down-mini" class="size-4" />
+                          </span>
+                        </button>
+                        <.link navigate={~p"/packages/#{item.header}"} class="n-tri__gtitle">
+                          {item.header}
+                        </.link>
+                        <span class="n-tri__gmeta">
+                          {findings(item.summary.count)} · {item.summary.new} new
+                          <span :if={item.summary.version}>· {item.summary.version}</span>
+                        </span>
+                        <%!-- A big package is cut off so the others still show;
+                        the package filter gives it the whole page. --%>
+                        <span
+                          :if={item.summary.count > item.shown}
+                          id={"package-shown-#{item.header}"}
+                          class="n-tri__gmeta"
+                        >
+                          · Showing {item.shown} of {item.summary.count}.
+                          <.link patch={
+                            triage_path(%{@filters | package: item.header}, :packages, @sort)
+                          }>
+                            Show only {item.header}
+                          </.link>
+                        </span>
+                      </div>
+                      <%!-- The package's group action, as on an expanded check: one
+                      button per scope so each confirm names its exact count. --%>
+                      <.form
+                        for={to_form(%{}, as: :package)}
+                        id={"package-form-#{item.header}"}
+                        phx-submit="triage_package"
+                        class="n-tri__gform"
+                      >
+                        <input type="hidden" name="package[name]" value={item.header} />
+                        <select
+                          id={"package-status-#{item.header}"}
+                          name="package[status]"
+                          aria-label="Status for the package"
+                          class="n-select n-tri__sel"
+                        >
+                          <option value="">Set package…</option>
+                          {Phoenix.HTML.Form.options_for_select(@status_options, nil)}
+                        </select>
+                        <input
+                          id={"package-note-#{item.header}"}
+                          name="package[note]"
+                          type="text"
+                          value=""
+                          placeholder="Note (optional)"
+                          class="n-input n-tri__note"
+                        />
+                        <button
+                          :if={group_new_scope?(@filters, item.summary)}
+                          type="submit"
+                          id={"package-apply-new-#{item.header}"}
+                          name="package[scope]"
+                          value="new"
+                          class="n-btn n-btn--xs"
+                          data-confirm={"Set the status of #{item.summary.new} new #{noun(item.summary.new)} in #{item.header}?"}
+                        >
+                          Apply to {item.summary.new} new
+                        </button>
+                        <button
+                          type="submit"
+                          id={"package-apply-all-#{item.header}"}
+                          name="package[scope]"
+                          value="all"
+                          class="n-btn n-btn--xs n-btn--ghost"
+                          data-confirm={"Set the status of all #{findings(item.summary.count)} in #{item.header}?"}
+                        >
+                          Apply to all {item.summary.count}
+                        </button>
+                      </.form>
+                    </div>
+                    <.type_header
+                      :if={item[:type_group]}
+                      id={dom_id}
+                      item={item}
+                      filters={@filters}
+                      sort={@sort}
+                      status_options={@status_options}
+                    />
+                    <.finding_row
+                      :if={item[:triage]}
+                      id={dom_id}
+                      t={item.triage}
+                      stale?={item.stale?}
+                      selected={MapSet.member?(@selected, item.triage.id)}
+                      selectable
+                      in_package={@view == :packages}
+                      group_row={group_row(@view, item.triage)}
+                      status_options={@status_options}
+                    />
+                  <% end %>
+                </div>
+              </div>
             </div>
           <% else %>
-            <div id="checks" phx-update="stream" class="border-t border-base-200">
-              <div
-                id="checks-empty"
-                class="hidden py-6 text-sm text-base-content/60 only:block"
-              >
-                No findings match these filters.
-              </div>
-              <%= for {dom_id, item} <- @streams.checks do %>
-                <%!-- Sorted by type, each type opens with a quiet header. --%>
-                <div
-                  :if={item[:type_header]}
-                  id={dom_id}
-                  data-type-header
-                  class="px-2 pt-4 pb-1 font-mono text-xs text-base-content/50"
-                >
-                  {item.type_header}
+            <div class="n-tblbox">
+              <div class="n-tri__ledger">
+                <div class="n-tri__head" aria-hidden="true">
+                  <span class="n-tri__cline">
+                    <span></span>
+                    <span>Severity</span>
+                    <span>Type</span>
+                    <span>Check</span>
+                    <span>Findings</span>
+                  </span>
                 </div>
-                <.check_row
-                  :if={!item[:type_header]}
-                  id={dom_id}
-                  key={item.id}
-                  c={item.check}
-                  rows={item.rows}
-                  filters={@filters}
-                  status_options={@status_options}
-                />
-              <% end %>
+                <div id="checks" phx-update="stream" class="n-tri__rows">
+                  <div id="checks-empty" class="n-tri__empty">
+                    No findings match these filters.
+                  </div>
+                  <%= for {dom_id, item} <- @streams.checks do %>
+                    <%!-- Sorted by type, each type opens with a quiet header. --%>
+                    <div
+                      :if={item[:type_header]}
+                      id={dom_id}
+                      data-type-header
+                      class="n-tri__typehead"
+                    >
+                      {item.type_header}
+                    </div>
+                    <.check_row
+                      :if={!item[:type_header]}
+                      id={dom_id}
+                      key={item.id}
+                      c={item.check}
+                      rows={item.rows}
+                      filters={@filters}
+                      status_options={@status_options}
+                    />
+                  <% end %>
+                </div>
+              </div>
             </div>
           <% end %>
         </div>
+      </.panel>
 
-        <p id="triage-export" class="text-xs text-base-content/50">
-          Export NDJSON (one run per line):
-          <a href={~p"/admin/argus/export.ndjson"} class="link">latest run per package</a>
-          · <a href={~p"/admin/argus/export.ndjson?scope=all"} class="link">every run</a>
-        </p>
-      </section>
-    </Layouts.app>
+      <p id="triage-export" class="n-panel__hint">
+        Export NDJSON (one run per line):
+        <a href={~p"/admin/argus/export.ndjson"}>latest run per package</a>
+        · <a href={~p"/admin/argus/export.ndjson?scope=all"}>every run</a>
+      </p>
+    </.admin_layout>
 
     <script :type={Phoenix.LiveView.ColocatedHook} name=".TriageKeys">
       // Keyboard triage over every [data-triage-row] in the list. Each key
@@ -1428,11 +1451,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp check_row(assigns) do
     ~H"""
-    <div
-      id={@id}
-      data-check
-      class="border-b border-base-200 even:bg-base-content/[0.05]"
-    >
+    <div id={@id} data-check class="n-tri__checkrow">
       <%!-- The check's keyboard item: `.TriageKeys` reads its identity
       and how many new findings a status key would set (0 when new is
       filtered out, so the key does nothing). --%>
@@ -1445,10 +1464,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
         data-severity={@c.severity}
         data-new={if new_scope?(@filters, @c), do: @c.by_status.new, else: 0}
         tabindex="-1"
-        class={[
-          "outline-none transition-colors hover:bg-base-200/40",
-          "focus:bg-primary/10 focus:ring-2 focus:ring-inset focus:ring-primary"
-        ]}
+        class="n-tri__item"
       >
         <button
           type="button"
@@ -1458,52 +1474,43 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
           phx-value-title={@c.title}
           phx-value-severity={@c.severity}
           aria-expanded={to_string(@rows != nil)}
-          class="flex w-full cursor-pointer items-center gap-2 px-2 py-3 text-left text-sm"
+          class="n-tri__cline n-tri__toggle"
         >
           <.icon
             name={if @rows, do: "hero-chevron-down-mini", else: "hero-chevron-right-mini"}
-            class="size-4 shrink-0 text-base-content/40"
+            class="size-4 n-tri__muted"
           />
-          <span class={["badge badge-xs shrink-0", severity_class(@c.severity)]}>
-            {@c.severity}
-          </span>
-          <span class="badge badge-xs badge-outline shrink-0 font-mono">
-            {@c.analysis}
-          </span>
-          <span class="min-w-0 flex-1 truncate text-base-content" title={@c.title}>
-            {@c.title}
-          </span>
-          <span class="hidden shrink-0 text-xs text-base-content/60 sm:inline">
+          <span><span class={["n-pill", severity_class(@c.severity)]}>{@c.severity}</span></span>
+          <span class="n-tri__cell"><span class="n-tag">{@c.analysis}</span></span>
+          <span class="n-tri__title" title={@c.title}>{@c.title}</span>
+          <span class="n-tri__sum">
             <span data-check-summary>{check_summary(@c)}</span>
             <span aria-hidden="true"> · </span>
-            <span data-check-packages class="font-mono">
+            <span data-check-packages class="n-tri__mono">
               {package_list(@c.package_names)}
             </span>
           </span>
         </button>
       </div>
 
-      <div
-        :if={@rows}
-        id={"#{@id}-findings"}
-        class="mb-2 ml-8 border-l border-base-200 pl-3"
-      >
+      <div :if={@rows} id={"#{@id}-findings"} class="n-tri__expand">
         <%!-- The group action lives with the findings it touches, so
         a collapsed check is one quiet line. --%>
         <.form
           for={to_form(%{}, as: :check)}
           id={"check-form-#{@key}"}
           phx-submit="triage_check"
-          class="flex flex-wrap items-center gap-2 py-2 text-xs"
+          class="n-tri__gform"
         >
           <input type="hidden" name="check[analysis]" value={@c.analysis} />
           <input type="hidden" name="check[title]" value={@c.title} />
           <input type="hidden" name="check[severity]" value={@c.severity} />
-          <span class="text-base-content/60">Set the check:</span>
+          <span class="n-tri__muted">Set the check:</span>
           <select
             id={"check-status-#{@key}"}
             name="check[status]"
-            class="select select-xs w-36"
+            aria-label="Status for the check"
+            class="n-select n-tri__sel"
           >
             <option value="">Set status…</option>
             {Phoenix.HTML.Form.options_for_select(@status_options, nil)}
@@ -1514,7 +1521,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
             type="text"
             value=""
             placeholder="Note (optional)"
-            class="input input-xs w-40"
+            class="n-input n-tri__note"
           />
           <%!-- One button per scope, so each confirm can name the
           exact number it touches. "only new" is first, so Enter in
@@ -1526,7 +1533,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
             id={"check-apply-new-#{@key}"}
             name="check[scope]"
             value="new"
-            class="btn btn-xs btn-outline"
+            class="n-btn n-btn--xs"
             data-confirm={"Set the status of #{@c.by_status.new} new #{noun(@c.by_status.new)} of this check?"}
           >
             Apply to {@c.by_status.new} new
@@ -1536,27 +1543,25 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
             id={"check-apply-all-#{@key}"}
             name="check[scope]"
             value="all"
-            class="btn btn-xs btn-ghost"
+            class="n-btn n-btn--xs n-btn--ghost"
             data-confirm={"Set the status of all #{findings(@c.count)} of this check?"}
           >
             Apply to all {@c.count}
           </button>
-          <span :if={@c.confidence} class="text-base-content/50">
+          <span :if={@c.confidence} class="n-tri__muted">
             confidence up to {text(@c.confidence)}
           </span>
         </.form>
-        <p
-          :if={elem(@rows, 1) > length(elem(@rows, 0))}
-          class="pb-1 text-xs text-base-content/60"
-        >
+        <p :if={elem(@rows, 1) > length(elem(@rows, 0))} class="n-tri__muted">
           Showing {length(elem(@rows, 0))} of {elem(@rows, 1)}.
         </p>
         <div
           :for={[%{triage: first} | _] = group <- by_package(elem(@rows, 0))}
           id={"#{@id}-package-#{first.package_name}"}
+          class="n-tri__subgroup"
         >
-          <div class="pt-1 font-mono text-xs text-base-content/60">
-            <.link navigate={~p"/packages/#{first.package_name}"} class="link">
+          <div class="n-tri__subhead">
+            <.link navigate={~p"/packages/#{first.package_name}"}>
               {first.package_name}
             </.link>
             <span>· {findings(length(group))}</span>
@@ -1607,12 +1612,9 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
       data-group-key={@key}
       data-new={if group_new_scope?(@filters, @summary), do: @summary.new, else: 0}
       tabindex="-1"
-      class={[
-        "mt-4 flex flex-wrap items-center justify-between gap-x-3 gap-y-2 px-2 py-2 outline-none transition-colors",
-        "focus:bg-primary/10 focus:ring-2 focus:ring-inset focus:ring-primary"
-      ]}
+      class="n-tri__group"
     >
-      <div class="flex flex-wrap items-center gap-x-2">
+      <div class="n-tri__gname">
         <button
           type="button"
           id={"type-group-toggle-#{@key}"}
@@ -1620,13 +1622,9 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
           phx-click={fold_group("type-group", @key)}
           aria-expanded="true"
           aria-label={"Fold #{@name}"}
-          class="cursor-pointer rounded p-0.5 text-base-content/40 hover:text-base-content"
+          class="n-tri__fold"
         >
-          <span
-            id={"type-group-chevron-#{@key}"}
-            data-group-chevron
-            class="inline-flex transition-transform"
-          >
+          <span id={"type-group-chevron-#{@key}"} data-group-chevron class="n-tri__chev">
             <.icon name="hero-chevron-down-mini" class="size-4" />
           </span>
         </button>
@@ -1634,11 +1632,11 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
         <.link
           patch={triage_path(%{@filters | analysis: @name}, :types, @sort)}
           title={"Show only #{@name}"}
-          class="font-mono text-lg font-semibold text-base-content hover:text-primary"
+          class="n-tri__gtitle"
         >
           {@name}
         </.link>
-        <span class="text-xs text-base-content/60">
+        <span class="n-tri__gmeta">
           {findings(@summary.count)} · {@summary.new} new · {packages(@summary.packages)}
         </span>
         <%!-- A big type is cut off so the others still show; the Type filter
@@ -1646,10 +1644,10 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
         <span
           :if={@summary.count > @item.shown}
           id={"type-group-shown-#{@key}"}
-          class="text-xs text-base-content/60"
+          class="n-tri__gmeta"
         >
           · Showing {@item.shown} of {@summary.count}.
-          <.link patch={triage_path(%{@filters | analysis: @name}, :types, @sort)} class="link">
+          <.link patch={triage_path(%{@filters | analysis: @name}, :types, @sort)}>
             Show only {@name}
           </.link>
         </span>
@@ -1658,14 +1656,14 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
         for={to_form(%{}, as: :type)}
         id={"type-form-#{@key}"}
         phx-submit="triage_type"
-        class="flex flex-wrap items-center gap-2 text-xs"
+        class="n-tri__gform"
       >
         <input type="hidden" name="type[name]" value={@name} />
         <select
           id={"type-status-#{@key}"}
           name="type[status]"
           aria-label="Status for the type"
-          class="select select-xs w-36"
+          class="n-select n-tri__sel"
         >
           <option value="">Set type…</option>
           {Phoenix.HTML.Form.options_for_select(@status_options, nil)}
@@ -1676,7 +1674,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
           type="text"
           value=""
           placeholder="Note (optional)"
-          class="input input-xs w-36"
+          class="n-input n-tri__note"
         />
         <button
           :if={group_new_scope?(@filters, @summary)}
@@ -1684,7 +1682,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
           id={"type-apply-new-#{@key}"}
           name="type[scope]"
           value="new"
-          class="btn btn-xs btn-outline"
+          class="n-btn n-btn--xs"
           data-confirm={"Set the status of #{@summary.new} new #{noun(@summary.new)} of type #{@name}?"}
         >
           Apply to {@summary.new} new
@@ -1694,7 +1692,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
           id={"type-apply-all-#{@key}"}
           name="type[scope]"
           value="all"
-          class="btn btn-xs btn-ghost"
+          class="n-btn n-btn--xs n-btn--ghost"
           data-confirm={"Set the status of all #{findings(@summary.count)} of type #{@name}?"}
         >
           Apply to all {@summary.count}
@@ -1725,6 +1723,8 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   # the note, the source link, versions and argus's own details -- is behind
   # "Details". The form wraps both so the note still saves with the status;
   # the selection checkbox stays outside it, as it is not a triage field.
+  # Rows alternate faintly (`.n-tri__row`): long lists of near-identical
+  # findings are easier to follow across to their status select.
   defp finding_row(assigns) do
     assigns = assign(assigns, :source_url, FindingTriage.source_url(assigns.t))
 
@@ -1735,15 +1735,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
       data-id={@t.id}
       data-group-row={@group_row}
       tabindex="-1"
-      class={
-        [
-          "flex items-start gap-2 border-b border-base-200 px-2 py-2.5 text-sm outline-none transition-colors last:border-b-0",
-          "hover:bg-base-200/40 focus:bg-primary/10 focus:ring-2 focus:ring-inset focus:ring-primary",
-          # Alternating rows: long lists of near-identical findings are easier to
-          # follow across to their status select.
-          if(@selected, do: "bg-primary/5", else: "even:bg-base-content/[0.05]")
-        ]
-      }
+      class={["n-tri__row", @selected && "is-selected"]}
     >
       <input
         :if={@selectable}
@@ -1753,71 +1745,65 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
         phx-value-id={@t.id}
         checked={@selected}
         aria-label="Select finding"
-        class="checkbox checkbox-xs mt-1"
+        class="n-tri__box"
       />
       <.form
         for={to_form(%{"status" => Atom.to_string(@t.status), "note" => @t.note}, as: :triage)}
         id={"triage-form-#{@t.id}"}
         phx-change="triage"
-        class="min-w-0 flex-1"
+        class="n-tri__form"
       >
         <input type="hidden" name="finding_id" value={@t.id} />
-        <div class="flex items-center gap-2">
-          <div class="flex min-w-0 flex-1 items-center gap-2">
-            <%= if @in_check do %>
-              <span class="shrink-0 font-mono text-xs text-base-content/60">{location(@t)}</span>
-              <span class="min-w-0 truncate text-base-content/80" title={line_text(@t)}>
-                {line_text(@t)}
-              </span>
-            <% else %>
-              <span class={["badge badge-xs shrink-0", severity_class(@t.severity)]}>
-                {@t.severity}
-              </span>
+        <div class={["n-tri__line", @in_check && "n-tri__line--check"]}>
+          <%= if @in_check do %>
+            <span class="n-tri__loc" title={location(@t)}>{location(@t)}</span>
+            <span class="n-tri__what">
+              <span class="n-tri__title" title={line_text(@t)}>{line_text(@t)}</span>
+              <span :if={@stale?} class="n-pill n-pill--skipped">no longer seen</span>
+              <span :if={@t.note} class="n-tri__rownote">{@t.note}</span>
+            </span>
+          <% else %>
+            <span><span class={["n-pill", severity_class(@t.severity)]}>{@t.severity}</span></span>
+            <span class="n-tri__cell">
               <.link
                 :if={!@in_package}
                 navigate={~p"/packages/#{@t.package_name}"}
-                class="link shrink-0 font-mono text-xs"
+                class="n-tri__mono"
               >
                 {@t.package_name}
               </.link>
-              <span :if={@in_package} class="badge badge-xs badge-outline shrink-0 font-mono">
-                {@t.analysis}
-              </span>
-              <span class="min-w-0 truncate" title={@t.title}>{@t.title}</span>
-              <%!-- The location gives way before the title does. --%>
-              <span
-                class="hidden min-w-0 max-w-[35%] truncate font-mono text-xs text-base-content/50 md:inline"
-                title={location(@t)}
-              >
-                {location(@t)}
-              </span>
-            <% end %>
-            <span :if={@stale?} class="badge badge-xs badge-ghost shrink-0">no longer seen</span>
-          </div>
-          <span :if={@t.note} class="hidden max-w-40 truncate text-xs text-base-content/50 sm:inline">
-            {@t.note}
-          </span>
+              <span :if={@in_package} class="n-tag">{@t.analysis}</span>
+            </span>
+            <span class="n-tri__what">
+              <span class="n-tri__title" title={@t.title}>{@t.title}</span>
+              <span :if={@stale?} class="n-pill n-pill--skipped">no longer seen</span>
+              <span :if={@t.note} class="n-tri__rownote">{@t.note}</span>
+            </span>
+            <%!-- The location gives way before the title does. --%>
+            <span class="n-tri__loc" title={location(@t)}>{location(@t)}</span>
+          <% end %>
           <select
             id={"triage-status-#{@t.id}"}
             name="triage[status]"
             aria-label="Status"
-            class="select select-xs w-32 shrink-0"
+            class="n-select n-tri__sel"
           >
             {Phoenix.HTML.Form.options_for_select(@status_options, Atom.to_string(@t.status))}
           </select>
         </div>
-        <details class="mt-1 text-xs text-base-content/70">
-          <summary class="cursor-pointer text-base-content/50">Details</summary>
-          <div class="space-y-1 py-1">
-            <div class="flex flex-wrap items-center gap-2">
-              <.input
+        <details class="n-tri__details">
+          <summary>Details</summary>
+          <div class="n-tri__detailbody">
+            <div class="n-tri__detailtop">
+              <input
                 id={"triage-note-#{@t.id}"}
                 name="triage[note]"
                 type="text"
                 value={@t.note}
                 placeholder="Note"
+                aria-label="Note"
                 phx-debounce="500"
-                class="input input-xs w-64"
+                class="n-input n-tri__noteinput"
               />
               <a
                 :if={@source_url}
@@ -1825,33 +1811,30 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
                 href={@source_url}
                 target="_blank"
                 rel="noopener noreferrer"
-                class="link link-primary inline-flex items-center gap-0.5"
               >
                 view source <.icon name="hero-arrow-top-right-on-square-mini" class="size-3" />
               </a>
             </div>
-            <p :if={!@in_check} class="font-mono">{@t.analysis}</p>
+            <p :if={!@in_check} class="n-tri__mono">{@t.analysis}</p>
             <p :if={@in_check}>{@t.title}</p>
             <p :if={text(@t.finding["at_label"])}>{text(@t.finding["at_label"])}</p>
             <p :if={text(@t.finding["detail"])}>{text(@t.finding["detail"])}</p>
-            <ul :if={hints(@t.finding) != []} class="list-disc pl-5">
+            <ul :if={hints(@t.finding) != []} class="n-tri__hints">
               <li :for={hint <- hints(@t.finding)}>{hint}</li>
             </ul>
-            <dl class="grid grid-cols-[auto_1fr] gap-x-3">
-              <dt class="text-base-content/50">versions</dt>
-              <dd class="font-mono">{@t.first_seen_version} → {@t.last_seen_version}</dd>
-              <dt :if={text(@t.finding["confidence"])} class="text-base-content/50">confidence</dt>
+            <dl class="n-tri__facts">
+              <dt>versions</dt>
+              <dd class="n-tri__mono">{@t.first_seen_version} → {@t.last_seen_version}</dd>
+              <dt :if={text(@t.finding["confidence"])}>confidence</dt>
               <dd :if={text(@t.finding["confidence"])}>{text(@t.finding["confidence"])}</dd>
-              <dt :if={texts(@t.finding["provenance"]) != []} class="text-base-content/50">
-                provenance
-              </dt>
+              <dt :if={texts(@t.finding["provenance"]) != []}>provenance</dt>
               <dd :if={texts(@t.finding["provenance"]) != []}>
                 {Enum.join(texts(@t.finding["provenance"]), ", ")}
               </dd>
-              <dt :if={@t.updated_by} class="text-base-content/50">triaged by</dt>
+              <dt :if={@t.updated_by}>triaged by</dt>
               <dd :if={@t.updated_by}>{@t.updated_by}</dd>
             </dl>
-            <ul :if={related(@t.finding) != []} class="font-mono">
+            <ul :if={related(@t.finding) != []} class="n-tri__mono">
               <li :for={rel <- related(@t.finding)}>
                 {rel.label}<span :if={rel.label && location(rel)}> — </span>{location(rel)}
               </li>

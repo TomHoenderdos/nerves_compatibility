@@ -483,7 +483,7 @@ defmodule PortalWeb.Admin.ArgusTriageWorkflowLiveTest do
 
     test "groups findings under a header per package, most new first", %{conn: conn} do
       {:ok, view, _} = live(conn, ~p"/admin/argus/findings?view=packages")
-      assert has_element?(view, "#view-packages.btn-active")
+      assert has_element?(view, "#view-packages.is-on[aria-current='true']")
 
       ids = Map.new(rows(), &{&1.title, "finding-#{&1.id}"})
 
@@ -716,8 +716,8 @@ defmodule PortalWeb.Admin.ArgusTriageWorkflowLiveTest do
 
       view |> element("#view-types") |> render_click()
       assert_patch(view, ~p"/admin/argus/findings?view=types")
-      assert has_element?(view, "#view-types.btn-active")
-      refute has_element?(view, "#view-packages.btn-active")
+      assert has_element?(view, "#view-types.is-on[aria-current='true']")
+      refute has_element?(view, "#view-packages.is-on")
     end
 
     test "groups findings under a header per type, most new first", %{conn: conn} do
@@ -1048,6 +1048,29 @@ defmodule PortalWeb.Admin.ArgusTriageWorkflowLiveTest do
       assert has_element?(view, "#triage-filter-summary", "error")
       assert has_element?(view, "#triage-filter-summary", "package: circ")
       assert has_element?(view, "#triage-filter-summary", "including no longer seen")
+    end
+
+    test "Include no longer seen sits beside the views and submits with the filters",
+         %{conn: conn} do
+      {:ok, view, _} = live(conn, ~p"/admin/argus/findings")
+
+      # Shown outside the folded panel, but a field of its form.
+      refute has_element?(view, "#triage-filters-panel #f_stale")
+      assert has_element?(view, "input#f_stale[type=checkbox][form='triage-filters']")
+      refute has_element?(view, "#f_stale[checked]")
+
+      view |> form("#triage-filters", f: %{stale: "true"}) |> render_change()
+      assert_patch(view, ~p"/admin/argus/findings?#{%{stale: "true"}}")
+      assert has_element?(view, "#f_stale[checked]")
+    end
+
+    test "the status counts mark the status shown alone", %{conn: conn} do
+      {:ok, view, _} = live(conn, ~p"/admin/argus/findings")
+      refute has_element?(view, "#triage-counts .is-on")
+
+      {:ok, view, _} = live(conn, ~p"/admin/argus/findings?#{%{status: ~w(reported)}}")
+      assert has_element?(view, "#triage-count-reported.is-on[aria-current='true']")
+      refute has_element?(view, "#triage-count-new.is-on")
     end
 
     test "status counts are one line of links and export sits at the bottom", %{conn: conn} do
