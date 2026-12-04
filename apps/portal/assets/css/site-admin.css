@@ -1950,3 +1950,25 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* ---- oban embed ---- */
+
+/* `/admin/monitor`: Oban Web in a frame, in its own look. */
+.n-site .n-adm .n-oban {
+  overflow: hidden;
+}
+
+.n-site .n-oban__bar {
+  display: flex;
+  justify-content: flex-end;
+  padding: 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-oban__frame {
+  display: block;
+  width: 100%;
+  height: calc(100vh - 14rem);
+  min-height: 480px;
+  border: 0;
+}

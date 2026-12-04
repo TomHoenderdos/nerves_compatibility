@@ -4,21 +4,34 @@ defmodule PortalWeb.LayoutsTest do
   import Phoenix.Component
   import Phoenix.LiveViewTest
 
-  test "app shell renders the Nerves Compatibility nav, not the Phoenix scaffold nav" do
+  # The flash is a toast in the site look: a `.n-notice` card (info sky,
+  # error danger) with its title, message and close button, no daisyUI.
+  test "the flash renders site-look toasts for info and error" do
     assigns = %{}
 
-    html =
+    doc =
       rendered_to_string(~H"""
-      <PortalWeb.Layouts.app flash={%{}}>
-        <p>content here</p>
-      </PortalWeb.Layouts.app>
+      <PortalWeb.Layouts.flash_group flash={%{"info" => "Saved.", "error" => "Nope."}} />
       """)
+      |> LazyHTML.from_fragment()
 
-    assert html =~ "site-nav"
-    assert html =~ "Nerves Compatibility"
-    assert html =~ "content here"
-    refute html =~ "Get Started"
-    refute html =~ "phoenixframework.org"
+    info = LazyHTML.query(doc, ~s(#flash-info.n-toast[role="alert"] > .n-notice.n-notice--info))
+    assert info |> LazyHTML.text() |> String.trim() == "Saved."
+    assert LazyHTML.query(info, "button.n-toast__close[aria-label='close']") |> Enum.count() == 1
+
+    error =
+      LazyHTML.query(doc, ~s(#flash-error.n-toast[role="alert"] > .n-notice.n-notice--danger))
+
+    assert error |> LazyHTML.text() |> String.trim() == "Nope."
+
+    html = LazyHTML.to_html(doc)
+
+    for daisy <- ~w(toast-top toast-end alert-info alert-error) do
+      refute html =~ daisy
+    end
+
+    assert LazyHTML.query(doc, "#client-error.n-toast[hidden] .n-toast__title")
+           |> LazyHTML.text() == "We can't find the internet"
   end
 
   # Regression: the `hidden` attribute is the only thing keeping these toasts off

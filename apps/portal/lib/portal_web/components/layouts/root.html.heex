@@ -15,39 +15,18 @@
       page_title={assigns[:page_title]}
       page_description={assigns[:page_description]}
     />
-    <%!-- Public pages only: admin pages never use Nunito Sans, and they
-         are not on the paper ground (daisyUI, light or dark). --%>
-    <%= if PortalWeb.Layouts.public_page?(@conn) do %>
-      <meta name="theme-color" content="#f4efe4" />
-      <link
-        rel="preload"
-        href={~p"/fonts/nunito-sans-normal-latin.woff2"}
-        as="font"
-        type="font/woff2"
-        crossorigin="anonymous"
-      />
-    <% end %>
+    <%!-- Every page on this layout is on `Layouts.site`, admin included:
+         the paper ground and Nunito Sans. --%>
+    <meta name="theme-color" content="#f4efe4" />
+    <link
+      rel="preload"
+      href={~p"/fonts/nunito-sans-normal-latin.woff2"}
+      as="font"
+      type="font/woff2"
+      crossorigin="anonymous"
+    />
     <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
     <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
-    </script>
-    <script nonce={@csp_nonce}>
-      (() => {
-        const setTheme = (theme) => {
-          if (theme === "system") {
-            localStorage.removeItem("phx:theme");
-            document.documentElement.removeAttribute("data-theme");
-          } else {
-            localStorage.setItem("phx:theme", theme);
-            document.documentElement.setAttribute("data-theme", theme);
-          }
-        };
-        if (!document.documentElement.hasAttribute("data-theme")) {
-          setTheme(localStorage.getItem("phx:theme") || "system");
-        }
-        window.addEventListener("storage", (e) => e.key === "phx:theme" && setTheme(e.newValue || "system"));
-
-        window.addEventListener("phx:set-theme", (e) => setTheme(e.target.dataset.phxTheme));
-      })();
     </script>
     <PortalWeb.Layouts.umami />
   </head>

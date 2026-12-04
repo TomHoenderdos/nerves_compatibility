@@ -1,6 +1,6 @@
-/* Nerves look: tokens and components for the public pages.
+/* Nerves look: tokens and components for every page, public and admin.
    Everything here is scoped under `.n-site` (the wrapper `Layouts.site/1`
-   renders) so admin pages (daisyUI, dark mode, Cinder) are untouched.
+   renders); the admin shell and kit build on it in `site-admin.css`.
    Classes are prefixed `n-`, named after nerves-project.org's own classes.
    See docs/DESIGN_SYSTEM.md. The page files (`site-home.css`,
    `site-packages.css`, ...) build on the components here. */
@@ -138,12 +138,13 @@
   --content: 1440px;
 }
 
-/* The page around `.n-site` is light too: a dark OS or `phx:theme=dark`
-   (the admin toggle) would otherwise give a public page a dark root
-   `color-scheme` (scrollbars, overscroll) and background. */
+/* The page around `.n-site` is light too: a dark OS would otherwise give
+   the root a dark `color-scheme` (scrollbars, overscroll). The scrollbar
+   keeps the thin ink-at-35% thumb on a clear track it had under daisyUI. */
 html:has(.n-site) {
   color-scheme: light;
   background: #f4efe4;
+  scrollbar-color: rgb(38 34 31 / 0.35) transparent;
 }
 
 /* ---------------------------------------------------------------------- */

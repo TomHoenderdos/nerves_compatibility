@@ -337,6 +337,79 @@
 }
 
 /* ---------------------------------------------------------------------- */
+/* Flash toasts (`CoreComponents.flash/1`): a notice fixed top right      */
+/* ---------------------------------------------------------------------- */
+
+/* Each toast is its own fixed box at the same place, under the header,
+   320px wide on a phone and 384px from 640px. The `hidden` attribute of
+   the reconnect toasts still wins: Tailwind's preflight hides `[hidden]`
+   with `!important`. */
+.n-site .n-toast {
+  position: fixed;
+  top: 76px;
+  right: 16px;
+  z-index: 50;
+  width: 320px;
+  max-width: calc(100vw - 32px);
+}
+
+@media (min-width: 640px) {
+  .n-site .n-toast {
+    width: 384px;
+  }
+}
+
+.n-site .n-toast__card {
+  box-shadow: 0 14px 32px rgba(38, 34, 31, 0.18);
+  animation: n-toast-in 0.25s ease-out;
+}
+
+.n-site .n-toast__body {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.n-site .n-toast__title {
+  font-weight: 800;
+}
+
+.n-site .n-toast__close {
+  flex-shrink: 0;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  opacity: 0.5;
+  cursor: pointer;
+}
+
+.n-site .n-toast__close:hover,
+.n-site .n-toast__close:focus-visible {
+  opacity: 0.85;
+}
+
+@keyframes n-toast-in {
+  from {
+    opacity: 0;
+    scale: 0.9;
+  }
+
+  to {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n-site .n-toast__card {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
 /* Code / device-flow boxes (Hex.pm and GitHub device approval)           */
 /* ---------------------------------------------------------------------- */
 

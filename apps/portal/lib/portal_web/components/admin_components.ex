@@ -86,15 +86,13 @@ defmodule PortalWeb.AdminComponents do
     """
   end
 
-  @doc """
-  The rail: one link per admin section in four labelled groups, `section`
-  marked current (`aria-current="page"`, `.is-on`). `admin_layout/1`
-  renders it; the triage page still places it under its own header.
-  """
+  # The rail: one link per admin section in four labelled groups, `section`
+  # marked current (`aria-current="page"`, `.is-on`). Only `admin_layout/1`
+  # renders it.
   attr :section, :atom, required: true
   attr :counts, :map, default: %{}
 
-  def admin_tabs(assigns) do
+  defp admin_tabs(assigns) do
     assigns = assign(assigns, :groups, @admin_groups)
 
     ~H"""

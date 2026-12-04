@@ -118,6 +118,10 @@ defmodule PortalWeb.AdminKit do
       with the surrounding form (`phx-submit`, `phx-change` or a plain POST).
 
   With none of them it raises, rather than render buttons that do nothing.
+
+  `option_id` gives each option an id (on the button, the link, or the
+  radio input): a prefix (`option_id="memory-kind"` gives
+  `memory-kind-<value>`) or a function `value -> id`.
   """
   attr :name, :string, required: true
   attr :options, :list, required: true
@@ -127,6 +131,11 @@ defmodule PortalWeb.AdminKit do
   attr :patch_fun, :any, default: nil
   attr :form, :boolean, default: false, doc: "radio inputs that submit with the form"
   attr :label, :string, default: nil, doc: "aria-label of the group"
+
+  attr :option_id, :any,
+    default: nil,
+    doc: "an id per option: a prefix (`<prefix>-<value>`) or a function `value -> id`"
+
   attr :class, :any, default: nil
   attr :rest, :global
 
@@ -136,6 +145,7 @@ defmodule PortalWeb.AdminKit do
       <label :for={{value, label} <- @options} class="n-seg__opt">
         <input
           type="radio"
+          id={option_id(@option_id, value)}
           class="sr-only"
           name={@name}
           value={to_string(value)}
@@ -152,6 +162,7 @@ defmodule PortalWeb.AdminKit do
     <div class={["n-seg", @class]} role="group" aria-label={@label} {@rest}>
       <.link
         :for={{value, label} <- @options}
+        id={option_id(@option_id, value)}
         patch={@patch_fun.(value)}
         class={["n-seg__opt", chosen?(value, @value) && "is-on"]}
         aria-current={if chosen?(value, @value), do: "true"}
@@ -167,6 +178,7 @@ defmodule PortalWeb.AdminKit do
     <div class={["n-seg", @class]} role="radiogroup" aria-label={@label} {@rest}>
       <button
         :for={{value, label} <- @options}
+        id={option_id(@option_id, value)}
         type="button"
         role="radio"
         aria-checked={to_string(chosen?(value, @value))}
@@ -187,6 +199,10 @@ defmodule PortalWeb.AdminKit do
   end
 
   defp chosen?(value, current), do: to_string(value) == to_string(current)
+
+  defp option_id(nil, _value), do: nil
+  defp option_id(prefix, value) when is_binary(prefix), do: "#{prefix}-#{value}"
+  defp option_id(fun, value) when is_function(fun, 1), do: fun.(value)
 
   @doc """
   An on/off switch: a `button[role=switch]`, green when `checked`. `label`

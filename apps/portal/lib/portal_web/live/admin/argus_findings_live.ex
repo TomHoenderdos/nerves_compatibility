@@ -25,7 +25,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   import PortalWeb.Admin.LiveAuth
   import PortalWeb.AdminComponents, only: [admin_layout: 1]
-  import PortalWeb.AdminKit, only: [panel: 1, bulk_bar: 1]
+  import PortalWeb.AdminKit, only: [panel: 1, bulk_bar: 1, seg: 1]
 
   alias Portal.Catalog
   alias Portal.Catalog.FindingTriage
@@ -728,7 +728,8 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   # A status count is the current choice when the list shows that status
   # alone, which is where its link leads.
-  defp only_status?(filters, status), do: Map.get(filters, :status) == [status]
+  defp only_status(%{status: [status]}), do: status
+  defp only_status(_filters), do: nil
 
   @impl true
   def render(assigns) do
@@ -738,29 +739,28 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
       <div class="n-tri__controls">
         <div class="n-tri__bar">
-          <div id="triage-view" class="n-seg" role="group" aria-label="View">
-            <.link
-              :for={{view, label} <- view_tabs()}
-              id={"view-#{view}"}
-              patch={switch_path(@filters, @sort, @view, view)}
-              class={["n-seg__opt", @view == view && "is-on"]}
-              aria-current={if @view == view, do: "true"}
-            >
-              {label}
-            </.link>
-          </div>
+          <.seg
+            id="triage-view"
+            name="view"
+            label="View"
+            options={view_tabs()}
+            value={@view}
+            patch_fun={&switch_path(@filters, @sort, @view, &1)}
+            option_id="view"
+          />
 
-          <div id="triage-counts" class="n-seg" role="group" aria-label="Status">
-            <.link
-              :for={{status, label} <- @statuses}
-              id={"triage-count-#{status}"}
-              patch={status_path(@view, @sort, status)}
-              class={["n-seg__opt", only_status?(@filters, status) && "is-on"]}
-              aria-current={if only_status?(@filters, status), do: "true"}
-            >
-              {Map.get(@counts, status, 0)} {label}
-            </.link>
-          </div>
+          <.seg
+            id="triage-counts"
+            name="status"
+            label="Status"
+            options={
+              for {status, label} <- @statuses,
+                  do: {status, "#{Map.get(@counts, status, 0)} #{label}"}
+            }
+            value={only_status(@filters)}
+            patch_fun={&status_path(@view, @sort, &1)}
+            option_id="triage-count"
+          />
 
           <%!-- A field of the folded filter form, shown here: `form` ties it to
           #triage-filters, so every filter change still sends it. --%>

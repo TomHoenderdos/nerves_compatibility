@@ -29,18 +29,6 @@ defmodule PortalWeb.Layouts do
   def title_suffix, do: @title_suffix
   def default_title, do: @default_title
 
-  @doc """
-  Whether `conn` renders a public page (`site/1`, the nerves-project.org
-  look) rather than an admin page (`app/1`, daisyUI). Both share
-  `root.html.heex`; it adds the public-only head (the paper `theme-color`,
-  the Nunito Sans preload) when this is true. Every admin page is under
-  `/admin`.
-  """
-  @spec public_page?(Plug.Conn.t()) :: boolean()
-  def public_page?(%Plug.Conn{request_path: "/admin"}), do: false
-  def public_page?(%Plug.Conn{request_path: "/admin/" <> _}), do: false
-  def public_page?(%Plug.Conn{}), do: true
-
   @umami_script_host "https://analytics.tomhoenderdos.nl"
 
   @doc """
@@ -141,45 +129,11 @@ defmodule PortalWeb.Layouts do
   end
 
   @doc """
-  Renders your app layout.
-
-  This function is typically invoked from every template,
-  and it often contains your application menu, sidebar,
-  or similar.
-
-  ## Examples
-
-      <Layouts.app flash={@flash}>
-        <h1>Content</h1>
-      </Layouts.app>
-
-  """
-  attr :flash, :map, required: true, doc: "the map of flash messages"
-  attr :active, :atom, default: nil, doc: "active nav item"
-  attr :current_user, :any, default: nil, doc: "the signed-in user, if any"
-
-  slot :inner_block, required: true
-
-  def app(assigns) do
-    ~H"""
-    <.site_nav active={@active} current_user={@current_user} />
-
-    <main class="min-h-screen bg-base-100 text-base-content">
-      <div class="mx-auto max-w-5xl px-4 py-10 sm:px-6 lg:px-8">
-        {render_slot(@inner_block)}
-      </div>
-    </main>
-
-    <.flash_group flash={@flash} />
-    """
-  end
-
-  @doc """
-  Renders the public-page layout, in the nerves-project.org look
-  (`docs/DESIGN_SYSTEM.md`). Wraps every public page in `.n-site`
-  (`assets/css/site.css`), with `PortalWeb.SiteHeader` and
-  `PortalWeb.SiteFooter`. Light only, scoped so it never touches the admin
-  layout (`app/1`, daisyUI, dark mode, Cinder).
+  Renders the page layout, in the nerves-project.org look
+  (`docs/DESIGN_SYSTEM.md`). Wraps every page, public and admin
+  (`PortalWeb.AdminComponents.admin_layout/1` renders inside it), in
+  `.n-site` (`assets/css/site.css`), with `PortalWeb.SiteHeader` and
+  `PortalWeb.SiteFooter`. Light only.
 
   ## Examples
 
@@ -273,43 +227,6 @@ defmodule PortalWeb.Layouts do
         Attempting to reconnect
         <.icon name="hero-arrow-path" class="ml-1 size-3 motion-safe:animate-spin" />
       </.flash>
-    </div>
-    """
-  end
-
-  @doc """
-  Provides dark vs light theme toggle based on themes defined in app.css.
-
-  See <head> in root.html.heex which applies the theme before page load.
-  """
-  def theme_toggle(assigns) do
-    ~H"""
-    <div class="theme-toggle card relative flex flex-row items-center border-2 border-base-300 bg-base-300 rounded-full">
-      <div class="absolute w-1/3 h-full rounded-full border-1 border-base-200 bg-base-100 brightness-200 left-0 [[data-theme=light]_&]:left-1/3 [[data-theme=dark]_&]:left-2/3 transition-[left]" />
-
-      <button
-        class="relative z-10 flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="system"
-      >
-        <.icon name="hero-computer-desktop-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="relative z-10 flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="light"
-      >
-        <.icon name="hero-sun-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
-
-      <button
-        class="relative z-10 flex p-2 cursor-pointer w-1/3"
-        phx-click={JS.dispatch("phx:set-theme")}
-        data-phx-theme="dark"
-      >
-        <.icon name="hero-moon-micro" class="size-4 opacity-75 hover:opacity-100" />
-      </button>
     </div>
     """
   end
