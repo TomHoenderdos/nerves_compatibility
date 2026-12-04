@@ -534,6 +534,20 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
       refute Portal.Settings.get().world_variants_enabled
     end
 
+    test "each setting is a switch that shows its state, in folds closed by default",
+         %{conn: conn} do
+      {view, _html} = live_maintenance(conn)
+
+      assert has_element?(view, "details#world-builds-fold:not([open]) #world-builds")
+      assert has_element?(view, "details#coverage:not([open]) #coverage-refresh")
+
+      switch = ~s(#world-variants-toggle[role="switch"][aria-label="World builds"])
+      assert has_element?(view, switch <> ~s([aria-checked="false"][phx-value-enabled="true"]))
+
+      view |> element("#world-variants-toggle") |> render_click()
+      assert has_element?(view, switch <> ~s([aria-checked="true"][phx-value-enabled="false"]))
+    end
+
     test "a demoted admin cannot turn world builds on", %{conn: conn, admin: admin} do
       {view, _html} = live_maintenance(conn)
       demote!(admin)
