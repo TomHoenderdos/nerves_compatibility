@@ -219,28 +219,28 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   queries on the bar, because the bar of a normal page is 1056-1082px wide
   on every desktop screen, and each account state has its own widths: its
   row before the step, measured from the vendored fonts (the active link
-  counted at 800), plus at least 16px, rounded up to 10.
+  counted at 800; "Precompiled ↗" with ~20px for the arrow in a fallback
+  font), plus at least 16px, rounded up to 10.
 
   | Account state | Row: full / step 1 / step 2 | Step 1 below | Step 2 below | Step 3 below |
   |---|---|---|---|---|
-  | Signed out | 809 / 726 / 666px | 830px | 750px | 690px |
-  | Signed in (`.n-header--member`) | 895 / 812 / 752px | 920px | 830px | 770px |
-  | Admin (`.n-header--admin`) | 963 / 880 / 820px | 980px | 900px | 840px |
+  | Signed out | 829 / 746 / 686px | 850px | 770px | 710px |
+  | Signed in (`.n-header--member`) | 915 / 832 / 772px | 940px | 850px | 790px |
+  | Admin (`.n-header--admin`) | 983 / 900 / 840px | 1000px | 920px | 860px |
 
   These are bar widths. Below a 1248px screen the bar is 86.7% of the
-  screen, so the full row holds down to about a 958px screen signed out,
-  1062px signed in and 1131px for an admin. From a 1248px screen up the
+  screen, so the full row holds down to about a 981px screen signed out,
+  1085px signed in and 1154px for an admin. From a 1248px screen up the
   bar is 1056-1082px on a normal page and up to 1248px on a wide page, so
   every state keeps the full row on every desktop screen.
 
   The precompiled header (`/precompiled` and its docs) folds the same way,
-  with the same burger, card and phone step. Its row (logo, Docs, Packages,
-  Discord ↗, GitHub ↗, "Get started") is 742px with the GitHub word and
-  662px with its icon only, so its steps are 760px and 680px of bar width:
-  the icon alone below about 877px on `/precompiled` (826px on the wider
-  docs pages) and the burger below about 785px (739px). Below 720px "Get
-  started" moves into the menu; the logo does not need to shrink (257 of
-  277px at 320px). Its menu is a `<details>`, not a button: the
+  with the same burger, card and phone step. Its row (logo, Docs, Packages ↗,
+  Discord ↗, GitHub ↗, "Get started") is about 762px with the GitHub word
+  and 682px with its icon only, so its steps are 780px and 700px of bar
+  width. Docs stays in the bar beside the burger at every width, and below
+  380px the wordmark steps down to 14px so the bar fits 320px. Below 720px
+  "Get started" moves into the menu. Its menu is a `<details>`, not a button: the
   `:precompiled_home` CSP forbids every script.
 - **Site footer** (`.site-footer`): `--paper-deep`, brand blurb + four link
   columns with mono headings, legal line, "Elixir ❤ Embedded" in Caveat.

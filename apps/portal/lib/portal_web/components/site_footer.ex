@@ -40,7 +40,7 @@ defmodule PortalWeb.SiteFooter do
               <a href={"#{@repo_url}/blob/main/docs/INDEX_FORMAT.md"}>
                 Catalog format
               </a>
-              <a href="/precompiled">Precompiled</a>
+              <a href="/precompiled">Precompiled ↗</a>
             </div>
             <div class="n-footer__col">
               <h2>Nerves</h2>

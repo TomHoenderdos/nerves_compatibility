@@ -853,7 +853,7 @@ a.n-tag:hover {
 }
 
 /* Step 1: Failures and Stats move into the card; the burger appears. */
-@container n-header (width < 830px) {
+@container n-header (width < 850px) {
   .n-nav__step1 {
     display: none;
   }
@@ -871,7 +871,7 @@ a.n-tag:hover {
   }
 }
 
-@container n-header (width < 920px) {
+@container n-header (width < 940px) {
   .n-header--member .n-nav__step1 {
     display: none;
   }
@@ -889,7 +889,7 @@ a.n-tag:hover {
   }
 }
 
-@container n-header (width < 980px) {
+@container n-header (width < 1000px) {
   .n-header--admin .n-nav__step1 {
     display: none;
   }
@@ -909,26 +909,26 @@ a.n-tag:hover {
 
 /* Step 2: the GitHub link in the bar keeps only its icon. Its
    `aria-label` keeps the name for screen readers; the card keeps the word. */
-@container n-header (width < 750px) {
+@container n-header (width < 770px) {
   .n-header__account .n-header__ghlabel {
     display: none;
   }
 }
 
-@container n-header (width < 830px) {
+@container n-header (width < 850px) {
   .n-header--member .n-header__account .n-header__ghlabel {
     display: none;
   }
 }
 
-@container n-header (width < 900px) {
+@container n-header (width < 920px) {
   .n-header--admin .n-header__account .n-header__ghlabel {
     display: none;
   }
 }
 
 /* Step 3: Precompiled, GitHub and the account links move into the card. */
-@container n-header (width < 690px) {
+@container n-header (width < 710px) {
   .n-nav__step3, .n-header__account {
     display: none;
   }
@@ -942,7 +942,7 @@ a.n-tag:hover {
   }
 }
 
-@container n-header (width < 770px) {
+@container n-header (width < 790px) {
   .n-header--member :is(.n-nav__step3, .n-header__account) {
     display: none;
   }
@@ -956,7 +956,7 @@ a.n-tag:hover {
   }
 }
 
-@container n-header (width < 840px) {
+@container n-header (width < 860px) {
   .n-header--admin :is(.n-nav__step3, .n-header__account) {
     display: none;
   }

@@ -33,7 +33,7 @@ defmodule PortalWeb.SiteHeader do
   @nav_links [
     {"Failures", "/failure_clusters", [:clusters, :failing], 1},
     {"Stats", "/stats", [:stats], 1},
-    {"Precompiled", "/precompiled", [:precompiled], 3}
+    {"Precompiled ↗", "/precompiled", [:precompiled], 3}
   ]
 
   attr :active, :atom, default: nil, doc: "the active nav item"
