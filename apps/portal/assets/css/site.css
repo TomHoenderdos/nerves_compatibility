@@ -653,32 +653,36 @@ a.n-tag:hover {
 /* One row in the look of the `/precompiled` header (`.header-bar` there:
    its gaps, its 80px height, its link type) that never wraps: the logo, the
    main nav (Packages, Failures, Stats, Precompiled), then GitHub and the
-   account links. When the row no longer fits, it folds in three steps
+   account links. When the row no longer fits, it folds in five steps
    (DESIGN_SYSTEM.md section 6):
 
      1. Failures and Stats leave the bar; the burger appears and its card
         holds them.
      2. The GitHub link drops its word.
-     3. Precompiled, GitHub and the account links leave the bar too; the bar
-        keeps the logo, Packages and the burger.
+     3. GitHub leaves the bar.
+     4. The account links leave the bar.
+     5. Precompiled leaves the bar; the bar keeps the logo, Packages and
+        the burger.
 
    The card holds its own copy of every link that can leave the bar
-   (`.n-menu__step1`, `.n-menu__step3`, `.n-menu__account`), each hidden
-   until the step that hides the bar's copy (`.n-nav__step1`,
-   `.n-nav__step3`, `.n-header__account`), so a link shows in one place
-   only. "Packages" never leaves the bar.
+   (`.n-menu__stepN`), each hidden until the step that hides the bar's
+   copy (`.n-bar__stepN`), so a link shows in one place only. "Packages"
+   never leaves the bar.
 
    The steps are container queries on the bar, not media queries: on a
    normal page (`--content: 1248px`) the bar is 1082px wide at a 1248px
    screen and 1056px at 1440px and up, so only its own width says what
    fits. Each account state has its own widths, because its links make the
    row longer. The rows, measured from the vendored fonts (the active link
-   at 800 counted as Precompiled, the widest), full / step 1 / step 2:
-   signed out 809 / 726 / 666px, signed in (`.n-header--member`)
-   895 / 812 / 752px, admin (`.n-header--admin`) 963 / 880 / 820px; step 3
-   is 436px for everyone. Each step starts 16px or more before the row it
-   replaces overflows. The signed-out widths are the smallest, so their
-   rules, which carry no state class, are right for every state. */
+   at 800 counted as "Precompiled ↗", the widest, with 16px for the arrow
+   from a fallback font), full / step 1 / step 2 / step 3: signed out
+   829 / 746 / 686 / 648px, signed in (`.n-header--member`)
+   915 / 832 / 772 / 734px, admin (`.n-header--admin`)
+   983 / 900 / 840 / 802px; step 4 is 574px for everyone. Each step
+   starts 16px or more before the row it replaces overflows. The
+   signed-out widths are the smallest, so their rules, which carry no
+   state class, are right for every state. Step 5 is the same for
+   everyone and counts the phone row (below). */
 
 /* Above the page, so the open card covers what is under the header. */
 .n-header {
@@ -817,14 +821,19 @@ a.n-tag:hover {
   box-shadow: 6px 6px 0 var(--ink);
 }
 
-/* Each copy in the card shows only from its step. */
-.n-menu__step1, .n-menu__step3, .n-menu__account {
+/* Each copy in the card shows only from its step; the account group
+   (under its rule) from step 3, when GitHub comes in. */
+.n-menu__step1, .n-menu__step3, .n-menu__step4, .n-menu__step5,
+.n-menu__account {
   display: none;
 }
 
-.n-menu__account {
+.n-menu__account, .n-menu__step4 {
   flex-direction: column;
   align-items: stretch;
+}
+
+.n-menu__account {
   margin-top: 6px;
   padding-top: 6px;
   border-top: 1px solid var(--line);
@@ -854,7 +863,7 @@ a.n-tag:hover {
 
 /* Step 1: Failures and Stats move into the card; the burger appears. */
 @container n-header (width < 850px) {
-  .n-nav__step1 {
+  .n-bar__step1 {
     display: none;
   }
 
@@ -872,7 +881,7 @@ a.n-tag:hover {
 }
 
 @container n-header (width < 940px) {
-  .n-header--member .n-nav__step1 {
+  .n-header--member .n-bar__step1 {
     display: none;
   }
 
@@ -890,7 +899,7 @@ a.n-tag:hover {
 }
 
 @container n-header (width < 1000px) {
-  .n-header--admin .n-nav__step1 {
+  .n-header--admin .n-bar__step1 {
     display: none;
   }
 
@@ -927,53 +936,91 @@ a.n-tag:hover {
   }
 }
 
-/* Step 3: Precompiled, GitHub and the account links move into the card. */
+/* Step 3: GitHub moves into the card, the first link under its rule. */
 @container n-header (width < 710px) {
-  .n-nav__step3, .n-header__account {
+  .n-bar__step3 {
     display: none;
   }
 
-  .n-menu__step3 {
-    display: block;
-  }
-
-  .n-menu__account {
+  .n-menu__account, .n-menu__step3 {
     display: flex;
   }
 }
 
 @container n-header (width < 790px) {
-  .n-header--member :is(.n-nav__step3, .n-header__account) {
+  .n-header--member .n-bar__step3 {
     display: none;
   }
 
-  .n-header--member .n-menu__step3 {
-    display: block;
-  }
-
-  .n-header--member .n-menu__account {
+  .n-header--member :is(.n-menu__account, .n-menu__step3) {
     display: flex;
   }
 }
 
 @container n-header (width < 860px) {
-  .n-header--admin :is(.n-nav__step3, .n-header__account) {
+  .n-header--admin .n-bar__step3 {
     display: none;
   }
 
-  .n-header--admin .n-menu__step3 {
-    display: block;
-  }
-
-  .n-header--admin .n-menu__account {
+  .n-header--admin :is(.n-menu__account, .n-menu__step3) {
     display: flex;
   }
 }
 
-/* Phones (every bar there is in step 3): the logo shrinks. The bar is
-   then logo 116 + 10 + 86.8 ("compatibility" at 20px), 12, "Packages"
-   71.1 (16px, 800 when active), 12, burger 44 = 351.9px, which fits a bar
-   of 356px (a 411px screen) with 4px to spare. */
+/* Step 4: the account links move into the card, under GitHub. The bar
+   then holds the logo, Packages, Precompiled and the burger: 260.5 + 40 +
+   209.7 (Packages, 26, "Precompiled ↗" at 800) + 20 + 44 = 574.2px. */
+@container n-header (width < 670px) {
+  .n-bar__step4 {
+    display: none;
+  }
+
+  .n-menu__step4 {
+    display: flex;
+  }
+}
+
+@container n-header (width < 750px) {
+  .n-header--member .n-bar__step4 {
+    display: none;
+  }
+
+  .n-header--member .n-menu__step4 {
+    display: flex;
+  }
+}
+
+@container n-header (width < 820px) {
+  .n-header--admin .n-bar__step4 {
+    display: none;
+  }
+
+  .n-header--admin .n-menu__step4 {
+    display: flex;
+  }
+}
+
+/* Step 5: Precompiled moves into the card; the bar keeps the logo,
+   Packages and the burger. A bar below about 607px exists only below a
+   720px screen (86.7% of it, less a scrollbar), where the phone rules have
+   already shrunk the logo, so this step counts the phone row: logo 212.8 +
+   12 + 209.7 + 12 + burger 44 = 490.5px, plus 16, so below 510px (a screen
+   below about 588px). The desktop row of step 4 (574.2px) fits every bar
+   from a 720px screen up. */
+@container n-header (width < 510px) {
+  .n-bar__step5 {
+    display: none;
+  }
+
+  .n-menu__step5 {
+    display: block;
+  }
+}
+
+/* Phones (every bar there is in step 4 or 5): the logo shrinks. In step 5
+   the bar is logo 116 + 10 + 86.8 ("compatibility" at 20px), 12,
+   "Packages" 71.1 (16px, 800 when active), 12, burger 44 = 351.9px, which
+   fits a bar of 356px (a 411px screen) with 4px to spare. */
 @media (max-width: 719.98px) {
   .n-header__bar {
     gap: 12px;

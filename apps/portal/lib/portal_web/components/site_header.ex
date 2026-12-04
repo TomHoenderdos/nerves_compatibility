@@ -8,20 +8,25 @@ defmodule PortalWeb.SiteHeader do
   One row that never wraps: the logo, then the main nav (Packages, Failures,
   Stats, Precompiled), then GitHub and the account links. "Request a scan"
   is not here: `/packages` and the footer link it. When the row no longer
-  fits it folds in three steps, each a container query on the bar in
+  fits it folds in five steps, each a container query on the bar in
   `site.css`:
 
     1. Failures and Stats leave the bar and the burger (`#site-menu-toggle`)
        appears; its card (`#site-menu`) holds them.
     2. The GitHub link drops its word.
-    3. Precompiled, GitHub and the account links leave the bar too; the bar
-       keeps the logo, Packages and the burger.
+    3. GitHub leaves the bar.
+    4. The account links (Sign in, or Settings, Log out and Admin) leave
+       the bar.
+    5. Precompiled leaves the bar; the bar keeps the logo, Packages and the
+       burger.
 
   The card holds its own copy of every link that can leave the bar, each
   hidden until the step that takes the bar's copy away, so at any width a
-  link shows in one place only. "Packages" never leaves the bar and has no
-  copy. The account links set how long the row is, so each account state
-  folds at its own bar widths; `account_class/1` names the state.
+  link shows in one place only. A bar copy carries `n-bar__stepN` and its
+  card copy `n-menu__stepN`, N being the step that moves it. "Packages"
+  never leaves the bar and has no copy. The account links set how long the
+  row is, so each account state folds at its own bar widths;
+  `account_class/1` names the state.
   """
 
   use PortalWeb, :html
@@ -33,7 +38,7 @@ defmodule PortalWeb.SiteHeader do
   @nav_links [
     {"Failures", "/failure_clusters", [:clusters, :failing], 1},
     {"Stats", "/stats", [:stats], 1},
-    {"Precompiled ↗", "/precompiled", [:precompiled], 3}
+    {"Precompiled ↗", "/precompiled", [:precompiled], 5}
   ]
 
   attr :active, :atom, default: nil, doc: "the active nav item"
@@ -64,14 +69,17 @@ defmodule PortalWeb.SiteHeader do
           <a
             :for={{label, href, atoms, step} <- @nav_links}
             href={href}
-            class={["n-nav__step#{step}", @active in atoms && "is-on"]}
+            class={["n-bar__step#{step}", @active in atoms && "is-on"]}
             aria-current={if @active in atoms, do: "page"}
           >
             {label}
           </a>
         </nav>
 
-        <div class="n-header__account">
+        <%!-- GitHub leaves at step 3, the whole group (the account links)
+             at step 4. --%>
+        <div class="n-header__account n-bar__step4">
+          <.github_link class="n-bar__step3" />
           <.account_links active={@active} current_user={@current_user} />
         </div>
 
@@ -110,7 +118,10 @@ defmodule PortalWeb.SiteHeader do
             {label}
           </a>
           <div class="n-menu__account">
-            <.account_links active={@active} current_user={@current_user} />
+            <.github_link class="n-menu__step3" />
+            <div class="n-menu__step4">
+              <.account_links active={@active} current_user={@current_user} />
+            </div>
           </div>
         </nav>
       </div>
@@ -118,16 +129,15 @@ defmodule PortalWeb.SiteHeader do
     """
   end
 
-  # GitHub, then Sign in, or Settings / Log out / Admin: once in the bar and
-  # once in the card.
-  attr :active, :atom, required: true
-  attr :current_user, :any, required: true
+  # The GitHub link, once in the bar and once in the card; `class` names
+  # the step.
+  attr :class, :string, required: true
 
-  defp account_links(assigns) do
+  defp github_link(assigns) do
     assigns = assign(assigns, :github_url, Application.fetch_env!(:portal, :repo_url))
 
     ~H"""
-    <a class="n-header__gh" href={@github_url} aria-label="GitHub">
+    <a class={["n-header__gh", @class]} href={@github_url} aria-label="GitHub">
       <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
         <path
           fill="currentColor"
@@ -136,6 +146,16 @@ defmodule PortalWeb.SiteHeader do
       </svg>
       <span class="n-header__ghlabel">GitHub</span>
     </a>
+    """
+  end
+
+  # Sign in, or Settings / Log out / Admin: once in the bar and once in the
+  # card.
+  attr :active, :atom, required: true
+  attr :current_user, :any, required: true
+
+  defp account_links(assigns) do
+    ~H"""
     <%= if @current_user do %>
       <a
         class="n-header__signin"

@@ -56,13 +56,16 @@ defmodule PortalWeb.SiteLayoutTest do
     end
   end
 
-  # The header is one row that folds in three steps when it no longer fits
+  # The header is one row that folds in five steps when it no longer fits
   # (DESIGN_SYSTEM.md section 6). The steps are CSS, so these tests pin the
-  # markup the CSS needs: in the bar, Packages and the main nav with the
-  # step each link leaves at (`.n-nav__step1`, `.n-nav__step3`), then the
-  # account links (`.n-header__account`, step 3); the burger; and the card
-  # (`#site-menu`) with one copy of every link that can leave the bar, each
-  # tagged with the step that shows it there.
+  # markup the CSS needs: in the bar, Packages and the main nav, then
+  # GitHub and the account links, each copy tagged with the step it leaves
+  # at (`.n-bar__stepN`: Failures and Stats 1, GitHub 3, the account links
+  # 4, Precompiled 5); the burger; and the card (`#site-menu`) with one
+  # copy of every link that can leave the bar, tagged with the same step
+  # (`.n-menu__stepN`).
+  @bar_account ".n-header__bar > .n-header__account.n-bar__step4"
+  @card_account "#site-menu > .n-menu__account > .n-menu__step4"
   describe "the folding header" do
     test "keeps Packages in the bar, with no copy in the card, for every account state" do
       for user <- [
@@ -122,7 +125,7 @@ defmodule PortalWeb.SiteLayoutTest do
       end
     end
 
-    test "puts Failures and Stats at step 1 and Precompiled at step 3, in the bar and the card" do
+    test "puts Failures and Stats at step 1 and Precompiled at step 5, in the bar and the card" do
       doc = LazyHTML.from_fragment(render_site(%{active: :stats, current_user: nil}))
 
       bar = LazyHTML.query(doc, ~s(#site-header .n-header__bar > nav#site-nav[aria-label="Main"]))
@@ -131,8 +134,8 @@ defmodule PortalWeb.SiteLayoutTest do
 
       assert LazyHTML.query(doc, "#site-menu > a") |> Enum.count() == 3
 
-      for {href, step} <- [{"/failure_clusters", 1}, {"/stats", 1}, {"/precompiled", 3}] do
-        assert LazyHTML.query(doc, ~s(#site-nav a.n-nav__step#{step}[href="#{href}"]))
+      for {href, step} <- [{"/failure_clusters", 1}, {"/stats", 1}, {"/precompiled", 5}] do
+        assert LazyHTML.query(doc, ~s(#site-nav a.n-bar__step#{step}[href="#{href}"]))
                |> Enum.count() == 1,
                href
 
@@ -157,7 +160,7 @@ defmodule PortalWeb.SiteLayoutTest do
         github = Application.fetch_env!(:portal, :repo_url)
 
         for scope <- [".n-header__bar > .n-header__account", "#site-menu > .n-menu__account"] do
-          gh = LazyHTML.query(doc, ~s(#{scope} a.n-header__gh[href="#{github}"]))
+          gh = LazyHTML.query(doc, ~s(#{scope} > a.n-header__gh[href="#{github}"]))
           assert Enum.count(gh) == 1, scope
           assert LazyHTML.attribute(gh, "aria-label") == ["GitHub"]
           assert LazyHTML.query(gh, ".n-header__ghlabel") |> LazyHTML.text() == "GitHub"
@@ -166,12 +169,56 @@ defmodule PortalWeb.SiteLayoutTest do
       end
     end
 
+    test "moves GitHub at step 3, before the account links at step 4" do
+      for user <- [
+            nil,
+            %Portal.Accounts.User{is_admin: false},
+            %Portal.Accounts.User{is_admin: true}
+          ] do
+        doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: user}))
+        github = Application.fetch_env!(:portal, :repo_url)
+
+        # GitHub: the bar copy leaves at step 3, inside the account group
+        # that leaves at step 4; the card copy shows from step 3, above the
+        # account links and outside their step-4 wrapper.
+        assert LazyHTML.query(
+                 doc,
+                 ~s(#{@bar_account} > a.n-header__gh.n-bar__step3[href="#{github}"])
+               )
+               |> Enum.count() == 1
+
+        assert LazyHTML.query(
+                 doc,
+                 ~s(#site-menu > .n-menu__account > a.n-header__gh.n-menu__step3[href="#{github}"])
+               )
+               |> Enum.count() == 1
+
+        assert LazyHTML.query(doc, ~s(#{@card_account} a[href="#{github}"])) |> Enum.count() == 0
+        assert LazyHTML.query(doc, ~s(#site-header a[href="#{github}"])) |> Enum.count() == 2
+
+        # Every account link is in the step-4 group in the bar and in the
+        # step-4 wrapper in the card, once each.
+        account = LazyHTML.query(doc, "#site-header .n-header__signin") |> Enum.count()
+        assert account in [2, 4, 6]
+
+        assert LazyHTML.query(doc, "#{@bar_account} .n-header__signin") |> Enum.count() ==
+                 div(account, 2)
+
+        assert LazyHTML.query(doc, "#{@card_account} .n-header__signin") |> Enum.count() ==
+                 div(account, 2)
+      end
+    end
+
     test "puts GitHub and Sign in in the bar and the card for a signed-out visitor" do
       doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: nil}))
       github = Application.fetch_env!(:portal, :repo_url)
 
-      for scope <- [".n-header__bar > .n-header__account", "#site-menu > .n-menu__account"],
-          href <- [github, "/login"] do
+      for {scope, href} <- [
+            {".n-header__bar > .n-header__account", github},
+            {"#site-menu > .n-menu__account", github},
+            {@bar_account, "/login"},
+            {@card_account, "/login"}
+          ] do
         assert LazyHTML.query(doc, ~s(#{scope} a[href="#{href}"])) |> Enum.count() == 1,
                "#{scope} #{href}"
       end
@@ -186,7 +233,7 @@ defmodule PortalWeb.SiteLayoutTest do
       admin = %Portal.Accounts.User{is_admin: true}
       doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: admin}))
 
-      for scope <- [".n-header__bar > .n-header__account", "#site-menu > .n-menu__account"] do
+      for scope <- [@bar_account, @card_account] do
         for href <- ~w(/settings /admin) do
           assert LazyHTML.query(doc, ~s(#{scope} a.n-header__signin[href="#{href}"]))
                  |> Enum.count() == 1,
@@ -206,7 +253,7 @@ defmodule PortalWeb.SiteLayoutTest do
       user = %Portal.Accounts.User{is_admin: false}
       doc = LazyHTML.from_fragment(render_site(%{active: nil, current_user: user}))
 
-      for scope <- [".n-header__bar > .n-header__account", "#site-menu > .n-menu__account"] do
+      for scope <- [@bar_account, @card_account] do
         assert LazyHTML.query(doc, ~s(#{scope} a[href="/settings"])) |> Enum.count() == 1, scope
 
         assert LazyHTML.query(doc, ~s(#{scope} form[action="/logout"] button[type="submit"]))
