@@ -141,8 +141,8 @@ defmodule PortalWeb.AdminKit do
 
   def seg(%{form: true} = assigns) do
     ~H"""
-    <div class={["n-seg", @class]} role="radiogroup" aria-label={@label} {@rest}>
-      <label :for={{value, label} <- @options} class="n-seg__opt">
+    <div class={["n-adm-seg", @class]} role="radiogroup" aria-label={@label} {@rest}>
+      <label :for={{value, label} <- @options} class="n-adm-seg__opt">
         <input
           type="radio"
           id={option_id(@option_id, value)}
@@ -159,12 +159,12 @@ defmodule PortalWeb.AdminKit do
 
   def seg(%{patch_fun: patch_fun} = assigns) when is_function(patch_fun, 1) do
     ~H"""
-    <div class={["n-seg", @class]} role="group" aria-label={@label} {@rest}>
+    <div class={["n-adm-seg", @class]} role="group" aria-label={@label} {@rest}>
       <.link
         :for={{value, label} <- @options}
         id={option_id(@option_id, value)}
         patch={@patch_fun.(value)}
-        class={["n-seg__opt", chosen?(value, @value) && "is-on"]}
+        class={["n-adm-seg__opt", chosen?(value, @value) && "is-on"]}
         aria-current={if chosen?(value, @value), do: "true"}
       >
         {label}
@@ -175,14 +175,14 @@ defmodule PortalWeb.AdminKit do
 
   def seg(%{event: event} = assigns) when is_binary(event) and event != "" do
     ~H"""
-    <div class={["n-seg", @class]} role="radiogroup" aria-label={@label} {@rest}>
+    <div class={["n-adm-seg", @class]} role="radiogroup" aria-label={@label} {@rest}>
       <button
         :for={{value, label} <- @options}
         id={option_id(@option_id, value)}
         type="button"
         role="radio"
         aria-checked={to_string(chosen?(value, @value))}
-        class={["n-seg__opt", chosen?(value, @value) && "is-on"]}
+        class={["n-adm-seg__opt", chosen?(value, @value) && "is-on"]}
         phx-click={@event}
         phx-target={@target}
         {%{"phx-value-#{@name}" => to_string(value)}}
@@ -220,7 +220,7 @@ defmodule PortalWeb.AdminKit do
     <button
       type={@type}
       role="switch"
-      class={["n-switch", @class]}
+      class={["n-adm-switch", @class]}
       aria-checked={to_string(@checked)}
       aria-label={@label}
       {@rest}
@@ -247,7 +247,7 @@ defmodule PortalWeb.AdminKit do
       type="checkbox"
       role="switch"
       id={@id}
-      class={["n-switch", @class]}
+      class={["n-adm-switch", @class]}
       name={@name}
       value={@value}
       checked={@checked}

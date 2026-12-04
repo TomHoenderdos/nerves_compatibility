@@ -75,8 +75,8 @@ defmodule PortalWeb.Admin.MemoryLiveTest do
   test "kind and sort are segmented controls marking the current choice", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/admin/memory?kind=toolchain&sort=oom")
 
-    assert has_element?(view, ~s(.n-seg a#memory-kind-toolchain.is-on[aria-current="true"]))
-    assert has_element?(view, ~s(.n-seg a#memory-sort-oom.is-on[aria-current="true"]))
+    assert has_element?(view, ~s(.n-adm-seg a#memory-kind-toolchain.is-on[aria-current="true"]))
+    assert has_element?(view, ~s(.n-adm-seg a#memory-sort-oom.is-on[aria-current="true"]))
     refute has_element?(view, "#memory-kind-all[aria-current]")
     refute has_element?(view, "#memory-sort-peak.is-on")
 

@@ -134,7 +134,7 @@ defmodule PortalWeb.AdminKitTest do
         />
         """)
 
-      group = LazyHTML.query(doc, ~s(div#mode.n-seg[role="radiogroup"][aria-label="Mode"]))
+      group = LazyHTML.query(doc, ~s(div#mode.n-adm-seg[role="radiogroup"][aria-label="Mode"]))
       assert Enum.count(group) == 1
 
       buttons = LazyHTML.query(group, ~s(button[type="button"][role="radio"]))
@@ -161,7 +161,7 @@ defmodule PortalWeb.AdminKitTest do
         />
         """)
 
-      group = LazyHTML.query(doc, ~s(.n-seg[role="group"][aria-label="Kind"]))
+      group = LazyHTML.query(doc, ~s(.n-adm-seg[role="group"][aria-label="Kind"]))
       links = LazyHTML.query(group, "a")
       assert texts(links) == ["builds", "toolchains"]
 
@@ -199,7 +199,7 @@ defmodule PortalWeb.AdminKitTest do
         </div>
         """)
 
-      assert attr_of(LazyHTML.query(doc, "#patch a.n-seg__opt"), "id") ==
+      assert attr_of(LazyHTML.query(doc, "#patch a.n-adm-seg__opt"), "id") ==
                ["memory-kind-all", "memory-kind-firmware"]
 
       assert LazyHTML.query(doc, ~s(#patch a#memory-kind-all.is-on[aria-current="true"]))
@@ -227,7 +227,7 @@ defmodule PortalWeb.AdminKitTest do
         />
         """)
 
-      group = LazyHTML.query(doc, ~s(.n-seg[role="group"][aria-labelledby="view-label"]))
+      group = LazyHTML.query(doc, ~s(.n-adm-seg[role="group"][aria-labelledby="view-label"]))
       assert attr_of(LazyHTML.query(group, "a"), "id") == ["view-checks", "view-types"]
       assert LazyHTML.query(doc, "[aria-label]") |> Enum.count() == 0
     end
@@ -249,17 +249,19 @@ defmodule PortalWeb.AdminKitTest do
         />
         """)
 
-      group = LazyHTML.query(doc, ~s(div#mode-seg.n-seg[role="radiogroup"][aria-label="Mode"]))
+      group =
+        LazyHTML.query(doc, ~s(div#mode-seg.n-adm-seg[role="radiogroup"][aria-label="Mode"]))
+
       assert Enum.count(group) == 1
 
       inputs =
         LazyHTML.query(
           group,
-          ~s(label.n-seg__opt > input.sr-only[type="radio"][name="remote_form[remote_mode]"])
+          ~s(label.n-adm-seg__opt > input.sr-only[type="radio"][name="remote_form[remote_mode]"])
         )
 
       assert attr_of(inputs, "value") == ["off", "auto", "on"]
-      assert texts(LazyHTML.query(group, "label.n-seg__opt > span")) == ["off", "auto", "on"]
+      assert texts(LazyHTML.query(group, "label.n-adm-seg__opt > span")) == ["off", "auto", "on"]
       assert LazyHTML.query(group, "input[checked]") |> attr_of("value") == ["auto"]
       assert LazyHTML.query(doc, "button") |> Enum.count() == 0
     end
@@ -292,7 +294,7 @@ defmodule PortalWeb.AdminKitTest do
       on =
         LazyHTML.query(
           doc,
-          ~s(input#argus-enabled.n-switch[type="checkbox"][role="switch"][name="argus[enabled]"])
+          ~s(input#argus-enabled.n-adm-switch[type="checkbox"][role="switch"][name="argus[enabled]"])
         )
 
       assert attr_of(on, "value") == ["true"]
@@ -323,13 +325,13 @@ defmodule PortalWeb.AdminKitTest do
         <.switch label="Off" checked={false} />
         """)
 
-      on = LazyHTML.query(doc, ~s(button#pub-1.n-switch[type="button"][role="switch"]))
+      on = LazyHTML.query(doc, ~s(button#pub-1.n-adm-switch[type="button"][role="switch"]))
       assert attr_of(on, "aria-checked") == ["true"]
       assert attr_of(on, "aria-label") == ["Publish files from builder-1"]
       assert attr_of(on, "phx-click") == ["toggle_publishing"]
       assert attr_of(on, "phx-value-id") == ["1"]
 
-      off = LazyHTML.query(doc, ~s(button.n-switch[aria-label="Off"]))
+      off = LazyHTML.query(doc, ~s(button.n-adm-switch[aria-label="Off"]))
       assert attr_of(off, "aria-checked") == ["false"]
     end
   end
