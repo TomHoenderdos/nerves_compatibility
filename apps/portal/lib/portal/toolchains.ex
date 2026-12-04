@@ -35,15 +35,29 @@ defmodule Portal.Toolchains do
   @doc """
   The `Portal.Workers.ToolchainSweep` cron's top-up guard: an unforced
   run that finds at least this many `Portal.Workers.ToolchainBuild` jobs
-  already `available`, `scheduled` or `retryable` skips the backlog query and
-  every Hex call and logs one line instead. Read from `config :portal,
-  Portal.Toolchains` as `sweep_skip_when_queued`, default `max_per_run/0`
-  itself. The manual/admin trigger (`Portal.Workers.ToolchainSweep.enqueue/0`)
-  always bypasses this guard.
+  already `available`, `scheduled` or `retryable` on the `:toolchain` queue
+  skips the backlog query and every Hex call and logs one line instead.
+  Read from `config :portal, Portal.Toolchains` as `sweep_skip_when_queued`,
+  default `max_per_run/0` itself. The manual/admin trigger
+  (`Portal.Workers.ToolchainSweep.enqueue/0`) always bypasses this guard.
   """
   @spec sweep_skip_when_queued() :: pos_integer()
   def sweep_skip_when_queued,
     do: Keyword.get(config(), :sweep_skip_when_queued, max_per_run())
+
+  @doc """
+  The `:toolchain_big` queue's own bound in `Portal.Workers.ToolchainSweep`:
+  while at least this many of its `Portal.Workers.ToolchainBuild` jobs wait
+  there, a run holds back every build it would send there. Read from
+  `config :portal, Portal.Toolchains` as `sweep_hold_big_when_queued`,
+  default a quarter of `sweep_skip_when_queued/0`, at least 1.
+  """
+  @spec sweep_hold_big_when_queued() :: pos_integer()
+  def sweep_hold_big_when_queued do
+    Keyword.get_lazy(config(), :sweep_hold_big_when_queued, fn ->
+      max(div(sweep_skip_when_queued(), 4), 1)
+    end)
+  end
 
   @doc """
   The most of a `Portal.Workers.ToolchainSweep` run's new default builds that

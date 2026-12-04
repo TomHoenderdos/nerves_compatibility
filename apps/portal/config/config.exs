@@ -115,7 +115,8 @@ config :portal, Oban,
        # worth, so an hourly run left them idle; each run skips itself (after
        # one cheap count query, before the backlog query or any Hex call)
        # whenever at least `sweep_skip_when_queued` ToolchainBuild jobs are
-       # already available/scheduled/retryable, so the extra runs stay nearly
+       # already available/scheduled/retryable on `:toolchain` (those on
+       # `:toolchain_big` do not count), so the extra runs stay nearly
        # free once the queue is topped up. The sweep itself is a few queries and
        # carries `:maintenance`; the builds it queues run on the build host's
        # single-slot `:toolchain` queue.
@@ -290,13 +291,16 @@ config :portal, Portal.Catalog.Cache, ttl_ms: :timer.seconds(60)
 # `builder_version` makes every toolchain build stale. `max_per_run` caps how
 # many builds one toolchain sweep enqueues. `sweep_skip_when_queued` is the
 # cron's top-up guard: an unforced run that finds at least this many
-# ToolchainBuild jobs already available/scheduled/retryable skips its backlog
-# query and every Hex call and logs one line instead; it defaults to
-# `max_per_run` itself; here it is half of it, so a run (every 15 minutes)
-# refills the queue once half of the last one has drained, and the queue stays
-# between 500 and 1000 deep for the ten-odd build slots. The admin "Run
-# toolchain sweep now" button and `ToolchainSweep.enqueue/0` bypass this guard
-# (they queue with `force: true`) and always run.
+# ToolchainBuild jobs already available/scheduled/retryable on `:toolchain`
+# skips its backlog query and every Hex call and logs one line instead; it
+# defaults to `max_per_run` itself; here it is half of it, so a run (every 15
+# minutes) refills the queue once half of the last one has drained, and the
+# queue stays between 500 and 1000 deep for the ten-odd build slots. The admin
+# "Run toolchain sweep now" button and `ToolchainSweep.enqueue/0` bypass this
+# guard (they queue with `force: true`) and always run. `:toolchain_big` has
+# its own bound, `sweep_hold_big_when_queued` (default a quarter of
+# `sweep_skip_when_queued`, so 125 here): at that many waiting there, a run
+# holds back the builds it would send there, so they do not take its cap.
 config :portal, Portal.Toolchains,
   images: [
     %{toolchain: "1.20/29", image: "ncc-worker:local"},

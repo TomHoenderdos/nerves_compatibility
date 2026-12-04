@@ -139,6 +139,17 @@ defmodule Portal.Workers.ToolchainSweepTest do
     end
   end
 
+  # `n` distinct ToolchainBuild jobs already `available` on `queue`, in one
+  # insert, so a test can wait at production's threshold cheaply.
+  defp waiting!(n, queue) do
+    1..n
+    |> Enum.map(fn i ->
+      %{package: "waiting#{i}", version: "1.0.0", toolchain: "1.19/28", builder_version: 1}
+      |> ToolchainBuild.new(queue: queue)
+    end)
+    |> Oban.insert_all()
+  end
+
   @day 86_400
 
   # The reasons `Portal.Catalog.Ingestion` stores for a host compile that
@@ -983,6 +994,46 @@ defmodule Portal.Workers.ToolchainSweepTest do
       assert :ok = perform_job(ToolchainSweep, %{})
       assert Portal.Repo.get!(Oban.Job, job.id).queue == "toolchain"
     end
+
+    # The builds still waiting on toolchain_big stay at the top of the
+    # backlog, so every run picks them again as conflicts against its cap.
+    # At the bound, a run holds back what it would send there, before the
+    # cap, and the cap goes to the builds `:toolchain` can run.
+    test "at the toolchain_big bound, big builds are held back and leave the cap to the rest",
+         %{previous: previous} do
+      one_toolchain(previous, max_per_run: 1, sweep_hold_big_when_queued: 2)
+      live_big_queue([%{"queue" => "toolchain_big", "local_limit" => 1}])
+      waiting!(2, :toolchain_big)
+
+      assert :ok = perform_job(ToolchainSweep, %{})
+
+      assert Map.drop(queues(), ~w(waiting1 waiting2)) == %{"jason" => "toolchain"}
+    end
+
+    test "below the toolchain_big bound, big builds still go there", %{previous: previous} do
+      one_toolchain(previous, sweep_hold_big_when_queued: 2)
+      live_big_queue([%{"queue" => "toolchain_big", "local_limit" => 1}])
+      waiting!(1, :toolchain_big)
+
+      assert :ok = perform_job(ToolchainSweep, %{})
+
+      assert Map.drop(queues(), ~w(waiting1)) == %{
+               "ip2country" => "toolchain_big",
+               "text" => "toolchain_big",
+               "jason" => "toolchain"
+             }
+    end
+
+    test "sweep_hold_big_when_queued defaults to a quarter of sweep_skip_when_queued",
+         %{previous: previous} do
+      previous = Keyword.delete(previous, :sweep_hold_big_when_queued)
+
+      one_toolchain(previous, sweep_skip_when_queued: 500)
+      assert Portal.Toolchains.sweep_hold_big_when_queued() == 125
+
+      one_toolchain(previous, sweep_skip_when_queued: 1)
+      assert Portal.Toolchains.sweep_hold_big_when_queued() == 1
+    end
   end
 
   describe "perform/1 top-up guard" do
@@ -996,6 +1047,31 @@ defmodule Portal.Workers.ToolchainSweepTest do
 
       assert all_enqueued(worker: ToolchainBuild) |> Enum.map(& &1.args["package"]) |> Enum.sort() ==
                ~w(filler1 filler2)
+    end
+
+    test "500 builds waiting on toolchain skip the sweep", %{previous: previous} do
+      one_toolchain(previous, sweep_skip_when_queued: 500)
+      waiting!(500, :toolchain)
+      run!("wanted", "1.0.0")
+
+      assert :ok = perform_job(ToolchainSweep, %{})
+
+      assert all_enqueued(worker: ToolchainBuild, args: %{package: "wanted"}) == []
+    end
+
+    # Only `:toolchain` counts. The builds waiting on `:toolchain_big` are
+    # drained by one slot on each node that runs it; counting them kept every
+    # sweep skipping while `:toolchain` stood empty and its builders idle.
+    test "builds waiting on toolchain_big do not count toward the threshold",
+         %{previous: previous} do
+      one_toolchain(previous, sweep_skip_when_queued: 500)
+      waiting!(501, :toolchain_big)
+      run!("wanted", "1.0.0")
+
+      assert :ok = perform_job(ToolchainSweep, %{})
+
+      assert [%Oban.Job{queue: "toolchain"}] =
+               all_enqueued(worker: ToolchainBuild, args: %{package: "wanted"})
     end
 
     test "below the threshold, an unforced sweep runs as before", %{previous: previous} do
