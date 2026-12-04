@@ -333,8 +333,13 @@
   color: #fff;
 }
 
+/* `.n-seg` is also the public status bar's segment (`site.css`: 8px high,
+   44px wide at most); this control resets those. */
 .n-site .n-seg {
   display: inline-flex;
+  flex: none;
+  height: auto;
+  max-width: none;
   flex-wrap: wrap;
   gap: 2px;
   padding: 2px;
