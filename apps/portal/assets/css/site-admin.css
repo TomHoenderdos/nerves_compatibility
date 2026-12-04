@@ -178,19 +178,24 @@
 /* Panel (`AdminKit.panel/1`)                                             */
 /* ---------------------------------------------------------------------- */
 
-.n-site .n-panel {
+/* Scoped to `.n-adm`: `site-forms.css` has its own padded `.n-panel` for the
+   public settings pages, which these rules must neither change nor inherit. */
+.n-adm .n-panel {
+  display: block;
+  gap: 0;
+  padding: 0;
   min-width: 0;
   background: var(--card);
   border: 1.5px solid var(--rule-2);
   border-radius: 14px;
 }
 
-.n-site .n-panel--strong {
+.n-adm .n-panel--strong {
   border-color: var(--ink);
   box-shadow: 4px 4px 0 var(--ink);
 }
 
-.n-site .n-panel__head {
+.n-adm .n-panel__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -200,32 +205,32 @@
   border-bottom: 1px solid var(--line);
 }
 
-.n-site .n-panel__title {
+.n-adm .n-panel__title {
   font: 800 20px/26px var(--sans);
   letter-spacing: -.01em;
 }
 
-.n-site .n-panel__aside {
+.n-adm .n-panel__aside {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
 }
 
-.n-site .n-panel__body {
+.n-adm .n-panel__body {
   display: flex;
   flex-direction: column;
   gap: 14px;
   padding: 18px 20px;
 }
 
-.n-site .n-panel__hint {
+.n-adm .n-panel__hint {
   font-size: 14px;
   color: var(--pencil-2);
 }
 
 /* A table as a panel's last child keeps the panel's rounded corners. */
-.n-site .n-panel > .n-tblbox:last-child {
+.n-adm .n-panel > .n-tblbox:last-child {
   border-radius: 0 0 12.5px 12.5px;
 }
 
