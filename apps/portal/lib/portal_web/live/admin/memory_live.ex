@@ -42,34 +42,6 @@ defmodule PortalWeb.Admin.MemoryLive do
   @kind_options [{:all, "All"}, {:firmware, "Firmware"}, {:toolchain, "Toolchain"}]
   @sort_options [{:peak, "Max peak"}, {:oom, "OOM kills"}, {:runs, "Runs"}, {:name, "Package"}]
 
-  # `PortalWeb.AdminKit.seg/1` in patch mode, with an id per option
-  # (`memory-kind-<kind>`, `memory-sort-<sort>`), which the kit's options
-  # do not take.
-  attr :id, :string, required: true
-  attr :label, :string, required: true
-  attr :options, :list, required: true
-  attr :current, :atom, required: true
-  attr :path, :any, required: true, doc: "option -> patch path"
-
-  defp memory_seg(assigns) do
-    ~H"""
-    <div class="n-mem__filter">
-      <span class="n-lab" id={"#{@id}-label"}>{@label}</span>
-      <div class="n-seg" role="group" aria-labelledby={"#{@id}-label"}>
-        <.link
-          :for={{value, text} <- @options}
-          id={"#{@id}-#{value}"}
-          patch={@path.(value)}
-          class={["n-seg__opt", value == @current && "is-on"]}
-          aria-current={if value == @current, do: "true"}
-        >
-          {text}
-        </.link>
-      </div>
-    </div>
-    """
-  end
-
   @impl true
   def render(assigns) do
     assigns = assign(assigns, kind_options: @kind_options, sort_options: @sort_options)
@@ -79,20 +51,28 @@ defmodule PortalWeb.Admin.MemoryLive do
       <:subtitle>Peak memory and OOM kills of the worker containers, last 30 days.</:subtitle>
 
       <div class="n-mem__filters">
-        <.memory_seg
-          id="memory-kind"
-          label="Kind"
-          options={@kind_options}
-          current={@kind}
-          path={&view_path(&1, @sort)}
-        />
-        <.memory_seg
-          id="memory-sort"
-          label="Sort"
-          options={@sort_options}
-          current={@sort}
-          path={&view_path(@kind, &1)}
-        />
+        <div class="n-mem__filter">
+          <span class="n-lab" id="memory-kind-label">Kind</span>
+          <.seg
+            name="kind"
+            options={@kind_options}
+            value={@kind}
+            patch_fun={&view_path(&1, @sort)}
+            option_id="memory-kind"
+            aria-labelledby="memory-kind-label"
+          />
+        </div>
+        <div class="n-mem__filter">
+          <span class="n-lab" id="memory-sort-label">Sort</span>
+          <.seg
+            name="sort"
+            options={@sort_options}
+            value={@sort}
+            patch_fun={&view_path(@kind, &1)}
+            option_id="memory-sort"
+            aria-labelledby="memory-sort-label"
+          />
+        </div>
       </div>
 
       <.panel id="admin-memory" title="Packages" body={false}>

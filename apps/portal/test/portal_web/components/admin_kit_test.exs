@@ -174,6 +174,62 @@ defmodule PortalWeb.AdminKitTest do
       assert LazyHTML.query(group, "a[aria-current]") |> attr_of("aria-current") == ["true"]
       assert texts(LazyHTML.query(group, "a.is-on")) == ["toolchains"]
       assert LazyHTML.query(doc, "button") |> Enum.count() == 0
+      assert LazyHTML.query(group, "a[id]") |> Enum.count() == 0
+    end
+
+    test "option_id as a prefix ids every option, in each mode" do
+      assigns = %{}
+
+      doc =
+        doc(~H"""
+        <div id="patch">
+          <.seg
+            name="kind"
+            value={:all}
+            options={[{:all, "All"}, {:firmware, "Firmware"}]}
+            patch_fun={fn kind -> "/admin/memory?kind=#{kind}" end}
+            option_id="memory-kind"
+          />
+        </div>
+        <div id="event">
+          <.seg name="mode" value="on" event="set_mode" options={[{"on", "on"}]} option_id="mode" />
+        </div>
+        <div id="form">
+          <.seg name="f[mode]" value="on" options={[{"on", "on"}]} option_id="f-mode" form />
+        </div>
+        """)
+
+      assert attr_of(LazyHTML.query(doc, "#patch a.n-seg__opt"), "id") ==
+               ["memory-kind-all", "memory-kind-firmware"]
+
+      assert LazyHTML.query(doc, ~s(#patch a#memory-kind-all.is-on[aria-current="true"]))
+             |> Enum.count() == 1
+
+      assert LazyHTML.query(doc, ~s(#event button#mode-on.is-on[aria-checked="true"]))
+             |> Enum.count() == 1
+
+      assert LazyHTML.query(doc, ~s(#form input#f-mode-on[type="radio"][checked]))
+             |> Enum.count() == 1
+    end
+
+    test "option_id as a function names each option itself" do
+      assigns = %{}
+
+      doc =
+        doc(~H"""
+        <.seg
+          name="view"
+          value={:types}
+          options={[{:checks, "By check"}, {:types, "By type"}]}
+          patch_fun={fn view -> "/v/#{view}" end}
+          option_id={&"view-#{&1}"}
+          aria-labelledby="view-label"
+        />
+        """)
+
+      group = LazyHTML.query(doc, ~s(.n-seg[role="group"][aria-labelledby="view-label"]))
+      assert attr_of(LazyHTML.query(group, "a"), "id") == ["view-checks", "view-types"]
+      assert LazyHTML.query(doc, "[aria-label]") |> Enum.count() == 0
     end
   end
 
