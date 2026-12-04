@@ -168,6 +168,46 @@ defmodule PortalWeb.Admin.BuildersLiveTest do
     assert {:ok, %{status: :revoked}} = Builders.get_builder(builder.id)
   end
 
+  test "the publishing switch and the routing mode show their state", %{conn: conn} do
+    builder = enrol!("box-switch")
+    {:ok, view, _} = live(conn, ~p"/admin/builders")
+    switch = "#toggle-publishing-#{builder.id}"
+
+    assert has_element?(
+             view,
+             ~s(#{switch}[role=switch][aria-checked="false"][phx-value-publishing="true"])
+           )
+
+    view |> element(switch) |> render_click()
+
+    assert has_element?(
+             view,
+             ~s(#{switch}[role=switch][aria-checked="true"][phx-value-publishing="false"])
+           )
+
+    mode = Atom.to_string(Portal.Settings.get().remote_mode)
+
+    radios =
+      ~s(#remote-settings-form [role=radiogroup] input[type=radio][name="remote[remote_mode]"])
+
+    assert view |> render() |> LazyHTML.from_document() |> LazyHTML.query(radios) |> Enum.count() ==
+             3
+
+    assert has_element?(view, ~s(#{radios}[value="#{mode}"][checked]))
+
+    view
+    |> form("#remote-settings-form", %{
+      "remote" => %{"remote_mode" => "off", "remote_backlog_threshold" => "7"}
+    })
+    |> render_submit()
+
+    assert has_element?(view, ~s(#{radios}[value="off"][checked]))
+
+    for other <- ["auto", "on"] do
+      refute has_element?(view, ~s(#{radios}[value="#{other}"][checked]))
+    end
+  end
+
   test "requeues a failed lease locally and then offers no further requeue", %{conn: conn} do
     builder = enrol!("box-local")
     enqueue!()

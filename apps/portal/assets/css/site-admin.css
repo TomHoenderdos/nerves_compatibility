@@ -769,3 +769,161 @@
     animation: none;
   }
 }
+
+/* ---- builders, not precompiled ---- */
+
+/* Two panels side by side (Builders: routing beside the token form, the
+   auto-paused queues beside the leases; Not precompiled: the blockers
+   beside the env vars), stacked below 960px. */
+.n-site .n-bld-pair,
+.n-site .n-np-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 24px;
+  align-items: start;
+}
+
+.n-site .n-bld-pair--top {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+}
+
+.n-site .n-bld-pair--bottom {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+}
+
+@media (max-width: 959.98px) {
+  .n-site .n-bld-pair,
+  .n-site .n-bld-pair--top,
+  .n-site .n-bld-pair--bottom,
+  .n-site .n-np-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The routing mode: a segmented control over native radios, so the form
+   still submits `remote[remote_mode]`; the checked option is the ink pill. */
+.n-site .n-bld-seg .n-seg__opt {
+  position: relative;
+}
+
+.n-site .n-bld-seg input[type="radio"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.n-site .n-bld-seg .n-seg__opt:has(input:checked) {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.n-site .n-bld-seg .n-seg__opt:has(input:focus-visible) {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
+}
+
+.n-site .n-bld-threshold {
+  width: 120px;
+}
+
+.n-site .n-bld-name {
+  flex: 1 1 180px;
+}
+
+.n-site .n-bld-facts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 20px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 14px;
+}
+
+.n-site .n-bld-facts dd {
+  margin-top: 2px;
+}
+
+.n-site .n-bld-facts__wide {
+  grid-column: 1 / -1;
+}
+
+.n-site .n-bld-digest {
+  display: block;
+  font: 500 12px/18px var(--mono);
+  overflow-wrap: anywhere;
+}
+
+/* The one-time enrolment token. */
+.n-site .n-bld-token {
+  display: block;
+  padding: 8px 10px;
+  background: var(--sheet);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font: 500 13px/20px var(--mono);
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.n-site .n-bld-version,
+.n-site .n-np-muted {
+  color: var(--muted);
+}
+
+.n-site .n-bld-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.n-site .n-bld-log summary,
+.n-site .n-np-cause summary {
+  cursor: pointer;
+}
+
+.n-site .n-bld-log summary {
+  font-size: 13px;
+}
+
+.n-site .n-bld-log pre {
+  max-width: 36rem;
+  max-height: 16rem;
+  margin-top: 8px;
+  padding: 8px;
+  overflow: auto;
+  background: var(--sheet);
+  border-radius: 6px;
+  font: 500 12px/18px var(--mono);
+  white-space: pre-wrap;
+}
+
+/* Not precompiled: the causes as patch buttons with their counts. */
+.n-site .n-np-causes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.n-site .n-np-causes__sub {
+  font-weight: 500;
+  opacity: .75;
+}
+
+.n-site .n-np-filter {
+  flex: 1 1 200px;
+}
+
+.n-site .n-np-clear {
+  margin-left: 8px;
+}
+
+.n-site .n-np-cause code {
+  display: block;
+  margin-top: 4px;
+  font: 500 12px/18px var(--mono);
+  color: var(--pencil-2);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

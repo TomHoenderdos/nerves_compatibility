@@ -17,6 +17,7 @@ defmodule PortalWeb.Admin.BuildersLive do
   use PortalWeb, :live_view
 
   import PortalWeb.AdminComponents
+  import PortalWeb.AdminKit
   import PortalWeb.Admin.LiveAuth, except: [as_admin: 2]
 
   alias Portal.Builders
@@ -235,11 +236,17 @@ defmodule PortalWeb.Admin.BuildersLive do
     end
   end
 
-  defp lease_badge(:queued), do: "badge-ghost"
-  defp lease_badge(:leased), do: "badge-info"
-  defp lease_badge(:uploading), do: "badge-info"
-  defp lease_badge(:done), do: "badge-success"
-  defp lease_badge(:failed), do: "badge-error"
+  defp lease_pill(:queued), do: "n-pill--skipped"
+  defp lease_pill(:leased), do: "n-pill--info"
+  defp lease_pill(:uploading), do: "n-pill--info"
+  defp lease_pill(:done), do: "n-pill--pass"
+  defp lease_pill(:failed), do: "n-pill--fail"
+
+  # "ok" is the only status that lets a builder claim work
+  # (`Portal.Builders.Routing`); no report yet reads as unknown.
+  defp egress_pill("ok"), do: "n-pill--pass"
+  defp egress_pill(nil), do: "n-pill--unknown"
+  defp egress_pill(_status), do: "n-pill--warn"
 
   @impl true
   def render(assigns) do
@@ -247,230 +254,222 @@ defmodule PortalWeb.Admin.BuildersLive do
     <.admin_layout flash={@flash} current_user={@current_user} section={:builders} title="Builders">
       <:subtitle>Remote builders, their enrolment and the jobs leased to them.</:subtitle>
 
-      <section id="remote-settings" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-lg">Remote routing</h2>
-          <dl class="mt-2 grid grid-cols-1 gap-3 text-sm sm:grid-cols-4">
-            <div>
-              <dt class="text-base-content/60">Remote builds now</dt>
-              <dd id="remote-enabled" class="font-medium">
-                {if @remote.enabled?, do: "On", else: "Off"}
-              </dd>
+      <div class="n-bld-pair n-bld-pair--top">
+        <.panel id="remote-settings" title="Remote routing">
+          <:aside>
+            <span class="n-lab">Remote builds now</span>
+            <span
+              id="remote-enabled"
+              class={["n-pill", if(@remote.enabled?, do: "n-pill--info", else: "n-pill--skipped")]}
+            >
+              {if @remote.enabled?, do: "On", else: "Off"}
+            </span>
+          </:aside>
+
+          <.form
+            for={@remote_form}
+            id="remote-settings-form"
+            phx-submit="save_remote"
+            class="n-adm__form"
+          >
+            <div class="n-adm__field">
+              <span id="remote-mode-label" class="n-lab">Mode</span>
+              <div class="n-seg n-bld-seg" role="radiogroup" aria-labelledby="remote-mode-label">
+                <label
+                  :for={{label, value} <- remote_modes()}
+                  for={"#{@remote_form[:remote_mode].id}_#{value}"}
+                  class="n-seg__opt"
+                >
+                  <input
+                    type="radio"
+                    id={"#{@remote_form[:remote_mode].id}_#{value}"}
+                    name={@remote_form[:remote_mode].name}
+                    value={value}
+                    checked={to_string(@remote_form[:remote_mode].value) == value}
+                  />
+                  {label}
+                </label>
+              </div>
             </div>
+            <label class="n-adm__field" for={@remote_form[:remote_backlog_threshold].id}>
+              <span class="n-lab">Backlog threshold</span>
+              <input
+                type="number"
+                min="0"
+                id={@remote_form[:remote_backlog_threshold].id}
+                name={@remote_form[:remote_backlog_threshold].name}
+                value={@remote_form[:remote_backlog_threshold].value}
+                class="n-input n-bld-threshold"
+              />
+            </label>
+            <button id="save-remote" type="submit" class="n-btn">Save</button>
+          </.form>
+
+          <dl class="n-bld-facts">
             <div>
-              <dt class="text-base-content/60">Local backlog</dt>
-              <dd id="local-backlog" class="font-medium">
+              <dt class="n-lab">Local backlog</dt>
+              <dd id="local-backlog">
                 {@remote.backlog} jobs (threshold {@settings.remote_backlog_threshold})
               </dd>
             </div>
             <div>
-              <dt class="text-base-content/60">Worker image</dt>
-              <dd id="worker-image" class="font-medium">
-                <%= if @remote.image do %>
-                  <span class="block break-all font-mono text-xs">{@remote.image.name}</span>
-                  <span
-                    :for={{arch, digest} <- Enum.sort(@remote.image.platforms)}
-                    class="block break-all font-mono text-xs"
-                  >
-                    {arch}: {digest}
-                  </span>
-                <% else %>
-                  <span class="text-warning">Unknown; remote builds stay off.</span>
-                <% end %>
-              </dd>
-            </div>
-            <div>
-              <dt class="text-base-content/60">Builder port (this node)</dt>
-              <dd id="builder-listener" class="font-medium">
+              <dt class="n-lab">Builder port (this node)</dt>
+              <dd id="builder-listener">
                 <%= case @listener do %>
                   <% :bound -> %>
                     Listening
                   <% :off -> %>
                     Off on this node
                   <% {:waiting, since} -> %>
-                    <span class="text-warning">
+                    <span class="n-pill n-pill--warn">
                       Waiting for the port since {Calendar.strftime(since, "%H:%M:%S")} UTC
                     </span>
                 <% end %>
               </dd>
             </div>
+            <div class="n-bld-facts__wide">
+              <dt class="n-lab">Worker image</dt>
+              <dd id="worker-image">
+                <%= if @remote.image do %>
+                  <span class="n-bld-digest">{@remote.image.name}</span>
+                  <span
+                    :for={{arch, digest} <- Enum.sort(@remote.image.platforms)}
+                    class="n-bld-digest"
+                  >
+                    {arch}: {digest}
+                  </span>
+                <% else %>
+                  <span class="n-pill n-pill--warn">Unknown; remote builds stay off.</span>
+                <% end %>
+              </dd>
+            </div>
           </dl>
+        </.panel>
 
-          <.form
-            for={@remote_form}
-            id="remote-settings-form"
-            phx-submit="save_remote"
-            class="mt-4 flex flex-col gap-3 sm:flex-row sm:items-end"
-          >
-            <div class="sm:w-48">
-              <.input
-                field={@remote_form[:remote_mode]}
-                type="select"
-                label="Mode"
-                options={[{"Auto (above the backlog)", "auto"}, {"On", "on"}, {"Off", "off"}]}
-              />
-            </div>
-            <div class="sm:w-48">
-              <.input
-                field={@remote_form[:remote_backlog_threshold]}
-                type="number"
-                min="0"
-                label="Backlog threshold"
-              />
-            </div>
-            <div class="mb-2">
-              <button id="save-remote" type="submit" class="btn btn-primary btn-sm">Save</button>
-            </div>
-          </.form>
-        </div>
-      </section>
-
-      <section id="new-token" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-lg">New enrolment token</h2>
-          <p class="text-sm text-base-content/70">
-            A one-time token a new machine enrols with, valid for 24 hours.
-          </p>
-          <.form
-            for={@token_form}
-            id="new-token-form"
-            phx-submit="new_token"
-            class="mt-2 flex flex-col gap-3 sm:flex-row sm:items-end"
-          >
-            <div class="sm:w-72">
-              <.input
-                field={@token_form[:name]}
-                label="Builder name"
+        <.panel id="new-token" title="New enrolment token">
+          <.form for={@token_form} id="new-token-form" phx-submit="new_token" class="n-adm__form">
+            <label class="n-adm__field n-bld-name" for={@token_form[:name].id}>
+              <span class="n-lab">Builder name</span>
+              <input
+                type="text"
+                id={@token_form[:name].id}
+                name={@token_form[:name].name}
+                value={@token_form[:name].value}
                 autocomplete="off"
                 spellcheck="false"
                 placeholder="build-box-1"
-                class="input input-bordered w-full font-mono"
+                class="n-input"
               />
-            </div>
-            <div class="mb-2">
-              <button id="mint-token" type="submit" class="btn btn-primary btn-sm">
-                Mint token
-              </button>
-            </div>
+            </label>
+            <button id="mint-token" type="submit" class="n-btn n-btn--ghost">
+              Mint token
+            </button>
           </.form>
+          <p class="n-panel__hint">
+            A one-time token a new machine enrols with, valid for 24 hours.
+          </p>
+        </.panel>
+      </div>
 
-          <div
-            :if={@token}
-            id="enrolment-token-box"
-            class="mt-4 rounded-xl border border-warning/40 bg-warning/10 p-3 text-sm"
-          >
-            <p>
-              Enrolment token for <span class="font-semibold">{@token.name}</span>.
-              Copy it now; it is not stored.
+      <.panel :if={@token} id="enrolment-token-box" label="Enrolment token" strong>
+        <p>
+          Enrolment token for <b>{@token.name}</b>. Copy it now; it is not stored.
+        </p>
+        <code id="enrolment-token" class="n-bld-token" phx-no-format>{@token.value}</code>
+      </.panel>
+
+      <.panel id="admin-builders" title="Builders" body={false}>
+        <div class="n-tblbox">
+          <table id="builders" class="n-lt">
+            <thead>
+              <tr>
+                <th>Name</th>
+                <th>Status</th>
+                <th class="n-lt__num">Slots</th>
+                <th>Last seen</th>
+                <th>Agent</th>
+                <th>Arch</th>
+                <th>Egress</th>
+                <th>Publishing</th>
+                <th>Cert expires</th>
+                <th class="n-lt__num">Runs</th>
+                <th>Last 24 h</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :if={@builders == []}>
+                <td colspan="12" class="n-lt__empty">No builders are enrolled.</td>
+              </tr>
+              <tr :for={b <- @builders} id={"builder-#{b.id}"}>
+                <td class="n-lt__pkg">{b.name}</td>
+                <td>
+                  <span class={[
+                    "n-pill",
+                    if(b.status == :revoked, do: "n-pill--fail", else: "n-pill--pass")
+                  ]}>
+                    {b.status}
+                  </span>
+                </td>
+                <td class="n-lt__num n-lt__mono">{b.slots}</td>
+                <td>{age(b.last_seen_at, @now)}</td>
+                <td class="n-lt__mono">{b.last_version || "-"}</td>
+                <td id={"builder-arch-#{b.id}"} class="n-lt__mono">
+                  {b.arch || "-"}
+                  <span :if={no_image_for?(@remote.image, b.arch)} class="n-pill n-pill--warn">
+                    (no image)
+                  </span>
+                </td>
+                <td>
+                  <span class={["n-pill", egress_pill(b.egress_status)]}>
+                    {b.egress_status || "unknown"}
+                  </span>
+                </td>
+                <td>
+                  <.switch
+                    id={"toggle-publishing-#{b.id}"}
+                    checked={b.publishing}
+                    label={"Publish files from #{b.name}"}
+                    phx-click="toggle_publishing"
+                    phx-value-id={b.id}
+                    phx-value-publishing={to_string(!b.publishing)}
+                    disabled={b.status == :revoked}
+                  />
+                </td>
+                <td>{format_datetime(b.cert_expires_at)}</td>
+                <td class="n-lt__num n-lt__mono">{Map.get(@runs, b.id, 0)}</td>
+                <td id={"throughput-#{b.id}"}>{throughput_line(Map.get(@throughput, b.id))}</td>
+                <td class="n-lt__num">
+                  <button
+                    :if={b.status != :revoked or @previews[b.id].runs > 0}
+                    id={"revoke-#{b.id}"}
+                    type="button"
+                    phx-click="revoke"
+                    phx-value-id={b.id}
+                    data-confirm={revoke_confirm(b, Map.fetch!(@previews, b.id))}
+                    class="n-btn n-btn--xs n-btn--danger"
+                  >
+                    {if b.status == :revoked, do: "Finish revoke", else: "Revoke"}
+                  </button>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </.panel>
+
+      <div class="n-bld-pair n-bld-pair--bottom">
+        <.panel id="auto-paused" title="Auto-paused queues" body={false}>
+          <div class="n-panel__body">
+            <p class="n-panel__hint">
+              Queues a node took itself off because a host check failed. Each resumes on its own once the check passes; a queue an operator or a deploy paused is not listed.
             </p>
-            <code
-              id="enrolment-token"
-              class="mt-2 block select-all break-all rounded bg-base-100 px-2 py-1 font-mono"
-              phx-no-format
-            >{@token.value}</code>
+            <p :if={@auto_paused == []} class="n-panel__hint">
+              No node has paused a build queue by itself.
+            </p>
           </div>
-        </div>
-      </section>
-
-      <section id="admin-builders" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-lg">Builders</h2>
-          <div class="overflow-x-auto">
-            <table id="builders" class="table table-sm">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Status</th>
-                  <th>Slots</th>
-                  <th>Last seen</th>
-                  <th>Agent</th>
-                  <th>Arch</th>
-                  <th>Egress</th>
-                  <th>Publishing</th>
-                  <th>Cert expires</th>
-                  <th>Runs</th>
-                  <th>Last 24 h</th>
-                  <th></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :if={@builders == []}>
-                  <td colspan="12" class="text-sm text-base-content/60">
-                    No builders are enrolled.
-                  </td>
-                </tr>
-                <tr :for={b <- @builders} id={"builder-#{b.id}"}>
-                  <td class="font-medium">{b.name}</td>
-                  <td>
-                    <span class={[
-                      "badge badge-sm",
-                      if(b.status == :revoked, do: "badge-error", else: "badge-success")
-                    ]}>
-                      {b.status}
-                    </span>
-                  </td>
-                  <td>{b.slots}</td>
-                  <td class="whitespace-nowrap">{age(b.last_seen_at, @now)}</td>
-                  <td class="font-mono text-xs">{b.last_version || "-"}</td>
-                  <td id={"builder-arch-#{b.id}"} class="whitespace-nowrap">
-                    {b.arch || "-"}
-                    <span :if={no_image_for?(@remote.image, b.arch)} class="text-warning">
-                      (no image)
-                    </span>
-                  </td>
-                  <td>{b.egress_status || "unknown"}</td>
-                  <td>
-                    <button
-                      id={"toggle-publishing-#{b.id}"}
-                      type="button"
-                      phx-click="toggle_publishing"
-                      phx-value-id={b.id}
-                      phx-value-publishing={to_string(!b.publishing)}
-                      disabled={b.status == :revoked}
-                      class={[
-                        "btn btn-xs whitespace-nowrap",
-                        if(b.publishing, do: "btn-success", else: "btn-ghost")
-                      ]}
-                    >
-                      {if b.publishing, do: "Publishing", else: "Not publishing"}
-                    </button>
-                  </td>
-                  <td class="whitespace-nowrap">{format_datetime(b.cert_expires_at)}</td>
-                  <td>{Map.get(@runs, b.id, 0)}</td>
-                  <td id={"throughput-#{b.id}"} class="whitespace-nowrap">
-                    {throughput_line(Map.get(@throughput, b.id))}
-                  </td>
-                  <td class="text-right">
-                    <button
-                      :if={b.status != :revoked or @previews[b.id].runs > 0}
-                      id={"revoke-#{b.id}"}
-                      type="button"
-                      phx-click="revoke"
-                      phx-value-id={b.id}
-                      data-confirm={revoke_confirm(b, Map.fetch!(@previews, b.id))}
-                      class="btn btn-xs btn-error whitespace-nowrap"
-                    >
-                      {if b.status == :revoked, do: "Finish revoke", else: "Revoke"}
-                    </button>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </div>
-      </section>
-
-      <section id="auto-paused" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-lg">Auto-paused queues</h2>
-          <p class="text-sm text-base-content/70">
-            Queues a node took itself off because a host check failed. Each resumes on its own once the check passes; a queue an operator or a deploy paused is not listed.
-          </p>
-          <p :if={@auto_paused == []} class="text-sm text-base-content/60">
-            No node has paused a build queue by itself.
-          </p>
-          <div :if={@auto_paused != []} class="overflow-x-auto">
-            <table class="table table-sm">
+          <div :if={@auto_paused != []} class="n-tblbox">
+            <table class="n-lt">
               <thead>
                 <tr>
                   <th>Node</th>
@@ -481,33 +480,32 @@ defmodule PortalWeb.Admin.BuildersLive do
               </thead>
               <tbody>
                 <tr :for={p <- @auto_paused}>
-                  <td class="font-mono text-xs">{p.node}</td>
-                  <td class="font-mono text-xs">{p.queue}</td>
-                  <td class="text-sm">{p.reason}</td>
-                  <td class="whitespace-nowrap">{age(p.since, @now)}</td>
+                  <td class="n-lt__mono">{p.node}</td>
+                  <td class="n-lt__mono">{p.queue}</td>
+                  <td class="n-lt__wrap">{p.reason}</td>
+                  <td>{age(p.since, @now)}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        </.panel>
 
-      <section id="admin-leases" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-lg">Recent leases</h2>
-          <p id="lease-counts" class="text-sm text-base-content/70">
-            {@counts.queued} queued, {@counts.leased} leased, {@counts.uploading} uploading, {@counts.done} done, {@counts.failed} failed.
-          </p>
-          <div class="overflow-x-auto">
-            <table id="leases" class="table table-sm">
+        <.panel id="admin-leases" title="Recent leases" body={false}>
+          <:aside>
+            <span id="lease-counts" class="n-lab">
+              {@counts.queued} queued, {@counts.leased} leased, {@counts.uploading} uploading, {@counts.done} done, {@counts.failed} failed.
+            </span>
+          </:aside>
+          <div class="n-tblbox">
+            <table id="leases" class="n-lt">
               <thead>
                 <tr>
                   <th>Package</th>
                   <th>State</th>
                   <th>Phase</th>
                   <th>Builder</th>
-                  <th>Attempt</th>
-                  <th>Uploaded</th>
+                  <th class="n-lt__num">Attempt</th>
+                  <th class="n-lt__num">Uploaded</th>
                   <th>Heartbeat</th>
                   <th>Log</th>
                   <th></th>
@@ -515,34 +513,31 @@ defmodule PortalWeb.Admin.BuildersLive do
               </thead>
               <tbody>
                 <tr :if={@leases == []}>
-                  <td colspan="9" class="text-sm text-base-content/60">No remote leases yet.</td>
+                  <td colspan="9" class="n-lt__empty">No remote leases yet.</td>
                 </tr>
                 <tr :for={l <- @leases} id={"lease-#{l.id}"}>
-                  <td class="whitespace-nowrap">
-                    <span class="font-medium">{l.package}</span>
-                    <span class="font-mono text-xs text-base-content/60">{l.version}</span>
+                  <td>
+                    <span class="n-lt__pkg">{l.package}</span>
+                    <span class="n-lt__mono n-bld-version">{l.version}</span>
                   </td>
                   <td>
-                    <span class={["badge badge-sm", lease_badge(l.state)]}>{l.state}</span>
+                    <span class={["n-pill", lease_pill(l.state)]}>{l.state}</span>
                   </td>
-                  <td>{l.phase || "-"}</td>
-                  <td>{Map.get(@builder_names, l.builder_id, "-")}</td>
-                  <td>{l.attempt}/{l.max_attempts}</td>
-                  <td class="whitespace-nowrap">{mib(l.bytes_uploaded)} MiB</td>
-                  <td class="whitespace-nowrap">{age(l.heartbeat_at, @now)}</td>
-                  <td>
-                    <details :if={l.log_tail || l.error} id={"lease-log-#{l.id}"}>
-                      <summary class="cursor-pointer text-xs">{l.error || "log"}</summary>
-                      <pre
-                        :if={l.log_tail}
-                        class="mt-2 max-h-64 max-w-xl overflow-auto whitespace-pre-wrap rounded bg-base-200 p-2 text-xs"
-                      >{l.log_tail}</pre>
+                  <td class="n-lt__mono">{l.phase || "-"}</td>
+                  <td class="n-lt__mono">{Map.get(@builder_names, l.builder_id, "-")}</td>
+                  <td class="n-lt__num n-lt__mono">{l.attempt}/{l.max_attempts}</td>
+                  <td class="n-lt__num n-lt__mono">{mib(l.bytes_uploaded)} MiB</td>
+                  <td>{age(l.heartbeat_at, @now)}</td>
+                  <td class="n-lt__wrap">
+                    <details :if={l.log_tail || l.error} id={"lease-log-#{l.id}"} class="n-bld-log">
+                      <summary>{l.error || "log"}</summary>
+                      <pre :if={l.log_tail}>{l.log_tail}</pre>
                     </details>
                   </td>
-                  <td class="text-right">
+                  <td class="n-lt__num">
                     <div
                       :if={l.state in [:failed, :queued] and l.error != Leases.requeued_locally()}
-                      class="flex justify-end gap-1"
+                      class="n-bld-actions"
                     >
                       <button
                         :if={l.state == :failed and l.error != "non-Hex dep"}
@@ -550,7 +545,7 @@ defmodule PortalWeb.Admin.BuildersLive do
                         type="button"
                         phx-click="requeue"
                         phx-value-id={l.id}
-                        class="btn btn-xs btn-ghost whitespace-nowrap"
+                        class="n-btn n-btn--xs n-btn--ghost"
                       >
                         Requeue
                       </button>
@@ -559,7 +554,7 @@ defmodule PortalWeb.Admin.BuildersLive do
                         type="button"
                         phx-click="requeue_local"
                         phx-value-id={l.id}
-                        class="btn btn-xs btn-ghost whitespace-nowrap"
+                        class="n-btn n-btn--xs n-btn--ghost"
                       >
                         Requeue locally
                       </button>
@@ -569,11 +564,14 @@ defmodule PortalWeb.Admin.BuildersLive do
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        </.panel>
+      </div>
     </.admin_layout>
     """
   end
+
+  # The options the routing form offers, in the order the select had them.
+  defp remote_modes, do: [{"Auto (above the backlog)", "auto"}, {"On", "on"}, {"Off", "off"}]
 
   defp throughput_line(nil), do: "-"
   defp throughput_line(%{done: done, failed: failed}), do: "#{done} done, #{failed} failed"

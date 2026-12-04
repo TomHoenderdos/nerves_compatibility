@@ -10,6 +10,7 @@ defmodule PortalWeb.Admin.NotPrecompiledLive do
   use PortalWeb, :live_view
 
   import PortalWeb.AdminComponents
+  import PortalWeb.AdminKit
 
   alias Portal.Catalog.{NotPrecompiled, SkipReasons}
 
@@ -103,132 +104,126 @@ defmodule PortalWeb.Admin.NotPrecompiledLive do
         Why packages have no precompiled build: each package's newest skipped or failed toolchain build, by root cause.
       </:subtitle>
 
-      <section id="np-classes" class="grid grid-cols-2 gap-3 sm:grid-cols-3">
-        <p :if={@classes == []} class="text-sm text-base-content/60">No skipped builds.</p>
+      <div id="np-classes" class="n-np-causes" role="group" aria-label="Cause">
+        <p :if={@classes == []} class="n-panel__hint">No skipped builds.</p>
         <.link
           :for={c <- @classes}
           id={"np-class-#{c.class}"}
           patch={view_path(c.class, nil, nil)}
-          class={[
-            "card border bg-base-100 shadow-sm transition hover:border-primary",
-            if(c.class == @class, do: "border-primary", else: "border-base-300")
-          ]}
+          aria-current={if c.class == @class, do: "true"}
+          class={["n-btn n-btn--xs", c.class != @class && "n-btn--ghost"]}
         >
-          <div class="card-body gap-1 p-4">
-            <span class="text-xs font-medium text-base-content/60">
-              {SkipReasons.label(c.class)}
-            </span>
-            <span class="text-2xl font-semibold">{number(c.packages)}</span>
-            <span class="text-xs text-base-content/60">
-              packages, {number(c.downloads)} recent downloads
-            </span>
-          </div>
+          {SkipReasons.label(c.class)} · {number(c.packages)}
+          <span class="n-np-causes__sub">
+            packages, {number(c.downloads)} recent downloads
+          </span>
         </.link>
-      </section>
+      </div>
 
-      <section id="np-blockers" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-base">Top blocking dependencies</h2>
-          <p class="text-xs text-base-content/60">
-            Closure dependencies whose own compile observed the host. Fixing one upstream unblocks every package here.
-          </p>
-          <div class="overflow-x-auto">
-            <table class="table table-sm">
+      <div class="n-np-pair">
+        <.panel id="np-blockers" title="Top blocking dependencies" body={false}>
+          <div class="n-panel__body">
+            <p class="n-panel__hint">
+              Closure dependencies whose own compile observed the host. Fixing one upstream unblocks every package here.
+            </p>
+          </div>
+          <div class="n-tblbox">
+            <table class="n-lt">
               <thead>
                 <tr>
                   <th>Dependency</th>
-                  <th>Packages blocked</th>
+                  <th class="n-lt__num">Packages blocked</th>
                   <th>Most downloaded</th>
                 </tr>
               </thead>
               <tbody>
                 <tr :if={@blockers == []}>
-                  <td colspan="3" class="text-sm text-base-content/60">None.</td>
+                  <td colspan="3" class="n-lt__empty">None.</td>
                 </tr>
                 <tr :for={b <- @blockers} id={"np-blocker-#{b.blocker}"}>
-                  <td class="font-medium">
-                    <.link patch={view_path(nil, nil, b.blocker)} class="link link-hover">
+                  <td>
+                    <.link patch={view_path(nil, nil, b.blocker)} class="n-lt__pkg">
                       {b.blocker}
                     </.link>
                   </td>
-                  <td>{number(b.packages)}</td>
-                  <td class="text-sm">{Enum.join(b.sample, ", ")}</td>
+                  <td class="n-lt__num">{number(b.packages)}</td>
+                  <td class="n-lt__wrap">{Enum.join(b.sample, ", ")}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        </.panel>
 
-      <section id="np-env" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-base">Env vars read at compile time</h2>
-          <div class="overflow-x-auto">
-            <table class="table table-sm">
+        <.panel id="np-env" title="Env vars read at compile time" body={false}>
+          <div class="n-tblbox">
+            <table class="n-lt">
               <thead>
                 <tr>
                   <th>Variable</th>
-                  <th>Packages</th>
+                  <th class="n-lt__num">Packages</th>
                 </tr>
               </thead>
               <tbody>
                 <tr :if={@env_vars == []}>
-                  <td colspan="2" class="text-sm text-base-content/60">None.</td>
+                  <td colspan="2" class="n-lt__empty">None.</td>
                 </tr>
                 <tr :for={e <- @env_vars} id={"np-env-#{e.detail || "unnamed"}"}>
-                  <td class="font-mono text-sm">
-                    <.link
-                      :if={e.detail}
-                      patch={view_path(:env_read, e.detail, nil)}
-                      class="link link-hover"
-                    >
+                  <td class="n-lt__mono">
+                    <.link :if={e.detail} patch={view_path(:env_read, e.detail, nil)}>
                       {e.detail}
                     </.link>
-                    <span :if={!e.detail} class="text-base-content/60">(unnamed)</span>
+                    <span :if={!e.detail} class="n-np-muted">(unnamed)</span>
                   </td>
-                  <td>{number(e.packages)}</td>
+                  <td class="n-lt__num">{number(e.packages)}</td>
                 </tr>
               </tbody>
             </table>
           </div>
-        </div>
-      </section>
+        </.panel>
+      </div>
 
-      <section id="np-packages" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-base">Packages</h2>
-
-          <.form
-            for={@filter_form}
-            id="np-filter"
-            phx-change="filter"
-            class="grid gap-2 sm:grid-cols-3"
-          >
-            <.input
-              field={@filter_form[:class]}
-              type="select"
-              label="Cause"
-              prompt="Any"
-              options={Enum.map(@classes, &{SkipReasons.label(&1.class), &1.class})}
-            />
-            <.input
-              field={@filter_form[:detail]}
-              type="select"
-              label="Detail"
-              prompt="Any"
-              disabled={is_nil(@class)}
-              options={for d <- @details, d.detail, do: {"#{d.detail} (#{d.packages})", d.detail}}
-            />
-            <.input
-              field={@filter_form[:blocker]}
-              type="select"
-              label="Blocking dependency"
-              prompt="Any"
-              options={@blocker_options}
-            />
+      <.panel id="np-packages" title="Packages" body={false}>
+        <div class="n-panel__body">
+          <.form for={@filter_form} id="np-filter" phx-change="filter" class="n-adm__form">
+            <label class="n-adm__field n-np-filter" for={@filter_form[:class].id}>
+              <span class="n-lab">Cause</span>
+              <select id={@filter_form[:class].id} name={@filter_form[:class].name} class="n-select">
+                <option value="">Any</option>
+                {Phoenix.HTML.Form.options_for_select(
+                  Enum.map(@classes, &{SkipReasons.label(&1.class), &1.class}),
+                  @filter_form[:class].value
+                )}
+              </select>
+            </label>
+            <label class="n-adm__field n-np-filter" for={@filter_form[:detail].id}>
+              <span class="n-lab">Detail</span>
+              <select
+                id={@filter_form[:detail].id}
+                name={@filter_form[:detail].name}
+                class="n-select"
+                disabled={is_nil(@class)}
+              >
+                <option value="">Any</option>
+                {Phoenix.HTML.Form.options_for_select(
+                  for(d <- @details, d.detail, do: {"#{d.detail} (#{d.packages})", d.detail}),
+                  @filter_form[:detail].value
+                )}
+              </select>
+            </label>
+            <label class="n-adm__field n-np-filter" for={@filter_form[:blocker].id}>
+              <span class="n-lab">Blocking dependency</span>
+              <select
+                id={@filter_form[:blocker].id}
+                name={@filter_form[:blocker].name}
+                class="n-select"
+              >
+                <option value="">Any</option>
+                {Phoenix.HTML.Form.options_for_select(@blocker_options, @filter_form[:blocker].value)}
+              </select>
+            </label>
           </.form>
 
-          <p id="np-count" class="text-sm text-base-content/70">
+          <p id="np-count" class="n-panel__hint">
             {number(@packages)} packages, {number(@total)} skip reasons<span :if={
               @total > length(@list)
             }>, the {length(@list)} most downloaded shown</span>.
@@ -236,52 +231,48 @@ defmodule PortalWeb.Admin.NotPrecompiledLive do
               :if={@class || @detail || @blocker}
               id="np-clear"
               patch={~p"/admin/not-precompiled"}
-              class="link link-hover ml-2"
+              class="n-np-clear"
             >
               Clear filters
             </.link>
           </p>
-
-          <div class="overflow-x-auto">
-            <table class="table table-sm">
-              <thead>
-                <tr>
-                  <th>Package</th>
-                  <th>Version</th>
-                  <th>Toolchains</th>
-                  <th>Downloads</th>
-                  <th>Cause</th>
-                </tr>
-              </thead>
-              <tbody id="np-rows">
-                <tr :if={@list == []}>
-                  <td colspan="5" class="text-sm text-base-content/60">No packages match.</td>
-                </tr>
-                <tr :for={{row, i} <- Enum.with_index(@list)} id={"np-row-#{row.package}-#{i}"}>
-                  <td class="font-medium">
-                    <.link navigate={~p"/packages/#{row.package}"} class="link link-hover">
-                      {row.package}
-                    </.link>
-                  </td>
-                  <td class="whitespace-nowrap">{row.version}</td>
-                  <td class="whitespace-nowrap text-xs">{Enum.join(row.toolchains, ", ")}</td>
-                  <td>{number(row.downloads)}</td>
-                  <td class="text-sm">
-                    <details>
-                      <summary class="cursor-pointer" title={row.reason}>
-                        {cause(row)}
-                      </summary>
-                      <code class="mt-1 block whitespace-pre-wrap break-all text-xs text-base-content/70">
-                        {row.reason || "(no reason)"}
-                      </code>
-                    </details>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
         </div>
-      </section>
+
+        <div class="n-tblbox">
+          <table class="n-lt">
+            <thead>
+              <tr>
+                <th>Package</th>
+                <th>Version</th>
+                <th>Toolchains</th>
+                <th class="n-lt__num">Downloads</th>
+                <th>Cause</th>
+              </tr>
+            </thead>
+            <tbody id="np-rows">
+              <tr :if={@list == []}>
+                <td colspan="5" class="n-lt__empty">No packages match.</td>
+              </tr>
+              <tr :for={{row, i} <- Enum.with_index(@list)} id={"np-row-#{row.package}-#{i}"}>
+                <td>
+                  <.link navigate={~p"/packages/#{row.package}"} class="n-lt__pkg">
+                    {row.package}
+                  </.link>
+                </td>
+                <td class="n-lt__mono">{row.version}</td>
+                <td class="n-lt__mono">{Enum.join(row.toolchains, ", ")}</td>
+                <td class="n-lt__num">{number(row.downloads)}</td>
+                <td class="n-lt__wrap">
+                  <details class="n-np-cause">
+                    <summary title={row.reason}>{cause(row)}</summary>
+                    <code>{row.reason || "(no reason)"}</code>
+                  </details>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </.panel>
     </.admin_layout>
     """
   end
