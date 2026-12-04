@@ -35,6 +35,10 @@ defmodule PortalWeb.PageControllerTest do
     assert html =~ ~s(<a class="n-header__signin" href="/login">Sign in</a>)
     refute html =~ ~s(href="/settings")
     refute html =~ "Log out"
+
+    # In the menu the burger opens once the header no longer fits one row.
+    doc = LazyHTML.from_document(html)
+    assert LazyHTML.query(doc, ~s(#site-menu a[href="/login"])) |> Enum.count() == 1
   end
 
   test "POST /requests/anonymous creates a pending manual-review request", %{conn: conn} do
