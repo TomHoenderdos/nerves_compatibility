@@ -650,27 +650,37 @@ a.n-tag:hover {
 /* Site header                                                            */
 /* ---------------------------------------------------------------------- */
 
-/* Wraps like the `/precompiled` header (`.header-bar` there): the bar and
-   both of its groups are wrapping flex rows, so a narrow screen puts the nav
-   on more lines and the right-hand group under the left one. No menu button
-   and no header breakpoint: the widest single item, the logo with its
-   wordmark (about 261px), fits a 320px screen inside the 20px gutters. */
-.n-header__bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px 24px;
-  min-height: 80px;
-  padding-block: 16px;
+/* One row in the look of the `/precompiled` header (`.header-bar` there:
+   its gaps, its 80px height, its link type) that never wraps. When the row
+   no longer fits, it folds in two steps: first the GitHub link drops its
+   word, then a burger takes the nav and the account links into a card
+   under the bar (DESIGN_SYSTEM.md section 6).
+
+   The steps are container queries on the bar, not media queries: on a
+   normal page (`--content: 1248px`) the bar is 1082px wide at a 1248px
+   screen and 1056px at 1440px and up, so only its own width says what
+   fits. Each account state has its own widths, because its links make the
+   row longer. The row, measured from the vendored fonts, with the GitHub
+   word / with its icon only: signed out 1024 / 964px, signed in
+   (`.n-header--member`) 1110 / 1050px, admin (`.n-header--admin`)
+   1178 / 1118px. Each step starts 16px or more before its row overflows. */
+
+/* Above the page, so the open menu covers what is under the header. */
+.n-header {
+  position: relative;
+  z-index: 20;
 }
 
-.n-header__left {
+/* The query container for the steps, and the open menu's anchor. */
+.n-header__bar {
+  container: n-header / inline-size;
+  position: relative;
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
-  gap: 16px 40px;
-  min-width: 0;
+  gap: 20px;
+  min-height: 80px;
+  padding-block: 16px;
 }
 
 .n-logo {
@@ -698,19 +708,35 @@ a.n-tag:hover {
   transform: rotate(-3deg) translateY(2px);
 }
 
-.n-nav {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 26px;
+/* Pushes "Request a scan" and the burger to the end of the bar once the
+   menu has left the row. While the menu is in the row, it takes that
+   space (`flex: 1`) and this margin is 0. */
+.n-header .n-logo {
+  margin-right: auto;
 }
 
-.n-header__right {
+/* The nav and the account links. In the row: all the space between the
+   logo (40px after it) and "Request a scan", the nav at its start and the
+   account links at its end, at least 24px apart. */
+.n-header__menu {
+  flex: 1;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  gap: 10px 20px;
-  min-width: 0;
+  justify-content: space-between;
+  gap: 24px;
+  margin-left: 20px;
+}
+
+.n-nav {
+  display: flex;
+  align-items: center;
+  gap: 26px;
+}
+
+.n-header__account {
+  display: flex;
+  align-items: center;
+  gap: 20px;
 }
 
 /* Every header link, and the "Log out" button, reads like a nav link. */
@@ -735,7 +761,7 @@ a.n-tag:hover {
 
 /* A flex box, so the "Log out" button centres with the links beside it
    instead of sitting on the body text's taller line. */
-.n-header__right form {
+.n-header__account form {
   display: flex;
 }
 
@@ -749,6 +775,163 @@ a.n-tag:hover {
   font-weight: 800;
   text-decoration: underline 2px;
   text-underline-offset: 6px;
+}
+
+/* Shown from step 2. Last in the bar (`order`), but before the menu in the
+   page, so the menu follows the button that opens it. */
+.n-header__burger {
+  display: none;
+  order: 1;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.n-header__burger:hover {
+  background: rgba(38, 34, 31, .06);
+}
+
+/* Step 1: the GitHub link keeps only its icon. Its `aria-label` keeps the
+   name for screen readers. */
+@container n-header (width < 1040px) {
+  .n-header__ghlabel {
+    display: none;
+  }
+}
+
+@container n-header (width < 1130px) {
+  .n-header--member .n-header__ghlabel {
+    display: none;
+  }
+}
+
+@container n-header (width < 1200px) {
+  .n-header--admin .n-header__ghlabel {
+    display: none;
+  }
+}
+
+/* Step 2: the menu leaves the row and the burger opens it. */
+@container n-header (width < 980px) {
+  .n-header__menu {
+    display: none;
+  }
+
+  .n-header__burger {
+    display: grid;
+  }
+}
+
+@container n-header (width < 1070px) {
+  .n-header--member .n-header__menu {
+    display: none;
+  }
+
+  .n-header--member .n-header__burger {
+    display: grid;
+  }
+}
+
+@container n-header (width < 1140px) {
+  .n-header--admin .n-header__menu {
+    display: none;
+  }
+
+  .n-header--admin .n-header__burger {
+    display: grid;
+  }
+}
+
+/* The open menu: an ink card under the bar, as wide as the content, one
+   link per line, the account links under a rule. These rules hang on
+   `.is-open` alone, so a menu still open when the window grows past step 2
+   stays a card, with its button, until it is closed. */
+.n-header.is-open .n-header__menu {
+  position: absolute;
+  top: calc(100% - 8px);
+  left: var(--gutter);
+  right: var(--gutter);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  margin: 0;
+  padding: 10px;
+  background: var(--card);
+  border: 2px solid var(--ink);
+  border-radius: 14px;
+  box-shadow: 6px 6px 0 var(--ink);
+}
+
+.n-header.is-open .n-header__burger {
+  display: grid;
+}
+
+.n-header.is-open .n-nav, .n-header.is-open .n-header__account {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+}
+
+.n-header.is-open .n-header__account {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+
+.n-header.is-open :is(.n-nav a, .n-header__gh, .n-header__signin) {
+  padding: 12px 14px;
+  border-radius: 8px;
+  font-size: 17px;
+  text-align: left;
+}
+
+.n-header.is-open :is(.n-nav a, .n-header__gh, .n-header__signin):hover {
+  background: var(--sheet);
+}
+
+.n-header.is-open .n-nav a.is-on {
+  text-decoration: none;
+  background: var(--sky-tint);
+}
+
+/* "Log out" fills its line, like the links above it. */
+.n-header.is-open .n-header__account button {
+  flex: 1;
+}
+
+.n-header.is-open .n-header__ghlabel {
+  display: inline;
+}
+
+/* Phones: "Request a scan" goes (the footer has it), and a smaller logo
+   leaves room for the burger on a 320px screen: 116 + 10 + 86.8
+   ("compatibility" at 20px) + 12 + 44 = 268.8px of the 277.3px there. */
+@media (max-width: 719.98px) {
+  .n-header__bar {
+    gap: 12px;
+  }
+
+  .n-header__cta {
+    display: none;
+  }
+
+  .n-header .n-logo {
+    gap: 10px;
+  }
+
+  .n-header .n-logo img {
+    width: 116px;
+    height: 25px;
+  }
+
+  .n-header .n-logo__prod {
+    font-size: 20px;
+  }
 }
 
 /* ---------------------------------------------------------------------- */

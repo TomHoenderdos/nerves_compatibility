@@ -165,7 +165,9 @@ human-readable (`71.3 MB`, not `71325267`).
   stacking under 1024px.
 - Breakpoints: 1180px (the package table drops columns), 1024px (layout
   stacks), 960px (tables with the target grid stack), 720px (phone type
-  sizes). The header has none: it wraps (section 6).
+  sizes; the header drops "Request a scan" and shrinks its logo). The
+  header's two steps follow the width of its own bar, not of the screen
+  (section 6).
 - Radius: 16px cards (`--radius`), 18px flat cards, 12px buttons, 10px small
   buttons and inputs, 6px tags, 999px chips and pills.
 
@@ -184,16 +186,40 @@ Soft blur shadows are not used, except the stacked-paper illustration.
 
 Every component below exists on nerves-project.org unless marked **NCC**.
 
-- **Site header** (`.site-header`): logo + nav left; GitHub (icon and word),
-  the account links and one primary button right. At least 80px high with
-  16px block padding, not sticky. Nav links 600 16/20 in `--ink`, blue on
-  hover; the right-hand links use the same type. Active link: 800 weight,
-  blue, 2px underline. No burger and no breakpoint: the bar and both groups
-  wrap (`flex-wrap`, as on `/precompiled`). Gaps: bar 16px 24px, left group
-  16px 40px, nav 10px 26px, right group 10px 20px. On a narrow screen the
-  nav flows onto more lines and the right group drops under the left one,
-  left-aligned. The widest single item (logo + wordmark, about 261px) fits a
-  320px screen inside the 20px gutters.
+- **Site header** (`.site-header`): one row that never wraps. Logo + nav
+  left; GitHub (icon and word), the account links and one primary button
+  right. At least 80px high with 16px block padding, not sticky. Nav links
+  600 16/20 in `--ink`, blue on hover; the right-hand links use the same
+  type. Active link: 800 weight, blue, 2px underline. Gaps as on
+  `/precompiled`: 40px logo to nav, 26px in the nav, at least 24px from the
+  nav to the account links, 20px between the right-hand items. When the row
+  no longer fits, it folds in two steps:
+  1. The GitHub link keeps only its icon (`aria-label="GitHub"` keeps its
+     name).
+  2. A burger takes the nav and the account links (GitHub, then Sign in, or
+     Settings, Log out and Admin) into an ink card under the bar: as wide as
+     the content, one link per line, the account links under a rule. The bar
+     keeps the logo, "Request a scan" and the burger.
+
+  Below 720px "Request a scan" also goes (the footer has it) and the logo
+  shrinks to 116x25 with a 20px wordmark, so the bar fits a 320px screen
+  (269 of 277px). The steps are container queries on the bar, because the
+  bar of a normal page is 1056-1082px wide on every desktop screen, and each
+  account state has its own pair: its row, measured from the vendored fonts,
+  plus at least 16px, rounded up to 10.
+
+  | Account state | Row: word / icon only | Icon only below | Burger below |
+  |---|---|---|---|
+  | Signed out | 1024 / 964px | 1040px | 980px |
+  | Signed in (`.n-header--member`) | 1110 / 1050px | 1130px | 1070px |
+  | Admin (`.n-header--admin`) | 1178 / 1118px | 1200px | 1140px |
+
+  These are bar widths. Below a 1248px screen the bar is 86.7% of the
+  screen, so a signed-out visitor sees the GitHub icon alone below about
+  1200px and the burger below about 1131px. From a 1440px screen up the bar
+  is 1056px on a normal page, where a signed-in visitor gets the burger and
+  an admin gets it at every width, and 1248px on a wide page (home,
+  packages), room for every state.
 - **Site footer** (`.site-footer`): `--paper-deep`, brand blurb + four link
   columns with mono headings, legal line, "Elixir ❤ Embedded" in Caveat.
 - **Buttons**: `.btn` primary blue with a 2px bottom edge; `.btn--ghost` with a
@@ -398,11 +424,16 @@ Argus findings stay admin-only.
 - **Layout.** One `Layouts.app` for every public page, including the
   controller pages that render `site_nav` themselves today, and a new footer.
   `/precompiled` moves onto the same root layout with its own header variant.
-- **Header.** `PortalWeb.SiteHeader` (`.n-header__bar`, `.n-header__left`,
-  `.n-nav`, `.n-header__right` in `site.css`) copies the `/precompiled`
-  `.header-bar`: wrapping flex rows, no JavaScript and no media query. The
-  account links (Sign in, or Settings, Log out and Admin) are in the header
-  once, at every width.
+- **Header.** `PortalWeb.SiteHeader` (`site.css`, "Site header"): the
+  bar (`.n-header__bar`, the `n-header` query container) holds the logo,
+  the burger (`#site-menu-toggle`: `JS.toggle_class("is-open")` on
+  `#site-header` and `aria-expanded`), the menu (`#site-menu`: `.n-nav` and
+  `.n-header__account`) and "Request a scan" (`.n-header__cta`). Each link
+  is in the page once: the open menu is the same markup restyled as a card.
+  The burger comes before the menu in the page, so the menu follows its
+  button; `order` draws it at the end of the bar. `account_class/1` adds
+  `.n-header--member` or `.n-header--admin`, which pick the wider rows'
+  widths.
 - **Precompiled logo** (chosen 2026-12-03). Mark: `docs/design/precompiled-mark.svg`,
   two filled paths, dark `#023641` under light `#17a5c4`; the dark piece's
   left and right edges are parallel; sharp corners use an 18-unit arc and the
