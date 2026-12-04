@@ -1,0 +1,29 @@
+name: Precompiled root expiry
+
+# Daily: fails when the newest committed root expires in under 30 days, so
+# a failed scheduled run mails the maintainer a month ahead. Deploys stop
+# only below 7 days (deploy.yml, job test).
+on:
+  schedule:
+    - cron: "17 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  expiry:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
+        with:
+          elixir-version: "1.20"
+          otp-version: "28"
+      - name: The newest root expires in more than 30 days
+        run: elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --warn-days 90 --fail-days 30

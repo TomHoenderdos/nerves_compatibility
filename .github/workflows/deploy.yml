@@ -65,6 +65,20 @@ jobs:
       - name: Run umbrella tests
         # Docker-backed firmware builds remain an explicit operator check.
         run: make test
+      - name: Precompiled root chain and expiry
+        # The committed root chain verifies end to end. A warning below 90
+        # days of the newest root's expiry; a failure below 7, which keeps
+        # main from deploying. The repository variable
+        # PRECOMPILED_ROOT_EXPIRY_GATE=off lifts the gate, an already expired
+        # root included; the chain must still verify. The daily scheduled
+        # check (precompiled-root.yml) is never lifted and keeps alerting.
+        env:
+          ROOT_EXPIRY_GATE: ${{ vars.PRECOMPILED_ROOT_EXPIRY_GATE }}
+        run: |
+          gate="--fail-days 7"
+          if [ "$ROOT_EXPIRY_GATE" = "off" ]; then gate="--fail-days 0 --allow-expired"; fi
+          # shellcheck disable=SC2086 # $gate is two or three words on purpose
+          elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --warn-days 90 $gate
       - name: Validate deployment scripts
         run: |
           # `bash -n a b` parses only `a` (the rest are its arguments): one file per call.
