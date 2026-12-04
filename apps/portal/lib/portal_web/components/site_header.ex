@@ -5,29 +5,35 @@ defmodule PortalWeb.SiteHeader do
   no other layout does. Not imported into `PortalWeb.html_helpers/0` (that
   would be circular, since this module `use`s `PortalWeb, :html`).
 
-  One row that never wraps: the logo, "Packages", the rest of the nav,
-  GitHub and the account links, then "Request a scan". When the row no
-  longer fits, the GitHub link first drops its word, then the burger
-  (`#site-menu-toggle`) takes the rest of the nav and the account links into
-  a card under the bar (`#site-menu`). "Packages" is not in that nav: it is
-  its own link in the bar (`.n-header__pkgs`), so it shows at every width
-  and the card never repeats it. The steps are container queries on the bar
-  in `site.css`, with one width per account state, which `account_class/1`
-  names: a signed-in row, and an admin's more, is wider than a signed-out
-  one.
+  One row that never wraps: the logo, then the main nav (Packages, Failures,
+  Stats, Precompiled), then GitHub and the account links. "Request a scan"
+  is not here: `/packages` and the footer link it. When the row no longer
+  fits it folds in three steps, each a container query on the bar in
+  `site.css`:
+
+    1. Failures and Stats leave the bar and the burger (`#site-menu-toggle`)
+       appears; its card (`#site-menu`) holds them.
+    2. The GitHub link drops its word.
+    3. Precompiled, GitHub and the account links leave the bar too; the bar
+       keeps the logo, Packages and the burger.
+
+  The card holds its own copy of every link that can leave the bar, each
+  hidden until the step that takes the bar's copy away, so at any width a
+  link shows in one place only. "Packages" never leaves the bar and has no
+  copy. The account links set how long the row is, so each account state
+  folds at its own bar widths; `account_class/1` names the state.
   """
 
   use PortalWeb, :html
 
-  # {label, href, atoms that mark this link active}. "Failures" answers to
-  # both `:clusters` and `:failing` until those pages merge (DESIGN_SYSTEM.md
-  # open question 3).
-  # "Packages" is not here: it stays in the bar at every width (`site_header/1`).
+  # {label, href, atoms that mark this link active, the step that moves it
+  # from the bar into the card}. "Failures" answers to both `:clusters` and
+  # `:failing` until those pages merge (DESIGN_SYSTEM.md open question 3).
+  # "Packages" is not here: it stays in the bar at every width.
   @nav_links [
-    {"Failures", "/failure_clusters", [:clusters, :failing]},
-    {"Stats", "/stats", [:stats]},
-    {"API", "/api/docs", [:api]},
-    {"Precompiled", "/precompiled", [:precompiled]}
+    {"Failures", "/failure_clusters", [:clusters, :failing], 1},
+    {"Stats", "/stats", [:stats], 1},
+    {"Precompiled", "/precompiled", [:precompiled], 3}
   ]
 
   attr :active, :atom, default: nil, doc: "the active nav item"
@@ -37,7 +43,6 @@ defmodule PortalWeb.SiteHeader do
     assigns =
       assigns
       |> assign(:nav_links, @nav_links)
-      |> assign(:github_url, Application.fetch_env!(:portal, :repo_url))
       |> assign(:account_class, account_class(assigns.current_user))
 
     ~H"""
@@ -48,18 +53,29 @@ defmodule PortalWeb.SiteHeader do
           <span class="n-logo__prod">compatibility</span>
         </a>
 
-        <%!-- Outside the menu, so it stays in the bar when the burger takes
-             the rest of the nav. --%>
-        <a
-          class={["n-header__pkgs", @active == :packages && "is-on"]}
-          href="/packages"
-          aria-current={if @active == :packages, do: "page"}
-        >
-          Packages
-        </a>
+        <nav id="site-nav" class="n-nav" aria-label="Main">
+          <a
+            class={["n-header__pkgs", @active == :packages && "is-on"]}
+            href="/packages"
+            aria-current={if @active == :packages, do: "page"}
+          >
+            Packages
+          </a>
+          <a
+            :for={{label, href, atoms, step} <- @nav_links}
+            href={href}
+            class={["n-nav__step#{step}", @active in atoms && "is-on"]}
+            aria-current={if @active in atoms, do: "page"}
+          >
+            {label}
+          </a>
+        </nav>
 
-        <%!-- Before the menu, so the menu follows the button that opens it;
-             CSS draws the button at the end of the row. --%>
+        <div class="n-header__account">
+          <.account_links active={@active} current_user={@current_user} />
+        </div>
+
+        <%!-- Before the card, so the card follows the button that opens it. --%>
         <button
           id="site-menu-toggle"
           type="button"
@@ -82,57 +98,67 @@ defmodule PortalWeb.SiteHeader do
           </svg>
         </button>
 
-        <div id="site-menu" class="n-header__menu">
-          <nav id="site-nav" class="n-nav" aria-label="Main">
-            <a
-              :for={{label, href, atoms} <- @nav_links}
-              href={href}
-              class={@active in atoms && "is-on"}
-              aria-current={if @active in atoms, do: "page"}
-            >
-              {label}
-            </a>
-          </nav>
-
-          <div class="n-header__account">
-            <a class="n-header__gh" href={@github_url} aria-label="GitHub">
-              <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"
-                />
-              </svg>
-              <span class="n-header__ghlabel">GitHub</span>
-            </a>
-            <%= if @current_user do %>
-              <a
-                class="n-header__signin"
-                href="/settings"
-                aria-current={if @active == :settings, do: "page"}
-              >
-                Settings
-              </a>
-              <form method="post" action="/logout">
-                <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
-                <button type="submit" class="n-header__signin">Log out</button>
-              </form>
-              <a :if={Portal.Accounts.admin?(@current_user)} class="n-header__signin" href="/admin">
-                Admin
-              </a>
-            <% else %>
-              <a class="n-header__signin" href="/login">Sign in</a>
-            <% end %>
+        <%!-- The card: a copy of each link that can leave the bar, shown
+             only from the step that hides the bar's copy (`site.css`). --%>
+        <nav id="site-menu" class="n-header__menu" aria-label="Menu">
+          <a
+            :for={{label, href, atoms, step} <- @nav_links}
+            href={href}
+            class={["n-menu__step#{step}", @active in atoms && "is-on"]}
+            aria-current={if @active in atoms, do: "page"}
+          >
+            {label}
+          </a>
+          <div class="n-menu__account">
+            <.account_links active={@active} current_user={@current_user} />
           </div>
-        </div>
-
-        <a class="n-btn n-btn--sm n-header__cta" href="/request-scan">Request a scan</a>
+        </nav>
       </div>
     </header>
     """
   end
 
-  # The account links set how wide the row is, so each state collapses at
-  # its own bar width (`site.css`, "Site header"). Signed out has no class.
+  # GitHub, then Sign in, or Settings / Log out / Admin: once in the bar and
+  # once in the card.
+  attr :active, :atom, required: true
+  attr :current_user, :any, required: true
+
+  defp account_links(assigns) do
+    assigns = assign(assigns, :github_url, Application.fetch_env!(:portal, :repo_url))
+
+    ~H"""
+    <a class="n-header__gh" href={@github_url} aria-label="GitHub">
+      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+        <path
+          fill="currentColor"
+          d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"
+        />
+      </svg>
+      <span class="n-header__ghlabel">GitHub</span>
+    </a>
+    <%= if @current_user do %>
+      <a
+        class="n-header__signin"
+        href="/settings"
+        aria-current={if @active == :settings, do: "page"}
+      >
+        Settings
+      </a>
+      <form method="post" action="/logout">
+        <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+        <button type="submit" class="n-header__signin">Log out</button>
+      </form>
+      <a :if={Portal.Accounts.admin?(@current_user)} class="n-header__signin" href="/admin">
+        Admin
+      </a>
+    <% else %>
+      <a class="n-header__signin" href="/login">Sign in</a>
+    <% end %>
+    """
+  end
+
+  # The account links set how wide the row is, so each state folds at its
+  # own bar widths (`site.css`, "Site header"). Signed out has no class.
   defp account_class(nil), do: nil
 
   defp account_class(user) do
