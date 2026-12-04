@@ -406,14 +406,18 @@
 
 .n-home-badge-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
   margin-top: auto;
 }
 
+/* Never squeezed: a narrow card wraps the link under it instead. */
 .n-home-badge-preview {
   display: inline-flex;
+  flex-shrink: 0;
+  white-space: nowrap;
   font: 700 12px/20px var(--sans);
   border-radius: 4px;
   overflow: hidden;
