@@ -256,6 +256,302 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
     end
   end
 
+  describe "draft, sign, add-signature end to end" do
+    setup %{tmp_dir: dir} do
+      k1 = Keys.generate()
+      ra = Keys.generate()
+      rb = Keys.generate()
+      b1 = Keys.generate()
+      roots = chain_dir!(dir, [v1(k1)])
+
+      for {name, k} <- [k1: k1, ra: ra, rb: rb, b1: b1],
+          do: Keys.write!(Path.join(dir, "#{name}.key"), k)
+
+      pub = &("=" <> Base.url_encode64(&1.public, padding: false))
+
+      draft_args =
+        [
+          "draft",
+          "--dir",
+          roots,
+          "--version",
+          "2",
+          "--root-key" <> pub.(ra),
+          "--root-key" <> pub.(rb),
+          "--root-threshold",
+          "1",
+          "--batch-key" <> pub.(b1),
+          "--batch-threshold",
+          "1",
+          "--out",
+          Path.join(dir, "v2.payload")
+        ]
+
+      %{dir: dir, roots: roots, k1: k1, ra: ra, rb: rb, b1: b1, pub: pub, draft_args: draft_args}
+    end
+
+    test "draft writes the next root, a year from now, and prints what changes", ctx do
+      assert %{code: 0, out: out} = run(ctx.draft_args)
+      payload = File.read!(Path.join(ctx.dir, "v2.payload"))
+      next = JSON.decode!(payload)
+      assert next["version"] == 2
+      {:ok, issued, _} = DateTime.from_iso8601(next["issued"])
+      {:ok, expires, _} = DateTime.from_iso8601(next["expires"])
+      assert DateTime.diff(expires, issued, :day) == 365
+      assert abs(DateTime.diff(issued, DateTime.utc_now())) < 60
+
+      assert next["roles"]["root"] == %{
+               "keyids" => [ctx.ra.keyid, ctx.rb.keyid],
+               "threshold" => 1
+             }
+
+      assert next["roles"]["batch"] == %{"keyids" => [ctx.b1.keyid], "threshold" => 1}
+      refute Map.has_key?(next["roles"], "offline")
+
+      assert Map.keys(next["keys"]) |> Enum.sort() ==
+               Enum.sort([ctx.ra.keyid, ctx.rb.keyid, ctx.b1.keyid])
+
+      assert out =~ "    - #{ctx.k1.keyid} (removed)"
+      assert out =~ "    + #{ctx.ra.keyid} (added)"
+
+      assert out =~
+               "payload sha256: #{Base.encode16(:crypto.hash(:sha256, payload), case: :lower)}"
+    end
+
+    test "draft refuses what the policy forbids", ctx do
+      out_at = fn args ->
+        i = Enum.find_index(args, &(&1 == "--out"))
+
+        List.replace_at(
+          args,
+          i + 1,
+          Path.join(ctx.dir, "x-#{System.unique_integer([:positive])}")
+        )
+      end
+
+      for {args, why} <- [
+            {List.replace_at(ctx.draft_args, 4, "3"), "--version must be 2"},
+            {ctx.draft_args ++ ["--days", "366"], "--days must be 1..365"},
+            {List.replace_at(ctx.draft_args, 8, "3"), "the root threshold 3 is not 1..2"},
+            {ctx.draft_args ++ ["--root-threshold", "0"], "the root threshold 0"},
+            {List.replace_at(ctx.draft_args, 9, "--batch-key" <> ctx.pub.(ctx.ra)),
+             "named by more than one role"},
+            {ctx.draft_args ++ ["--offline-key" <> ctx.pub.(ctx.b1), "--offline-threshold", "1"],
+             "named by more than one role"},
+            {List.replace_at(ctx.draft_args, 9, "--batch-key=AAAA"), "not a 32-byte base64url"},
+            {ctx.draft_args ++ ["--root-key" <> ctx.pub.(ctx.ra)], "names #{ctx.ra.keyid} twice"}
+          ] do
+        %{code: code, err: err} = run(out_at.(args))
+        assert code in [1, 64], why
+        assert err =~ why
+      end
+    end
+
+    test "draft takes a key whose base64url starts with a dash, in the = form", ctx do
+      dashed =
+        Stream.repeatedly(&Keys.generate/0)
+        |> Enum.find(&String.starts_with?(Base.url_encode64(&1.public, padding: false), "-"))
+
+      args = List.replace_at(ctx.draft_args, 9, "--batch-key" <> ctx.pub.(dashed))
+      assert %{code: 0} = run(args)
+    end
+
+    test "draft can add an offline role with a key of its own", ctx do
+      off = Keys.generate()
+
+      assert %{code: 0} =
+               run(
+                 ctx.draft_args ++ ["--offline-key" <> ctx.pub.(off), "--offline-threshold", "1"]
+               )
+
+      next = JSON.decode!(File.read!(Path.join(ctx.dir, "v2.payload")))
+      assert next["roles"]["offline"] == %{"keyids" => [off.keyid], "threshold" => 1}
+    end
+
+    test "sign shows the diff and stops before it opens any key without --confirm", ctx do
+      %{code: 0} = run(ctx.draft_args)
+
+      sign = [
+        "sign",
+        "--dir",
+        ctx.roots,
+        "--payload",
+        Path.join(ctx.dir, "v2.payload"),
+        "--key",
+        "/nonexistent/ra.key",
+        "--out",
+        Path.join(ctx.dir, "v2.partial.json")
+      ]
+
+      assert %{code: 2, out: out, err: err} = run(sign)
+      assert out =~ "root v1 -> v2"
+      assert err =~ "--confirm "
+      refute err =~ "nonexistent"
+      assert %{code: 2, err: err} = run(sign ++ ["--confirm", "0000000000000000"])
+      assert err =~ "does not match"
+      refute File.exists?(Path.join(ctx.dir, "v2.partial.json"))
+    end
+
+    test "a new root key signs, the current root key's signature is added, the chain verifies",
+         ctx do
+      %{code: 0} = run(ctx.draft_args)
+      payload_path = Path.join(ctx.dir, "v2.payload")
+      payload = File.read!(payload_path)
+
+      confirm =
+        payload
+        |> then(&:crypto.hash(:sha256, &1))
+        |> Base.encode16(case: :lower)
+        |> String.slice(0, 16)
+
+      partial = Path.join(ctx.dir, "v2.partial.json")
+      final = Path.join(ctx.dir, "v2.json")
+
+      # The new root key from stdin, as a password manager's command line pipes it.
+      %{code: 0, out: out} =
+        run(
+          [
+            "sign",
+            "--dir",
+            ctx.roots,
+            "--payload",
+            payload_path,
+            "--key",
+            "-",
+            "--out",
+            partial,
+            "--confirm",
+            confirm
+          ],
+          File.read!(Path.join(ctx.dir, "ra.key"))
+        )
+
+      assert out =~ "signed by #{ctx.ra.keyid}"
+      assert out =~ "v1's root role (the chain): 0 of 1 MISSING"
+      assert out =~ "v2's root role (its own): 1 of 1 ok"
+      refute out =~ private_b64(ctx.ra)
+
+      # The current root key's signature, as `RootCosign.sign_file/3` returns it.
+      k1_sig = JSON.encode!(PrecompiledRoot.signature(payload, ctx.k1))
+
+      %{code: 0, out: out} =
+        run([
+          "add-signature",
+          "--dir",
+          ctx.roots,
+          "--payload",
+          payload_path,
+          "--envelope",
+          partial,
+          "--signature",
+          k1_sig,
+          "--out",
+          final
+        ])
+
+      assert out =~ "v1's root role (the chain): 1 of 1 ok"
+      assert %{code: 0, out: out} = run(["verify", "--dir", ctx.roots, "--candidate", final])
+      assert out =~ "v2 ok"
+
+      # And the portal's own chain rule agrees.
+      {:ok, v1_root, _} = Root.verify_self(File.read!(Path.join(ctx.roots, "1.json")))
+      assert {:ok, %{"version" => 2}, ^payload} = Root.follows(File.read!(final), v1_root)
+    end
+
+    test "sign refuses a key in neither root role, and a second signature by one key", ctx do
+      %{code: 0} = run(ctx.draft_args)
+      payload_path = Path.join(ctx.dir, "v2.payload")
+
+      confirm =
+        payload_path
+        |> File.read!()
+        |> then(&:crypto.hash(:sha256, &1))
+        |> Base.encode16(case: :lower)
+        |> String.slice(0, 16)
+
+      base = ["sign", "--dir", ctx.roots, "--payload", payload_path, "--confirm", confirm]
+
+      assert %{code: 1, err: err} =
+               run(
+                 base ++
+                   ["--key", Path.join(ctx.dir, "b1.key"), "--out", Path.join(ctx.dir, "a.json")]
+               )
+
+      assert err =~ "in neither"
+
+      %{code: 0} =
+        run(
+          base ++ ["--key", Path.join(ctx.dir, "ra.key"), "--out", Path.join(ctx.dir, "p.json")]
+        )
+
+      assert %{code: 1, err: err} =
+               run(
+                 base ++
+                   [
+                     "--key",
+                     Path.join(ctx.dir, "ra.key"),
+                     "--envelope",
+                     Path.join(ctx.dir, "p.json"),
+                     "--out",
+                     Path.join(ctx.dir, "q.json")
+                   ]
+               )
+
+      assert err =~ "already signed"
+    end
+
+    test "add-signature refuses a signature no root key made, or over other bytes", ctx do
+      %{code: 0} = run(ctx.draft_args)
+      payload_path = Path.join(ctx.dir, "v2.payload")
+      payload = File.read!(payload_path)
+
+      confirm =
+        payload
+        |> then(&:crypto.hash(:sha256, &1))
+        |> Base.encode16(case: :lower)
+        |> String.slice(0, 16)
+
+      partial = Path.join(ctx.dir, "p.json")
+
+      %{code: 0} =
+        run([
+          "sign",
+          "--dir",
+          ctx.roots,
+          "--payload",
+          payload_path,
+          "--key",
+          Path.join(ctx.dir, "ra.key"),
+          "--out",
+          partial,
+          "--confirm",
+          confirm
+        ])
+
+      for sig <- [
+            PrecompiledRoot.signature(payload, ctx.b1),
+            PrecompiledRoot.signature(payload <> " ", ctx.k1)
+          ] do
+        assert %{code: 1, err: err} =
+                 run([
+                   "add-signature",
+                   "--dir",
+                   ctx.roots,
+                   "--payload",
+                   payload_path,
+                   "--envelope",
+                   partial,
+                   "--signature",
+                   JSON.encode!(sig),
+                   "--out",
+                   Path.join(ctx.dir, "f-#{System.unique_integer([:positive])}.json")
+                 ])
+
+        assert err =~ "does not verify"
+      end
+    end
+  end
+
   test "the script refuses to run with :ssl loaded" do
     # With -e, elixir runs no script file of its own: -r loads it after
     # -e has started ssl, and the rest is the script's argv.

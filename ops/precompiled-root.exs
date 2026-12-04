@@ -382,6 +382,123 @@ defmodule PrecompiledRoot do
     end
   end
 
+  defp cmd(["draft" | args]) do
+    opts =
+      parse(args,
+        dir: :string,
+        version: :integer,
+        root_key: :keep,
+        root_threshold: :integer,
+        batch_key: :keep,
+        batch_threshold: :integer,
+        offline_key: :keep,
+        offline_threshold: :integer,
+        days: :integer,
+        out: :string,
+        now: :string
+      )
+
+    now = now!(opts)
+    out = required!(opts, :out)
+    days = opts[:days] || @policy_days
+
+    with {:ok, current} <- current_root(required!(opts, :dir), now),
+         :ok <- next_version(current, required!(opts, :version)),
+         :ok <- if(days in 1..@policy_days, do: :ok, else: {:error, "--days must be 1..#{@policy_days}"}),
+         {:ok, roles, keys} <- roles(opts),
+         :ok <- not_exists(out) do
+      payload =
+        encode(%{
+          "version" => current["version"] + 1,
+          "issued" => iso(now),
+          "expires" => iso(DateTime.add(now, days * 86_400)),
+          "keys" => keys,
+          "roles" => roles
+        })
+
+      File.write!(out, payload)
+      Enum.each(diff(current, :json.decode(payload)), &IO.puts/1)
+      IO.puts("payload sha256: #{sha256(payload)}")
+      IO.puts("wrote #{out}")
+      0
+    else
+      {:error, why} -> fail(why)
+    end
+  end
+
+  defp cmd(["sign" | args]) do
+    opts =
+      parse(args,
+        dir: :string,
+        payload: :string,
+        key: :string,
+        envelope: :string,
+        out: :string,
+        confirm: :string,
+        now: :string
+      )
+
+    now = now!(opts)
+    out = required!(opts, :out)
+    key_arg = required!(opts, :key)
+
+    with {:ok, current} <- current_root(required!(opts, :dir), now),
+         {:ok, payload} <- read_doc(required!(opts, :payload)),
+         {:ok, next} <- next_payload(payload, current, now),
+         :ok <- not_exists(out) do
+      sha = sha256(payload)
+      short = String.slice(sha, 0, 16)
+      Enum.each(diff(current, next), &IO.puts/1)
+      IO.puts("payload sha256: #{sha}")
+
+      case opts[:confirm] do
+        nil ->
+          fail("read the diff above; to sign, run again with --confirm #{short}", 2)
+
+        ^short ->
+          sign_with(key_arg, payload, current, next, opts[:envelope], out)
+
+        other ->
+          fail("--confirm #{other} does not match this payload (#{short})", 2)
+      end
+    else
+      {:error, why} -> fail(why)
+    end
+  end
+
+  defp cmd(["add-signature" | args]) do
+    opts =
+      parse(args,
+        dir: :string,
+        payload: :string,
+        envelope: :string,
+        signature: :string,
+        out: :string,
+        now: :string
+      )
+
+    now = now!(opts)
+    out = required!(opts, :out)
+
+    with {:ok, current} <- current_root(required!(opts, :dir), now),
+         {:ok, payload} <- read_doc(required!(opts, :payload)),
+         {:ok, next} <- next_payload(payload, current, now),
+         {:ok, env} <- start_envelope(required!(opts, :envelope), payload),
+         {:ok, sig} <- signature_arg(required!(opts, :signature)),
+         :ok <- not_signed(env, sig["keyid"]),
+         :ok <- sig_valid(sig, payload, current, next),
+         :ok <- not_exists(out) do
+      env = Map.update!(env, "signatures", &(&1 ++ [sig]))
+      File.write!(out, encode(env))
+      IO.puts("added the signature of #{sig["keyid"]}")
+      Enum.each(status(env, current, next), &IO.puts/1)
+      IO.puts("wrote #{out}")
+      0
+    else
+      {:error, why} -> fail(why)
+    end
+  end
+
   defp cmd(_), do: fail(@usage, 64)
 
   defp add_candidate(entries, nil), do: {:ok, entries}
@@ -429,6 +546,179 @@ defmodule PrecompiledRoot do
       :error ->
         fail("::error::root v#{v} has no readable expiry")
     end
+  end
+
+  # The newest committed root, after folding the whole chain (an expired
+  # one is allowed: a late re-sign must still be possible).
+  defp current_root(dir, now) do
+    with {:ok, entries} <- load_dir(dir) do
+      case fold(entries, now) do
+        {:ok, _lines, final} -> {:ok, final}
+        {:error, lines} -> {:error, "the committed chain does not verify: " <> List.last(lines)}
+      end
+    end
+  end
+
+  defp next_version(current, v) do
+    if v == current["version"] + 1,
+      do: :ok,
+      else: {:error, "--version must be #{current["version"] + 1}: versions are contiguous"}
+  end
+
+  defp not_exists(path) do
+    if match?({:ok, _}, File.lstat(path)), do: {:error, "#{path} exists; refusing to overwrite"}, else: :ok
+  end
+
+  defp next_payload(payload, current, now) do
+    with {:ok, %{} = next} <- decode(payload),
+         :ok <- next_version(current, next["version"]),
+         {:ok, _} <- role_keys(next, "root"),
+         {:ok, _} <- role_keys(next, "batch"),
+         :ok <- dates(next, now) do
+      {:ok, next}
+    else
+      {:error, why} -> {:error, why}
+      _ -> {:error, "the payload is not a root with root and batch roles"}
+    end
+  end
+
+  defp roles(opts) do
+    with {:ok, root} <- role(opts, :root_key, :root_threshold, "root", true),
+         {:ok, batch} <- role(opts, :batch_key, :batch_threshold, "batch", true),
+         {:ok, offline} <- role(opts, :offline_key, :offline_threshold, "offline", false),
+         named = Enum.reject([root, batch, offline], &is_nil/1),
+         :ok <- disjoint(named) do
+      roles =
+        for {name, ids_keys, t} <- named,
+            into: %{},
+            do: {name, %{"keyids" => Enum.map(ids_keys, &elem(&1, 0)), "threshold" => t}}
+
+      keys =
+        for {_, ids_keys, _} <- named,
+            {id, pub} <- ids_keys,
+            into: %{},
+            do: {id, %{"type" => "ed25519", "public" => b64(pub)}}
+
+      {:ok, roles, keys}
+    end
+  end
+
+  defp role(opts, key_switch, t_switch, name, required?) do
+    case Keyword.get_values(opts, key_switch) do
+      [] when required? ->
+        {:error, "--#{name}-key is required, once per key"}
+
+      [] ->
+        {:ok, nil}
+
+      pubs ->
+        t = opts[t_switch] || throw({:usage, "--#{name}-threshold is required"})
+
+        with {:ok, ids_keys} <- decode_publics(pubs, name) do
+          if t >= 1 and t <= length(ids_keys),
+            do: {:ok, {name, ids_keys, t}},
+            else: {:error, "the #{name} threshold #{t} is not 1..#{length(ids_keys)}"}
+        end
+    end
+  end
+
+  defp decode_publics(pubs, name) do
+    Enum.reduce_while(pubs, {:ok, []}, fn b, {:ok, acc} ->
+      case Base.url_decode64(b, padding: false) do
+        {:ok, raw} when byte_size(raw) == 32 ->
+          id = keyid(raw)
+
+          if List.keymember?(acc, id, 0),
+            do: {:halt, {:error, "the #{name} role names #{id} twice"}},
+            else: {:cont, {:ok, acc ++ [{id, raw}]}}
+
+        _ ->
+          {:halt, {:error, "a #{name} key is not a 32-byte base64url Ed25519 public key: #{b}"}}
+      end
+    end)
+  end
+
+  # Every role has keys of its own: a batch key never signs a root, an
+  # offline key never signs a batch.
+  defp disjoint(named) do
+    named
+    |> Enum.flat_map(fn {name, ids_keys, _} -> for {id, _} <- ids_keys, do: {id, name} end)
+    |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
+    |> Enum.find(fn {_id, names} -> length(names) > 1 end)
+    |> case do
+      nil -> :ok
+      {id, names} -> {:error, "key #{id} is named by more than one role (#{Enum.join(names, ", ")})"}
+    end
+  end
+
+  defp sign_with(key_arg, payload, current, next, partial, out) do
+    with {:ok, key} <- read_key(key_arg),
+         :ok <- signer_allowed(key, current, next),
+         {:ok, env} <- start_envelope(partial, payload),
+         :ok <- not_signed(env, key.keyid) do
+      env = Map.update!(env, "signatures", &(&1 ++ [signature(payload, key)]))
+      {:ok, ^payload} = verify(env, %{key.keyid => key.public}, 1)
+      File.write!(out, encode(env))
+      IO.puts("signed by #{key.keyid}")
+      Enum.each(status(env, current, next), &IO.puts/1)
+      IO.puts("wrote #{out}")
+      0
+    else
+      {:error, why} -> fail(why)
+    end
+  end
+
+  defp signer_allowed(key, current, next) do
+    id = key.keyid
+
+    in_role? = fn root ->
+      case role_keys(root, "root") do
+        {:ok, {%{^id => pub}, _}} -> pub == key.public
+        _ -> false
+      end
+    end
+
+    if in_role?.(current) or in_role?.(next),
+      do: :ok,
+      else: {:error, "key #{key.keyid} is in neither v#{current["version"]}'s nor v#{next["version"]}'s root role"}
+  end
+
+  defp start_envelope(nil, payload), do: {:ok, %{"payload" => b64(payload), "signatures" => []}}
+
+  defp start_envelope(path, payload) do
+    with {:ok, bytes} <- read_doc(path),
+         {:ok, %{"payload" => p, "signatures" => sigs} = env} when is_list(sigs) <- decode(bytes) do
+      if p == b64(payload),
+        do: {:ok, env},
+        else: {:error, "#{path} is an envelope over other bytes than the payload"}
+    else
+      {:error, why} -> {:error, why}
+      _ -> {:error, "#{path} is not an envelope"}
+    end
+  end
+
+  defp not_signed(env, keyid) do
+    if Enum.any?(env["signatures"], &(&1["keyid"] == keyid)),
+      do: {:error, "#{keyid} already signed this envelope"},
+      else: :ok
+  end
+
+  defp signature_arg(text) do
+    case decode(String.trim(text)) do
+      {:ok, %{"keyid" => id, "sig" => s}} when is_binary(id) and is_binary(s) -> {:ok, %{"keyid" => id, "sig" => s}}
+      _ -> {:error, "--signature must be a JSON object {\"keyid\": ..., \"sig\": ...}"}
+    end
+  end
+
+  defp sig_valid(sig, payload, current, next) do
+    keys =
+      for root <- [current, next], {:ok, {k, _}} <- [role_keys(root, "root")], reduce: %{} do
+        acc -> Map.merge(acc, k)
+      end
+
+    if valid?(sig, payload, keys),
+      do: :ok,
+      else: {:error, "the signature does not verify over this payload under a key of either root role"}
   end
 
   # --- keys
