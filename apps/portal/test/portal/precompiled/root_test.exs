@@ -4,7 +4,7 @@ defmodule Portal.Precompiled.RootTest do
 
   test "payload names the key in both roles at threshold 1" do
     key = Keys.generate()
-    payload = Root.payload(key.keyid, key.public, ~U[2027-10-21 00:00:00Z])
+    payload = Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2027-10-21 00:00:00Z])
     doc = JSON.decode!(payload)
     assert doc["version"] == 1
     assert doc["expires"] == "2027-10-21T00:00:00Z"
@@ -20,12 +20,12 @@ defmodule Portal.Precompiled.RootTest do
     assert {:ok, ^payload} = Envelope.verify(env, %{key.keyid => key.public}, 1)
   end
 
-  test "payload/3 is unchanged: payload/1 with one key in root and batch" do
+  test "the test builder's one-key shape is the many-key shape with one key" do
     k = Keys.generate()
     exp = ~U[2027-01-01 00:00:00Z]
 
-    assert Root.payload(k.keyid, k.public, exp) ==
-             Root.payload(%{
+    assert Portal.PrecompiledTrust.payload(k.keyid, k.public, exp) ==
+             Portal.PrecompiledTrust.payload(%{
                version: 1,
                expires: exp,
                keys: [{k.keyid, k.public}],
@@ -38,7 +38,7 @@ defmodule Portal.Precompiled.RootTest do
     offline = Keys.generate()
 
     doc =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: 2,
         expires: ~U[2027-11-09 00:00:00Z],
         keys: [{online.keyid, online.public}, {offline.keyid, offline.public}],
@@ -60,7 +60,7 @@ defmodule Portal.Precompiled.RootTest do
     offline = Keys.generate()
 
     doc =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: 2,
         expires: ~U[2027-11-09 00:00:00Z],
         keys: [{online.keyid, online.public}, {offline.keyid, offline.public}],
@@ -85,7 +85,7 @@ defmodule Portal.Precompiled.RootTest do
     test "a root that verifies under its own root role, and one that does not" do
       key = Keys.generate()
       other = Keys.generate()
-      payload = Root.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
+      payload = Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
 
       assert {:ok, %{"version" => 1}, ^payload} =
                Root.verify_self(JSON.encode!(Envelope.sign(payload, [{key.keyid, key.private}])))
@@ -97,10 +97,14 @@ defmodule Portal.Precompiled.RootTest do
     test "a newer root follows only when the current root role signed it too" do
       key = Keys.generate()
       next = Keys.generate()
-      current = JSON.decode!(Root.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z]))
+
+      current =
+        JSON.decode!(
+          Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
+        )
 
       v2 =
-        Root.payload(%{
+        Portal.PrecompiledTrust.payload(%{
           version: 2,
           expires: ~U[2020-01-01 00:00:00Z],
           keys: [{next.keyid, next.public}],

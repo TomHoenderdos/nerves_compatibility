@@ -1,43 +1,13 @@
 defmodule Portal.Precompiled.Root do
-  @moduledoc "The root document: which keys may sign batches and roots, and the thresholds."
+  @moduledoc """
+  Reading root documents: role lookup, self-verification and the client's
+  chain rule. The portal never writes a root: the committed chain
+  (`Portal.Precompiled.Roots`) comes from the offline ceremony
+  (`ops/precompiled-root.exs`), whose keys never touch a portal host.
+  """
   alias Portal.Precompiled.Envelope
 
   @type role :: {[String.t()], pos_integer()}
-
-  @spec payload(String.t(), binary(), DateTime.t()) :: binary()
-  def payload(keyid, public, %DateTime{} = expires) do
-    payload(%{
-      version: 1,
-      expires: expires,
-      keys: [{keyid, public}],
-      roles: %{"root" => {[keyid], 1}, "batch" => {[keyid], 1}}
-    })
-  end
-
-  @doc """
-  A root document over any key set and roles: `root` and `batch` always,
-  `offline` when bundles may be signed by their own key (`PRECOMPILED_API.md`,
-  "Offline bundles").
-  """
-  @spec payload(%{
-          version: pos_integer(),
-          expires: DateTime.t(),
-          keys: [{String.t(), binary()}],
-          roles: %{String.t() => role()}
-        }) :: binary()
-  def payload(%{version: v, expires: %DateTime{} = exp, keys: keys, roles: roles})
-      when is_integer(v) and v > 0 do
-    JSON.encode!(%{
-      "version" => v,
-      "expires" => DateTime.to_iso8601(exp),
-      "keys" =>
-        Map.new(keys, fn {id, pub} ->
-          {id, %{"type" => "ed25519", "public" => Base.url_encode64(pub, padding: false)}}
-        end),
-      "roles" =>
-        Map.new(roles, fn {name, {ids, t}} -> {name, %{"keyids" => ids, "threshold" => t}} end)
-    })
-  end
 
   @doc """
   The keys and threshold a decoded root names for `role`, with each public

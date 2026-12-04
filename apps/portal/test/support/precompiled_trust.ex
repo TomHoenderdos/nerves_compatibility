@@ -90,6 +90,31 @@ defmodule Portal.PrecompiledTrust do
   @doc "Configures `paths` as the batch signing keys for this test (`[]`: none)."
   def key_paths!(paths), do: put_env!(:precompiled_signing, key_paths: paths)
 
+  @doc "The one-key root v1 shape the old `Root.payload/3` wrote: `keyid` in root and batch, threshold 1."
+  def payload(keyid, public, %DateTime{} = expires) do
+    payload(%{
+      version: 1,
+      expires: expires,
+      keys: [{keyid, public}],
+      roles: %{"root" => {[keyid], 1}, "batch" => {[keyid], 1}}
+    })
+  end
+
+  @doc "The old `Root.payload/1`: any key set and roles, `{ids, threshold}` per role; no `issued`."
+  def payload(%{version: v, expires: %DateTime{} = exp, keys: keys, roles: roles})
+      when is_integer(v) and v > 0 do
+    JSON.encode!(%{
+      "version" => v,
+      "expires" => DateTime.to_iso8601(exp),
+      "keys" =>
+        Map.new(keys, fn {id, pub} ->
+          {id, %{"type" => "ed25519", "public" => Base.url_encode64(pub, padding: false)}}
+        end),
+      "roles" =>
+        Map.new(roles, fn {name, {ids, t}} -> {name, %{"keyids" => ids, "threshold" => t}} end)
+    })
+  end
+
   @doc false
   def put_env!(key, value) do
     old = Application.fetch_env(:portal, key)

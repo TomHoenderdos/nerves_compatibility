@@ -1,6 +1,6 @@
 defmodule Portal.Precompiled.OfflineTest do
   use ExUnit.Case, async: true
-  alias Portal.Precompiled.{Envelope, Keys, Offline, Root}
+  alias Portal.Precompiled.{Envelope, Keys, Offline}
 
   @moduletag :tmp_dir
 
@@ -194,7 +194,7 @@ defmodule Portal.Precompiled.OfflineTest do
 
     test "a trusted root that does not verify under itself is refused", %{tmp_dir: dir, key: key} do
       other = Keys.generate()
-      payload = Root.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
+      payload = Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
       bad = JSON.encode!(Envelope.sign(payload, [{other.keyid, other.private}]))
 
       assert {:error, "the trusted root does not verify under itself"} =
@@ -304,7 +304,10 @@ defmodule Portal.Precompiled.OfflineTest do
 
     test "a root without an offline role verifies no offline document",
          %{key: key, offline: offline, sha: sha} do
-      root = JSON.decode!(Root.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z]))
+      root =
+        JSON.decode!(
+          Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
+        )
 
       assert {:error, "the root has no offline role"} =
                Offline.verify(offline_env(offline, sha), root)
@@ -324,7 +327,7 @@ defmodule Portal.Precompiled.OfflineTest do
   defp root_map(version, expires, online, offline) do
     {:ok, exp, 0} = DateTime.from_iso8601(expires)
 
-    Root.payload(%{
+    Portal.PrecompiledTrust.payload(%{
       version: version,
       expires: exp,
       keys: [{online.keyid, online.public}, {offline.keyid, offline.public}],
@@ -342,7 +345,7 @@ defmodule Portal.Precompiled.OfflineTest do
     ids = Enum.map(role_keys, & &1.keyid)
 
     payload =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: version,
         expires: expires,
         keys: Enum.map(role_keys, &{&1.keyid, &1.public}),
@@ -358,7 +361,7 @@ defmodule Portal.Precompiled.OfflineTest do
     keys = roles |> Map.values() |> List.flatten() |> Enum.uniq_by(& &1.keyid)
 
     payload =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: version,
         expires: ~U[2030-01-01 00:00:00Z],
         keys: Enum.map(keys, &{&1.keyid, &1.public}),

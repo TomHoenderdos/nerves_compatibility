@@ -5,7 +5,7 @@ defmodule Mix.Tasks.Portal.Precompiled.OfflineKeygen do
   `offline.pub` (the base64url public key) into `--out DIR`, and prints the
   keyid and public key. The key signs bundles' `offline.json`
   (`PRECOMPILED_API.md`, "Offline bundles") once a root names it in its
-  `offline` role (`mix portal.precompiled.root_rotate`). Keep it off every
+  `offline` role (`ops/precompiled-root.exs draft --offline-key`). Keep it off every
   portal host. Refuses to overwrite either file.
 
       mix portal.precompiled.offline_keygen --out DIR
@@ -31,8 +31,8 @@ defmodule Mix.Tasks.Portal.Precompiled.OfflineKeygen do
     Mix.shell().info("public: #{public}")
 
     Mix.shell().info(
-      "Keep offline.key off every portal host. Its public key goes into root.json " <>
-        "with mix portal.precompiled.root_rotate --offline-public-file #{pub_path}."
+      "Keep offline.key off every portal host. Its public key goes into the next root with ops/precompiled-root.exs draft --offline-key=" <>
+        public
     )
   end
 

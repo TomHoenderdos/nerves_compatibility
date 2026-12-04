@@ -1,6 +1,6 @@
 defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
   use ExUnit.Case, async: false
-  alias Mix.Tasks.Portal.Precompiled.{OfflineKeygen, RootRotate, SignOffline}
+  alias Mix.Tasks.Portal.Precompiled.{OfflineKeygen, SignOffline}
   alias Portal.Precompiled.{Envelope, Keys, Offline, Root}
 
   @moduletag :tmp_dir
@@ -13,7 +13,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
 
     online = Keys.generate()
     Keys.write!(Path.join(dir, "signing.key"), online)
-    root1 = Root.payload(online.keyid, online.public, ~U[2030-01-01 00:00:00Z])
+    root1 = Portal.PrecompiledTrust.payload(online.keyid, online.public, ~U[2030-01-01 00:00:00Z])
     write_env!(Path.join(dir, "root.json"), root1, [online])
     %{online: online}
   end
@@ -24,7 +24,6 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     assert File.stat!(Path.join(dir, "off/offline.key")).mode |> Bitwise.band(0o777) == 0o600
 
     rotate!(dir, public)
-    assert_received {:mix_shell, :info, ["wrote " <> _]}
 
     env2 = dir |> Path.join("root2.json") |> File.read!() |> JSON.decode!()
     # Chains from root 1: signed by the key root 1's root role names.
@@ -82,7 +81,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
 
     # The current root 2 replaced k_old with k_new and delegates the real offline key.
     v2 =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: 2,
         expires: ~U[2030-01-01 00:00:00Z],
         keys: [{k_new.keyid, k_new.public}, {off_id, off_public}],
@@ -97,7 +96,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
 
     # The attacker forges v99 after root 1, naming the real offline key, and a batch.
     v99 =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: 99,
         expires: ~U[2030-01-01 00:00:00Z],
         keys: [{k_old.keyid, k_old.public}, {off_id, off_public}],
@@ -128,17 +127,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
        %{tmp_dir: dir, online: online} do
     public = keygen!(dir)
 
-    RootRotate.run([
-      "--root",
-      Path.join(dir, "root.json"),
-      "--key",
-      Path.join(dir, "signing.key"),
-      "--offline-public=" <> public,
-      "--out",
-      Path.join(dir, "root2.json"),
-      "--years",
-      "0"
-    ])
+    rotate!(dir, public, expires: DateTime.add(DateTime.utc_now(), -60, :second))
 
     bundle = make_bundle!(dir, online, "root2.json")
 
@@ -238,7 +227,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     evil = Keys.generate()
 
     forged =
-      Root.payload(%{
+      Portal.PrecompiledTrust.payload(%{
         version: 3,
         expires: ~U[2030-01-01 00:00:00Z],
         keys: [{evil.keyid, evil.public}, {Keys.keyid(off_public), off_public}],
@@ -310,83 +299,6 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     end
   end
 
-  test "keygen writes offline.pub, which rotate takes as --offline-public-file",
-       %{tmp_dir: dir} do
-    public = keygen!(dir)
-    assert File.read!(Path.join(dir, "off/offline.pub")) == public <> "\n"
-
-    RootRotate.run([
-      "--root",
-      Path.join(dir, "root.json"),
-      "--key",
-      Path.join(dir, "signing.key"),
-      "--offline-public-file",
-      Path.join(dir, "off/offline.pub"),
-      "--out",
-      Path.join(dir, "root2.json")
-    ])
-
-    {:ok, off_public} = Base.url_decode64(public, padding: false)
-    {:ok, root2, _} = dir |> Path.join("root2.json") |> File.read!() |> Root.verify_self()
-    assert root2["roles"]["offline"]["keyids"] == [Keys.keyid(off_public)]
-  end
-
-  test "rotate takes exactly one of --offline-public and --offline-public-file",
-       %{tmp_dir: dir} do
-    public = keygen!(dir)
-
-    assert_raise Mix.Error, ~r/exactly one of/, fn ->
-      RootRotate.run([
-        "--root",
-        Path.join(dir, "root.json"),
-        "--key",
-        Path.join(dir, "signing.key"),
-        "--offline-public=" <> public,
-        "--offline-public-file",
-        Path.join(dir, "off/offline.pub"),
-        "--out",
-        Path.join(dir, "root2.json")
-      ])
-    end
-
-    assert_raise Mix.Error, ~r/exactly one of/, fn ->
-      RootRotate.run([
-        "--root",
-        Path.join(dir, "root.json"),
-        "--key",
-        Path.join(dir, "signing.key"),
-        "--out",
-        Path.join(dir, "root2.json")
-      ])
-    end
-  end
-
-  test "rotate refuses an --offline-public-file that is a link or over 4 KiB", %{tmp_dir: dir} do
-    public = keygen!(dir)
-    File.ln_s!(Path.join(dir, "off/offline.pub"), Path.join(dir, "link.pub"))
-    File.write!(Path.join(dir, "big.pub"), public <> String.duplicate(" ", 4097))
-
-    for {file, message} <- [
-          {"link.pub", ~r/not a regular file/},
-          {"big.pub", ~r/larger than 4096/}
-        ] do
-      assert_raise Mix.Error, message, fn ->
-        RootRotate.run([
-          "--root",
-          Path.join(dir, "root.json"),
-          "--key",
-          Path.join(dir, "signing.key"),
-          "--offline-public-file",
-          Path.join(dir, file),
-          "--out",
-          Path.join(dir, "root2.json")
-        ])
-      end
-    end
-
-    refute File.exists?(Path.join(dir, "root2.json"))
-  end
-
   test "keygen refuses a dangling link where offline.key would go", %{tmp_dir: dir} do
     File.mkdir_p!(Path.join(dir, "off"))
     File.ln_s!(Path.join(dir, "elsewhere.key"), Path.join(dir, "off/offline.key"))
@@ -398,139 +310,35 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     refute File.exists?(Path.join(dir, "elsewhere.key"))
   end
 
-  test "rotate refuses an existing --out, a dangling link included", %{tmp_dir: dir} do
-    public = keygen!(dir)
-    File.write!(Path.join(dir, "root2.json"), "keep")
-    assert_raise Mix.Error, ~r/refusing to overwrite/, fn -> rotate!(dir, public) end
-    assert File.read!(Path.join(dir, "root2.json")) == "keep"
-
-    File.rm!(Path.join(dir, "root2.json"))
-    File.ln_s!(Path.join(dir, "elsewhere.json"), Path.join(dir, "root2.json"))
-    assert_raise Mix.Error, ~r/refusing to overwrite/, fn -> rotate!(dir, public) end
-    refute File.exists?(Path.join(dir, "elsewhere.json"))
-  end
-
-  test "rotate refuses a root role that needs more than one signature", %{tmp_dir: dir} do
-    a = Keys.generate()
-    b = Keys.generate()
-    Keys.write!(Path.join(dir, "a.key"), a)
-
-    payload =
-      Root.payload(%{
-        version: 1,
-        expires: ~U[2030-01-01 00:00:00Z],
-        keys: [{a.keyid, a.public}, {b.keyid, b.public}],
-        roles: %{"root" => {[a.keyid, b.keyid], 2}, "batch" => {[a.keyid], 1}}
-      })
-
-    write_env!(Path.join(dir, "root.json"), payload, [a, b])
-
-    assert_raise Mix.Error, ~r/needs 2 signatures/, fn ->
-      RootRotate.run([
-        "--root",
-        Path.join(dir, "root.json"),
-        "--key",
-        Path.join(dir, "a.key"),
-        "--offline-public=" <> Base.url_encode64(Keys.generate().public, padding: false),
-        "--out",
-        Path.join(dir, "root2.json")
-      ])
-    end
-
-    refute File.exists?(Path.join(dir, "root2.json"))
-  end
-
-  test "rotate refuses a key that is not in the current root role", %{tmp_dir: dir} do
-    stranger = Keys.generate()
-    Keys.write!(Path.join(dir, "stranger.key"), stranger)
-    other = Keys.generate()
-
-    assert_raise Mix.Error, ~r/not a root key/, fn ->
-      RootRotate.run([
-        "--root",
-        Path.join(dir, "root.json"),
-        "--key",
-        Path.join(dir, "stranger.key"),
-        "--offline-public=" <> Base.url_encode64(other.public, padding: false),
-        "--out",
-        Path.join(dir, "x.json")
-      ])
-    end
-
-    refute File.exists?(Path.join(dir, "x.json"))
-  end
-
-  test "rotate refuses an offline key the root already names", %{tmp_dir: dir, online: online} do
-    assert_raise Mix.Error, ~r/must be its own key/, fn ->
-      rotate!(dir, Base.url_encode64(online.public, padding: false))
-    end
-  end
-
-  test "rotate takes a public key that starts with a dash in the = form", %{tmp_dir: dir} do
-    key = Stream.repeatedly(&Keys.generate/0) |> Enum.find(&dashed?/1)
-    rotate!(dir, Base.url_encode64(key.public, padding: false))
-    assert_received {:mix_shell, :info, ["root version 2, offline keyid " <> id]}
-    assert id == key.keyid
-  end
-
-  test "rotate refuses a public key that is not 32 bytes", %{tmp_dir: dir} do
-    assert_raise Mix.Error, ~r/32-byte/, fn -> rotate!(dir, "abcd") end
-  end
-
-  test "rotate refuses a current root that does not verify under itself", %{tmp_dir: dir} do
-    other = Keys.generate()
-    key = Keys.generate()
-
-    write_env!(
-      Path.join(dir, "root.json"),
-      Root.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z]),
-      [other]
-    )
-
-    assert_raise Mix.Error, ~r/does not verify under itself/, fn ->
-      rotate!(dir, Base.url_encode64(Keys.generate().public, padding: false))
-    end
-  end
-
-  test "rotating again replaces the offline key", %{tmp_dir: dir, online: online} do
-    first = keygen!(dir)
-    rotate!(dir, first)
-    second = Keys.generate()
-
-    RootRotate.run([
-      "--root",
-      Path.join(dir, "root2.json"),
-      "--key",
-      Path.join(dir, "signing.key"),
-      "--offline-public=" <> Base.url_encode64(second.public, padding: false),
-      "--out",
-      Path.join(dir, "root3.json")
-    ])
-
-    env3 = dir |> Path.join("root3.json") |> File.read!() |> JSON.decode!()
-    {:ok, payload3} = Envelope.verify(env3, %{online.keyid => online.public}, 1)
-    root3 = JSON.decode!(payload3)
-    assert root3["version"] == 3
-    assert root3["roles"]["offline"]["keyids"] == [second.keyid]
-    assert Map.keys(root3["keys"]) |> Enum.sort() == Enum.sort([online.keyid, second.keyid])
-  end
-
   defp keygen!(dir) do
     OfflineKeygen.run(["--out", Path.join(dir, "off")])
     assert_received {:mix_shell, :info, ["public: " <> public]}
     public
   end
 
-  defp rotate!(dir, public) do
-    RootRotate.run([
-      "--root",
-      Path.join(dir, "root.json"),
-      "--key",
-      Path.join(dir, "signing.key"),
-      "--offline-public=" <> public,
-      "--out",
-      Path.join(dir, "root2.json")
-    ])
+  # Root version 2 of the test chain: root 1's keys and roles plus an
+  # offline role naming `public`, signed by the online key, as the ceremony
+  # would sign it (ops/precompiled-root.exs draft --offline-key).
+  defp rotate!(dir, public, opts \\ []) do
+    {:ok, root1, _} = dir |> Path.join("root.json") |> File.read!() |> Root.verify_self()
+    online = Keys.read(Path.join(dir, "signing.key")) |> elem(1)
+    {:ok, off} = Base.url_decode64(public, padding: false)
+    off_id = Keys.keyid(off)
+    expires = Keyword.get(opts, :expires, DateTime.add(DateTime.utc_now(), 365, :day))
+
+    payload =
+      Portal.PrecompiledTrust.payload(%{
+        version: root1["version"] + 1,
+        expires: expires,
+        keys: [{online.keyid, online.public}, {off_id, off}],
+        roles: %{
+          "root" => {[online.keyid], 1},
+          "batch" => {[online.keyid], 1},
+          "offline" => {[off_id], 1}
+        }
+      })
+
+    write_env!(Path.join(dir, "root2.json"), payload, [online])
   end
 
   defp sign!(dir, bundle, root_file) do
@@ -543,8 +351,6 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
       Path.join(dir, root_file)
     ])
   end
-
-  defp dashed?(key), do: String.starts_with?(Base.url_encode64(key.public, padding: false), "-")
 
   defp write_env!(path, payload, signers) do
     File.write!(
