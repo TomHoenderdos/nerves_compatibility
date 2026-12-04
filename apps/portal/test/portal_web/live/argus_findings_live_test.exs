@@ -278,11 +278,12 @@ defmodule PortalWeb.Admin.ArgusFindingsLiveTest do
     assert Enum.count(tab) == 1
     assert LazyHTML.attribute(tab, "aria-current") == []
 
-    assert ["Argus", "Triage"] =
+    # The Argus group of the rail: its settings, then Triage.
+    assert ["Settings", "Triage"] =
              doc
              |> LazyHTML.query("#admin-tabs a")
              |> Enum.map(&String.trim(LazyHTML.text(&1)))
-             |> Enum.drop_while(&(&1 != "Argus"))
+             |> Enum.drop_while(&(&1 != "Settings"))
              |> Enum.take(2)
 
     {:ok, view, _} = live(conn, ~p"/admin/argus/findings")

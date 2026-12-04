@@ -1,0 +1,771 @@
+/* Nerves look: the admin pages (docs/DESIGN_SYSTEM.md section 9).
+   The shell is `PortalWeb.AdminComponents.admin_layout/1` (`.n-adm`: the
+   section rail and the content), the pieces `PortalWeb.AdminKit` (panels,
+   KPI cells, segmented controls, switches, bulk bars) and the ledger table
+   `.n-lt`, which `PortalWeb.CinderTheme` also puts on Cinder's tables.
+   Tokens, buttons, pills, inputs: `site.css` and `site-forms.css`. Every
+   rule is under `.n-site`, which only `Layouts.site/1` renders. */
+
+/* ---------------------------------------------------------------------- */
+/* Shell: rail + content                                                  */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-adm {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 40px;
+  align-items: start;
+  padding-top: 32px;
+  padding-bottom: 80px;
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.n-site .n-rail {
+  position: sticky;
+  top: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.n-site .n-rail__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.n-site .n-rail__label {
+  padding: 0 12px 4px;
+  font-size: 11px;
+}
+
+.n-site .n-rail__link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-radius: 10px;
+  color: var(--ink);
+  font: 600 15px/20px var(--sans);
+}
+
+.n-site .n-rail__link:hover {
+  color: var(--ink);
+  background: rgba(38, 34, 31, .06);
+  text-decoration: none;
+}
+
+.n-site .n-rail__link.is-on {
+  background: var(--ink);
+  color: var(--paper);
+  box-shadow: 3px 3px 0 var(--blue);
+}
+
+.n-site .n-rail__count {
+  font: 500 12px/16px var(--mono);
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.n-site .n-rail__link.is-on .n-rail__count {
+  color: var(--rule-2);
+}
+
+/* The section menu that stands in for the rail below 960px. */
+.n-site .n-railmenu {
+  display: none;
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  border-radius: 12px;
+}
+
+.n-site .n-railmenu__summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 44px;
+  padding: 10px 14px;
+  list-style: none;
+  cursor: pointer;
+  font-weight: 800;
+}
+
+.n-site .n-railmenu__summary::-webkit-details-marker {
+  display: none;
+}
+
+.n-site .n-railmenu__summary .n-lab {
+  font-size: 11px;
+}
+
+.n-site .n-railmenu__sep {
+  margin: 0 6px;
+  color: var(--muted);
+}
+
+.n-site .n-railmenu[open] .n-railmenu__summary svg {
+  transform: rotate(180deg);
+}
+
+.n-site .n-railmenu__nav {
+  position: static;
+  gap: 12px;
+  padding: 4px 6px 12px;
+}
+
+.n-site .n-adm__content {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-width: 0;
+}
+
+.n-site .n-adm__head {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.n-site .n-adm__title {
+  font: 900 34px/38px var(--sans);
+  letter-spacing: -.025em;
+}
+
+.n-site .n-adm__lede {
+  max-width: 640px;
+  color: var(--pencil-2);
+}
+
+.n-site .n-adm__lede code {
+  font: 500 .9em var(--mono);
+}
+
+@media (max-width: 959.98px) {
+  .n-site .n-adm {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 20px;
+  }
+
+  .n-site .n-adm > .n-rail {
+    display: none;
+  }
+
+  .n-site .n-railmenu {
+    display: block;
+  }
+}
+
+@media (max-width: 719.98px) {
+  .n-site .n-adm {
+    padding-top: 16px;
+  }
+
+  .n-site .n-adm__content {
+    gap: 18px;
+  }
+
+  .n-site .n-adm__title {
+    font-size: 28px;
+    line-height: 32px;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Panel (`AdminKit.panel/1`)                                             */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-panel {
+  min-width: 0;
+  background: var(--card);
+  border: 1.5px solid var(--rule-2);
+  border-radius: 14px;
+}
+
+.n-site .n-panel--strong {
+  border-color: var(--ink);
+  box-shadow: 4px 4px 0 var(--ink);
+}
+
+.n-site .n-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-panel__title {
+  font: 800 20px/26px var(--sans);
+  letter-spacing: -.01em;
+}
+
+.n-site .n-panel__aside {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.n-site .n-panel__body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 18px 20px;
+}
+
+.n-site .n-panel__hint {
+  font-size: 14px;
+  color: var(--pencil-2);
+}
+
+/* A table as a panel's last child keeps the panel's rounded corners. */
+.n-site .n-panel > .n-tblbox:last-child {
+  border-radius: 0 0 12.5px 12.5px;
+}
+
+/* A form row in a panel: fields and their button on one line, wrapping. */
+.n-site .n-adm__form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+
+.n-site .n-adm__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+/* ---------------------------------------------------------------------- */
+/* Controls: inputs, buttons, segmented control, switch                   */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-adm .n-input,
+.n-site .n-adm .n-select {
+  height: 38px;
+  border-color: var(--ink);
+}
+
+.n-site .n-btn--xs {
+  min-height: 30px;
+  padding: 4px 11px;
+  border-radius: 8px;
+  font-size: 13px;
+  line-height: 18px;
+  box-shadow: none;
+}
+
+.n-site .n-btn--xs.n-btn--ghost {
+  box-shadow: inset 0 0 0 1.5px var(--ink);
+}
+
+/* In the admin pages danger is a solid `--fail` button (revoke, cancel,
+   delete); the public pages keep their outlined one (`site-forms.css`). */
+.n-site .n-adm .n-btn--danger {
+  background: var(--fail);
+  color: #fff;
+  box-shadow: none;
+}
+
+.n-site .n-adm .n-btn--danger:hover {
+  background: #9c3622;
+  color: #fff;
+}
+
+.n-site .n-adm .n-btn:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+.n-site .n-seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  background: #fff;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+}
+
+.n-site .n-seg__opt {
+  padding: 5px 14px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 13px/16px var(--mono);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.n-site .n-seg__opt:hover {
+  color: var(--ink);
+  background: rgba(38, 34, 31, .06);
+  text-decoration: none;
+}
+
+.n-site .n-seg__opt.is-on {
+  background: var(--ink);
+  color: var(--paper);
+}
+
+.n-site .n-switch {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 40px;
+  height: 22px;
+  padding: 0;
+  border: 1.5px solid var(--ink);
+  border-radius: 999px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.n-site .n-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--ink);
+  transition: left .15s;
+}
+
+.n-site .n-switch[aria-checked="true"] {
+  background: var(--pass-ink);
+  border-color: var(--pass-ink);
+}
+
+.n-site .n-switch[aria-checked="true"]::after {
+  left: 20px;
+  background: #fff;
+}
+
+.n-site .n-switch:disabled {
+  opacity: .45;
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n-site .n-switch::after {
+    transition: none;
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* KPI cells (`AdminKit.kpis/1`, `kpi/1`)                                 */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-kpis {
+  display: grid;
+  grid-template-columns: repeat(var(--n-kpis, 4), minmax(0, 1fr));
+}
+
+.n-site .n-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 14px 20px;
+  border-left: 1px solid var(--line);
+  color: inherit;
+}
+
+.n-site .n-kpi:first-child {
+  border-left: 0;
+}
+
+.n-site a.n-kpi:hover {
+  color: inherit;
+  background: rgba(38, 34, 31, .03);
+  text-decoration: none;
+}
+
+.n-site a.n-kpi:hover .n-kpi__label {
+  color: var(--blue);
+}
+
+.n-site .n-kpi__value {
+  font: 900 26px/30px var(--sans);
+  letter-spacing: -.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-site .n-kpi--text .n-kpi__value {
+  font-size: 18px;
+}
+
+.n-site .n-kpi__label {
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--pencil-2);
+}
+
+@media (max-width: 959.98px) {
+  .n-site .n-kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .n-site .n-kpi:nth-child(2n + 1) {
+    border-left: 0;
+  }
+
+  .n-site .n-kpi:nth-child(n + 3) {
+    border-top: 1px solid var(--line);
+  }
+}
+
+/* ---------------------------------------------------------------------- */
+/* Ledger table (`.n-lt` in `.n-tblbox`)                                  */
+/* ---------------------------------------------------------------------- */
+
+/* Wide tables scroll sideways here, never the page. */
+.n-site .n-tblbox {
+  overflow-x: auto;
+}
+
+.n-site .n-lt {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+  line-height: 20px;
+  text-align: left;
+}
+
+.n-site .n-lt th {
+  padding: 9px 14px;
+  background: var(--sheet);
+  border-bottom: 2px solid var(--ink);
+  color: var(--muted);
+  font: 500 11px/16px var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.n-site .n-lt td {
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.n-site .n-lt tbody tr:hover td {
+  background: rgba(38, 34, 31, .03);
+}
+
+.n-site .n-lt tr.is-selected td {
+  background: rgba(66, 167, 198, .1);
+}
+
+.n-site .n-lt .n-lt__num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.n-site .n-lt .n-lt__mono {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.n-site .n-lt .n-lt__pkg {
+  font-weight: 800;
+  color: var(--ink);
+}
+
+/* A cell of prose (a reason, a finding) that may wrap. */
+.n-site .n-lt .n-lt__wrap {
+  min-width: 240px;
+  white-space: normal;
+}
+
+.n-site .n-lt .n-lt__empty {
+  padding: 18px 14px;
+  color: var(--muted);
+  text-align: center;
+  white-space: normal;
+}
+
+.n-site .n-lt input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Bulk bar (`AdminKit.bulk_bar/1`, Cinder's bulk actions)                */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-bulk {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 20px;
+  font-size: 14px;
+}
+
+.n-site .n-bulk--top {
+  background: var(--sky-tint);
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-bulk--bottom {
+  background: var(--sheet);
+  border-top: 1px solid var(--line);
+}
+
+/* Cinder shows its bar over the table at all times, its buttons disabled
+   until rows are selected: sheet while idle, sky once a row is picked. */
+.n-site .n-bulk--cinder {
+  background: var(--sheet);
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-bulk--cinder:has(button:enabled) {
+  background: var(--sky-tint);
+}
+
+/* ---------------------------------------------------------------------- */
+/* Cinder: filters, pager, loading (`PortalWeb.CinderTheme`)              */
+/* ---------------------------------------------------------------------- */
+
+.n-site .n-cinder {
+  position: relative;
+}
+
+.n-site .n-cinder__controls {
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-cinder__filters-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.n-site .n-cinder__filters-head .n-lab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.n-site .n-cinder__inputs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px 16px;
+}
+
+.n-site .n-cinder__field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 180px;
+}
+
+.n-site .n-cinder__clear {
+  padding: 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.n-site .n-cinder__clear:hover {
+  color: var(--ink);
+}
+
+.n-site .n-cinder__number {
+  width: 96px;
+}
+
+.n-site .n-cinder__dropdown {
+  position: relative;
+}
+
+.n-site .n-cinder__placeholder {
+  color: var(--muted);
+}
+
+.n-site .n-cinder__menu {
+  position: absolute;
+  z-index: 50;
+  width: 100%;
+  max-height: 240px;
+  margin-top: 4px;
+  overflow: auto;
+  background: var(--card);
+  border: 1.5px solid var(--ink);
+  border-radius: 10px;
+  box-shadow: 3px 3px 0 var(--ink);
+}
+
+.n-site .n-cinder__option {
+  display: flex;
+  width: 100%;
+  padding: 8px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--ink);
+  font-size: 14px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.n-site .n-cinder__option:last-child {
+  border-bottom: 0;
+}
+
+.n-site .n-cinder__option:hover {
+  background: var(--sheet);
+}
+
+.n-site .n-cinder__option.is-on {
+  background: var(--sky-tint);
+}
+
+.n-site .n-cinder__option-label {
+  flex: 1;
+}
+
+.n-site .n-cinder__option-empty {
+  padding: 8px 12px;
+  color: var(--muted);
+  font-size: 14px;
+}
+
+.n-site .n-cinder__radios {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  min-height: 38px;
+}
+
+.n-site .n-cinder__radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.n-site .n-cinder__radios input {
+  accent-color: var(--ink);
+}
+
+.n-site .n-cinder__range {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.n-site .n-cinder__range-sep {
+  color: var(--muted);
+}
+
+.n-site .n-cinder__error {
+  color: var(--fail-ink);
+  font-size: 14px;
+}
+
+.n-site .n-cinder__pager {
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-cinder__pager-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.n-site .n-cinder__pager-info {
+  font-size: 14px;
+  color: var(--pencil-2);
+}
+
+.n-site .n-cinder__pager-count {
+  margin-left: 6px;
+  font: 400 12px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-site .n-cinder__pager-nav,
+.n-site .n-cinder__pager-size {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.n-site .n-cinder__pager-size {
+  gap: 8px;
+}
+
+.n-site .n-cinder__pager-current,
+.n-site .n-cinder__pager-current:hover {
+  background: var(--ink);
+  color: var(--paper);
+  cursor: default;
+}
+
+.n-site .n-adm .n-cinder__pager-select {
+  width: auto;
+  height: 30px;
+}
+
+.n-site .n-cinder__loading-at {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+}
+
+.n-site .n-cinder__loading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font: 500 12px/16px var(--mono);
+  color: var(--muted);
+}
+
+.n-site .n-cinder__spinner {
+  width: 14px;
+  height: 14px;
+  animation: n-spin 1s linear infinite;
+}
+
+.n-site .n-cinder__spinner-track {
+  opacity: .25;
+}
+
+@keyframes n-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n-site .n-cinder__spinner {
+    animation: none;
+  }
+}

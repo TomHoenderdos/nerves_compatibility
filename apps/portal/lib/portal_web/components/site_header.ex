@@ -168,7 +168,12 @@ defmodule PortalWeb.SiteHeader do
         <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
         <button type="submit" class="n-header__signin">Log out</button>
       </form>
-      <a :if={Portal.Accounts.admin?(@current_user)} class="n-header__signin" href="/admin">
+      <a
+        :if={Portal.Accounts.admin?(@current_user)}
+        class={["n-header__signin", @active == :admin && "is-on"]}
+        href="/admin"
+        aria-current={if @active == :admin, do: "page"}
+      >
         Admin
       </a>
     <% else %>

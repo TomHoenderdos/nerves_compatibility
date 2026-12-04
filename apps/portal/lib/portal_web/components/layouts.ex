@@ -194,7 +194,7 @@ defmodule PortalWeb.Layouts do
     default: nil,
     doc:
       "the active nav item: :home, :packages, :clusters, :failing, :stats, :api, " <>
-        ":precompiled, :request_scan or :settings"
+        ":precompiled, :request_scan, :settings or :admin"
 
   attr :current_user, :any, default: nil, doc: "the signed-in user, if any"
 

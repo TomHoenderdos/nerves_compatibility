@@ -1,10 +1,8 @@
 defmodule PortalWeb.SiteLayoutAdoptionTest do
   @moduledoc """
-  The public pages and the admin pages share one root layout but look
-  different: every public page renders on `Layouts.site` (`id="n-site"`,
-  the nerves-look header), never the admin `SiteNav`
-  (`class="site-nav"`); `/admin` keeps the opposite, and with it daisyUI
-  and dark mode.
+  Every page shares one root layout and one look: the public pages and
+  the admin sections render on `Layouts.site` (`id="n-site"`, the
+  nerves-look header), never the old `SiteNav` (`class="site-nav"`).
   """
   use PortalWeb.ConnCase, async: false
   import Phoenix.LiveViewTest
@@ -56,7 +54,7 @@ defmodule PortalWeb.SiteLayoutAdoptionTest do
     assert LazyHTML.query(doc, ~s(link[rel="preload"])) |> Enum.count() == 0
   end
 
-  test "/admin keeps the admin SiteNav and app layout" do
+  test "/admin is on the site layout, with the admin rail" do
     admin = Portal.Test.AccountsFixtures.admin_with_passkey_fixture()
 
     conn =
@@ -65,7 +63,8 @@ defmodule PortalWeb.SiteLayoutAdoptionTest do
 
     html = conn |> get("/admin") |> html_response(200)
 
-    assert html =~ "site-nav"
-    refute html =~ ~s(id="n-site")
+    refute html =~ ~s(class="site-nav")
+    assert html =~ ~s(id="n-site")
+    assert html =~ ~s(id="admin-tabs")
   end
 end
