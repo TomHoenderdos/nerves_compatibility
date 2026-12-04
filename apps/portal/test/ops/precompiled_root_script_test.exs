@@ -121,6 +121,17 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       assert err =~ "git work tree"
       refute File.exists?(Path.join(repo, "ra.key"))
     end
+
+    test "refuses a path inside a git work tree whose parent dirs do not exist yet",
+         %{tmp_dir: dir} do
+      repo = Path.join(dir, "repo2")
+      File.mkdir_p!(repo)
+      {_, 0} = System.cmd("git", ["init", "-q", repo])
+      path = Path.join([repo, "new", "deeper", "ra.key"])
+      assert %{code: 1, err: err} = run(["keygen", "--out", path])
+      assert err =~ "git work tree"
+      refute File.exists?(Path.join(repo, "new"))
+    end
   end
 
   describe "selftest" do
@@ -737,6 +748,80 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
                ])
 
       assert err =~ "in neither"
+    end
+  end
+
+  describe "a key passed where a path belongs" do
+    test "selftest, and every --key reader, never print the argument" do
+      k = Keys.generate()
+      material = Base.url_encode64(k.private, padding: false)
+      arg = JSON.encode!(%{"type" => "ed25519", "public" => "x", "private" => material})
+
+      %{code: 1, out: out, err: err} = run(["selftest", "--key", arg])
+      refute out <> err =~ material
+      assert err =~ "cannot read the key file; give a path, or - for stdin"
+      assert err =~ "looks like key material"
+
+      assert {:error, why} = PrecompiledRoot.read_key(arg)
+      refute why =~ material
+      assert {:error, why} = PrecompiledRoot.read_key("/nonexistent/secret-name.key")
+      refute why =~ "secret-name"
+    end
+  end
+
+  describe "the script's resolver is the client's" do
+    defp script_role_keys(id, entry) do
+      root = %{
+        "keys" => %{id => entry},
+        "roles" => %{"batch" => %{"keyids" => [id], "threshold" => 1}}
+      }
+
+      {:ok, {keys, 1}} = PrecompiledRoot.role_keys(root, "batch")
+      keys
+    end
+
+    test "only an ed25519 entry under its own keyid counts" do
+      [k, other] = [Keys.generate(), Keys.generate()]
+      pub = Base.url_encode64(k.public, padding: false)
+
+      assert script_role_keys(k.keyid, %{"type" => "ed25519", "public" => pub}) == %{
+               k.keyid => k.public
+             }
+
+      assert script_role_keys(other.keyid, %{"type" => "ed25519", "public" => pub}) == %{}
+      assert script_role_keys(k.keyid, %{"type" => "rsa", "public" => pub}) == %{}
+      assert script_role_keys(k.keyid, %{"public" => pub}) == %{}
+    end
+  end
+
+  describe "a version-1 root's dates" do
+    test "a v1 with issued gets the 400-day cap; a v1 without issued is exempt", %{tmp_dir: dir} do
+      k = Keys.generate()
+      n = now()
+
+      long =
+        root_envelope(
+          %{version: 1, issued: n, expires: DateTime.add(n, 500, :day), root: [k], batch: [k]},
+          [k]
+        )
+
+      roots = chain_dir!(dir, [long])
+      assert %{code: 1, out: out} = run(["verify", "--dir", roots])
+      assert out =~ "v1 FAIL: issued missing, in the future, or a lifetime over 400 days"
+
+      exempt =
+        root_envelope(
+          %{
+            version: 1,
+            issued: false,
+            expires: DateTime.add(n, 500, :day),
+            root: [k],
+            batch: [k]
+          },
+          [k]
+        )
+
+      assert %{code: 0} = run(["verify", "--dir", chain_dir!(dir, [exempt])])
     end
   end
 

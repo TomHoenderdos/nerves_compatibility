@@ -69,6 +69,18 @@ defmodule Portal.Precompiled.Keys do
   end
 
   @doc """
+  A configured key path as it may appear in a log or on the admin page:
+  quoted, unless it looks like key material pasted where a path belongs
+  (JSON, or the word `private`), which is never shown.
+  """
+  @spec shown_path(String.t()) :: String.t()
+  def shown_path(path) do
+    if String.contains?(path, ["{", "}", "\"", "private"]),
+      do: "(a configured value that is not a path; not shown)",
+      else: inspect(path)
+  end
+
+  @doc """
   Every configured key, in configured order. One unreadable key fails the
   whole load: signing with fewer keys than configured could leave out the
   one clients need.

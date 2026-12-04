@@ -5,7 +5,7 @@ defmodule Portal.Precompiled.Root do
   (`Portal.Precompiled.Roots`) comes from the offline ceremony
   (`ops/precompiled-root.exs`), whose keys never touch a portal host.
   """
-  alias Portal.Precompiled.Envelope
+  alias Portal.Precompiled.{Envelope, Keys}
 
   @type role :: {[String.t()], pos_integer()}
 
@@ -26,13 +26,16 @@ defmodule Portal.Precompiled.Root do
     end
   end
 
+  # As the client: a key counts only when its type is ed25519, its public key
+  # is 32 bytes and its keyid is the lowercase hex sha256 of those bytes.
   defp resolve(root, ids) do
     for id <- ids,
         is_binary(id),
-        %{"public" => pub} <- [get_in(root, ["keys", id])],
+        %{"type" => "ed25519", "public" => pub} <- [get_in(root, ["keys", id])],
         is_binary(pub),
         {:ok, raw} <- [Base.url_decode64(pub, padding: false)],
         byte_size(raw) == 32,
+        Keys.keyid(raw) == id,
         into: %{},
         do: {id, raw}
   end

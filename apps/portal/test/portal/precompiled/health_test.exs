@@ -57,6 +57,14 @@ defmodule Portal.Precompiled.HealthTest do
     assert text =~ "not in root version 1's batch role"
   end
 
+  test "key material configured as a path is not shown", %{tmp_dir: dir} do
+    setup_root(dir, 200)
+    material = Base.url_encode64(Keys.generate().private, padding: false)
+    key_paths!([~s({"private":"#{material}"})])
+    assert %{level: :error, problems: [{:error, text}]} = Health.status(@now)
+    refute text =~ material
+  end
+
   test "no served root is an error", %{tmp_dir: dir} do
     roots_dir!(Path.join(dir, "none"))
 

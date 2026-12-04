@@ -118,8 +118,21 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
   defp read_key!(path) do
     case Keys.read(path) do
       {:ok, key} -> key
-      {:error, _} -> Mix.raise("#{path} is not a readable Ed25519 key file")
+      {:error, _} -> Mix.raise(unreadable_key(path))
     end
+  end
+
+  # Never the argument itself: it may be key material pasted where a path
+  # belongs, which is then in argv and shell history already.
+  defp unreadable_key(arg) do
+    hint =
+      if String.starts_with?(String.trim_leading(arg), "{"),
+        do:
+          " The argument looks like key material: it is now in your shell history and " <>
+            "process list; treat the key as exposed.",
+        else: ""
+
+    "cannot read the key file; give a path, or - for stdin." <> hint
   end
 
   # The offline document does not depend on the root's expiry, but an

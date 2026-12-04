@@ -120,4 +120,42 @@ defmodule Portal.Precompiled.RootTest do
       assert :error = Root.follows(both, %{current | "version" => 2})
     end
   end
+
+  describe "role_keys/2 counts a key only as strictly as the client does" do
+    defp root_with_entry(id, entry) do
+      %{"keys" => %{id => entry}, "roles" => %{"batch" => %{"keyids" => [id], "threshold" => 1}}}
+    end
+
+    test "an ed25519 entry under its own keyid counts" do
+      k = Keys.generate()
+      entry = %{"type" => "ed25519", "public" => Base.url_encode64(k.public, padding: false)}
+      assert {:ok, {%{} = keys, 1}} = Root.role_keys(root_with_entry(k.keyid, entry), "batch")
+      assert keys == %{k.keyid => k.public}
+    end
+
+    test "a keyid that is not the sha256 of its public key does not count" do
+      [k, other] = [Keys.generate(), Keys.generate()]
+      entry = %{"type" => "ed25519", "public" => Base.url_encode64(k.public, padding: false)}
+      assert {:ok, {keys, 1}} = Root.role_keys(root_with_entry(other.keyid, entry), "batch")
+      assert keys == %{}
+    end
+
+    test "a type other than ed25519, or none, does not count" do
+      k = Keys.generate()
+      pub = Base.url_encode64(k.public, padding: false)
+
+      for entry <- [%{"type" => "rsa", "public" => pub}, %{"public" => pub}] do
+        assert {:ok, {keys, 1}} = Root.role_keys(root_with_entry(k.keyid, entry), "batch")
+        assert keys == %{}, inspect(entry)
+      end
+    end
+
+    test "a public key that is not 32 bytes does not count, even under its own hash" do
+      raw = :crypto.strong_rand_bytes(31)
+      id = Base.encode16(:crypto.hash(:sha256, raw), case: :lower)
+      entry = %{"type" => "ed25519", "public" => Base.url_encode64(raw, padding: false)}
+      assert {:ok, {keys, 1}} = Root.role_keys(root_with_entry(id, entry), "batch")
+      assert keys == %{}
+    end
+  end
 end

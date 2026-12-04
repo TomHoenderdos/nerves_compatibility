@@ -90,7 +90,8 @@ defmodule PrecompiledRoot do
 
   defp valid?(_, _, _), do: false
 
-  # As the client: a key counts only when its keyid is the sha256 of its bytes.
+  # As the client: a key counts only when its type is ed25519 and its keyid is
+  # the sha256 of its 32 bytes.
   def role_keys(root, role) do
     case root do
       %{"roles" => %{^role => %{"keyids" => ids, "threshold" => t}}}
@@ -105,7 +106,7 @@ defmodule PrecompiledRoot do
   defp resolve(root, ids) do
     for id <- ids,
         is_binary(id),
-        %{"public" => pub} <- [get_in(root, ["keys", id])],
+        %{"type" => "ed25519", "public" => pub} <- [get_in(root, ["keys", id])],
         is_binary(pub),
         {:ok, raw} <- [Base.url_decode64(pub, padding: false)],
         byte_size(raw) == 32,
@@ -161,8 +162,9 @@ defmodule PrecompiledRoot do
   def iso(dt), do: DateTime.to_iso8601(dt)
 
   # Every root after version 1 has `issued`, lives at most 400 days, and is
-  # not issued in the future.
-  def dates(%{"version" => 1}, _now), do: :ok
+  # not issued in the future; so does a version 1 that has `issued`.
+  # As the client: only a version 1 without `issued` is exempt.
+  def dates(%{"version" => 1} = root, _now) when not is_map_key(root, "issued"), do: :ok
 
   def dates(root, now) do
     with {:ok, issued} <- instant(root["issued"]),
@@ -806,8 +808,10 @@ defmodule PrecompiledRoot do
     )
   end
 
+  # The nearest directory that exists: `keygen` creates missing parents, so a
+  # path under a new subdirectory of a work tree is inside it too.
   defp inside_git?(path) do
-    dir = path |> Path.expand() |> Path.dirname()
+    dir = path |> Path.expand() |> Path.dirname() |> existing_ancestor()
 
     case System.cmd("git", ["-C", dir, "rev-parse", "--is-inside-work-tree"],
            stderr_to_stdout: true
@@ -817,6 +821,11 @@ defmodule PrecompiledRoot do
     end
   rescue
     _ -> false
+  end
+
+  defp existing_ancestor(dir) do
+    parent = Path.dirname(dir)
+    if File.dir?(dir) or parent == dir, do: dir, else: existing_ancestor(parent)
   end
 
   def read_key("-") do
@@ -832,8 +841,22 @@ defmodule PrecompiledRoot do
         path |> File.read!() |> parse_key()
 
       _ ->
-        {:error, "#{path} is not a regular key file of at most #{@max_key_bytes} bytes"}
+        {:error, unreadable_key(path)}
     end
+  end
+
+  # Never the argument itself: it may be key material pasted where a path
+  # belongs, which is then in argv and shell history already.
+  def unreadable_key(arg) do
+    hint =
+      if String.starts_with?(String.trim_leading(arg), "{"),
+        do:
+          " The argument looks like key material: it is now in your shell history and " <>
+            "process list; treat the key as exposed.",
+        else: ""
+
+    "cannot read the key file; give a path, or - for stdin (a regular file of at most " <>
+      "#{@max_key_bytes} bytes)." <> hint
   end
 
   # The private half must give the public half: a mixed-up file fails here.

@@ -83,4 +83,14 @@ defmodule Portal.Precompiled.KeysTest do
       Keys.generate_file!(path)
     end
   end
+
+  test "an unreadable configured key is named by path, never by key material", %{tmp_dir: dir} do
+    k = Keys.generate()
+    material = Base.url_encode64(k.private, padding: false)
+    pasted = ~s({"type":"ed25519","private":"#{material}"})
+    Portal.PrecompiledTrust.key_paths!([pasted])
+    assert {:error, {:unreadable, ^pasted}} = Keys.load_all()
+    refute Keys.shown_path(pasted) =~ material
+    assert Keys.shown_path(Path.join(dir, "batch.key")) == inspect(Path.join(dir, "batch.key"))
+  end
 end

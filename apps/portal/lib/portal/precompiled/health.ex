@@ -141,7 +141,7 @@ defmodule Portal.Precompiled.Health do
         [{:error, "no batch signing key loaded (PRECOMPILED_SIGNING_KEY)"}]
 
       {{:error, {:unreadable, path}}, _} ->
-        [{:error, "batch signing key #{path} is unreadable"}]
+        [{:error, "batch signing key #{Keys.shown_path(path)} is unreadable"}]
 
       {{:ok, _}, :error} ->
         [{:error, "root version #{version} has no batch role"}]

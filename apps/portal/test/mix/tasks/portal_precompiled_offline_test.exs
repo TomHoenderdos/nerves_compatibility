@@ -204,6 +204,38 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     assert File.exists?(Path.join(bundle2, "offline.json"))
   end
 
+  test "sign_offline never prints the --key argument", %{tmp_dir: dir, online: online} do
+    public = keygen!(dir)
+    rotate!(dir, public)
+    bundle = make_bundle!(dir, online, "root2.json")
+    material = Base.url_encode64(online.private, padding: false)
+    arg = JSON.encode!(%{"type" => "ed25519", "public" => "x", "private" => material})
+
+    for key <- [arg, Path.join(dir, "secret-name.key")] do
+      error =
+        assert_raise Mix.Error, fn ->
+          SignOffline.run([
+            "--bundle",
+            bundle,
+            "--key",
+            key,
+            "--root",
+            Path.join(dir, "root2.json")
+          ])
+        end
+
+      assert error.message =~ "cannot read the key file; give a path, or - for stdin"
+      refute error.message =~ material
+      refute error.message =~ "secret-name"
+    end
+
+    assert_raise Mix.Error, ~r/looks like key material/, fn ->
+      SignOffline.run(["--bundle", bundle, "--key", arg, "--root", Path.join(dir, "root2.json")])
+    end
+
+    refute File.exists?(Path.join(bundle, "offline.json"))
+  end
+
   test "sign_offline needs --root", %{tmp_dir: dir, online: online} do
     public = keygen!(dir)
     rotate!(dir, public)

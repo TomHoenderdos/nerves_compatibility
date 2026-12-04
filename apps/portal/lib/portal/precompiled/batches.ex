@@ -123,7 +123,10 @@ defmodule Portal.Precompiled.Batches do
         {:error, :no_signing_key}
 
       {:error, {:unreadable, path}} ->
-        Logger.error("Precompiled signing key at #{inspect(path)} is configured but unreadable")
+        Logger.error(
+          "Precompiled signing key at #{Keys.shown_path(path)} is configured but unreadable"
+        )
+
         {:error, :signing_key_unreadable}
     end
   end
