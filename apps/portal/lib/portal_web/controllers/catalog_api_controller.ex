@@ -5,7 +5,7 @@ defmodule PortalWeb.CatalogApiController do
   alias OpenApiSpex.Schema
   alias Portal.Catalog
   alias Portal.Catalog.TopFailing
-  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests, Root, SystemAbi}
+  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests, Roots, SystemAbi}
   alias PortalWeb.PrecompiledHTTP
 
   alias PortalWeb.ApiSchemas.{
@@ -317,8 +317,9 @@ defmodule PortalWeb.CatalogApiController do
     operation_id: "getRoot",
     summary: "Signed root document",
     description:
-      "Which keys may sign batches and roots, and the thresholds. The payload decodes to a " <>
-        "`RootPayload`.",
+      "The newest root: which keys may sign batches and roots, and the thresholds. The " <>
+        "same bytes as `roots/{version}.json` of the highest version. The payload decodes " <>
+        "to a `RootPayload`.",
     responses: [
       ok: {"The signed root", "application/json", SignedEnvelope, headers: @etag_header},
       not_modified: @not_modified,
@@ -326,15 +327,50 @@ defmodule PortalWeb.CatalogApiController do
     ]
 
   def precompiled_root(conn, _params) do
-    case Root.load() do
-      {:ok, body} ->
-        PrecompiledHTTP.send_bytes(conn, body, PrecompiledHTTP.etag(body), :revalidate)
+    case Roots.latest() do
+      {:ok, _version, bytes, _root} ->
+        PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.etag(bytes), :revalidate)
 
-      {:error, :no_root} ->
+      {:error, _why} ->
         conn
         |> PrecompiledHTTP.no_store()
         |> put_status(:not_found)
         |> json(%{error: "no root document"})
+    end
+  end
+
+  operation :precompiled_root_version,
+    tags: ["Precompiled"],
+    operation_id: "getRootVersion",
+    summary: "A signed root document by version",
+    description:
+      "Root `version`, exactly as signed. Versions run 1, 2, ... without a gap and never " <>
+        "change once published; `root.json` is the highest. A client more than one version " <>
+        "behind walks them upward, each verifying under the one before it.",
+    parameters: [
+      version: [
+        in: :path,
+        schema: %Schema{type: :integer, minimum: 1},
+        required: true,
+        description: "The root's version."
+      ]
+    ],
+    responses: [
+      ok: {"The signed root", "application/json", SignedEnvelope, headers: @etag_header},
+      not_modified: @not_modified,
+      not_found: {"No root of that version", "application/json", Error}
+    ]
+
+  def precompiled_root_version(conn, %{"version" => raw}) do
+    with [_, digits] <- Regex.run(~r/\A([1-9][0-9]{0,5})(?:\.json)?\z/, raw),
+         {:ok, bytes} <- Roots.get(String.to_integer(digits)) do
+      PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.etag(bytes), :revalidate)
+    else
+      _ ->
+        conn
+        |> PrecompiledHTTP.no_store()
+        |> put_status(:not_found)
+        |> json(%{error: "root not found"})
     end
   end
 

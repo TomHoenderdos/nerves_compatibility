@@ -12,6 +12,7 @@ defmodule PortalWeb.CatalogApiRoutesTest do
         "/api/precompiled/systems/by-sha/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
         "/api/precompiled/release-index/by-sha/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
         "/api/precompiled/root.json",
+        "/api/precompiled/roots/1.json",
         "/api/precompiled/batch.json",
         "/api/precompiled/batches/1.json",
         "/badge/no_such_package.svg"

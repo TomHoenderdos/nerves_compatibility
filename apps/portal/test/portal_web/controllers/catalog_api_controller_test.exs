@@ -904,20 +904,31 @@ defmodule PortalWeb.CatalogApiControllerTest do
       on_exit(fn -> Application.put_env(:portal, :precompiled_signing, old) end)
       key = Portal.Precompiled.Keys.generate()
       Portal.Precompiled.Keys.write!(Path.join(dir, "signing.key"), key)
-      root = Portal.Precompiled.Root.payload(key.keyid, key.public, ~U[2027-01-01 00:00:00Z])
-
-      File.write!(
-        Path.join(dir, "root.json"),
-        JSON.encode!(Portal.Precompiled.Envelope.sign(root, [{key.keyid, key.private}]))
-      )
-
       Application.put_env(:portal, :precompiled_signing, key_path: Path.join(dir, "signing.key"))
-      %{key: key}
+
+      expires = DateTime.add(DateTime.utc_now(), 365, :day)
+
+      v1 =
+        Portal.PrecompiledTrust.root_envelope(
+          %{version: 1, expires: expires, root: [key], batch: [key], issued: false},
+          [key]
+        )
+
+      v2 =
+        Portal.PrecompiledTrust.root_envelope(
+          %{version: 2, expires: expires, root: [key], batch: [key]},
+          [key]
+        )
+
+      roots = Path.join(dir, "roots")
+      Portal.PrecompiledTrust.write_roots!(roots, [v1, v2])
+      %{key: key, v1: v1, v2: v2, roots: roots}
     end
 
-    test "root.json serves the file next to the key", %{conn: conn, key: key} do
+    test "root.json serves the highest committed root", %{conn: conn, key: key, v2: v2} do
       resp = conn |> get("/api/precompiled/root.json")
       raw = response(resp, 200)
+      assert raw == v2
       assert_documented_response(resp, "getRoot")
       expected_sha = Base.encode16(:crypto.hash(:sha256, raw), case: :lower)
       assert get_resp_header(resp, "etag") == [~s("#{expected_sha}")]
@@ -930,6 +941,51 @@ defmodule PortalWeb.CatalogApiControllerTest do
                )
 
       assert_api_schema(JSON.decode!(payload), "RootPayload")
+    end
+
+    test "roots/N.json serves each version, as signed", %{conn: conn, v1: v1, v2: v2} do
+      for {path, bytes} <- [
+            {"/api/precompiled/roots/1.json", v1},
+            {"/api/precompiled/roots/2.json", v2}
+          ] do
+        resp = get(conn, path)
+        assert response(resp, 200) == bytes
+        assert_documented_response(resp, "getRootVersion")
+        assert get_resp_header(resp, "cache-control") == ["public, max-age=60, must-revalidate"]
+        [etag] = get_resp_header(resp, "etag")
+        again = build_conn() |> put_req_header("if-none-match", etag) |> get(path)
+        assert response(again, 304) == ""
+      end
+    end
+
+    # As `batches/{sequence}`: the `.json` suffix is optional, the bytes the same.
+    test "roots/N without .json serves the same bytes", %{conn: conn, v2: v2} do
+      resp = get(conn, "/api/precompiled/roots/2")
+      assert response(resp, 200) == v2
+      assert_documented_response(resp, "getRootVersion")
+    end
+
+    test "roots/N.json is 404, not cacheable, for any other N", %{conn: conn} do
+      for n <- ["3.json", "0.json", "01.json", "-1.json", "abc.json", "1.5.json", "9999999.json"] do
+        resp = get(conn, "/api/precompiled/roots/#{n}")
+        assert response(resp, 404), n
+        assert get_resp_header(resp, "cache-control") == ["no-store"], n
+      end
+
+      assert_documented_response(get(conn, "/api/precompiled/roots/3.json"), "getRootVersion")
+    end
+
+    test "root.json does not depend on the signing key", %{conn: conn, v2: v2} do
+      Application.put_env(:portal, :precompiled_signing, key_path: nil)
+      assert response(get(conn, "/api/precompiled/root.json"), 200) == v2
+    end
+
+    test "root.json is 404 when the committed chain is broken", %{roots: roots} do
+      File.rm!(Path.join(roots, "1.json"))
+      resp = build_conn() |> get("/api/precompiled/root.json")
+      assert response(resp, 404)
+      assert get_resp_header(resp, "cache-control") == ["no-store"]
+      assert_documented_response(resp, "getRoot")
     end
 
     test "HEAD root.json answers the GET headers with no body", %{conn: conn} do
@@ -1014,12 +1070,6 @@ defmodule PortalWeb.CatalogApiControllerTest do
       assert get_resp_header(again, "etag") == [etag]
       assert get_resp_header(again, "cache-control") == ["public, max-age=60, must-revalidate"]
       assert_documented_response(again, "getRoot")
-    end
-
-    test "root.json 404 is not cacheable" do
-      Application.put_env(:portal, :precompiled_signing, key_path: nil)
-      resp = build_conn() |> get("/api/precompiled/root.json")
-      assert get_resp_header(resp, "cache-control") == ["no-store"]
     end
 
     test "batch.json etag is stable, answers 304, and moves with a new batch" do
@@ -1356,13 +1406,6 @@ defmodule PortalWeb.CatalogApiControllerTest do
       resp = build_conn() |> get("/api/precompiled/manifests/by-sha.json")
       assert resp.private[:phoenix_action] == :precompiled_manifest
       assert response(resp, 404)
-    end
-
-    test "root.json is 404 without a key" do
-      Application.put_env(:portal, :precompiled_signing, key_path: nil)
-      resp = build_conn() |> get("/api/precompiled/root.json")
-      assert response(resp, 404)
-      assert_documented_response(resp, "getRoot")
     end
   end
 

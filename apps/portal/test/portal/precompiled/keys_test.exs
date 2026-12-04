@@ -22,7 +22,6 @@ defmodule Portal.Precompiled.KeysTest do
     assert File.stat!(Path.dirname(path)).mode |> Bitwise.band(0o777) == 0o700
     Application.put_env(:portal, :precompiled_signing, key_path: path)
     assert {:ok, ^key} = Keys.load()
-    assert Keys.root_path() == Path.join(Path.dirname(path), "root.json")
   end
 
   test "write! leaves the mode of a directory that already exists alone", %{tmp_dir: dir} do
@@ -37,7 +36,6 @@ defmodule Portal.Precompiled.KeysTest do
   test "load without a configured path is :no_key" do
     Application.put_env(:portal, :precompiled_signing, key_path: nil)
     assert {:error, :no_key} = Keys.load()
-    assert Keys.root_path() == nil
   end
 
   test "load with a missing or corrupt file is :unreadable", %{path: path} do

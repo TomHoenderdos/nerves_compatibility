@@ -12,6 +12,13 @@ defmodule PortalWeb.ApiSchemas.RootPayload do
       properties: %{
         version: %Schema{type: :integer},
         expires: %Schema{type: :string, format: :"date-time"},
+        issued: %Schema{
+          type: :string,
+          format: :"date-time",
+          description:
+            "When the root was signed. Every root after version 1 has it; a client refuses " <>
+              "a root whose `expires` lies more than 400 days after it."
+        },
         keys: %Schema{
           type: :object,
           description: "Public keys keyed by key id.",

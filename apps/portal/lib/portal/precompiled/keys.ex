@@ -1,8 +1,7 @@
 defmodule Portal.Precompiled.Keys do
   @moduledoc """
-  The portal's online Ed25519 signing key: generation, the key file next to
-  which `root.json` lives, and the keyid convention (hex SHA-256 of the 32
-  public key bytes). The path comes from `config :portal, :precompiled_signing,
+  The portal's online Ed25519 signing key: generation, the key file, and the
+  keyid convention (hex SHA-256 of the 32 public key bytes). The path comes from `config :portal, :precompiled_signing,
   key_path:` (`PRECOMPILED_SIGNING_KEY`).
   """
 
@@ -20,14 +19,6 @@ defmodule Portal.Precompiled.Keys do
 
   @spec key_path() :: Path.t() | nil
   def key_path, do: Application.get_env(:portal, :precompiled_signing, [])[:key_path]
-
-  @spec root_path() :: Path.t() | nil
-  def root_path do
-    case key_path() do
-      nil -> nil
-      path -> Path.join(Path.dirname(path), "root.json")
-    end
-  end
 
   @spec write!(Path.t(), t()) :: :ok
   # sobelow_skip ["Traversal.FileModule"]
