@@ -172,6 +172,13 @@ if portal_available? do
 
   config :portal, :precompiled_signing, key_path: System.get_env("PRECOMPILED_SIGNING_KEY")
 
+  # Served root documents come from the release's priv dir. Outside :prod a
+  # developer may serve a test chain instead (Portal.Precompiled.Roots).
+  if config_env() != :prod do
+    if dir = System.get_env("PRECOMPILED_ROOTS_DIR"),
+      do: config(:portal, Portal.Precompiled.Roots, dir: dir)
+  end
+
   # `0` publishes an untraced firmware build's `compile_env` without
   # Logger's compile-time keys, the package's own Logger keys included
   # (stream S11, `Portal.Catalog.UntracedConfig`). Anything else, or unset,
