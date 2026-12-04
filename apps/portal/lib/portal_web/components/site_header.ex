@@ -5,13 +5,16 @@ defmodule PortalWeb.SiteHeader do
   no other layout does. Not imported into `PortalWeb.html_helpers/0` (that
   would be circular, since this module `use`s `PortalWeb, :html`).
 
-  One row that never wraps: the logo, the nav, GitHub and the account links,
-  then "Request a scan". When the row no longer fits, the GitHub link first
-  drops its word, then the burger (`#site-menu-toggle`) takes the nav and the
-  account links into a card under the bar (`#site-menu`). The steps are
-  container queries on the bar in `site.css`, with one width per account
-  state, which `account_class/1` names: a signed-in row, and an admin's
-  more, is wider than a signed-out one.
+  One row that never wraps: the logo, "Packages", the rest of the nav,
+  GitHub and the account links, then "Request a scan". When the row no
+  longer fits, the GitHub link first drops its word, then the burger
+  (`#site-menu-toggle`) takes the rest of the nav and the account links into
+  a card under the bar (`#site-menu`). "Packages" is not in that nav: it is
+  its own link in the bar (`.n-header__pkgs`), so it shows at every width
+  and the card never repeats it. The steps are container queries on the bar
+  in `site.css`, with one width per account state, which `account_class/1`
+  names: a signed-in row, and an admin's more, is wider than a signed-out
+  one.
   """
 
   use PortalWeb, :html
@@ -19,8 +22,8 @@ defmodule PortalWeb.SiteHeader do
   # {label, href, atoms that mark this link active}. "Failures" answers to
   # both `:clusters` and `:failing` until those pages merge (DESIGN_SYSTEM.md
   # open question 3).
+  # "Packages" is not here: it stays in the bar at every width (`site_header/1`).
   @nav_links [
-    {"Packages", "/packages", [:packages]},
     {"Failures", "/failure_clusters", [:clusters, :failing]},
     {"Stats", "/stats", [:stats]},
     {"API", "/api/docs", [:api]},
@@ -43,6 +46,16 @@ defmodule PortalWeb.SiteHeader do
         <a class="n-logo" href="/" aria-label="Nerves compatibility, home">
           <img src={~p"/images/nerves-logo.svg"} alt="Nerves" width="140" height="30" />
           <span class="n-logo__prod">compatibility</span>
+        </a>
+
+        <%!-- Outside the menu, so it stays in the bar when the burger takes
+             the rest of the nav. --%>
+        <a
+          class={["n-header__pkgs", @active == :packages && "is-on"]}
+          href="/packages"
+          aria-current={if @active == :packages, do: "page"}
+        >
+          Packages
         </a>
 
         <%!-- Before the menu, so the menu follows the button that opens it;
