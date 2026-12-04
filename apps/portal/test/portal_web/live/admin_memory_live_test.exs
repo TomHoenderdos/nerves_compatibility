@@ -42,8 +42,8 @@ defmodule PortalWeb.Admin.MemoryLiveTest do
     assert jason =~ "3 GiB"
 
     assert view |> element("#memory-jason-toolchain") |> render() =~ "600 MiB"
-    assert view |> element("#memory-exla-firmware .text-error") |> render() =~ "1"
-    refute has_element?(view, "#memory-jason-firmware .text-error")
+    assert view |> element("#memory-exla-firmware .n-pill--fail") |> render() =~ "1"
+    refute has_element?(view, "#memory-jason-firmware .n-pill--fail")
 
     assert view |> element("#memory-warm") |> render() =~ "warm runs: 2, max peak 700 MiB"
     assert html =~ "sampled every 5 s from inside the container"
@@ -70,6 +70,20 @@ defmodule PortalWeb.Admin.MemoryLiveTest do
     view |> element("#memory-sort-oom") |> render_click()
     assert_patch(view, ~p"/admin/memory?kind=firmware&sort=oom")
     assert rows(view) == ["memory-exla-firmware", "memory-aaa-firmware", "memory-jason-firmware"]
+  end
+
+  test "kind and sort are segmented controls marking the current choice", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/admin/memory?kind=toolchain&sort=oom")
+
+    assert has_element?(view, ~s(.n-seg a#memory-kind-toolchain.is-on[aria-current="true"]))
+    assert has_element?(view, ~s(.n-seg a#memory-sort-oom.is-on[aria-current="true"]))
+    refute has_element?(view, "#memory-kind-all[aria-current]")
+    refute has_element?(view, "#memory-sort-peak.is-on")
+
+    assert has_element?(
+             view,
+             ~s(a#memory-sort-name[href="/admin/memory?kind=toolchain&sort=name"])
+           )
   end
 
   test "unknown parameters fall back to the defaults", %{conn: conn} do
