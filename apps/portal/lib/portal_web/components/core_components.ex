@@ -31,7 +31,9 @@ defmodule PortalWeb.CoreComponents do
   alias Phoenix.LiveView.JS
 
   @doc """
-  Renders flash notices.
+  Renders flash notices: a toast in the site look (`.n-toast`, a
+  `.n-notice` card, `assets/css/site-forms.css`). It needs the `.n-site`
+  scope of `Layouts.site/1`, which renders the flash group.
 
   ## Examples
 
@@ -55,23 +57,22 @@ defmodule PortalWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="toast toast-top toast-end z-50"
+      class="n-toast"
       {@rest}
     >
       <div class={[
-        "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
-        @kind == :info && "alert-info",
-        @kind == :error && "alert-error"
+        "n-notice n-toast__card",
+        @kind == :info && "n-notice--info",
+        @kind == :error && "n-notice--danger"
       ]}>
-        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
-        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
-          <p :if={@title} class="font-semibold">{@title}</p>
+        <.icon :if={@kind == :info} name="hero-information-circle" class="n-notice__icon" />
+        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="n-notice__icon" />
+        <div class="n-toast__body">
+          <p :if={@title} class="n-toast__title">{@title}</p>
           <p>{msg}</p>
         </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label="close">
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+        <button type="button" class="n-toast__close" aria-label="close">
+          <.icon name="hero-x-mark" class="size-5" />
         </button>
       </div>
     </div>
