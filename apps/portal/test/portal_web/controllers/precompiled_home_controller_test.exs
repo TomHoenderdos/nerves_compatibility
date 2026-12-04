@@ -104,6 +104,53 @@ defmodule PortalWeb.PrecompiledHomeControllerTest do
     end
   end
 
+  describe "the header" do
+    setup %{conn: conn} do
+      html = conn |> get(~p"/precompiled") |> html_response(200)
+      %{doc: html |> LazyHTML.from_document() |> LazyHTML.query("header.site-header")}
+    end
+
+    defp attrs(doc, selector, name),
+      do: doc |> LazyHTML.query(selector) |> LazyHTML.attribute(name)
+
+    test "folds into a <details> menu with its own copy of every link", %{doc: doc} do
+      github = Application.fetch_env!(:portal, :precompiled_client_url)
+      links = ["/precompiled/docs", "/packages", "https://discord.gg/TRGeamPf6", github]
+
+      # The burger is the summary, named for screen readers, with no script.
+      assert [summary] = doc |> LazyHTML.query("details#pc-menu > summary") |> Enum.to_list()
+      assert summary |> LazyHTML.query(".vh") |> LazyHTML.text() == "Menu"
+      assert attrs(summary, "svg", "aria-hidden") == ["true"]
+
+      assert attrs(doc, ".header-nav a", "href") == links
+      assert attrs(doc, "#pc-menu nav a", "href") == links ++ ["/precompiled/docs/setup"]
+      assert attrs(doc, ".header-cta", "href") == ["/precompiled/docs/setup"]
+      assert attrs(doc, "a[aria-current]", "href") == []
+    end
+
+    test "every copy keeps its Umami event, and says which copy it is", %{doc: doc} do
+      assert Enum.uniq(attrs(doc, ".header-nav a", "data-umami-event-position")) == ["header"]
+      assert Enum.uniq(attrs(doc, "#pc-menu a", "data-umami-event-position")) == ["menu"]
+      assert attrs(doc, ".header-cta", "data-umami-event-position") == ["header"]
+
+      events = ~w(precompiled-docs precompiled-packages discord-join precompiled-github)
+      assert attrs(doc, ".header-nav a", "data-umami-event") == events
+
+      assert attrs(doc, "#pc-menu a", "data-umami-event") ==
+               events ++ ["precompiled-get-started"]
+    end
+
+    test "GitHub keeps its name when only its icon shows", %{doc: doc} do
+      assert attrs(doc, ~s(a[data-umami-event="precompiled-github"]), "aria-label") ==
+               ["GitHub", "GitHub"]
+
+      for link <- doc |> LazyHTML.query(~s(a[data-umami-event="precompiled-github"])) do
+        assert attrs(link, "svg", "aria-hidden") == ["true"]
+        assert link |> LazyHTML.query(".header-ghlabel") |> LazyHTML.text() == "GitHub ↗"
+      end
+    end
+  end
+
   describe "GET /api/precompiled" do
     test "sends a browser to /precompiled, uncached", %{conn: conn} do
       for path <- ["/api/precompiled", "/api/precompiled/"] do

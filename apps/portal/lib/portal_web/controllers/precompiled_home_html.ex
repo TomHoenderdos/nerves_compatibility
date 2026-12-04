@@ -20,10 +20,61 @@ defmodule PortalWeb.PrecompiledHomeHTML do
   attr :description, :string, required: true
   def precompiled_head(assigns)
 
-  @doc "The precompiled header. `current: :docs` marks Docs as the current section."
+  @doc """
+  The precompiled header. `current: :docs` marks Docs as the current section.
+
+  It folds like `PortalWeb.SiteHeader`: GitHub drops its word, then a burger
+  takes the links into a menu. The burger is a `<details>`, because no
+  script runs under these pages' CSP (`docs/DESIGN_SYSTEM.md` section 10).
+  """
   attr :current, :atom, default: nil
   attr :wide, :boolean, default: false, doc: "the docs' wider page width"
   def precompiled_header(assigns)
+
+  # The header's four links, once for the row and once for the menu, with
+  # `position` telling Umami which copy was clicked. GitHub keeps its name
+  # (`aria-label`) when step 1 hides its word.
+  attr :current, :atom, required: true
+  attr :position, :string, required: true
+
+  # The GitHub mark, as `PortalWeb.SiteHeader` draws it.
+  @github_icon "M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.49c-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"
+
+  defp header_links(assigns) do
+    assigns = assign(assigns, :github_icon, @github_icon)
+
+    ~H"""
+    <a
+      data-umami-event="precompiled-docs"
+      data-umami-event-position={@position}
+      class={@current == :docs && "on"}
+      aria-current={@current == :docs && "true"}
+      href={external(:docs)}
+    >Docs</a>
+    <a
+      data-umami-event="precompiled-packages"
+      data-umami-event-position={@position}
+      href={~p"/packages"}
+    >Packages</a>
+    <a
+      data-umami-event="discord-join"
+      data-umami-event-position={@position}
+      href={external(:discord)}
+    >Discord ↗</a>
+    <a
+      data-umami-event="precompiled-github"
+      data-umami-event-position={@position}
+      class="header-gh"
+      aria-label="GitHub"
+      href={external(:github)}
+    >
+      <svg width="18" height="18" viewBox="0 0 16 16" aria-hidden="true">
+        <path fill="currentColor" d={@github_icon} />
+      </svg>
+      <span class="header-ghlabel">GitHub ↗</span>
+    </a>
+    """
+  end
 
   @doc "The precompiled footer."
   attr :wide, :boolean, default: false, doc: "the docs' wider page width"
