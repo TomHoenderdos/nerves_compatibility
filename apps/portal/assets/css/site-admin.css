@@ -1931,3 +1931,22 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
+
+/* ---- side-by-side panels ---- */
+
+/* The pairs stack by the content column's own width, not the screen's:
+   beside the 220px rail a 1200px screen leaves too little room for two
+   ledgers. Below 900px of content each panel takes the full width. */
+.n-site .n-adm__content {
+  container: n-adm-content / inline-size;
+}
+
+@container n-adm-content (width < 900px) {
+  .n-site .n-bld-pair,
+  .n-site .n-bld-pair--top,
+  .n-site .n-bld-pair--bottom,
+  .n-site .n-np-pair,
+  .n-site .n-mnt-pair {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
