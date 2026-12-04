@@ -194,22 +194,31 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   link: 800 weight, blue, 2px underline. Gaps as on `/precompiled`: 40px
   logo to nav, 26px in the nav, at least 24px from the nav to the account
   links, 20px between the right-hand items and before the burger. When
-  the row no longer fits, it folds in three steps:
+  the row no longer fits, it folds in five steps:
   1. Failures and Stats leave the bar and a burger appears. It opens an ink
      card under the bar: as wide as the content, one link per line.
   2. The GitHub link keeps only its icon (`aria-label="GitHub"` keeps its
      name).
-  3. Precompiled, GitHub and the account links (Sign in, or Settings, Log
-     out and Admin) move into the card too, the account links under a
-     rule. The bar keeps the logo, "Packages" and the burger (logo 260 + 40
-     + "Packages" 71 + 20 + burger 44 = 436px).
+  3. GitHub moves into the card, under a rule after the nav links. The bar
+     keeps Packages, Precompiled, the account links and the burger.
+  4. The account links (Sign in, or Settings, Log out and Admin) move into
+     the card, under GitHub. The bar keeps Packages, Precompiled and the
+     burger (logo 260 + 40 + "Packages" 69 + 26 + "Precompiled ↗" 115 + 20
+     + burger 44 = 574px).
+  5. Precompiled moves into the card. The bar keeps the logo, "Packages"
+     and the burger.
 
   The card shows exactly the links the bar does not: it has its own copy of
   each link that can leave the bar, hidden until the step that hides the
   bar's copy. "Packages" never leaves the bar and has no copy. A card left
   open while the window grows back to the full row hides with the burger.
 
-  Below 720px the logo shrinks to 116x25 with a 20px wordmark: logo 213 +
+  Below 720px the logo shrinks to 116x25 with a 20px wordmark. Every bar
+  there is narrower than step 4's widths, so it is in step 4 (logo 213 + 12
+  + "Packages" 69 + 26 + "Precompiled ↗" 115 + 12 + burger 44, 490.5px) or
+  step 5. Step 5 counts this phone row, because a bar below about 607px
+  only exists below a 720px screen: it starts below a 510px bar, about a
+  588px screen, for every account state. In step 5 the bar is logo 213 +
   12 + "Packages" 71 + 12 + burger 44 = 352px. Two more steps follow the
   bar's width. Below a 360px bar (a screen below about 415px) the logo is
   98x21 with a 17px wordmark, its gap 8px, "Packages" 15px and the bar's
@@ -222,15 +231,18 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   counted at 800; "Precompiled ↗" with ~20px for the arrow in a fallback
   font), plus at least 16px, rounded up to 10.
 
-  | Account state | Row: full / step 1 / step 2 | Step 1 below | Step 2 below | Step 3 below |
-  |---|---|---|---|---|
-  | Signed out | 829 / 746 / 686px | 850px | 770px | 710px |
-  | Signed in (`.n-header--member`) | 915 / 832 / 772px | 940px | 850px | 790px |
-  | Admin (`.n-header--admin`) | 983 / 900 / 840px | 1000px | 920px | 860px |
+  | Account state | Row: full / step 1 / step 2 / step 3 | Step 1 below | Step 2 below | Step 3 below | Step 4 below | Step 5 below |
+  |---|---|---|---|---|---|---|
+  | Signed out | 829 / 746 / 686 / 648px | 850px | 770px | 710px | 670px | 510px |
+  | Signed in (`.n-header--member`) | 915 / 832 / 772 / 734px | 940px | 850px | 790px | 750px | 510px |
+  | Admin (`.n-header--admin`) | 983 / 900 / 840 / 802px | 1000px | 920px | 860px | 820px | 510px |
 
   These are bar widths. Below a 1248px screen the bar is 86.7% of the
   screen, so the full row holds down to about a 981px screen signed out,
-  1085px signed in and 1154px for an admin. From a 1248px screen up the
+  1085px signed in and 1154px for an admin. GitHub leaves the bar below
+  about an 819px screen signed out (912px signed in, 992px admin), the
+  account links below about 773px (865px, 946px), and Precompiled below
+  about 588px for everyone. From a 1248px screen up the
   bar is 1056-1082px on a normal page and up to 1248px on a wide page, so
   every state keeps the full row on every desktop screen.
 
@@ -449,12 +461,15 @@ Argus findings stay admin-only.
 - **Header.** `PortalWeb.SiteHeader` (`site.css`, "Site header"): the
   bar (`.n-header__bar`, the `n-header` query container) holds the logo,
   `nav#site-nav` ("Packages" `.n-header__pkgs`, which never folds, then
-  Failures and Stats `.n-nav__step1` and Precompiled `.n-nav__step3`), the
-  account links (`.n-header__account`, step 3), the burger
+  Failures and Stats `.n-bar__step1` and Precompiled `.n-bar__step5`), the
+  account group (`.n-header__account.n-bar__step4`: GitHub
+  `.n-bar__step3`, then the account links), the burger
   (`#site-menu-toggle`: `JS.toggle_class("is-open")` on `#site-header` and
   `aria-expanded`) and the card (`nav#site-menu`). The card holds a second
-  copy of each link that can fold (`.n-menu__step1`, `.n-menu__step3`,
-  `.n-menu__account`), hidden until its step, so one copy shows at a time.
+  copy of each link that can fold (`.n-menu__step1`, `.n-menu__step5`, and
+  under the rule of `.n-menu__account` GitHub `.n-menu__step3` and the
+  account links in `.n-menu__step4`), hidden until its step, so one copy
+  shows at a time.
   The burger comes before the card in the page, so the card follows its
   button. `account_class/1` adds `.n-header--member` or `.n-header--admin`,
   which pick the longer rows' widths.
