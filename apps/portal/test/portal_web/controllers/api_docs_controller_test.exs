@@ -68,9 +68,10 @@ defmodule PortalWeb.ApiDocsControllerTest do
     assert LazyHTML.query(doc, "main script") |> Enum.count() == 0
   end
 
-  test "the site nav links the API docs", %{conn: conn} do
+  test "the site footer links the API docs, the header does not", %{conn: conn} do
     doc = conn |> get("/packages") |> html_response(200) |> LazyHTML.from_document()
 
-    assert LazyHTML.query(doc, ~s(#site-nav a[href="/api/docs"])) |> Enum.count() == 1
+    assert LazyHTML.query(doc, ~s(#site-header a[href="/api/docs"])) |> Enum.count() == 0
+    assert LazyHTML.query(doc, ~s(footer a[href="/api/docs"])) |> Enum.count() >= 1
   end
 end

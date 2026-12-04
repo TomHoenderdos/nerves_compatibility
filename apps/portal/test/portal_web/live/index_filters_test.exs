@@ -177,4 +177,55 @@ defmodule PortalWeb.IndexFiltersTest do
     assert html =~ ~s(id="package-compatpkg061")
     refute html =~ ~s(id="package-failpkg")
   end
+
+  # The header no longer carries "Request a scan": /packages does, under the
+  # page head's aside text, and again where a search finds nothing.
+  describe "the request-scan link" do
+    test "sits under the page head's aside text", %{conn: conn} do
+      seed()
+
+      {:ok, view, _html} = live(conn, ~p"/packages")
+
+      assert has_element?(
+               view,
+               ~s(.n-packages__aside #packages-request-scan a.n-arrow[href="/request-scan"]),
+               "Request a scan"
+             )
+
+      assert has_element?(view, "#packages-request-scan", "Missing a package?")
+      refute has_element?(view, "#packages-empty")
+    end
+
+    test "comes back in the empty state when a search finds nothing", %{conn: conn} do
+      seed()
+
+      {:ok, view, _html} = live(conn, ~p"/packages")
+      view |> form("#package-search", %{"q" => "zzz_nothing"}) |> render_change()
+
+      assert has_element?(view, "#packages-empty", "No package matches “zzz_nothing”.")
+
+      assert has_element?(
+               view,
+               ~s(#packages-empty a.n-btn[href="/request-scan"]),
+               "Request a scan"
+             )
+
+      refute has_element?(view, "#packages-empty a", "Clear filters")
+    end
+
+    test "offers to clear the filters when they leave nothing", %{conn: conn} do
+      seed()
+
+      {:ok, view, _html} = live(conn, ~p"/packages?q=compat_c&verdict=issues")
+
+      assert has_element?(view, "#packages-empty", "with these filters")
+      assert has_element?(view, ~s(#packages-empty a[href="/request-scan"]))
+
+      assert has_element?(
+               view,
+               ~s(#packages-empty a[data-phx-link="patch"][href="/packages?q=compat_c"]),
+               "Clear filters"
+             )
+    end
+  end
 end

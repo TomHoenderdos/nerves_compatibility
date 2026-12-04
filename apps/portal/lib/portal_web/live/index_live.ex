@@ -121,6 +121,8 @@ defmodule PortalWeb.IndexLive do
     if params == [], do: ~p"/packages", else: ~p"/packages?#{params}"
   end
 
+  defp filtered?(filters), do: filters.verdict != nil or filters.kind != nil
+
   defp blank(""), do: nil
   defp blank(q), do: q
 
@@ -135,9 +137,19 @@ defmodule PortalWeb.IndexLive do
               <span class="n-eyebrow">Catalog</span>
               <h1 class="n-h2">Packages</h1>
             </div>
-            <p class="n-packages__aside">
-              {delimit(@package_count)} Hex packages. Native code is built into firmware for each board. Pure Elixir is assumed compatible without a build.
-            </p>
+            <div class="n-packages__aside">
+              <p>
+                {delimit(@package_count)} Hex packages. Native code is built into firmware for each board. Pure Elixir is assumed compatible without a build.
+              </p>
+              <%!-- The site's one standing link to the scan form besides the
+                   footer: the header no longer carries it. --%>
+              <p id="packages-request-scan" class="n-packages__ask">
+                Missing a package?
+                <a class="n-arrow" href={~p"/request-scan"}>
+                  Request a scan <span aria-hidden="true">→</span>
+                </a>
+              </p>
+            </div>
           </div>
 
           <form
@@ -249,6 +261,25 @@ defmodule PortalWeb.IndexLive do
               phx-viewport-bottom={@shown_count < @package_count && "load_more"}
             >
               <.package_row :for={{id, item} <- @streams.packages} id={id} item={item} />
+            </div>
+
+            <div :if={@package_count == 0} id="packages-empty" class="n-packages__empty">
+              <span class="n-note">nothing on the bench for that</span>
+              <p :if={@q == ""}>No package matches these filters.</p>
+              <p :if={@q != ""}>
+                No package matches “{@q}”<span :if={filtered?(@filters)}> with these filters</span>.
+                If it is on Hex, request a scan.
+              </p>
+              <div class="n-packages__empty-actions">
+                <a class="n-btn n-btn--sm" href={~p"/request-scan"}>Request a scan</a>
+                <.link
+                  :if={filtered?(@filters)}
+                  patch={filter_path(@q, %{verdict: nil, kind: nil})}
+                  class="n-btn n-btn--sm n-btn--ghost"
+                >
+                  Clear filters
+                </.link>
+              </div>
             </div>
           </div>
 

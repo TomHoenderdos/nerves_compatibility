@@ -165,9 +165,8 @@ human-readable (`71.3 MB`, not `71325267`).
   stacking under 1024px.
 - Breakpoints: 1180px (the package table drops columns), 1024px (layout
   stacks), 960px (tables with the target grid stack), 720px (phone type
-  sizes; the header drops "Request a scan" and shrinks its logo). The
-  header's other steps follow the width of its own bar, not of the screen
-  (section 6).
+  sizes; the header shrinks its logo). The header's other steps follow the
+  width of its own bar, not of the screen (section 6).
 - Radius: 16px cards (`--radius`), 18px flat cards, 12px buttons, 10px small
   buttons and inputs, 6px tags, 999px chips and pills.
 
@@ -186,53 +185,53 @@ Soft blur shadows are not used, except the stacked-paper illustration.
 
 Every component below exists on nerves-project.org unless marked **NCC**.
 
-- **Site header** (`.site-header`): one row that never wraps. Logo + nav
-  left; GitHub (icon and word), the account links and one primary button
-  right. At least 80px high with 16px block padding, not sticky. Nav links
-  600 16/20 in `--ink`, blue on hover; the right-hand links use the same
-  type. Active link: 800 weight, blue, 2px underline. Gaps as on
-  `/precompiled`: 40px logo to nav, 26px in the nav, at least 24px from the
-  nav to the account links, 20px between the right-hand items. When the row
-  no longer fits, it folds in two steps:
-  1. The GitHub link keeps only its icon (`aria-label="GitHub"` keeps its
+- **Site header** (`.site-header`): one row that never wraps. Logo, then
+  the main nav (Packages, Failures, Stats, Precompiled); GitHub (icon and
+  word) and the account links right. No button: "Request a scan" lives on
+  `/packages` and in the footer, the API docs in the footer. At least 80px
+  high with 16px block padding, not sticky. Nav links 600 16/20 in
+  `--ink`, blue on hover; the right-hand links use the same type. Active
+  link: 800 weight, blue, 2px underline. Gaps as on `/precompiled`: 40px
+  logo to nav, 26px in the nav, at least 24px from the nav to the account
+  links, 20px between the right-hand items and before the burger. When
+  the row no longer fits, it folds in three steps:
+  1. Failures and Stats leave the bar and a burger appears. It opens an ink
+     card under the bar: as wide as the content, one link per line.
+  2. The GitHub link keeps only its icon (`aria-label="GitHub"` keeps its
      name).
-  2. A burger takes the rest of the nav and the account links (GitHub, then
-     Sign in, or Settings, Log out and Admin) into an ink card under the
-     bar: as wide as the content, one link per line, the account links under
-     a rule. The bar keeps the logo, "Packages", "Request a scan" and the
-     burger (logo 260 + 40 + "Packages" 71 + 20 + button 143 + 20 + burger
-     44 = 598px, which fits the 609-624px bar of a 720px screen).
+  3. Precompiled, GitHub and the account links (Sign in, or Settings, Log
+     out and Admin) move into the card too, the account links under a
+     rule. The bar keeps the logo, "Packages" and the burger (logo 260 + 40
+     + "Packages" 71 + 20 + burger 44 = 436px).
 
-  "Packages" is a link of its own in the bar (`.n-header__pkgs`), not in the
-  nav, so it shows at every width and the card does not repeat it. In the
-  full row it sits where the nav starts, 40px after the logo and 26px before
-  "Failures", so the row is as long as before.
+  The card shows exactly the links the bar does not: it has its own copy of
+  each link that can leave the bar, hidden until the step that hides the
+  bar's copy. "Packages" never leaves the bar and has no copy. A card left
+  open while the window grows back to the full row hides with the burger.
 
-  Below 720px "Request a scan" also goes (the footer has it) and the logo
-  shrinks to 116x25 with a 20px wordmark: logo 213 + 12 + "Packages" 71 +
-  12 + burger 44 = 352px. Two more steps follow the bar's width. Below a
-  360px bar (a screen below about 415px) the logo is 98x21 with a 17px
-  wordmark, its gap 8px, "Packages" 15px and the bar's gaps 8px: 306px,
-  which fits the 312px bar of a 360px screen. Below a 311px bar (about
-  359px) the wordmark goes and the logo link keeps its name in
-  `aria-label`: 225 of 277px at 320px. The steps are container queries on
-  the bar, because the bar of a normal page is 1056-1082px wide on every
-  desktop screen, and each account state has its own pair: its row,
-  measured from the vendored fonts, plus at least 16px, rounded up to 10.
-  "Packages" leaves these rows as they were, so the pairs did not move.
+  Below 720px the logo shrinks to 116x25 with a 20px wordmark: logo 213 +
+  12 + "Packages" 71 + 12 + burger 44 = 352px. Two more steps follow the
+  bar's width. Below a 360px bar (a screen below about 415px) the logo is
+  98x21 with a 17px wordmark, its gap 8px, "Packages" 15px and the bar's
+  gaps 8px: 306px, which fits the 312px bar of a 360px screen. Below a
+  311px bar (about 359px) the wordmark goes and the logo link keeps its
+  name in `aria-label`: 225 of 277px at 320px. The steps are container
+  queries on the bar, because the bar of a normal page is 1056-1082px wide
+  on every desktop screen, and each account state has its own widths: its
+  row before the step, measured from the vendored fonts (the active link
+  counted at 800), plus at least 16px, rounded up to 10.
 
-  | Account state | Row: word / icon only | Icon only below | Burger below |
-  |---|---|---|---|
-  | Signed out | 1024 / 964px | 1040px | 980px |
-  | Signed in (`.n-header--member`) | 1110 / 1050px | 1130px | 1070px |
-  | Admin (`.n-header--admin`) | 1178 / 1118px | 1200px | 1140px |
+  | Account state | Row: full / step 1 / step 2 | Step 1 below | Step 2 below | Step 3 below |
+  |---|---|---|---|---|
+  | Signed out | 809 / 726 / 666px | 830px | 750px | 690px |
+  | Signed in (`.n-header--member`) | 895 / 812 / 752px | 920px | 830px | 770px |
+  | Admin (`.n-header--admin`) | 963 / 880 / 820px | 980px | 900px | 840px |
 
   These are bar widths. Below a 1248px screen the bar is 86.7% of the
-  screen, so a signed-out visitor sees the GitHub icon alone below about
-  1200px and the burger below about 1131px. From a 1440px screen up the bar
-  is 1056px on a normal page, where a signed-in visitor gets the burger and
-  an admin gets it at every width, and 1248px on a wide page (home,
-  packages), room for every state.
+  screen, so the full row holds down to about a 958px screen signed out,
+  1062px signed in and 1131px for an admin. From a 1248px screen up the
+  bar is 1056-1082px on a normal page and up to 1248px on a wide page, so
+  every state keeps the full row on every desktop screen.
 
   The precompiled header (`/precompiled` and its docs) folds the same way,
   with the same burger, card and phone step. Its row (logo, Docs, Packages,
@@ -345,7 +344,7 @@ the mark and in the voice.
 | Mark | Nerves logo + "compatibility" | Two-piece bolt (`docs/design/precompiled-mark.svg`) + "PRECOMPILED" |
 | Primary action | Search a package | Get started |
 | Audience | Nerves users | Any Elixir project (not Nerves only) |
-| Header links | Packages, Failures, Stats, API, Precompiled | Docs, Packages, Discord ↗, GitHub ↗ |
+| Header links | Packages, Failures, Stats, Precompiled | Docs, Packages, Discord ↗, GitHub ↗ |
 | Footer credit | "A Nerves community project" | "From the Nerves compatibility project" |
 
 The precompiled page stays general Elixir in its copy. The shared look says
@@ -358,7 +357,7 @@ The canvas has a wireframe for each page marked ✓.
 | Page | Today | New | |
 |---|---|---|---|
 | `/` | Stat cards, three tiles, two recent lists | Short hero (title, search, four counters), then latest results with target grids (full width), then pass rate per board ("By target"), then the top failure causes ("Why builds fail", with each cause's text, a share bar, failures and packages), then three small link cards | ✓ |
-| `/packages` | Search + two-column cards, infinite scroll | Search + filter chips (verdict, kind, target) + one ledger table with a target grid per row; "Load more" | ✓ |
+| `/packages` | Search + two-column cards, infinite scroll | Search + filter chips (verdict, kind, target) + one ledger table with a target grid per row; "Load more". Under the aside: "Missing a package? Request a scan →" (`.n-arrow`, the site's scan link now that the header has none); when nothing matches, an empty state with a Caveat note, "Request a scan" and, with filters on, "Clear filters" | ✓ |
 | `/packages/:name` | Stat cards, verdict box, result table with raw sizes, badge snippets | Same parts and order as today: title, links, owners, one stat card (version, last run, checks, memory), a tinted verdict box with "what it means", then the result table (Target / check, Status, Result, View log) as an ink-card ledger with filter chips. Then failure cause + log excerpt, then badge `.cmd` rows | ✓ |
 | `/packages/:name/log/:system` | Numbered `<pre>` with a filter | `--night` log panel, failing line highlighted, filter field, "jump to error" | later |
 | `/failure_clusters`, `/failing` | Two pages | One "Failures" page with two chips: by cause, by package | later |
@@ -449,15 +448,16 @@ Argus findings stay admin-only.
   `/precompiled` moves onto the same root layout with its own header variant.
 - **Header.** `PortalWeb.SiteHeader` (`site.css`, "Site header"): the
   bar (`.n-header__bar`, the `n-header` query container) holds the logo,
-  "Packages" (`.n-header__pkgs`, outside the menu, so it never folds), the
-  burger (`#site-menu-toggle`: `JS.toggle_class("is-open")` on
-  `#site-header` and `aria-expanded`), the menu (`#site-menu`: `.n-nav` and
-  `.n-header__account`) and "Request a scan" (`.n-header__cta`). Each link
-  is in the page once: the open menu is the same markup restyled as a card.
-  The burger comes before the menu in the page, so the menu follows its
-  button; `order` draws it at the end of the bar. `account_class/1` adds
-  `.n-header--member` or `.n-header--admin`, which pick the wider rows'
-  widths.
+  `nav#site-nav` ("Packages" `.n-header__pkgs`, which never folds, then
+  Failures and Stats `.n-nav__step1` and Precompiled `.n-nav__step3`), the
+  account links (`.n-header__account`, step 3), the burger
+  (`#site-menu-toggle`: `JS.toggle_class("is-open")` on `#site-header` and
+  `aria-expanded`) and the card (`nav#site-menu`). The card holds a second
+  copy of each link that can fold (`.n-menu__step1`, `.n-menu__step3`,
+  `.n-menu__account`), hidden until its step, so one copy shows at a time.
+  The burger comes before the card in the page, so the card follows its
+  button. `account_class/1` adds `.n-header--member` or `.n-header--admin`,
+  which pick the longer rows' widths.
 - **Precompiled header.** `precompiled_header/1` in
   `PortalWeb.PrecompiledHomeHTML`, its CSS in `precompiled_head.html.heex`
   (the `pc-header` query container). Both headers collapse the same way,
