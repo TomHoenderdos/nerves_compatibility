@@ -48,7 +48,8 @@ defmodule Portal.Toolchains do
   @doc """
   The `:toolchain_big` queue's own bound in `Portal.Workers.ToolchainSweep`:
   while at least this many of its `Portal.Workers.ToolchainBuild` jobs wait
-  there, a run holds back every build it would send there. Read from
+  there, a run holds back the refreshes, old releases, reopens and world
+  builds it would send there; new builds still go there. Read from
   `config :portal, Portal.Toolchains` as `sweep_hold_big_when_queued`,
   default a quarter of `sweep_skip_when_queued/0`, at least 1.
   """

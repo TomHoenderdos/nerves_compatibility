@@ -300,7 +300,8 @@ config :portal, Portal.Catalog.Cache, ttl_ms: :timer.seconds(60)
 # guard (they queue with `force: true`) and always run. `:toolchain_big` has
 # its own bound, `sweep_hold_big_when_queued` (default a quarter of
 # `sweep_skip_when_queued`, so 125 here): at that many waiting there, a run
-# holds back the builds it would send there, so they do not take its cap.
+# holds back the refreshes, old releases, reopens and world builds it would
+# send there, so they do not take its cap; new builds still go there.
 config :portal, Portal.Toolchains,
   images: [
     %{toolchain: "1.20/29", image: "ncc-worker:local"},
