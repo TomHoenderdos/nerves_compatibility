@@ -7,17 +7,27 @@ defmodule Portal.PrecompiledDocs do
   One process owns them. It asks the Hex registry for the newest release at
   most once per check interval (10 minutes; `Portal.HexDeps` caches the
   registry for an hour), fetches and renders a new release once, and keeps
-  the last good version when Hex or the release fails; a failed check is
-  retried after the next interval. `current/1` reads the docs from the
-  process's ETS table without a call. Only a caller with no version to serve
-  yet waits for the process, at most 15 seconds, so concurrent first requests
-  share one fetch and one render.
+  the last good version when Hex or the release fails. With no version yet, a
+  failed check is retried sooner: after 30 seconds, then 60, 120 and so on up
+  to the interval, so a Hex outage at boot does not cost ten minutes of 503.
+  Every next check is counted from the end of the one before, which can take
+  minutes against an unreachable Hex.
+
+  `current/1` reads the docs from the process's ETS table without a call.
+  Only a caller with no version to serve yet waits for the process, at most
+  15 seconds, so concurrent first requests share one fetch and one render.
 
   `Portal.PrecompiledDocs.Render` can raise, run for minutes and multiply its
   input on hostile Markdown, and whoever publishes the package controls the
   Markdown. So each page renders in its own process, under a heap cap and a
   deadline, and a page that raises, runs out, or renders to more than 2 MB is
-  `:failed` while the others serve. Its URL then points at HexDocs.
+  `:failed` while the others serve. Its URL then points at HexDocs. The next
+  two checks of the same release render its failed pages again; after that a
+  page stays failed until a new release, since a hostile page fails every
+  time and each attempt can cost seconds and a 200 MB heap.
+
+  Only the web host reads the release at boot (`fetch_at_boot?/1`); any other
+  node reads it on its first request, if one ever comes.
   """
 
   use GenServer
@@ -37,6 +47,8 @@ defmodule Portal.PrecompiledDocs do
   ]
 
   @check_interval :timer.minutes(10)
+  @retry_interval :timer.seconds(30)
+  @page_retries 2
   @wait :timer.seconds(15)
   @render_timeout :timer.seconds(10)
   @max_html_bytes 2 * 1024 * 1024
@@ -90,8 +102,9 @@ defmodule Portal.PrecompiledDocs do
   @doc """
   Options: `:name`, `:source` (default: `config :portal,
   :precompiled_docs_source`, else `Portal.PrecompiledDocs.Source`),
-  `:source_opts` (passed to its calls), `:fetch_at_boot` (default true), and
-  in ms `:check_interval`, `:wait` and `:render_timeout`, and
+  `:source_opts` (passed to its calls), `:fetch_at_boot` (default
+  `fetch_at_boot?/1`), and in ms `:check_interval`, `:retry_interval` (the
+  first retry while there is no version), `:wait` and `:render_timeout`, and
   `:max_html_bytes`.
   """
   def start_link(opts \\ []) do
@@ -113,18 +126,42 @@ defmodule Portal.PrecompiledDocs do
       source_opts: Keyword.get(opts, :source_opts, []),
       task_supervisor: Keyword.get(opts, :task_supervisor, Portal.TaskSupervisor),
       check_interval: Keyword.get(opts, :check_interval, @check_interval),
+      retry_interval: Keyword.get(opts, :retry_interval, @retry_interval),
+      backoff: Keyword.get(opts, :retry_interval, @retry_interval),
       wait: Keyword.get(opts, :wait, @wait),
       render_timeout: Keyword.get(opts, :render_timeout, @render_timeout),
       max_html_bytes: Keyword.get(opts, :max_html_bytes, @max_html_bytes),
       docs: nil,
+      retried: %{},
       next_check: now()
     }
 
     publish(state)
 
-    if Keyword.get(opts, :fetch_at_boot, true),
+    if Keyword.get_lazy(opts, :fetch_at_boot, &fetch_at_boot?/0),
       do: {:ok, state, {:continue, :check}},
       else: {:ok, state}
+  end
+
+  @doc """
+  Whether this node reads the release at boot: only one that serves the
+  public site. As for `Portal.Catalog.Warmup`, every host serves HTTP (the
+  deploy health-checks each), and the web host is the one that runs the
+  `intake` queue. `:server?` and `:queues` stand in for this node's.
+  """
+  @spec fetch_at_boot?(keyword()) :: boolean()
+  def fetch_at_boot?(opts \\ []) do
+    server? =
+      Keyword.get_lazy(opts, :server?, fn ->
+        Phoenix.Endpoint.server?(:portal, PortalWeb.Endpoint)
+      end)
+
+    queues =
+      Keyword.get_lazy(opts, :queues, fn ->
+        :portal |> Application.get_env(Oban, []) |> Keyword.get(:queues, [])
+      end)
+
+    server? and Keyword.has_key?(queues, :intake)
   end
 
   @impl true
@@ -156,24 +193,70 @@ defmodule Portal.PrecompiledDocs do
     state
   end
 
-  # The next check is due an interval from now whatever this one finds, and
-  # is published first so readers stop asking for it.
+  # While it runs, readers see the next check an interval away and stop
+  # asking for it. When it ends, the next one is counted from then, so the
+  # callers that queued behind a slow check find it not yet due.
   defp check(state) do
-    state = publish(%{state | next_check: now() + state.check_interval})
+    publish(%{state | next_check: now() + state.check_interval})
+    {result, state} = refresh(state)
+    publish(schedule(result, state))
+  end
+
+  defp schedule(:error, %{docs: nil} = state) do
+    %{
+      state
+      | next_check: now() + min(state.backoff, state.check_interval),
+        backoff: min(state.backoff * 2, state.check_interval)
+    }
+  end
+
+  defp schedule(_result, state),
+    do: %{state | next_check: now() + state.check_interval, backoff: state.retry_interval}
+
+  defp refresh(state) do
     current = state.docs && state.docs.version
 
     case source(state, :latest_version, []) do
-      {:ok, ^current} ->
-        state
+      {:ok, ^current} when current != nil ->
+        {:ok, render_failed(state)}
 
       {:ok, version} ->
         case source(state, :fetch, [version]) do
-          {:ok, files} -> publish(%{state | docs: render(files, version, state)})
-          error -> keep(state, "cannot fetch precompiled #{version}", error)
+          {:ok, files} ->
+            pages = render(files, version, state)
+            {:ok, %{state | docs: %{version: version, pages: pages}, retried: %{}}}
+
+          error ->
+            {:error, keep(state, "cannot fetch precompiled #{version}", error)}
         end
 
       error ->
-        keep(state, "cannot read the newest precompiled release", error)
+        {:error, keep(state, "cannot read the newest precompiled release", error)}
+    end
+  end
+
+  # The pages of the current release that failed and have retries left,
+  # rendered again; the good ones are kept as they are.
+  defp render_failed(%{docs: %{pages: pages}} = state) do
+    failed = for {slug, :failed} <- pages, retries_left?(state, slug), do: slug
+
+    if failed == [], do: state, else: render_again(state, failed)
+  end
+
+  defp retries_left?(state, slug), do: Map.get(state.retried, slug, 0) < @page_retries
+
+  defp render_again(%{docs: %{version: version, pages: pages}} = state, failed) do
+    case source(state, :fetch, [version]) do
+      {:ok, files} ->
+        pages = Map.merge(pages, render(Map.take(files, failed), version, state))
+
+        retried =
+          Map.merge(state.retried, Map.new(failed, &{&1, Map.get(state.retried, &1, 0) + 1}))
+
+        %{state | docs: %{state.docs | pages: pages}, retried: retried}
+
+      error ->
+        keep(state, "cannot fetch precompiled #{version} to render its failed pages", error)
     end
   end
 
@@ -199,12 +282,9 @@ defmodule Portal.PrecompiledDocs do
   defp render(files, version, state) do
     github = Application.fetch_env!(:portal, :precompiled_client_url)
 
-    pages =
-      for {slug, markdown} <- files, slug in Source.slugs(), into: %{} do
-        {slug, render_page(markdown, slug, version, github, state)}
-      end
-
-    %{version: version, pages: pages}
+    for {slug, markdown} <- files, slug in Source.slugs(), into: %{} do
+      {slug, render_page(markdown, slug, version, github, state)}
+    end
   end
 
   # One page at a time, so a hostile release costs at most one heap cap.

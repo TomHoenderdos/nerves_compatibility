@@ -5,6 +5,7 @@
       title={"#{title(@docs, @slug)} · precompiled docs"}
       description={"#{title(@docs, @slug)}: from the guides of precompiled #{@docs.version}, signed builds of Hex dependencies for any Elixir project."}
     />
+    <link rel="canonical" href={canonical(@slug)} />
     <.docs_style />
   </head>
   <body>

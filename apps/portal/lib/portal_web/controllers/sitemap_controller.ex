@@ -37,7 +37,7 @@ defmodule PortalWeb.SitemapController do
       [
         ~s(<?xml version="1.0" encoding="UTF-8"?>),
         ~s(<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">),
-        Enum.map(@static_paths, &url_entry(base <> &1, nil)),
+        Enum.map(@static_paths ++ precompiled_docs_paths(), &url_entry(base <> &1, nil)),
         Enum.map(Catalog.package_slugs(), fn pkg ->
           url_entry(base <> "/packages/" <> escape(pkg.name), pkg.last_run_at)
         end),
@@ -70,6 +70,12 @@ defmodule PortalWeb.SitemapController do
     |> put_resp_content_type("text/plain")
     |> put_resp_header("cache-control", "public, max-age=#{@max_age}")
     |> send_resp(200, body)
+  end
+
+  # Every page a precompiled release can have; one the current release lacks
+  # answers 404 until a release has it again.
+  defp precompiled_docs_paths do
+    Enum.map(Portal.PrecompiledDocs.Source.slugs(), &PortalWeb.PrecompiledDocsHTML.path/1)
   end
 
   defp url_entry(loc, nil), do: ["<url><loc>", loc, "</loc></url>"]

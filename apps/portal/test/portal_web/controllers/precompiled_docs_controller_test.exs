@@ -114,6 +114,18 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
       assert hrefs(changelog, ~s(a[rel="next"])) == []
     end
 
+    test "an unknown guide is 404 at once, without asking the store or Hex", %{conn: conn} do
+      agent = serve(latest: {:error, :econnrefused}, latest_delay: 1_000)
+
+      {micros, conn} = :timer.tc(fn -> get(conn, "/precompiled/docs/nope") end)
+
+      assert html_response(conn, 404) =~ "No such guide"
+      assert micros < 500_000
+      # Returns at once only when no check runs; one would have counted a call.
+      :sys.get_state(PrecompiledDocs)
+      assert Fake.calls(agent) == %{latest_version: 0, fetch: 0}
+    end
+
     test "an unknown guide and a guide the release lacks are 404; the lacking one is not listed",
          %{conn: conn} do
       serve(files: {:ok, @small})
@@ -129,7 +141,7 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
 
     test "answers 503 with a link to HexDocs while Hex is unreachable, then serves the docs",
          %{conn: conn} do
-      agent = serve([latest: {:error, :econnrefused}], check_interval: 0)
+      agent = serve([latest: {:error, :econnrefused}], retry_interval: 0)
 
       capture_log(fn ->
         for path <- ["/precompiled/docs", "/precompiled/docs/setup"] do
@@ -207,11 +219,36 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
 
       readme = conn |> get(~p"/precompiled/docs") |> html_response(200)
       assert readme =~ ~s(href="https://hexdocs.pm/precompiled/0.10.6/readme.html")
+      assert texts(readme, "h1") == ["Overview"]
 
       setup = conn |> get(~p"/precompiled/docs/setup") |> html_response(200)
       assert texts(setup, "h1") == ["Setup"]
       refute setup =~ "could not be shown"
       assert setup =~ ~s(href="/precompiled/docs/nerves")
+    end
+
+    test "/precompiled/docs/readme moves permanently to /precompiled/docs", %{conn: conn} do
+      conn = get(conn, "/precompiled/docs/readme")
+
+      assert redirected_to(conn, 301) == "/precompiled/docs"
+    end
+
+    test "every page names its own path as canonical, whatever the request's spelling",
+         %{conn: conn} do
+      serve(files: {:ok, @small})
+      base = PortalWeb.Endpoint.url()
+
+      for {path, canonical} <- [
+            {"/precompiled/docs", "/precompiled/docs"},
+            {"/precompiled/docs/", "/precompiled/docs"},
+            {"/precompiled/docs/setup", "/precompiled/docs/setup"},
+            {"/precompiled/docs/setup/", "/precompiled/docs/setup"},
+            {"/precompiled/docs//setup", "/precompiled/docs/setup"}
+          ] do
+        html = conn |> get(path) |> html_response(200)
+
+        assert hrefs(html, ~s(link[rel="canonical"])) == [base <> canonical], path
+      end
     end
 
     test "layout ids carry the pc- prefix, so the guide's own heading ids cannot clash",

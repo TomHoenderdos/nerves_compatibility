@@ -35,6 +35,27 @@ defmodule Portal.PrecompiledDocsTest do
   # Every cast the test sent before has been handled once this returns.
   defp sync(store), do: :sys.get_state(store)
 
+  defp now, do: System.monotonic_time(:millisecond)
+
+  # Makes the next check due now, without waiting for it: in the state, and
+  # in the row readers see (the function runs in the store, the table's owner).
+  defp make_due(store) do
+    :sys.replace_state(store, fn state ->
+      :ets.insert(state.table, {:docs, state.docs, now(), state.wait})
+      %{state | next_check: now()}
+    end)
+  end
+
+  # How far after a failing `current/1` the store put its next check, as the
+  # range the call's start and end allow.
+  defp next_check_after(store, fun) do
+    started = now()
+    fun.()
+    ended = now()
+    next = :sys.get_state(store).next_check
+    (next - ended)..(next - started)//1
+  end
+
   test "nav/0 lists every slug the source can provide, in its order, in the package's groups" do
     assert Enum.map(PrecompiledDocs.nav(), & &1.group) ==
              [
@@ -134,7 +155,7 @@ defmodule Portal.PrecompiledDocsTest do
   end
 
   describe "with no version yet" do
-    test "is unavailable while the first fetch fails, without asking Hex again within the interval",
+    test "is unavailable while the first fetch fails, without asking Hex again before the retry",
          context do
       %{store: store, agent: agent} = start_store(context, files: {:error, :timeout})
 
@@ -148,10 +169,10 @@ defmodule Portal.PrecompiledDocsTest do
       assert Fake.calls(agent) == %{latest_version: 1, fetch: 1}
     end
 
-    test "serves the docs on the first call after the interval once the source recovers",
+    test "serves the docs on the first call after the retry once the source recovers",
          context do
       %{store: store, agent: agent} =
-        start_store(context, [latest: {:error, :econnrefused}], check_interval: 0)
+        start_store(context, [latest: {:error, :econnrefused}], retry_interval: 0)
 
       capture_log(fn ->
         assert {:error, :unavailable} = PrecompiledDocs.current(store)
@@ -160,6 +181,62 @@ defmodule Portal.PrecompiledDocsTest do
       Fake.set(agent, latest: {:ok, "0.10.6"}, files: {:ok, @files})
 
       assert {:ok, %{version: "0.10.6"}} = PrecompiledDocs.current(store)
+    end
+
+    test "retries after 30 s, doubling up to the interval; with a version, after the interval",
+         context do
+      %{store: store, agent: agent} = start_store(context, latest: {:error, :econnrefused})
+
+      {delays, _log} =
+        with_log(fn ->
+          for _ <- 1..7 do
+            make_due(store)
+            next_check_after(store, fn -> PrecompiledDocs.current(store) end)
+          end
+        end)
+
+      expected = [30_000, 60_000, 120_000, 240_000, 480_000, 600_000, 600_000]
+
+      for {range, delay} <- Enum.zip(delays, expected) do
+        assert delay in range, "next check #{inspect(range)} ms after, expected #{delay}"
+      end
+
+      assert Fake.calls(agent).latest_version == 7
+
+      Fake.set(agent, latest: {:ok, "0.10.6"}, files: {:ok, @files})
+      make_due(store)
+      assert 600_000 in next_check_after(store, fn -> PrecompiledDocs.current(store) end)
+
+      Fake.set(agent, latest: {:error, :econnrefused})
+      make_due(store)
+
+      capture_log(fn ->
+        assert 600_000 in next_check_after(store, fn ->
+                 PrecompiledDocs.current(store)
+                 sync(store)
+               end)
+      end)
+    end
+
+    test "measures the retry from the end of a slow failed check, so queued callers start none",
+         context do
+      %{store: store, agent: agent} =
+        start_store(context, [latest: {:error, :timeout}, latest_delay: 400],
+          wait: 50,
+          retry_interval: 100
+        )
+
+      capture_log(fn ->
+        results =
+          1..5
+          |> Enum.map(fn _ -> Task.async(fn -> PrecompiledDocs.current(store) end) end)
+          |> Task.await_many(5_000)
+
+        assert Enum.uniq(results) == [{:error, :unavailable}]
+        sync(store)
+      end)
+
+      assert Fake.calls(agent).latest_version == 1
     end
 
     test "a caller waits for the first fetch only as long as the wait allows", context do
@@ -173,7 +250,7 @@ defmodule Portal.PrecompiledDocsTest do
 
     test "a source that raises leaves the store running and unavailable", context do
       %{store: store, agent: agent} =
-        start_store(context, [latest: :raise], check_interval: 0)
+        start_store(context, [latest: :raise], retry_interval: 0)
 
       log =
         capture_log(fn ->
@@ -241,6 +318,78 @@ defmodule Portal.PrecompiledDocsTest do
 
       assert log =~ "too_large"
     end
+  end
+
+  describe "a page that failed" do
+    test "is rendered again at the next check of the same release; the good pages are kept",
+         context do
+      setup = "# Setup\n\n```elixir\ndef project, do: [app: :demo]\n```\n"
+      files = %{@files | "setup" => setup, "nerves" => ~s(<a f=">")}
+
+      %{store: store, agent: agent} =
+        start_store(context, [files: {:ok, files}], check_interval: 0)
+
+      {docs, _log} =
+        with_log(fn ->
+          assert {:ok, %{pages: %{"nerves" => :failed}} = docs} = PrecompiledDocs.current(store)
+          Fake.set(agent, files: {:ok, %{files | "nerves" => "# Nerves\n\nFirmware.\n"}})
+
+          assert {:ok, ^docs} = PrecompiledDocs.current(store)
+          sync(store)
+          docs
+        end)
+
+      assert {:ok, %{pages: pages}} = PrecompiledDocs.current(store)
+      assert %{title: "Nerves"} = pages["nerves"]
+      # Makeup numbers each render's groups afresh, so the same HTML means kept.
+      assert pages["setup"] == docs.pages["setup"]
+      assert Fake.fetched(agent) == ["0.10.6", "0.10.6"]
+    end
+
+    test "is rendered again at most twice per release, then left failed until a new one",
+         context do
+      files = %{@files | "nerves" => ~s(<a f=">")}
+
+      %{store: store, agent: agent} =
+        start_store(context, [files: {:ok, files}], check_interval: 0)
+
+      capture_log(fn ->
+        for _ <- 1..5 do
+          assert {:ok, %{pages: %{"nerves" => :failed}}} = PrecompiledDocs.current(store)
+          sync(store)
+        end
+
+        assert Fake.fetched(agent) == ["0.10.6", "0.10.6", "0.10.6"]
+
+        Fake.set(agent, latest: {:ok, "0.11.0"})
+
+        for _ <- 1..5 do
+          assert {:ok, _} = PrecompiledDocs.current(store)
+          sync(store)
+        end
+      end)
+
+      assert Fake.fetched(agent) ==
+               ["0.10.6", "0.10.6", "0.10.6", "0.11.0", "0.11.0", "0.11.0"]
+    end
+
+    test "is not fetched again at a check that finds no failed page", context do
+      %{store: store, agent: agent} =
+        start_store(context, [files: {:ok, @files}], check_interval: 0)
+
+      assert {:ok, _} = PrecompiledDocs.current(store)
+      assert {:ok, _} = PrecompiledDocs.current(store)
+      sync(store)
+
+      assert Fake.calls(agent) == %{latest_version: 2, fetch: 1}
+    end
+  end
+
+  test "fetches at boot only on a node that serves the site" do
+    assert PrecompiledDocs.fetch_at_boot?(server?: true, queues: [intake: 2, maintenance: 1])
+    refute PrecompiledDocs.fetch_at_boot?(server?: true, queues: [builds: 2])
+    refute PrecompiledDocs.fetch_at_boot?(server?: false, queues: [intake: 2])
+    refute PrecompiledDocs.fetch_at_boot?()
   end
 
   test "links to the client's source from config, at the release's tag", context do
