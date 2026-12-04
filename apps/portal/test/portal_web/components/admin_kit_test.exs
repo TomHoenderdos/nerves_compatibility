@@ -316,7 +316,7 @@ defmodule PortalWeb.AdminKitTest do
         <.switch
           id="pub-1"
           checked
-          label="Publish files from box-a"
+          label="Publish files from builder-1"
           phx-click="toggle_publishing"
           phx-value-id="1"
         />
@@ -325,7 +325,7 @@ defmodule PortalWeb.AdminKitTest do
 
       on = LazyHTML.query(doc, ~s(button#pub-1.n-switch[type="button"][role="switch"]))
       assert attr_of(on, "aria-checked") == ["true"]
-      assert attr_of(on, "aria-label") == ["Publish files from box-a"]
+      assert attr_of(on, "aria-label") == ["Publish files from builder-1"]
       assert attr_of(on, "phx-click") == ["toggle_publishing"]
       assert attr_of(on, "phx-value-id") == ["1"]
 
