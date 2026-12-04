@@ -166,7 +166,7 @@ human-readable (`71.3 MB`, not `71325267`).
 - Breakpoints: 1180px (the package table drops columns), 1024px (layout
   stacks), 960px (tables with the target grid stack), 720px (phone type
   sizes; the header drops "Request a scan" and shrinks its logo). The
-  header's two steps follow the width of its own bar, not of the screen
+  header's other steps follow the width of its own bar, not of the screen
   (section 6).
 - Radius: 16px cards (`--radius`), 18px flat cards, 12px buttons, 10px small
   buttons and inputs, 6px tags, 999px chips and pills.
@@ -196,17 +196,30 @@ Every component below exists on nerves-project.org unless marked **NCC**.
   no longer fits, it folds in two steps:
   1. The GitHub link keeps only its icon (`aria-label="GitHub"` keeps its
      name).
-  2. A burger takes the nav and the account links (GitHub, then Sign in, or
-     Settings, Log out and Admin) into an ink card under the bar: as wide as
-     the content, one link per line, the account links under a rule. The bar
-     keeps the logo, "Request a scan" and the burger.
+  2. A burger takes the rest of the nav and the account links (GitHub, then
+     Sign in, or Settings, Log out and Admin) into an ink card under the
+     bar: as wide as the content, one link per line, the account links under
+     a rule. The bar keeps the logo, "Packages", "Request a scan" and the
+     burger (logo 260 + 40 + "Packages" 71 + 20 + button 143 + 20 + burger
+     44 = 598px, which fits the 609-624px bar of a 720px screen).
+
+  "Packages" is a link of its own in the bar (`.n-header__pkgs`), not in the
+  nav, so it shows at every width and the card does not repeat it. In the
+  full row it sits where the nav starts, 40px after the logo and 26px before
+  "Failures", so the row is as long as before.
 
   Below 720px "Request a scan" also goes (the footer has it) and the logo
-  shrinks to 116x25 with a 20px wordmark, so the bar fits a 320px screen
-  (269 of 277px). The steps are container queries on the bar, because the
-  bar of a normal page is 1056-1082px wide on every desktop screen, and each
-  account state has its own pair: its row, measured from the vendored fonts,
-  plus at least 16px, rounded up to 10.
+  shrinks to 116x25 with a 20px wordmark: logo 213 + 12 + "Packages" 71 +
+  12 + burger 44 = 352px. Two more steps follow the bar's width. Below a
+  360px bar (a screen below about 415px) the logo is 98x21 with a 17px
+  wordmark, its gap 8px, "Packages" 15px and the bar's gaps 8px: 306px,
+  which fits the 312px bar of a 360px screen. Below a 311px bar (about
+  359px) the wordmark goes and the logo link keeps its name in
+  `aria-label`: 225 of 277px at 320px. The steps are container queries on
+  the bar, because the bar of a normal page is 1056-1082px wide on every
+  desktop screen, and each account state has its own pair: its row,
+  measured from the vendored fonts, plus at least 16px, rounded up to 10.
+  "Packages" leaves these rows as they were, so the pairs did not move.
 
   | Account state | Row: word / icon only | Icon only below | Burger below |
   |---|---|---|---|
@@ -436,7 +449,8 @@ Argus findings stay admin-only.
   `/precompiled` moves onto the same root layout with its own header variant.
 - **Header.** `PortalWeb.SiteHeader` (`site.css`, "Site header"): the
   bar (`.n-header__bar`, the `n-header` query container) holds the logo,
-  the burger (`#site-menu-toggle`: `JS.toggle_class("is-open")` on
+  "Packages" (`.n-header__pkgs`, outside the menu, so it never folds), the
+  burger (`#site-menu-toggle`: `JS.toggle_class("is-open")` on
   `#site-header` and `aria-expanded`), the menu (`#site-menu`: `.n-nav` and
   `.n-header__account`) and "Request a scan" (`.n-header__cta`). Each link
   is in the page once: the open menu is the same markup restyled as a card.

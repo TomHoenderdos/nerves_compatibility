@@ -654,7 +654,9 @@ a.n-tag:hover {
    its gaps, its 80px height, its link type) that never wraps. When the row
    no longer fits, it folds in two steps: first the GitHub link drops its
    word, then a burger takes the nav and the account links into a card
-   under the bar (DESIGN_SYSTEM.md section 6).
+   under the bar (DESIGN_SYSTEM.md section 6). "Packages" is its own link
+   in the bar (`.n-header__pkgs`), not in the nav, so it stays in the bar at
+   every width.
 
    The steps are container queries on the bar, not media queries: on a
    normal page (`--content: 1248px`) the bar is 1082px wide at a 1248px
@@ -708,23 +710,26 @@ a.n-tag:hover {
   transform: rotate(-3deg) translateY(2px);
 }
 
-/* Pushes "Request a scan" and the burger to the end of the bar once the
-   menu has left the row. While the menu is in the row, it takes that
-   space (`flex: 1`) and this margin is 0. */
-.n-header .n-logo {
+/* "Packages", the nav's first link, 40px after the logo (20px gap + 20px).
+   Its auto margin pushes "Request a scan" and the burger to the end of the
+   bar once the menu has left the row; while the menu is in the row, it
+   takes that space (`flex: 1`) and this margin is 0. */
+.n-header__pkgs {
+  margin-left: 20px;
   margin-right: auto;
 }
 
-/* The nav and the account links. In the row: all the space between the
-   logo (40px after it) and "Request a scan", the nav at its start and the
-   account links at its end, at least 24px apart. */
+/* The rest of the nav and the account links. In the row: all the space
+   between "Packages" (26px before the nav, as in the nav: 20px gap + 6px)
+   and "Request a scan", the nav at its start and the account links at its
+   end, at least 24px apart. */
 .n-header__menu {
   flex: 1;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  margin-left: 20px;
+  margin-left: 6px;
 }
 
 .n-nav {
@@ -740,7 +745,7 @@ a.n-tag:hover {
 }
 
 /* Every header link, and the "Log out" button, reads like a nav link. */
-.n-nav a, .n-header__gh, .n-header__signin {
+.n-nav a, .n-header__pkgs, .n-header__gh, .n-header__signin {
   color: var(--ink);
   font: 600 16px/20px var(--sans);
   white-space: nowrap;
@@ -765,12 +770,13 @@ a.n-tag:hover {
   display: flex;
 }
 
-.n-nav a:hover, .n-header__gh:hover, .n-header__signin:hover {
+.n-nav a:hover, .n-header__pkgs:hover, .n-header__gh:hover,
+.n-header__signin:hover {
   color: var(--blue);
   text-decoration: none;
 }
 
-.n-nav a.is-on {
+.n-nav a.is-on, .n-header__pkgs.is-on {
   color: var(--blue);
   font-weight: 800;
   text-decoration: underline 2px;
@@ -908,9 +914,10 @@ a.n-tag:hover {
   display: inline;
 }
 
-/* Phones: "Request a scan" goes (the footer has it), and a smaller logo
-   leaves room for the burger on a 320px screen: 116 + 10 + 86.8
-   ("compatibility" at 20px) + 12 + 44 = 268.8px of the 277.3px there. */
+/* Phones: "Request a scan" goes (the footer has it) and the logo shrinks.
+   The bar is then logo 116 + 10 + 86.8 ("compatibility" at 20px), 12,
+   "Packages" 71.1 (16px, 800 when active), 12, burger 44 = 351.9px, which
+   fits a bar of 356px (a 411px screen) with 4px to spare. */
 @media (max-width: 719.98px) {
   .n-header__bar {
     gap: 12px;
@@ -918,6 +925,10 @@ a.n-tag:hover {
 
   .n-header__cta {
     display: none;
+  }
+
+  .n-header__pkgs {
+    margin-left: 0;
   }
 
   .n-header .n-logo {
@@ -931,6 +942,44 @@ a.n-tag:hover {
 
   .n-header .n-logo__prod {
     font-size: 20px;
+  }
+}
+
+/* Narrower phones (bar below 360px, a screen below about 415px): a little
+   less of everything. Logo 98 + 8 + 73.8 ("compatibility" at 17px), 8,
+   "Packages" 66.6 (15px), 8, burger 44 = 306.4px, which fits the 312px bar
+   of a 360px screen. The bar's own 12px gap cannot change in a query on
+   the bar, so the two neighbours of "Packages" take 4px off it. */
+@container n-header (width < 360px) {
+  .n-header .n-logo {
+    gap: 8px;
+  }
+
+  .n-header .n-logo img {
+    width: 98px;
+    height: 21px;
+  }
+
+  .n-header .n-logo__prod {
+    font-size: 17px;
+  }
+
+  .n-header__pkgs {
+    margin-left: -4px;
+    font-size: 15px;
+  }
+
+  .n-header__burger {
+    margin-left: -4px;
+  }
+}
+
+/* Below a 311px bar (a screen below about 359px) the wordmark goes too;
+   the logo link keeps its name in `aria-label`. At 320px: 98 + 8 + 66.6 +
+   8 + 44 = 224.6px of the 277.3px bar. */
+@container n-header (width < 311px) {
+  .n-header .n-logo__prod {
+    display: none;
   }
 }
 
