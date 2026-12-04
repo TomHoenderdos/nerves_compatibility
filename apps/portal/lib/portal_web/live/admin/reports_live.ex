@@ -19,6 +19,7 @@ defmodule PortalWeb.Admin.ReportsLive do
   use PortalWeb, :live_view
 
   import PortalWeb.AdminComponents
+  import PortalWeb.AdminKit
   import PortalWeb.Admin.LiveAuth, only: [sane_page: 1, table_state_change: 2]
 
   require Ash.Query
@@ -134,182 +135,169 @@ defmodule PortalWeb.Admin.ReportsLive do
         Miss and fail reports from testers running <code>mix precompiled.report</code>, with the reason codes behind them.
       </:subtitle>
 
-      <section id="reports-reasons" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-base">Top reason codes</h2>
-          <p class="text-xs text-base-content/60">Last 30 days, most lines first.</p>
-          <div class="overflow-x-auto">
-            <table class="table table-sm">
-              <thead>
-                <tr>
-                  <th>Reason code</th>
-                  <th>Lines</th>
-                  <th>Reports</th>
-                  <th>Reporters</th>
-                  <th>First seen</th>
-                  <th>Last seen</th>
-                  <th>Queued</th>
-                  <th>Skipped</th>
-                  <th>Open</th>
-                </tr>
-              </thead>
-              <tbody id="reason-rows">
-                <tr :if={@reason_summary == []}>
-                  <td colspan="9" class="text-sm text-base-content/60">
-                    No reports in the last 30 days.
-                  </td>
-                </tr>
-                <tr :for={row <- @reason_summary} id={"reason-#{row.reason_code}"}>
-                  <td class="font-mono text-sm">{row.reason_code}</td>
-                  <td>{number(row.count)}</td>
-                  <td>{number(row.reports)}</td>
-                  <td>{number(row.reporters)}</td>
-                  <td class="whitespace-nowrap text-xs">{format_datetime(row.first_seen)}</td>
-                  <td class="whitespace-nowrap text-xs">{format_datetime(row.last_seen)}</td>
-                  <td>{number(row.queued)}</td>
-                  <td>{number(row.skipped)}</td>
-                  <td>{number(row.open)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+      <.panel id="reports-reasons" title="Top reason codes" body={false}>
+        <:aside><span class="n-panel__hint">Last 30 days, most lines first.</span></:aside>
+        <div class="n-tblbox">
+          <table class="n-lt">
+            <thead>
+              <tr>
+                <th>Reason code</th>
+                <th class="n-lt__num">Lines</th>
+                <th class="n-lt__num">Reports</th>
+                <th class="n-lt__num">Reporters</th>
+                <th>First seen</th>
+                <th>Last seen</th>
+                <th class="n-lt__num">Queued</th>
+                <th class="n-lt__num">Skipped</th>
+                <th class="n-lt__num">Open</th>
+              </tr>
+            </thead>
+            <tbody id="reason-rows">
+              <tr :if={@reason_summary == []}>
+                <td colspan="9" class="n-lt__empty">No reports in the last 30 days.</td>
+              </tr>
+              <tr :for={row <- @reason_summary} id={"reason-#{row.reason_code}"}>
+                <td class="n-lt__mono">{row.reason_code}</td>
+                <td class="n-lt__num">{number(row.count)}</td>
+                <td class="n-lt__num">{number(row.reports)}</td>
+                <td class="n-lt__num">{number(row.reporters)}</td>
+                <td>{format_datetime(row.first_seen)}</td>
+                <td>{format_datetime(row.last_seen)}</td>
+                <td class="n-lt__num">{number(row.queued)}</td>
+                <td class="n-lt__num">{number(row.skipped)}</td>
+                <td class="n-lt__num">
+                  <span class={["n-pill", if(row.open > 0, do: "n-pill--warn", else: "n-pill--pass")]}>
+                    {number(row.open)}
+                  </span>
+                </td>
+              </tr>
+            </tbody>
+          </table>
         </div>
-      </section>
+      </.panel>
 
-      <section id="reports-recent" class="card border border-base-300 bg-base-100 shadow-sm">
-        <div class="card-body">
-          <h2 class="card-title text-base">Recent reports</h2>
-          <p class="text-xs text-base-content/60">Newest first. Open one to see its lines.</p>
-
-          <div id="reports-table" class="mt-3">
-            <Cinder.collection
-              id="reports"
-              query={@reports_query}
-              actor={@current_user}
-              url_state={@url_state}
-              page_size={25}
-              empty_message="No reports yet."
-            >
-              <:col :let={r} field="received_at" label="Received" sort>
-                {format_datetime(r.received_at)}
-              </:col>
-              <:col :let={r} field="client" label="Client" filter sort class="font-mono">
-                {r.client}
-              </:col>
-              <:col :let={r} label="Elixir/OTP">{r.elixir}/{r.otp}</:col>
-              <:col :let={r} field="target" label="Target" filter class="font-mono">
-                {r.target}
-              </:col>
-              <:col :let={r} label="System">{system_label(r)}</:col>
-              <:col :let={r} label="OS">{r.os_family}/{r.os_arch}</:col>
-              <:col :let={r} field="hit_count" label="Hits" sort>{r.hit_count}</:col>
-              <:col :let={r} field="miss_count" label="Misses" sort>{r.miss_count}</:col>
-              <:col :let={r} field="fail_count" label="Fails" sort>{r.fail_count}</:col>
-              <:col :let={r} label="">
-                <.link
-                  id={"report-view-#{r.id}"}
-                  patch={~p"/admin/reports?report=#{r.id}"}
-                  class="link link-hover"
-                >
-                  View
-                </.link>
-              </:col>
-            </Cinder.collection>
-          </div>
+      <.panel id="reports-recent" title="Recent reports" body={false}>
+        <:aside><span class="n-panel__hint">Newest first. Open one to see its lines.</span></:aside>
+        <div id="reports-table">
+          <Cinder.collection
+            id="reports"
+            query={@reports_query}
+            actor={@current_user}
+            url_state={@url_state}
+            page_size={25}
+            empty_message="No reports yet."
+          >
+            <:col :let={r} field="received_at" label="Received" sort>
+              {format_datetime(r.received_at)}
+            </:col>
+            <:col :let={r} field="client" label="Client" filter sort class="n-lt__mono">
+              {r.client}
+            </:col>
+            <:col :let={r} label="Elixir/OTP" class="n-lt__mono">{r.elixir}/{r.otp}</:col>
+            <:col :let={r} field="target" label="Target" filter>
+              <span class="n-tag">{r.target}</span>
+            </:col>
+            <:col :let={r} label="System">{system_label(r)}</:col>
+            <:col :let={r} label="OS">{r.os_family}/{r.os_arch}</:col>
+            <:col :let={r} field="hit_count" label="Hits" sort class="n-lt__num">
+              {r.hit_count}
+            </:col>
+            <:col :let={r} field="miss_count" label="Misses" sort class="n-lt__num">
+              {r.miss_count}
+            </:col>
+            <:col :let={r} field="fail_count" label="Fails" sort class="n-lt__num">
+              {r.fail_count}
+            </:col>
+            <:col :let={r} label="">
+              <.link id={"report-view-#{r.id}"} patch={~p"/admin/reports?report=#{r.id}"}>
+                View
+              </.link>
+            </:col>
+          </Cinder.collection>
         </div>
-      </section>
+      </.panel>
 
-      <section
-        :if={@selected}
-        id="report-detail"
-        class="card border border-base-300 bg-base-100 shadow-sm"
-      >
-        <div class="card-body">
-          <div class="flex items-start justify-between gap-2">
-            <h2 class="card-title text-base">Report lines</h2>
-            <.link patch={~p"/admin/reports"} class="link link-hover text-sm">Close</.link>
-          </div>
-
-          <dl class="grid grid-cols-2 gap-2 text-sm sm:grid-cols-4">
+      <.panel :if={@selected} id="report-detail" title="Report lines" body={false}>
+        <:aside><.link patch={~p"/admin/reports"}>Close</.link></:aside>
+        <div class="n-panel__body">
+          <dl class="n-rpt__facts">
             <div>
-              <dt class="text-base-content/60">Received</dt>
+              <dt class="n-lab">Received</dt>
               <dd>{format_datetime(@selected.received_at)}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">Client</dt>
-              <dd class="font-mono">{@selected.client}</dd>
+              <dt class="n-lab">Client</dt>
+              <dd class="n-rpt__mono">{@selected.client}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">Elixir/OTP</dt>
-              <dd>{@selected.elixir}/{@selected.otp}</dd>
+              <dt class="n-lab">Elixir/OTP</dt>
+              <dd class="n-rpt__mono">{@selected.elixir}/{@selected.otp}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">OS</dt>
+              <dt class="n-lab">OS</dt>
               <dd>{@selected.os_family}/{@selected.os_arch}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">Target</dt>
-              <dd class="font-mono">{@selected.target}</dd>
+              <dt class="n-lab">Target</dt>
+              <dd class="n-rpt__mono">{@selected.target}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">System</dt>
+              <dt class="n-lab">System</dt>
               <dd>{system_label(@selected)}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">Hit/miss/fail</dt>
+              <dt class="n-lab">Hit/miss/fail</dt>
               <dd>{@selected.hit_count}/{@selected.miss_count}/{@selected.fail_count}</dd>
             </div>
             <div>
-              <dt class="text-base-content/60">Seen</dt>
+              <dt class="n-lab">Seen</dt>
               <dd>{@selected.seen_count} time(s)</dd>
             </div>
           </dl>
-
-          <div class="overflow-x-auto mt-3">
-            <table class="table table-sm">
-              <thead>
-                <tr>
-                  <th>Package</th>
-                  <th>Version</th>
-                  <th>Status</th>
-                  <th>Reason code</th>
-                  <th>Reason</th>
-                  <th>Requeue</th>
-                </tr>
-              </thead>
-              <tbody id="report-lines">
-                <tr :if={@lines == []}>
-                  <td colspan="6" class="text-sm text-base-content/60">No miss or fail lines.</td>
-                </tr>
-                <tr :for={line <- @lines} id={"report-line-#{line.id}"}>
-                  <td class="font-medium">
-                    <.link navigate={~p"/packages/#{line.package}"} class="link link-hover">
-                      {line.package}
-                    </.link>
-                  </td>
-                  <td class="whitespace-nowrap">{line.version}</td>
-                  <td>
-                    <span class={[
-                      "badge badge-sm",
-                      if(line.status == :fail, do: "badge-error", else: "badge-warning")
-                    ]}>
-                      {line.status}
-                    </span>
-                  </td>
-                  <td class="font-mono text-sm">{line.reason_code}</td>
-                  <td class="text-sm">
-                    {line.reason || "-"}
-                    <span :if={line.reason_args != []} class="block text-xs text-base-content/60">
-                      {Enum.join(line.reason_args, ", ")}
-                    </span>
-                  </td>
-                  <td class="text-sm">{requeue_label(line.requeue, line.reason_code)}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
         </div>
-      </section>
+
+        <div class="n-tblbox">
+          <table class="n-lt">
+            <thead>
+              <tr>
+                <th>Package</th>
+                <th>Version</th>
+                <th>Status</th>
+                <th>Reason code</th>
+                <th>Reason</th>
+                <th>Requeue</th>
+              </tr>
+            </thead>
+            <tbody id="report-lines">
+              <tr :if={@lines == []}>
+                <td colspan="6" class="n-lt__empty">No miss or fail lines.</td>
+              </tr>
+              <tr :for={line <- @lines} id={"report-line-#{line.id}"}>
+                <td class="n-lt__pkg">
+                  <.link navigate={~p"/packages/#{line.package}"}>{line.package}</.link>
+                </td>
+                <td class="n-lt__mono">{line.version}</td>
+                <td>
+                  <span class={[
+                    "n-pill",
+                    if(line.status == :fail, do: "n-pill--fail", else: "n-pill--warn")
+                  ]}>
+                    {line.status}
+                  </span>
+                </td>
+                <td class="n-lt__mono">{line.reason_code}</td>
+                <td class="n-lt__wrap">
+                  {line.reason || "-"}
+                  <span :if={line.reason_args != []} class="n-rpt__args">
+                    {Enum.join(line.reason_args, ", ")}
+                  </span>
+                </td>
+                <td>{requeue_label(line.requeue, line.reason_code)}</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </.panel>
     </.admin_layout>
     """
   end

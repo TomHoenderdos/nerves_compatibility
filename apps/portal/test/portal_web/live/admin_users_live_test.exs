@@ -298,6 +298,18 @@ defmodule PortalWeb.AdminUsersLiveTest do
       refute flash =~ temp
     end
 
+    test "shows the temporary password in a labelled panel that stands out", %{conn: conn} do
+      {:ok, user} = Portal.Accounts.register_user("fay_six", @pw)
+      {view, _html} = live_users(fresh(conn))
+
+      click(view, "reset_password", %{"username" => user.username})
+
+      assert has_element?(
+               view,
+               ~s(section#temporary-password.n-panel--strong[aria-label="Temporary password"] code#temporary-password-value)
+             )
+    end
+
     test "disconnects the reset user's live sockets", %{conn: conn} do
       {:ok, user} = Portal.Accounts.register_user("fay_six", @pw)
       topic = "users_socket:#{user.id}"
