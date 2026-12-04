@@ -190,6 +190,12 @@
   border-radius: 14px;
 }
 
+/* Unlayered `display` would beat Tailwind's layered `.hidden`, so a panel a
+   page hides and toggles needs this rule to start hidden. */
+.n-adm .n-panel.hidden {
+  display: none;
+}
+
 .n-adm .n-panel--strong {
   border-color: var(--ink);
   box-shadow: 4px 4px 0 var(--ink);
