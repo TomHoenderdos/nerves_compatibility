@@ -254,7 +254,18 @@
   border-color: var(--ink);
 }
 
-.n-site .n-btn--xs {
+/* The admin default button size (the public one is 44px); `--xs` is the
+   30px one for rows and bars. */
+.n-site .n-adm .n-btn {
+  min-height: 38px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-size: 14px;
+  line-height: 18px;
+}
+
+.n-site .n-btn--xs,
+.n-site .n-adm .n-btn--xs {
   min-height: 30px;
   padding: 4px 11px;
   border-radius: 8px;
@@ -285,6 +296,32 @@
   cursor: not-allowed;
 }
 
+/* A disabled button keeps its face under the pointer. */
+.n-site .n-adm .n-btn:disabled:hover {
+  background: var(--blue);
+  color: #fff;
+}
+
+.n-site .n-adm .n-btn--ghost:disabled:hover {
+  background: transparent;
+  color: var(--ink);
+}
+
+.n-site .n-adm .n-btn--ink:disabled:hover {
+  background: #fff;
+  color: var(--ink);
+}
+
+.n-site .n-adm .n-btn--light:disabled:hover {
+  background: var(--paper);
+  color: var(--ink);
+}
+
+.n-site .n-adm .n-btn--danger:disabled:hover {
+  background: var(--fail);
+  color: #fff;
+}
+
 .n-site .n-seg {
   display: inline-flex;
   flex-wrap: wrap;
@@ -312,9 +349,16 @@
   text-decoration: none;
 }
 
-.n-site .n-seg__opt.is-on {
+.n-site .n-seg__opt.is-on,
+.n-site .n-seg__opt:has(input:checked) {
   background: var(--ink);
   color: var(--paper);
+}
+
+/* `seg form`: the radio is visually hidden, so its label shows the focus. */
+.n-site .n-seg__opt:has(input:focus-visible) {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
 }
 
 .n-site .n-switch {
@@ -330,7 +374,7 @@
   cursor: pointer;
 }
 
-.n-site .n-switch::after {
+.n-site button.n-switch::after {
   content: "";
   position: absolute;
   top: 2px;
@@ -347,9 +391,27 @@
   border-color: var(--pass-ink);
 }
 
-.n-site .n-switch[aria-checked="true"]::after {
+.n-site button.n-switch[aria-checked="true"]::after {
   left: 20px;
   background: #fff;
+}
+
+/* `switch_input/1`: the checkbox drawn as the switch. The knob is a
+   background, not `::after`, which not every browser draws on an input. */
+.n-site input.n-switch {
+  margin: 0;
+  appearance: none;
+  background: #fff radial-gradient(circle at 9.5px 50%, var(--ink) 7.5px, transparent 8px) no-repeat;
+}
+
+.n-site input.n-switch:checked {
+  border-color: var(--pass-ink);
+  background: var(--pass-ink) radial-gradient(circle at calc(100% - 9.5px) 50%, #fff 7.5px, transparent 8px) no-repeat;
+}
+
+.n-site input.n-switch:focus-visible {
+  outline: 2px solid var(--sky);
+  outline-offset: 2px;
 }
 
 .n-site .n-switch:disabled {
@@ -358,7 +420,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .n-site .n-switch::after {
+  .n-site button.n-switch::after {
     transition: none;
   }
 }

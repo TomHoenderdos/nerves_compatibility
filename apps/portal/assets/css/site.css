@@ -777,9 +777,9 @@ a.n-tag:hover {
   text-decoration: none;
 }
 
-/* "Admin" is current only on admin pages, where no nav link is. The fold
-   widths below count one active link at 800; "Admin" at 800 instead adds
-   about as much as "Stats" would, well inside their 16px of slack. */
+/* "Admin" is current only on admin pages, where every nav link is
+   regular. The fold widths below count "Precompiled ↗" at 800, so the
+   row with "Admin" at 800 and "Precompiled ↗" regular stays inside them. */
 .n-nav a.is-on, .n-header__account a.is-on {
   color: var(--blue);
   font-weight: 800;
