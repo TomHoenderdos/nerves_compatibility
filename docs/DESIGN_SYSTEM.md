@@ -430,14 +430,53 @@ docs) stays on HexDocs, linked as "API reference ↗".
 - **Later.** Search across the guides (nine pages: a small prebuilt index is
   enough); docs of older versions only when someone asks.
 
-## 9. Admin, later
+## 9. Admin
 
-Same tokens and components, with these changes for density:
+The admin pages use the public look: the same tokens, header, footer and
+components, light only. The theme toggle goes; nothing on the portal is dark
+any more. Content and behaviour stay as they are: every tab shows the same
+data, runs the same actions and keeps its ids, events, streams, PubSub
+topics and the per-click admin re-check. The wireframes are the canvas row
+"Admin pages in the same look".
 
-- body 15px, tables 14px, section gaps 32px;
-- a left tab rail (ink chips, stacked) instead of the top tab strip;
-- Cinder tables restyled as ledger tables through `PortalWeb.CinderTheme`;
-- no Caveat on admin pages.
+- **Shell.** The public site header (signed in, "Admin" current), then a
+  two-column body: a left rail of 220px and the content. The rail
+  (`nav#admin-tabs`, `aria-label="Admin"`) lists the tabs in four labelled
+  groups, the current one an ink chip (`--ink` ground, `--paper` text, a 3px
+  `--blue` offset shadow), a count beside a tab where the page has one:
+  - Builds: Overview, Queue, Builders, Memory
+  - Packages: Failures, Not precompiled, Reports
+  - Argus: Settings, Triage
+  - Site: Users, Maintenance, Oban ↗ (Oban Web stays its own app, in its
+    own look)
+  Below 960px the rail becomes one `<details>` section menu ("Admin ·
+  <current tab>") above the content.
+- **Density.** Body 15px; tables 14px; section gaps 32px; page title 34px
+  900 with a blue mono eyebrow (the tab's group) and one lede line. No
+  Caveat.
+- **Panel** (`.n-panel`): `--card` ground, a 1.5px `--rule-2` border,
+  radius 14px; a head row (an h2 of 20px 800, a mono label or an action on
+  the right) over a body of 18px × 20px. A panel that must stand out (a
+  one-time secret) takes the ink border and offset shadow.
+- **Ledger table** (`.n-lt`): mono 11px uppercase headers on `--sheet` over a
+  2px ink rule, 10px × 14px cells split by `--line`, numbers right-aligned
+  and tabular, a faint row hover, sideways scroll inside its panel. Cinder
+  tables render the same through `PortalWeb.CinderTheme`.
+- **Bulk bar.** Over a table with selected rows: a `--sky-tint` strip with
+  the count and the actions ("Approve (2)", "Reject (2)"); under a table, a
+  `--sheet` strip "With selected" with the actions disabled until rows are
+  chosen.
+- **Controls.** Inputs and selects 38px with a 1.5px ink border, radius
+  10px; segmented radio groups (`.n-seg`, mono 13px, the choice an ink
+  pill); switches (`button[role=switch]`, green when on); buttons in the
+  public styles plus an extra-small size (30px) and a danger variant
+  (`--fail` ground) for revoke, cancel and delete.
+- **KPI cells.** A row of cells split by `--line` inside a panel: a 26px 900
+  number over a 13px label; a cell may link to its tab.
+- **Pills.** The public status pills, plus `info` (`--sky-tint`) for
+  running/admin and `warn` (dashed amber) for unverified or attention.
+- **Phone.** The header folds as on public pages; the rail menu sits above
+  the content; panels stack; wide tables scroll inside their panel.
 
 Argus findings stay admin-only.
 
@@ -504,7 +543,8 @@ Argus findings stay admin-only.
 
 ## 11. Open questions
 
-1. Light only (as nerves-project.org), or keep a dark theme?
+1. ~~Light only (as nerves-project.org), or keep a dark theme?~~ Light
+   only, admin included (2026-12-04).
 2. ~~May we use the official Nerves logo?~~ Yes on compatibility (review
    feedback, 2026-12-03). Precompiled keeps its own mark.
 3. Header nav: is "Failures" (one page for clusters and top failing) the
