@@ -769,3 +769,471 @@
     animation: none;
   }
 }
+
+/* ---- triage ---- */
+/* `/admin/argus/findings` (`PortalWeb.Admin.ArgusFindingsLive`). The list
+   is a ledger of rows, not a `<table>`: every finding row is its own form,
+   and the package and type folds show rows again as `flex`. A row header
+   (`.n-tri__head`) and the rows share one grid per view, so the columns
+   line up; the ledger keeps a minimum width and scrolls sideways in its
+   `.n-tblbox` on a phone. Nothing here sets `display` on an element that
+   starts `hidden` (the filters and shortcuts panels), since these rules
+   are unlayered and would win over the utility. */
+
+.n-site .n-tri__controls {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.n-site .n-tri__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+}
+
+.n-site .n-tri__check {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.n-site .n-tri input[type="checkbox"],
+.n-site .n-tri__check input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ink);
+}
+
+.n-site .n-tri__filterbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.n-site .n-tri__summary {
+  font-size: 14px;
+  color: var(--pencil-2);
+}
+
+.n-site .n-tri__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  align-items: start;
+  gap: 16px 24px;
+}
+
+.n-site .n-tri__fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.n-site .n-tri__fieldset legend {
+  margin-bottom: 4px;
+  padding: 0;
+}
+
+.n-site .n-tri__keys {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 8px 24px;
+  margin: 0;
+  font-size: 14px;
+}
+
+.n-site .n-tri__keys dt,
+.n-site .n-tri__keys dd {
+  display: inline;
+  margin: 0;
+}
+
+.n-site .n-tri__keys dt {
+  margin-right: 6px;
+}
+
+.n-site .n-tri__keys dd {
+  color: var(--pencil-2);
+}
+
+.n-site .n-tri__sort {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Compact controls for rows and group headers. */
+.n-site .n-adm .n-tri__sel {
+  width: 150px;
+  height: 30px;
+  padding: 0 28px 0 10px;
+  border-radius: 8px;
+  background-position: right 8px center;
+  font-size: 13px;
+}
+
+.n-site .n-adm .n-tri__sort .n-tri__sel {
+  width: 170px;
+}
+
+.n-site .n-adm .n-tri__note,
+.n-site .n-adm .n-tri__noteinput {
+  width: 160px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.n-site .n-adm .n-tri__noteinput {
+  width: 260px;
+  max-width: 100%;
+}
+
+.n-site .n-tri__selectall {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 20px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--pencil-2);
+}
+
+.n-site .n-tri__ledger {
+  min-width: 760px;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+/* The row header, as `.n-lt th`. */
+.n-site .n-tri__head {
+  display: flex;
+  gap: 10px;
+  padding: 9px 14px;
+  background: var(--sheet);
+  border-bottom: 2px solid var(--ink);
+  color: var(--muted);
+  font: 500 11px/16px var(--mono);
+  letter-spacing: .08em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.n-site .n-tri__boxcol {
+  flex: none;
+  width: 16px;
+}
+
+.n-site .n-tri__head > .n-tri__line,
+.n-site .n-tri__head > .n-tri__cline {
+  flex: 1;
+  min-width: 0;
+}
+
+/* A finding: severity, package (or type), finding, location, status. */
+.n-site .n-tri__line {
+  display: grid;
+  grid-template-columns: 80px 150px minmax(0, 1fr) minmax(0, .5fr) 150px;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Inside an expanded check: location, finding, status. */
+.n-site .n-tri__line--check {
+  grid-template-columns: minmax(0, .45fr) minmax(0, 1fr) 150px;
+}
+
+/* A check: chevron, severity, type, check, findings. */
+.n-site .n-tri__cline {
+  display: grid;
+  grid-template-columns: 16px 80px 150px minmax(0, 1fr) minmax(0, .8fr);
+  align-items: center;
+  gap: 12px;
+}
+
+.n-site .n-tri__empty {
+  display: none;
+  padding: 18px 14px;
+  color: var(--muted);
+  font-size: 14px;
+  text-align: center;
+}
+
+.n-site .n-tri__empty:only-child {
+  display: block;
+}
+
+.n-site .n-tri__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-tri__rows > :first-child + .n-tri__row {
+  border-top: 0;
+}
+
+/* Rows alternate faintly, so a long run of near-identical findings is
+   easy to follow across to its status select. */
+.n-site .n-tri__row:nth-child(even of .n-tri__row) {
+  background: rgba(38, 34, 31, .025);
+}
+
+.n-site .n-tri__row:hover,
+.n-site .n-tri__item:hover {
+  background: rgba(38, 34, 31, .04);
+}
+
+.n-site .n-tri__row.is-selected {
+  background: rgba(66, 167, 198, .1);
+}
+
+/* The row the keyboard is on (`.TriageKeys` moves real focus). */
+.n-site .n-tri [data-triage-row]:focus,
+.n-site .n-tri [data-triage-row]:focus-visible {
+  outline: none;
+  background: rgba(51, 100, 126, .07);
+  box-shadow: inset 3px 0 0 var(--blue);
+}
+
+.n-site .n-tri__box {
+  margin-top: 7px;
+}
+
+.n-site .n-tri__form {
+  flex: 1;
+  min-width: 0;
+}
+
+.n-site .n-tri__cell,
+.n-site .n-tri__title,
+.n-site .n-tri__loc,
+.n-site .n-tri__sum,
+.n-site .n-tri__rownote {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.n-site .n-tri__title {
+  flex: 0 1 auto;
+  color: var(--ink);
+}
+
+.n-site .n-tri__what {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.n-site .n-tri__what .n-pill {
+  flex: none;
+}
+
+.n-site .n-tri__rownote {
+  flex: 0 1 auto;
+  max-width: 160px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.n-site .n-tri__loc {
+  color: var(--muted);
+  font: 400 12px/16px var(--mono);
+}
+
+.n-site .n-tri__sum {
+  color: var(--pencil-2);
+  font-size: 13px;
+}
+
+.n-site .n-tri__mono {
+  font-family: var(--mono);
+  font-size: 13px;
+}
+
+.n-site .n-tri__muted {
+  color: var(--muted);
+}
+
+/* A check: its keyboard item, a button over the whole line. */
+.n-site .n-tri__checkrow {
+  border-top: 1px solid var(--line);
+}
+
+.n-site .n-tri__rows > :first-child + .n-tri__checkrow {
+  border-top: 0;
+}
+
+.n-site .n-tri__toggle {
+  width: 100%;
+  padding: 10px 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.n-site .n-tri__expand {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0 14px 12px 42px;
+  padding-left: 14px;
+  border-left: 2px solid var(--line);
+  font-size: 13px;
+}
+
+.n-site .n-tri__subhead {
+  padding-top: 6px;
+  color: var(--pencil-2);
+  font: 400 12px/16px var(--mono);
+}
+
+.n-site .n-tri__expand .n-tri__row {
+  padding: 8px 6px;
+}
+
+/* Sorted by type, a check list opens each type with a quiet header. */
+.n-site .n-tri__typehead {
+  padding: 14px 14px 6px;
+  background: var(--sheet);
+  border-top: 1px solid var(--line);
+  color: var(--muted);
+  font: 500 12px/16px var(--mono);
+}
+
+/* A package or type header over its findings, with its group action. */
+.n-site .n-tri__group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  padding: 12px 14px;
+  background: var(--sheet);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.n-site .n-tri__group + .n-tri__row {
+  border-top: 0;
+}
+
+.n-site .n-tri__gname {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  min-width: 0;
+}
+
+.n-site .n-tri__fold {
+  display: inline-flex;
+  padding: 2px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.n-site .n-tri__fold:hover {
+  color: var(--ink);
+}
+
+/* The rotation itself is the `-rotate-90` utility the fold toggles. */
+.n-site .n-tri__chev {
+  display: inline-flex;
+  transition: rotate .15s, transform .15s;
+}
+
+.n-site .n-tri__gtitle {
+  color: var(--ink);
+  font: 800 16px/22px var(--mono);
+}
+
+.n-site .n-tri__gmeta {
+  color: var(--pencil-2);
+  font-size: 13px;
+}
+
+.n-site .n-tri__gform {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.n-site .n-tri__details {
+  margin-top: 4px;
+  color: var(--pencil-2);
+  font-size: 13px;
+}
+
+.n-site .n-tri__details summary {
+  width: max-content;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.n-site .n-tri__detailbody {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.n-site .n-tri__detailtop {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+
+.n-site .n-tri__hints {
+  padding-left: 20px;
+  list-style: disc;
+}
+
+.n-site .n-tri__facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.n-site .n-tri__facts dt {
+  color: var(--muted);
+}
+
+.n-site .n-tri__facts dd {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .n-site .n-tri__chev {
+    transition: none;
+  }
+}
