@@ -840,6 +840,125 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           </table>
         </div>
 
+        <.setting
+          id="world-builds"
+          title="World builds"
+          toggle_id="world-variants-toggle"
+          event="toggle_world_variants"
+          on={@toolchains.worlds_enabled}
+        >
+          <span id="world-variants-state">
+            World builds are {if @toolchains.worlds_enabled, do: "on", else: "off"}.
+          </span>
+          Worlds {Enum.join(@toolchains.worlds, ", ")}, for the {@toolchains.world_top_packages ||
+            "all"} most downloaded packages. Served only under <code class="n-inline-code">builds_closure</code>.
+          Turn on only once every node, toolchain builders included, runs this release.
+          Candidates count what the backlog wants, on or off.
+        </.setting>
+
+        <.setting
+          id="firmware-world-builds"
+          title="Firmware world builds"
+          toggle_id="firmware-world-toggle"
+          event="toggle_firmware_world"
+          on={@toolchains.firmware_world_enabled}
+        >
+          <span id="firmware-world-state">
+            Firmware world builds are {if @toolchains.firmware_world_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Each firmware build also compiles the package per passing target with the
+          optional deps a default <code class="n-inline-code">mix nerves.new</code>
+          app has (<code class="n-inline-code">world_nerves</code>), served only under <code class="n-inline-code">builds_closure</code>.
+          Turn on only once every firmware builder runs a worker image that builds it.
+        </.setting>
+
+        <.setting
+          id="host-native-builds"
+          title="Host-native builds"
+          toggle_id="host-native-toggle"
+          event="toggle_host_native"
+          on={@toolchains.host_native_enabled}
+        >
+          <span id="host-native-state">
+            Host-native builds are {if @toolchains.host_native_enabled, do: "on", else: "off"}.
+          </span>
+          NIF packages built for a glibc Linux triple on the toolchain images, queued,
+          listed under <code class="n-inline-code">builds_host_native</code>
+          and their files served only while
+          this is on. Clients use them only with <code class="n-inline-code">host_native: true</code>.
+        </.setting>
+
+        <.setting
+          id="deterministic-builds"
+          title="Deterministic builds"
+          toggle_id="deterministic-toggle"
+          event="toggle_deterministic"
+          on={@toolchains.deterministic_enabled}
+        >
+          <span id="deterministic-state">
+            Deterministic builds are {if @toolchains.deterministic_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Each toolchain build, and each passing firmware target's build, is compiled again with
+          <code class="n-inline-code">ERL_COMPILER_OPTIONS=deterministic</code>
+          and judged, and these siblings are listed under a version's
+          <code class="n-inline-code">deterministic</code>
+          key and their files served, only while this is on. Only clients whose project sets
+          exactly that option use them.
+        </.setting>
+
+        <.setting
+          id="foreign-priv-builds"
+          title="Foreign priv builds"
+          toggle_id="foreign-priv-toggle"
+          event="toggle_foreign_priv"
+          on={@toolchains.foreign_priv_enabled}
+        >
+          <span id="foreign-priv-state">
+            Foreign priv builds are {if @toolchains.foreign_priv_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Writers that pack Kino.JS assets into kino's priv, and kino's own builds, for
+          clients 0.8.0 and later. Off withdraws every one at the next batch, and no build
+          job asks for the judge's foreign priv rule.
+        </.setting>
+
+        <.setting
+          id="relocate-builds"
+          title="Relocation in builds"
+          toggle_id="relocate-builds-toggle"
+          event="toggle_relocate_builds"
+          on={@toolchains.relocate_builds_enabled}
+        >
+          <span id="relocate-builds-state">
+            Relocation in builds is {if @toolchains.relocate_builds_enabled,
+              do: "on",
+              else: "off"}.
+          </span>
+          Toolchain builds whose beams hold their build's paths, and their dependents, are
+          built again at two more roots and, when every root proves, stored as relocated
+          builds. It serves nothing by itself; relocated builds below decides that.
+        </.setting>
+
+        <.setting
+          id="relocated-builds"
+          title="Relocated builds"
+          toggle_id="relocated-toggle"
+          event="toggle_relocated"
+          on={@toolchains.relocated_enabled}
+        >
+          <span id="relocated-state">
+            Relocated builds are {if @toolchains.relocated_enabled, do: "on", else: "off"}.
+          </span>
+          Builds whose beams hold their build's deps or build path, rewritten to the
+          project's own paths at install by clients 0.9.0 and later. Off withdraws every
+          one at the next batch.
+        </.setting>
+
         <%!-- Folded by default. The LiveView re-renders this panel on every
              toggle and every async count, so `open` stays the visitor's. --%>
         <details
@@ -848,127 +967,8 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           phx-mounted={JS.ignore_attributes("open")}
         >
           <summary class="n-mnt-fold__summary">
-            World builds <span class="n-lab">{world_switches_on(@toolchains)}</span>
+            <h3 class="n-mnt-h3">World build counts</h3>
           </summary>
-
-          <.setting
-            id="world-builds"
-            title="World builds"
-            toggle_id="world-variants-toggle"
-            event="toggle_world_variants"
-            on={@toolchains.worlds_enabled}
-          >
-            <span id="world-variants-state">
-              World builds are {if @toolchains.worlds_enabled, do: "on", else: "off"}.
-            </span>
-            Worlds {Enum.join(@toolchains.worlds, ", ")}, for the {@toolchains.world_top_packages ||
-              "all"} most downloaded packages. Served only under <code class="n-inline-code">builds_closure</code>.
-            Turn on only once every node, toolchain builders included, runs this release.
-            Candidates count what the backlog wants, on or off.
-          </.setting>
-
-          <.setting
-            id="firmware-world-builds"
-            title="Firmware world builds"
-            toggle_id="firmware-world-toggle"
-            event="toggle_firmware_world"
-            on={@toolchains.firmware_world_enabled}
-          >
-            <span id="firmware-world-state">
-              Firmware world builds are {if @toolchains.firmware_world_enabled,
-                do: "on",
-                else: "off"}.
-            </span>
-            Each firmware build also compiles the package per passing target with the
-            optional deps a default <code class="n-inline-code">mix nerves.new</code>
-            app has (<code class="n-inline-code">world_nerves</code>), served only under <code class="n-inline-code">builds_closure</code>.
-            Turn on only once every firmware builder runs a worker image that builds it.
-          </.setting>
-
-          <.setting
-            id="host-native-builds"
-            title="Host-native builds"
-            toggle_id="host-native-toggle"
-            event="toggle_host_native"
-            on={@toolchains.host_native_enabled}
-          >
-            <span id="host-native-state">
-              Host-native builds are {if @toolchains.host_native_enabled, do: "on", else: "off"}.
-            </span>
-            NIF packages built for a glibc Linux triple on the toolchain images, queued,
-            listed under <code class="n-inline-code">builds_host_native</code>
-            and their files served only while
-            this is on. Clients use them only with <code class="n-inline-code">host_native: true</code>.
-          </.setting>
-
-          <.setting
-            id="deterministic-builds"
-            title="Deterministic builds"
-            toggle_id="deterministic-toggle"
-            event="toggle_deterministic"
-            on={@toolchains.deterministic_enabled}
-          >
-            <span id="deterministic-state">
-              Deterministic builds are {if @toolchains.deterministic_enabled,
-                do: "on",
-                else: "off"}.
-            </span>
-            Each toolchain build, and each passing firmware target's build, is compiled again with
-            <code class="n-inline-code">ERL_COMPILER_OPTIONS=deterministic</code>
-            and judged, and these siblings are listed under a version's
-            <code class="n-inline-code">deterministic</code>
-            key and their files served, only while this is on. Only clients whose project sets
-            exactly that option use them.
-          </.setting>
-
-          <.setting
-            id="foreign-priv-builds"
-            title="Foreign priv builds"
-            toggle_id="foreign-priv-toggle"
-            event="toggle_foreign_priv"
-            on={@toolchains.foreign_priv_enabled}
-          >
-            <span id="foreign-priv-state">
-              Foreign priv builds are {if @toolchains.foreign_priv_enabled,
-                do: "on",
-                else: "off"}.
-            </span>
-            Writers that pack Kino.JS assets into kino's priv, and kino's own builds, for
-            clients 0.8.0 and later. Off withdraws every one at the next batch, and no build
-            job asks for the judge's foreign priv rule.
-          </.setting>
-
-          <.setting
-            id="relocate-builds"
-            title="Relocation in builds"
-            toggle_id="relocate-builds-toggle"
-            event="toggle_relocate_builds"
-            on={@toolchains.relocate_builds_enabled}
-          >
-            <span id="relocate-builds-state">
-              Relocation in builds is {if @toolchains.relocate_builds_enabled,
-                do: "on",
-                else: "off"}.
-            </span>
-            Toolchain builds whose beams hold their build's paths, and their dependents, are
-            built again at two more roots and, when every root proves, stored as relocated
-            builds. It serves nothing by itself; relocated builds below decides that.
-          </.setting>
-
-          <.setting
-            id="relocated-builds"
-            title="Relocated builds"
-            toggle_id="relocated-toggle"
-            event="toggle_relocated"
-            on={@toolchains.relocated_enabled}
-          >
-            <span id="relocated-state">
-              Relocated builds are {if @toolchains.relocated_enabled, do: "on", else: "off"}.
-            </span>
-            Builds whose beams hold their build's deps or build path, rewritten to the
-            project's own paths at install by clients 0.9.0 and later. Off withdraws every
-            one at the next batch.
-          </.setting>
 
           <div class="n-tblbox n-mnt-ruled">
             <table class="n-lt">
@@ -1004,7 +1004,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
 
         <details id="coverage" class="n-mnt-fold" phx-mounted={JS.ignore_attributes("open")}>
           <summary class="n-mnt-fold__summary">
-            Precompiled coverage
+            <h3 class="n-mnt-h3">Precompiled coverage</h3>
             <span class="n-lab">{coverage_summary(@coverage, @coverage_metrics)}</span>
           </summary>
 
@@ -1026,7 +1026,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             </div>
 
             <div id="coverage-metrics" class="n-mnt-sub">
-              <h3 class="n-mnt-h3">All packages</h3>
+              <h4 class="n-mnt-h3">All packages</h4>
               <p class="n-panel__hint">
                 Every package at the newest stable release on Hex: the share of recent downloads
                 served, and the share of the packages that compile. Nerves tooling and packages
@@ -1093,7 +1093,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             </div>
 
             <div class="n-mnt-sub">
-              <h3 class="n-mnt-h3">Most downloaded packages</h3>
+              <h4 class="n-mnt-h3">Most downloaded packages</h4>
 
               <p :if={@coverage == nil} id="coverage-none" class="n-panel__hint">
                 No coverage report yet. The hourly refresh computes one, or queue it now.
@@ -1209,21 +1209,6 @@ defmodule PortalWeb.Admin.MaintenanceLive do
       />
     </div>
     """
-  end
-
-  @world_switches [
-    :worlds_enabled,
-    :firmware_world_enabled,
-    :host_native_enabled,
-    :deterministic_enabled,
-    :foreign_priv_enabled,
-    :relocate_builds_enabled,
-    :relocated_enabled
-  ]
-
-  defp world_switches_on(toolchains) do
-    on = Enum.count(@world_switches, &Map.fetch!(toolchains, &1))
-    "#{on} of #{length(@world_switches)} on"
   end
 
   defp coverage_summary(nil, nil), do: "no report yet"

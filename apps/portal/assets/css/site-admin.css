@@ -833,9 +833,9 @@
 }
 
 /* ---- maintenance ---- */
-/* `PortalWeb.Admin.MaintenanceLive`: forms, the sweeps ledger with its
-   bulk bar under the table, the signing / L2 pair, and the toolchain
-   panel's folds (world build switches, coverage). */
+/* `PortalWeb.Admin.MaintenanceLive`: forms, the sweeps ledger, the
+   signing / L2 pair, the toolchain panel's settings and its folds (world
+   build counts, coverage). */
 
 .n-site .n-mnt-actions {
   display: flex;
@@ -919,32 +919,9 @@
   accent-color: var(--ink);
 }
 
-/* Sweeps: Cinder's bulk bar moves under the table, "With selected". */
+/* Sweeps: the Cinder table under the form. */
 .n-site .n-mnt-sweeps {
   border-top: 1px solid var(--line);
-}
-
-.n-site .n-mnt-sweeps .n-cinder {
-  display: flex;
-  flex-direction: column;
-}
-
-.n-site .n-mnt-sweeps .n-cinder > .n-bulk--cinder {
-  order: 1;
-  border-top: 1px solid var(--line);
-  border-bottom: 0;
-}
-
-.n-site .n-mnt-sweeps .n-cinder > .n-bulk--cinder::before {
-  content: "With selected";
-  font: 500 12px/16px var(--mono);
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.n-site .n-mnt-sweeps .n-cinder > .n-cinder__pager {
-  order: 2;
 }
 
 .n-site .n-mnt-counts {
@@ -1055,6 +1032,10 @@
   list-style: none;
   cursor: pointer;
   font-weight: 700;
+}
+
+.n-site .n-mnt-fold__summary h3 {
+  margin: 0;
 }
 
 .n-site .n-mnt-fold__summary::-webkit-details-marker {
