@@ -253,14 +253,7 @@ defmodule Portal.Precompiled.Batches do
       case Envelope.verify(envelope, named, threshold) do
         {:ok, ^payload} ->
           Portal.Repo.transaction(fn ->
-            with :ok <- ManifestRefs.record(sequence, manifests),
-                 :ok <- store_systems(systems),
-                 :ok <- store_release_index(release_index),
-                 {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do
-              batch
-            else
-              {:error, error} -> Portal.Repo.rollback(error)
-            end
+            store(sequence, manifests, systems, release_index, changeset)
           end)
 
         _ ->
@@ -279,6 +272,18 @@ defmodule Portal.Precompiled.Batches do
     end
 
     result
+  end
+
+  # Inside the batch's transaction: rolls it back on the first failure.
+  defp store(sequence, manifests, systems, release_index, changeset) do
+    with :ok <- ManifestRefs.record(sequence, manifests),
+         :ok <- store_systems(systems),
+         :ok <- store_release_index(release_index),
+         {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do
+      batch
+    else
+      {:error, error} -> Portal.Repo.rollback(error)
+    end
   end
 
   # Each `{name, fingerprint}` as `{name, sha}` when the memo vouches for its

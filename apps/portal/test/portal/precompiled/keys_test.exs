@@ -45,6 +45,13 @@ defmodule Portal.Precompiled.KeysTest do
     assert Keys.parse_paths(" /k/a.key , /k/b.key,,/k/a.key ") == ["/k/a.key", "/k/b.key"]
   end
 
+  test "key_paths splits the raw PRECOMPILED_SIGNING_KEY value runtime.exs passes" do
+    Portal.PrecompiledTrust.put_env!(:precompiled_signing, key_paths: " /k/a.key, /k/b.key ")
+    assert Keys.key_paths() == ["/k/a.key", "/k/b.key"]
+    Portal.PrecompiledTrust.put_env!(:precompiled_signing, key_paths: nil)
+    assert Keys.key_paths() == []
+  end
+
   test "load_all reads every configured key, in order", %{tmp_dir: dir} do
     a = Keys.generate()
     b = Keys.generate()

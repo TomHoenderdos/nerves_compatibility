@@ -170,8 +170,9 @@ if portal_available? do
     config :portal, :artifact_store, path: store
   end
 
-  config :portal, :precompiled_signing,
-    key_paths: Portal.Precompiled.Keys.parse_paths(System.get_env("PRECOMPILED_SIGNING_KEY"))
+  # One path, or several separated by commas; Portal.Precompiled.Keys
+  # splits it when the keys are read (nothing of the portal is loaded yet here).
+  config :portal, :precompiled_signing, key_paths: System.get_env("PRECOMPILED_SIGNING_KEY")
 
   # Served root documents come from the release's priv dir. Outside :prod a
   # developer may serve a test chain instead (Portal.Precompiled.Roots).

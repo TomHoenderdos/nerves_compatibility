@@ -33,18 +33,16 @@ defmodule Portal.Precompiled.Roots do
   @spec all() :: {:ok, [{pos_integer(), binary(), map()}]} | {:error, String.t()}
   def all do
     with {:ok, versions} <- versions(),
-         :ok <- contiguous(versions) do
-      versions
-      |> Enum.reduce_while({:ok, []}, fn v, {:ok, acc} ->
-        case read(v) do
-          {:ok, bytes, root} -> {:cont, {:ok, [{v, bytes, root} | acc]}}
-          {:error, why} -> {:halt, {:error, why}}
-        end
-      end)
-      |> case do
-        {:ok, list} -> {:ok, Enum.reverse(list)}
-        error -> error
-      end
+         :ok <- contiguous(versions),
+         {:ok, list} <- Enum.reduce_while(versions, {:ok, []}, &read_into/2) do
+      {:ok, Enum.reverse(list)}
+    end
+  end
+
+  defp read_into(v, {:ok, acc}) do
+    case read(v) do
+      {:ok, bytes, root} -> {:cont, {:ok, [{v, bytes, root} | acc]}}
+      {:error, why} -> {:halt, {:error, why}}
     end
   end
 
@@ -74,14 +72,15 @@ defmodule Portal.Precompiled.Roots do
   # The directory is this application's priv dir, or test and dev config; never a request.
   defp versions do
     case File.ls(dir()) do
-      {:ok, names} ->
-        case for(name <- names, [_, n] <- [Regex.run(@name, name)], do: String.to_integer(n)) do
-          [] -> {:error, "no root in #{dir()}"}
-          vs -> {:ok, Enum.sort(vs)}
-        end
+      {:ok, names} -> numbered(names)
+      {:error, reason} -> {:error, "cannot list #{dir()}: #{:file.format_error(reason)}"}
+    end
+  end
 
-      {:error, reason} ->
-        {:error, "cannot list #{dir()}: #{:file.format_error(reason)}"}
+  defp numbered(names) do
+    case for(name <- names, [_, n] <- [Regex.run(@name, name)], do: String.to_integer(n)) do
+      [] -> {:error, "no root in #{dir()}"}
+      vs -> {:ok, Enum.sort(vs)}
     end
   end
 

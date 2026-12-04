@@ -42,10 +42,16 @@ defmodule Portal.Precompiled.Keys do
     :ok
   end
 
+  @doc """
+  The configured batch key paths: a list, or the raw `PRECOMPILED_SIGNING_KEY`
+  value, which `config/runtime.exs` passes as it is because it runs before
+  this module is loaded on every node (a builder agent's included).
+  """
   @spec key_paths() :: [Path.t()]
   def key_paths do
     case Application.get_env(:portal, :precompiled_signing, [])[:key_paths] do
       paths when is_list(paths) -> paths
+      value when is_binary(value) -> parse_paths(value)
       _ -> []
     end
   end
@@ -74,17 +80,16 @@ defmodule Portal.Precompiled.Keys do
         {:error, :no_key}
 
       paths ->
-        paths
-        |> Enum.reduce_while({:ok, []}, fn path, {:ok, acc} ->
-          case read(path) do
-            {:ok, key} -> {:cont, {:ok, [key | acc]}}
-            {:error, :unreadable} -> {:halt, {:error, {:unreadable, path}}}
-          end
-        end)
-        |> case do
-          {:ok, keys} -> {:ok, keys |> Enum.reverse() |> Enum.uniq_by(& &1.keyid)}
-          error -> error
+        with {:ok, keys} <- Enum.reduce_while(paths, {:ok, []}, &read_into/2) do
+          {:ok, keys |> Enum.reverse() |> Enum.uniq_by(& &1.keyid)}
         end
+    end
+  end
+
+  defp read_into(path, {:ok, acc}) do
+    case read(path) do
+      {:ok, key} -> {:cont, {:ok, [key | acc]}}
+      {:error, :unreadable} -> {:halt, {:error, {:unreadable, path}}}
     end
   end
 
