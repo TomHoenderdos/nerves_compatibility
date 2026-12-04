@@ -528,8 +528,8 @@ defmodule PortalWeb.AdminQueueLiveTest do
       assert {:ok, %{status: :pending}} = Portal.ScanRequests.get_request(r.id)
     end
 
-    # `site-admin.css` shows the approvals bar, and tints the queue's "With
-    # selected" bar, from whether its buttons are enabled.
+    # `site-admin.css` shows the approvals bar, and tints the queue's bar,
+    # from whether its buttons are enabled.
     test "the bulk buttons stay disabled until a row is selected",
          %{conn: conn, admin: admin} do
       r = pending("bulk_bar_state")

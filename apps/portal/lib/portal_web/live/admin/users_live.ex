@@ -121,6 +121,18 @@ defmodule PortalWeb.Admin.UsersLive do
     <.admin_layout flash={@flash} current_user={@current_user} section={:users} title="Users">
       <:subtitle>Every account, with admin access and password resets.</:subtitle>
 
+      <.panel
+        :if={@temporary_password}
+        id="temporary-password"
+        label="Temporary password"
+        strong
+      >
+        <p class="n-panel__hint">
+          Temporary password for <b>{@temporary_password.username}</b> (shown only now):
+        </p>
+        <code id="temporary-password-value" class="n-users__secret" phx-no-format>{@temporary_password.password}</code>
+      </.panel>
+
       <.panel id="admin-users" title="Accounts" body={false}>
         <div class="n-panel__body">
           <p class="n-panel__hint">
@@ -219,18 +231,6 @@ defmodule PortalWeb.Admin.UsersLive do
             <span :if={user.id == @current_user.id} class="n-lab">you</span>
           </:col>
         </Cinder.collection>
-      </.panel>
-
-      <.panel
-        :if={@temporary_password}
-        id="temporary-password"
-        label="Temporary password"
-        strong
-      >
-        <p class="n-panel__hint">
-          Temporary password for <b>{@temporary_password.username}</b> (shown only now):
-        </p>
-        <code id="temporary-password-value" class="n-users__secret" phx-no-format>{@temporary_password.password}</code>
       </.panel>
     </.admin_layout>
     """

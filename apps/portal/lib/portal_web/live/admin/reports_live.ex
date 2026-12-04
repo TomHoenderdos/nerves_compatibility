@@ -136,7 +136,9 @@ defmodule PortalWeb.Admin.ReportsLive do
       </:subtitle>
 
       <.panel id="reports-reasons" title="Top reason codes" body={false}>
-        <:aside><span class="n-panel__hint">Last 30 days, most lines first.</span></:aside>
+        <div class="n-panel__body">
+          <p class="n-panel__hint">Last 30 days, most lines first.</p>
+        </div>
         <div class="n-tblbox">
           <table class="n-lt">
             <thead>
@@ -177,7 +179,9 @@ defmodule PortalWeb.Admin.ReportsLive do
       </.panel>
 
       <.panel id="reports-recent" title="Recent reports" body={false}>
-        <:aside><span class="n-panel__hint">Newest first. Open one to see its lines.</span></:aside>
+        <div class="n-panel__body">
+          <p class="n-panel__hint">Newest first. Open one to see its lines.</p>
+        </div>
         <div id="reports-table">
           <Cinder.collection
             id="reports"

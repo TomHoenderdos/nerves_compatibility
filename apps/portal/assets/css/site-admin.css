@@ -876,38 +876,6 @@
   display: none;
 }
 
-/* Current queue: the bulk bar goes under the table as the sheet strip
-   "With selected", its buttons disabled until rows are chosen. Cinder
-   renders it above the table, so the container reorders its children:
-   controls and table first, then the bar, then the pager. */
-.n-site .n-queue__current .n-cinder {
-  display: flex;
-  flex-direction: column;
-}
-
-.n-site .n-queue__current .n-bulk--cinder {
-  order: 1;
-  background: var(--sheet);
-  border-top: 1px solid var(--line);
-  border-bottom: 0;
-}
-
-.n-site .n-queue__current .n-bulk--cinder::before {
-  content: "With selected";
-  font: 500 11px/16px var(--mono);
-  letter-spacing: .08em;
-  text-transform: uppercase;
-  color: var(--muted);
-}
-
-.n-site .n-queue__current .n-cinder:not(:has(.n-cinder__pager)) .n-bulk--cinder {
-  border-radius: 0 0 12.5px 12.5px;
-}
-
-.n-site .n-queue__current .n-cinder__pager {
-  order: 2;
-}
-
 /* Users: the join date under the name, the status pills, the one-time
    password. */
 .n-site .n-users__joined {

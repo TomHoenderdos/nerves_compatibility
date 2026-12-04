@@ -372,9 +372,8 @@ defmodule PortalWeb.Admin.QueueLive do
 
         <%!-- Only this table gets `url_state`: Cinder 0.17 has no per-table
              URL prefix, so two tables would share `page`, `sort` and the
-             `package_name` filter. Its bulk bar sits under the table, "With
-             selected" (`site-admin.css`, queue block). --%>
-        <div id="queue-table" class="n-queue__current">
+             `package_name` filter. --%>
+        <div id="queue-table">
           <Cinder.collection
             id="queue"
             query={@queue_query}
