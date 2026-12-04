@@ -13,7 +13,8 @@
     <main class="wrap wrap--wide doc-message">
       <p class="lab doc-group">Docs</p>
       <h1>No such guide</h1>
-      <p>precompiled {@docs.version} has no guide at this address.</p>
+      <p :if={@version}>precompiled {@version} has no guide at this address.</p>
+      <p :if={!@version}>There is no guide at this address.</p>
       <p><a class="btn" href={~p"/precompiled/docs"}>All guides</a></p>
     </main>
 

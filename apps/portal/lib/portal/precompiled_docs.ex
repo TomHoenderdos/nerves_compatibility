@@ -21,8 +21,10 @@ defmodule Portal.PrecompiledDocs do
   input on hostile Markdown, and whoever publishes the package controls the
   Markdown. So each page renders in its own process, under a heap cap and a
   deadline, and a page that raises, runs out, or renders to more than 2 MB is
-  `:failed` while the others serve. Its URL then points at HexDocs. Each
-  check of the same release renders its failed pages again.
+  `:failed` while the others serve. Its URL then points at HexDocs. The next
+  two checks of the same release render its failed pages again; after that a
+  page stays failed until a new release, since a hostile page fails every
+  time and each attempt can cost seconds and a 200 MB heap.
 
   Only the web host reads the release at boot (`fetch_at_boot?/1`); any other
   node reads it on its first request, if one ever comes.
@@ -46,6 +48,7 @@ defmodule Portal.PrecompiledDocs do
 
   @check_interval :timer.minutes(10)
   @retry_interval :timer.seconds(30)
+  @page_retries 2
   @wait :timer.seconds(15)
   @render_timeout :timer.seconds(10)
   @max_html_bytes 2 * 1024 * 1024
@@ -129,6 +132,7 @@ defmodule Portal.PrecompiledDocs do
       render_timeout: Keyword.get(opts, :render_timeout, @render_timeout),
       max_html_bytes: Keyword.get(opts, :max_html_bytes, @max_html_bytes),
       docs: nil,
+      retried: %{},
       next_check: now()
     }
 
@@ -219,7 +223,8 @@ defmodule Portal.PrecompiledDocs do
       {:ok, version} ->
         case source(state, :fetch, [version]) do
           {:ok, files} ->
-            {:ok, %{state | docs: %{version: version, pages: render(files, version, state)}}}
+            pages = render(files, version, state)
+            {:ok, %{state | docs: %{version: version, pages: pages}, retried: %{}}}
 
           error ->
             {:error, keep(state, "cannot fetch precompiled #{version}", error)}
@@ -230,24 +235,28 @@ defmodule Portal.PrecompiledDocs do
     end
   end
 
-  # The pages of the current release that failed, rendered again; the good
-  # ones are kept as they are.
-  defp render_failed(%{docs: %{version: version, pages: pages}} = state) do
-    failed = for {slug, :failed} <- pages, do: slug
+  # The pages of the current release that failed and have retries left,
+  # rendered again; the good ones are kept as they are.
+  defp render_failed(%{docs: %{pages: pages}} = state) do
+    failed = for {slug, :failed} <- pages, retries_left?(state, slug), do: slug
 
-    case failed do
-      [] ->
-        state
+    if failed == [], do: state, else: render_again(state, failed)
+  end
 
-      failed ->
-        case source(state, :fetch, [version]) do
-          {:ok, files} ->
-            pages = Map.merge(pages, render(Map.take(files, failed), version, state))
-            %{state | docs: %{state.docs | pages: pages}}
+  defp retries_left?(state, slug), do: Map.get(state.retried, slug, 0) < @page_retries
 
-          error ->
-            keep(state, "cannot fetch precompiled #{version} to render its failed pages", error)
-        end
+  defp render_again(%{docs: %{version: version, pages: pages}} = state, failed) do
+    case source(state, :fetch, [version]) do
+      {:ok, files} ->
+        pages = Map.merge(pages, render(Map.take(files, failed), version, state))
+
+        retried =
+          Map.merge(state.retried, Map.new(failed, &{&1, Map.get(state.retried, &1, 0) + 1}))
+
+        %{state | docs: %{state.docs | pages: pages}, retried: retried}
+
+      error ->
+        keep(state, "cannot fetch precompiled #{version} to render its failed pages", error)
     end
   end
 

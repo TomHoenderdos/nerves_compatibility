@@ -30,21 +30,23 @@ defmodule PortalWeb.PrecompiledDocsController do
 
   def show(conn, %{"guide" => slug}), do: serve(conn, slug)
 
+  # A slug the portal does not know is 404 before the store is asked, so a
+  # junk URL never waits on, or starts, a Hex check.
   defp serve(conn, slug) do
     conn = PrecompiledHomeController.allow_analytics(conn)
 
+    if slug in Source.slugs(), do: serve_known(conn, slug), else: not_found(conn, nil)
+  end
+
+  defp serve_known(conn, slug) do
     case PrecompiledDocs.current() do
       {:ok, %{pages: %{^slug => page}} = docs} ->
-        if slug in Source.slugs() do
-          conn
-          |> put_resp_header("cache-control", "public, max-age=300")
-          |> render(:show, docs: docs, slug: slug, page: page)
-        else
-          not_found(conn, docs)
-        end
+        conn
+        |> put_resp_header("cache-control", "public, max-age=300")
+        |> render(:show, docs: docs, slug: slug, page: page)
 
       {:ok, docs} ->
-        not_found(conn, docs)
+        not_found(conn, docs.version)
 
       {:error, :unavailable} ->
         conn
@@ -53,9 +55,9 @@ defmodule PortalWeb.PrecompiledDocsController do
     end
   end
 
-  defp not_found(conn, docs) do
+  defp not_found(conn, version) do
     conn
     |> put_status(:not_found)
-    |> render(:not_found, docs: docs)
+    |> render(:not_found, version: version)
   end
 end

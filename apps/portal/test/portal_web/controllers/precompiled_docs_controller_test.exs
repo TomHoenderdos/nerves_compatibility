@@ -114,6 +114,18 @@ defmodule PortalWeb.PrecompiledDocsControllerTest do
       assert hrefs(changelog, ~s(a[rel="next"])) == []
     end
 
+    test "an unknown guide is 404 at once, without asking the store or Hex", %{conn: conn} do
+      agent = serve(latest: {:error, :econnrefused}, latest_delay: 1_000)
+
+      {micros, conn} = :timer.tc(fn -> get(conn, "/precompiled/docs/nope") end)
+
+      assert html_response(conn, 404) =~ "No such guide"
+      assert micros < 500_000
+      # Returns at once only when no check runs; one would have counted a call.
+      :sys.get_state(PrecompiledDocs)
+      assert Fake.calls(agent) == %{latest_version: 0, fetch: 0}
+    end
+
     test "an unknown guide and a guide the release lacks are 404; the lacking one is not listed",
          %{conn: conn} do
       serve(files: {:ok, @small})

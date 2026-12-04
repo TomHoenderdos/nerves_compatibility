@@ -346,6 +346,33 @@ defmodule Portal.PrecompiledDocsTest do
       assert Fake.fetched(agent) == ["0.10.6", "0.10.6"]
     end
 
+    test "is rendered again at most twice per release, then left failed until a new one",
+         context do
+      files = %{@files | "nerves" => ~s(<a f=">")}
+
+      %{store: store, agent: agent} =
+        start_store(context, [files: {:ok, files}], check_interval: 0)
+
+      capture_log(fn ->
+        for _ <- 1..5 do
+          assert {:ok, %{pages: %{"nerves" => :failed}}} = PrecompiledDocs.current(store)
+          sync(store)
+        end
+
+        assert Fake.fetched(agent) == ["0.10.6", "0.10.6", "0.10.6"]
+
+        Fake.set(agent, latest: {:ok, "0.11.0"})
+
+        for _ <- 1..5 do
+          assert {:ok, _} = PrecompiledDocs.current(store)
+          sync(store)
+        end
+      end)
+
+      assert Fake.fetched(agent) ==
+               ["0.10.6", "0.10.6", "0.10.6", "0.11.0", "0.11.0", "0.11.0"]
+    end
+
     test "is not fetched again at a check that finds no failed page", context do
       %{store: store, agent: agent} =
         start_store(context, [files: {:ok, @files}], check_interval: 0)
