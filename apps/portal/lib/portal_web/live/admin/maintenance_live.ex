@@ -80,7 +80,8 @@ defmodule PortalWeb.Admin.MaintenanceLive do
       update_check: Portal.Admin.update_check_status(),
       precompiled: %{
         key_loaded?: match?({:ok, _}, Portal.Precompiled.Keys.load_all()),
-        batch: Portal.Precompiled.Batches.latest()
+        batch: Portal.Precompiled.Batches.latest(),
+        health: Portal.Precompiled.Health.status()
       },
       toolchains: toolchain_settings(),
       # The stored report: computing it asks Hex about every ranked
@@ -657,6 +658,19 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                 <% else %>
                   no batch yet
                 <% end %>
+              </dd>
+            </div>
+            <div>
+              <dt class="text-sm text-base-content/60">Served root</dt>
+              <dd class="text-sm">
+                <%= if @precompiled.health.root_version do %>
+                  version {@precompiled.health.root_version}, expires {format_datetime(
+                    @precompiled.health.root_expires
+                  )}
+                <% else %>
+                  none
+                <% end %>
+                <span :for={{_level, text} <- @precompiled.health.problems} class="block">{text}</span>
               </dd>
             </div>
           </dl>

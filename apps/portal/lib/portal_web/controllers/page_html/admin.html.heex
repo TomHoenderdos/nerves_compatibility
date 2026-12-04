@@ -1,5 +1,14 @@
 <.admin_layout flash={@flash} current_user={@current_user} section={:overview} title="Overview">
   <:subtitle>What needs attention, with a way into each section.</:subtitle>
+  <.panel
+    :if={@precompiled_health.level != :ok}
+    id="precompiled-trust-health"
+    title="Precompiled trust"
+    strong
+    role="alert"
+  >
+    <p :for={{_level, text} <- @precompiled_health.problems} class="text-sm">{text}</p>
+  </.panel>
   <.panel id="admin-overview" label="What needs attention" body={false}>
     <.kpis cols={5}>
       <.kpi value={@review_total} label="Needs review" href={~p"/admin/queue"} />

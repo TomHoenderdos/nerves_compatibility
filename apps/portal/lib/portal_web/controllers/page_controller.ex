@@ -736,7 +736,8 @@ defmodule PortalWeb.PageController do
       failures: Portal.ScanRequests.recent_failures(5),
       triage_counts: Portal.Catalog.cached_triage_counts(),
       update_check: Portal.Admin.update_check_status(),
-      admin_count: Portal.Admin.admin_count()
+      admin_count: Portal.Admin.admin_count(),
+      precompiled_health: Portal.Precompiled.Health.status()
     ]
   end
 

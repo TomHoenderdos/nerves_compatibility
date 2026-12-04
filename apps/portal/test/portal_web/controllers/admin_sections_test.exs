@@ -51,4 +51,18 @@ defmodule PortalWeb.AdminSectionsTest do
     assert conn |> get(~p"/admin/maintenance") |> html_response(200) =~ "hex.pm update check"
     refute conn |> get(~p"/admin") |> html_response(200) =~ "Queue a scan"
   end
+
+  @tag :tmp_dir
+  test "the overview names a trust problem: a root near expiry", %{conn: conn, tmp_dir: dir} do
+    Portal.PrecompiledTrust.signing_key!(dir, expires: DateTime.add(DateTime.utc_now(), 20, :day))
+    html = conn |> get(~p"/admin") |> html_response(200)
+    assert html =~ ~s(id="precompiled-trust-health")
+    assert html =~ "expires in 19 days" or html =~ "expires in 20 days"
+  end
+
+  @tag :tmp_dir
+  test "the overview shows no trust banner when all is well", %{conn: conn, tmp_dir: dir} do
+    Portal.PrecompiledTrust.signing_key!(dir)
+    refute conn |> get(~p"/admin") |> html_response(200) =~ ~s(id="precompiled-trust-health")
+  end
 end
