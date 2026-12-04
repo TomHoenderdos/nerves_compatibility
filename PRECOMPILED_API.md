@@ -164,23 +164,28 @@ manifest lists, so no verifying client ever asks for them.
 
 ### GET /api/precompiled/root.json
 
-Returns the signed root document: which key(s) may sign batches and roots, and the thresholds. See Trust.
+Returns the newest signed root document: which keys may sign batches and
+roots, and the thresholds. The same bytes as `roots/{version}.json` of the
+highest version. See Trust.
 
 Response: a signed envelope wrapping:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
+  "issued": "2026-01-01T00:00:00Z",
   "expires": "2027-01-01T00:00:00Z",
   "keys": {
     "<keyid>": {"type": "ed25519", "public": "<base64url>"}
   },
   "roles": {
-    "root": {"keyids": ["<keyid>"], "threshold": 1},
-    "batch": {"keyids": ["<keyid>"], "threshold": 1}
+    "root": {"keyids": ["<root keyid A>", "<root keyid B>"], "threshold": 1},
+    "batch": {"keyids": ["<batch keyid>"], "threshold": 1}
   }
 }
 ```
+
+`issued` is present from version 2 on. Version 1 has none.
 
 Status codes:
 
@@ -192,7 +197,18 @@ An `etag` header of the SHA256 of the envelope bytes is set, with
 `cache-control: public, max-age=60, must-revalidate`. A request whose
 `If-None-Match` names that tag is answered `304` with no body. The reference
 client, [elixir_precompiled](https://github.com/TomHoenderdos/elixir_precompiled),
-ships a copy of `root.json` as its trust anchor.
+ships a copy of a root as its trust anchor.
+
+### GET /api/precompiled/roots/{version}.json
+
+Returns root `version` exactly as it was signed. Versions run 1, 2, 3, ...
+without a gap, and a published version never changes; `root.json` is the
+highest. They are committed to this repository as
+`apps/portal/priv/precompiled/roots/{version}.json`. A client more than one
+version behind walks them upward, each verifying under the one before it.
+
+Status codes: `200`, `304` (as for `root.json`), `404` for a version that
+does not exist (`cache-control: no-store`).
 
 ### GET /api/precompiled/batch.json
 
@@ -1398,25 +1414,48 @@ verifies this chain. A client that skips it can still use
 `manifests/{package}.json` directly — once a batch exists it is served from
 the same stored bytes, just without the batch to check them against.
 
-- **Envelope** — every signed document (`root.json`, `batch.json`,
-  `batches/{sequence}.json`, a bundle's `offline.json`) is `{"payload": base64url(bytes), "signatures":
-  [{"keyid": hex, "sig": base64url}]}`, Ed25519 over the raw payload bytes. A
-  client verifies the signature before decoding the payload.
-- **Keys and thresholds** — `root.json` lists the Ed25519 keys allowed to sign
-  each role and how many signatures each needs (`roles.root.threshold` and
-  `roles.batch.threshold`). A client accepts a document only when it carries at
-  least that many valid signatures from the role's keys. The `keyid` is the lowercase hex SHA256 of the key's 32 public
-  bytes.
+- **Envelope** — every signed document (`root.json`, `roots/{version}.json`,
+  `batch.json`, `batches/{sequence}.json`, a bundle's `offline.json`) is
+  `{"payload": base64url(bytes), "signatures": [{"keyid": hex, "sig": base64url}]}`,
+  Ed25519 over the raw payload bytes. A client verifies the signature before
+  decoding the payload.
+- **Keys and thresholds** — a root lists the Ed25519 keys allowed to sign each
+  role and how many signatures each needs (`roles.<role>.threshold`). A client
+  accepts a document only when it carries at least that many valid signatures
+  from distinct keys of the role. The `keyid` is the lowercase hex SHA256 of
+  the key's 32 public bytes.
+- **Roles** — the `root` role signs roots and nothing else; its keys are
+  kept offline, never on a portal host. The `batch` role signs batches; its
+  key is online on the host that signs batches every 15 minutes. No key is
+  in two roles. While a new batch key is introduced, each batch carries the
+  old and the new key's signature.
 - **Offline role** — `roles.offline`, when present, names the keys that may
   sign a bundle's `offline.json` (see Offline bundles). A client that does
-  not know the role ignores it. The role is delegated by the root: it
-  appears only in a new `root.json` version signed by the `root` role, and
-  is replaced the same way. `offline.json` is never served over https.
-- **Expiry** — `root.json` expires a year after it is written by default; a
-  batch expires 24 hours after it is issued, and a new one is signed every 15 minutes. A client should refuse an expired document, and the reference client also refuses a batch issued more than 24 hours ago.
+  not know the role ignores it. It appears only in a root the `root` role
+  signs, and is replaced the same way. `offline.json` is never served over
+  https. An offline document never expires: a stolen offline key is
+  revoked only by a new root that replaces the role, which a device learns
+  only when it adopts that root (see Offline bundles).
+- **Rotation** — root version N+1 must verify under its own `root` role and
+  under version N's, to each one's threshold. A client that adopted version
+  N fetches `root.json`; when that is more than one version ahead it walks
+  `roots/{N+1}.json`, `roots/{N+2}.json`, ... first. Only the root it ends on
+  must be unexpired. Once adopted, a version is a floor: a client never goes
+  back to a lower one.
+- **Expiry** — a root lives one year from its `issued` time and is re-signed
+  every six months; the reference client refuses a root that lives more
+  than 400 days, or is issued more than 300 seconds ahead of its clock. A
+  batch expires 24 hours after it is issued, and a new one is signed every
+  15 minutes. A client should refuse an expired document, and the reference
+  client also refuses a batch issued more than 24 hours ago.
 - **Sequence** — a batch's `sequence` increases by exactly one each time a new
-  batch is signed. A client that has already seen a higher sequence should
-  refuse a lower one.
+  batch is signed. A client that has already seen a higher sequence under
+  the same batch role should refuse a lower one; a new batch role starts a
+  new count.
+- **A stolen batch key** — the next root names a new batch key; clients
+  follow it at their next root check (hourly in the reference client) or
+  at the first batch that no longer verifies. A stolen root key, or a lost
+  pair of root keys, needs a client release with a new anchor.
 - **Manifests are stored bytes** — a manifest entry in a batch names the
   SHA256 of the manifest JSON as it existed when that batch was built; the
   manifest endpoint serves those same stored bytes (not a fresh render) for
@@ -1513,17 +1552,16 @@ least the highest offline sequence it has seen.
   `offline.json`. A batch can expire after it was signed into
   `offline.json`; the offline document stays valid.
 - **Revocation** — an offline document cannot be withdrawn: the only way to
-  stop trusting one is to rotate the offline key (`mix
-  portal.precompiled.root_rotate`), which a device sees only when it adopts
-  the new root, online or from a later bundle. A device that never sees a
+  stop trusting one is to rotate the offline key (a new root, signed by the
+  `root` role, that names another key in its `offline` role), which a device
+  sees only when it adopts the new root, online or from a later bundle. A device that never sees a
   newer root keeps trusting what it has; that is the cost of being offline.
   The highest offline sequence a device has seen is kept on the device
   only, so whoever can write the device's data partition can reset it.
 - **Delegation** — the `offline` role is only as strong as the `root` role
-  that delegates it. While the `root` and `batch` roles share one key, a
-  holder of the online batch key can sign a root that delegates the
-  offline role to a key of their choosing, and from it offline documents
-  that never expire. The same holder can also sign a batch, build a bundle
+  that delegates it. The root keys are offline and no key is in two roles,
+  so the online batch key cannot sign a root that delegates the offline
+  role. A holder of the batch key can still sign a batch, build a bundle
   around it as the portal does, and have it signed by the honest offline
   signer: the batch is the signer's only input, so a bundle built from a
   compromised portal gets an offline document that never expires.
