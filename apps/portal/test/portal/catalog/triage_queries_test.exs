@@ -62,6 +62,31 @@ defmodule Portal.Catalog.TriageQueriesTest do
            }
   end
 
+  test "cached counts are the counts" do
+    ingest("1.0.0", ok([finding(), finding(%{"detail" => "gone later"})]), 1)
+    ingest("1.1.0", ok([finding()]), 2)
+
+    assert Catalog.cached_triage_counts() == Catalog.triage_counts()
+  end
+
+  # Production's seq scan detoasted every run's argus document (17 s cold).
+  # The tiny test tables would always be scanned, so seq scans are switched
+  # off: what this pins is that the partial index's predicate still matches
+  # the query's filter, which the planner must prove before it can use it.
+  test "counts read argus runs through the partial index, not argus itself" do
+    ingest("1.0.0", ok([finding()]), 1)
+    ref = :telemetry_test.attach_event_handlers(self(), [[:portal, :repo, :query]])
+    Catalog.triage_counts()
+    :telemetry.detach(ref)
+
+    assert_received {[:portal, :repo, :query], ^ref, _, %{query: sql, params: params}}
+    Repo.query!("SET LOCAL enable_seqscan = off")
+    plan = Repo.query!("EXPLAIN " <> sql, params).rows |> Enum.map_join("\n", &hd/1)
+
+    assert plan =~ ~r/Index (Only )?Scan using catalog_runs_argus_ok_index/
+    refute plan =~ "argus ->>"
+  end
+
   test "triage! records status, note and the admin" do
     ingest("1.0.0", ok([finding()]), 1)
     [%{triage: row}] = Catalog.triage_list(%{})

@@ -725,7 +725,7 @@ defmodule PortalWeb.PageController do
     [
       argus: Portal.Settings.get(),
       argus_analysis_names: Portal.Settings.Setting.analysis_names(),
-      triage_counts: Portal.Catalog.triage_counts()
+      triage_counts: Portal.Catalog.cached_triage_counts()
     ]
   end
 
@@ -734,9 +734,9 @@ defmodule PortalWeb.PageController do
       review_total: Portal.ScanRequests.pending_anonymous_page(1).total,
       queue_total: Portal.ScanRequests.queue_page(1).total,
       failures: Portal.ScanRequests.recent_failures(5),
-      triage_counts: Portal.Catalog.triage_counts(),
+      triage_counts: Portal.Catalog.cached_triage_counts(),
       update_check: Portal.Admin.update_check_status(),
-      admin_count: length(Portal.Admin.list_admins())
+      admin_count: Portal.Admin.admin_count()
     ]
   end
 

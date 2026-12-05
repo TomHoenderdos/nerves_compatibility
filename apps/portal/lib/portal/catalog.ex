@@ -713,6 +713,14 @@ defmodule Portal.Catalog do
   end
 
   @doc """
+  `triage_counts/0` through `Portal.Catalog.Cache`, so up to a minute old.
+
+  For the admin pages that only show the counts. The triage LiveView, whose
+  actions change them, reads `triage_counts/0` directly.
+  """
+  def cached_triage_counts, do: Cache.fetch(:triage_counts, &triage_counts/0)
+
+  @doc """
   Sets an admin's verdict on one finding. A `:note` key absent from `attrs`
   leaves the note as it is, so a keyboard status change keeps what was written.
   """
@@ -946,6 +954,9 @@ defmodule Portal.Catalog do
   # that version; a run without a finished_at sorts after every finished one
   # (Postgres puts NULLs first under DESC otherwise). DISTINCT ON keeps
   # it to one row per package in Postgres instead of loading run history.
+  # `catalog_runs_argus_ok_index` is partial on this exact `argus` filter and
+  # covers every column read here, so the subquery never detoasts `argus`;
+  # change the filter only together with that index.
   defp latest_argus_runs do
     from(r in "catalog_runs",
       join: p in "catalog_packages",

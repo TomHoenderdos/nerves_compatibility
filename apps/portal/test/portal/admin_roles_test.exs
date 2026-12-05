@@ -107,4 +107,13 @@ defmodule Portal.AdminRolesTest do
     assert admins["roles_ready"] == true
     assert admins["roles_unready"] == false
   end
+
+  test "admin_count/0 counts every admin and nobody else" do
+    admin("roles_ready")
+    {:ok, _} = Portal.Accounts.seed_admin_user("roles_unready", @pw)
+    user("roles_plain")
+
+    assert Admin.admin_count() == length(Admin.list_admins())
+    assert Admin.admin_count() == 2
+  end
 end

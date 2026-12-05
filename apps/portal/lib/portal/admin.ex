@@ -324,6 +324,14 @@ defmodule Portal.Admin do
     end)
   end
 
+  @doc "How many admins there are: `length(list_admins())` in one query."
+  @spec admin_count() :: non_neg_integer()
+  def admin_count do
+    Portal.Accounts.User
+    |> Ash.Query.filter(is_admin == true)
+    |> Ash.count!(domain: Portal.Accounts)
+  end
+
   @doc """
   Make the existing account `username` an admin, on behalf of `actor`.
 
