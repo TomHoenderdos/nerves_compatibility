@@ -1,32 +1,31 @@
 defmodule Compatibility.Elf do
-  @moduledoc """
-  A bounded reader for the parts of an ELF file that decide whether a
-  target build runs on another release of the same Nerves system: the
-  file's class, machine and type, its `DT_NEEDED` libraries and `DT_SONAME`,
-  the symbol versions it needs from each library (`.gnu.version_r`) and the
-  ones it defines (`.gnu.version_d`). A precompiled NIF built against one
-  release can be installed on another when every library it needs is there
-  and defines every version it asks for.
-
-  The files are untrusted (built package code), so the reader is bounded
-  and never raises. `read/1` checks every slice against the binary's size,
-  refuses a section header table or section that runs past the end of the
-  file, a string table over 1 MiB, a string with no NUL within 4096 bytes,
-  more than 256 `DT_NEEDED` entries and more than 4096 version entries
-  (needs and definitions, aux entries included), and follows the version
-  chains no further than their counts. Anything it cannot read is
-  `{:error, :bounds}`. Only little-endian files are read.
-
-  A dynamic object (`ET_DYN`, `ET_EXEC` with a `PT_DYNAMIC` program header)
-  whose section headers are missing or name no dynamic section is
-  `{:error, :no_dynamic}`: its needs cannot be read, so it cannot be judged.
-  A static executable reads with no needs.
-
-  `satisfied?/2` is membership: the dynamic linker looks a version up by
-  name and a library keeps every old version node, so a needed version is
-  met only by a definition of that exact name. Names `parse_version/1` does
-  not read (`GLIBC_PRIVATE`, `V1`) are skipped.
-  """
+  @moduledoc false
+  # A bounded reader for the parts of an ELF file that decide whether a
+  # target build runs on another release of the same Nerves system: the
+  # file's class, machine and type, its `DT_NEEDED` libraries and `DT_SONAME`,
+  # the symbol versions it needs from each library (`.gnu.version_r`) and the
+  # ones it defines (`.gnu.version_d`). A precompiled NIF built against one
+  # release can be installed on another when every library it needs is there
+  # and defines every version it asks for.
+  #
+  # The files are untrusted (built package code), so the reader is bounded
+  # and never raises. `read/1` checks every slice against the binary's size,
+  # refuses a section header table or section that runs past the end of the
+  # file, a string table over 1 MiB, a string with no NUL within 4096 bytes,
+  # more than 256 `DT_NEEDED` entries and more than 4096 version entries
+  # (needs and definitions, aux entries included), and follows the version
+  # chains no further than their counts. Anything it cannot read is
+  # `{:error, :bounds}`. Only little-endian files are read.
+  #
+  # A dynamic object (`ET_DYN`, `ET_EXEC` with a `PT_DYNAMIC` program header)
+  # whose section headers are missing or name no dynamic section is
+  # `{:error, :no_dynamic}`: its needs cannot be read, so it cannot be judged.
+  # A static executable reads with no needs.
+  #
+  # `satisfied?/2` is membership: the dynamic linker looks a version up by
+  # name and a library keeps every old version node, so a needed version is
+  # met only by a definition of that exact name. Names `parse_version/1` does
+  # not read (`GLIBC_PRIVATE`, `V1`) are skipped.
 
   import Bitwise
 

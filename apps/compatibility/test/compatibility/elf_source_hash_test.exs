@@ -4,7 +4,7 @@ defmodule Compatibility.ElfSourceHashTest do
   # The precompiled client carries a verbatim copy of this reader under its
   # own module name, and the same test with the same constant. Changing the
   # reader means changing both.
-  @hash "595c45615d5ef194f4887184cc197910e90d7fb53d636eeb1c5037526bd5e140"
+  @hash "f9f9a58ea55f2341a105d571ed17416a65870414be79e8ce4ae340ff843030fe"
 
   @source Path.expand("../../lib/compatibility/elf.ex", __DIR__)
 
