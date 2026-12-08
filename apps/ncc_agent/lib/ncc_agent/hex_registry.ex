@@ -95,7 +95,7 @@ defmodule NccAgent.HexRegistry do
   # slot stays busy while promotion runs.
   defp fetch(name, opts) do
     client = Keyword.get(opts, :client, Req)
-    key = Keyword.get(opts, :public_key, :hex_core.default_config()[:repo_public_key])
+    key = Keyword.get(opts, :public_key, Compatibility.HexRegistryKey.pem())
     half = div(Compatibility.HexCache.lookup_timeout_ms(), 2)
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
 

@@ -127,7 +127,7 @@ defmodule Portal.HexRegistry do
     {:error, :hex_registry_undecodable}
   end
 
-  defp public_key, do: :hex_core.default_config()[:repo_public_key]
+  defp public_key, do: Compatibility.HexRegistryKey.pem()
 
   defp join(names, versions, all?) do
     updated = Map.new(names, &{&1.name, timestamp(&1)})

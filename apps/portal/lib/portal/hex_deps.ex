@@ -379,7 +379,7 @@ defmodule Portal.HexDeps do
   defp checksum_hex(<<_::256>> = bytes), do: Base.encode16(bytes, case: :lower)
   defp checksum_hex(_other), do: nil
 
-  defp public_key, do: :hex_core.default_config()[:repo_public_key]
+  defp public_key, do: Compatibility.HexRegistryKey.pem()
 
   defp now, do: System.system_time(:second)
 end
