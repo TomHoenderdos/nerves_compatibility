@@ -241,10 +241,11 @@ defmodule Portal.PrecompiledDocs.SourceTest do
                Source.fetch("0.10.6", context.opts)
     end
 
-    test "a tarball hex_core raises on is an error, not a raise", context do
+    test "a tarball hex_core refuses is an error, not a raise", context do
       publish(context, [{"0.10.6", raw_tarball(Enum.to_list(docs()), "zz")}])
 
-      assert {:error, {:unpack, %FunctionClauseError{}}} = Source.fetch("0.10.6", context.opts)
+      assert {:error, {:unpack, {:tarball, :invalid_inner_checksum}}} =
+               Source.fetch("0.10.6", context.opts)
     end
 
     test "a tarball that is not the one the registry signed is a checksum mismatch", context do
