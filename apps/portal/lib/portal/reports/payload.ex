@@ -38,7 +38,7 @@ defmodule Portal.Reports.Payload do
                   relocated_paths relocated_otp relocation_refused
                   relocated_path_spelling relocated_path_ascii relocated_path_envelope
                   config_all_differs closure_source probe_definer probe_otp_app
-                  probe_unknown system_info_differs nif_version_differs)
+                  probe_unknown system_info_differs nif_version_differs closure_unknown)
 
   @top ~w(format client built_at elixir otp os target system system_version lines lock contact)
   @os_keys ~w(family arch)

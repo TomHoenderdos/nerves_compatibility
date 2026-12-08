@@ -1300,8 +1300,9 @@ later"), `relocation_refused` ("relocated build: the rewrite refused"), `relocat
 0.9.1's `closure_source` ("built against {0} {1} from Hex, not the {0} Mix loads here"), and the
 probe codes of client 0.10.0: `probe_definer` ("built where {0} is absent; {1} can supply it here"),
 `probe_otp_app` ("built where OTP application {0} is absent; it is installed here") and
-`probe_unknown` ("built where {0} is absent; cannot tell whether this project supplies it").
-Another code is stored as `unknown`.
+`probe_unknown` ("built where {0} is absent; cannot tell whether this project supplies it"), and
+client 1.0.0's `closure_unknown` ("the dependency tree Mix loads here is unknown; no closure to
+compare"). Another code is stored as `unknown`.
 
 Limits: 10 requests an hour per client, one budget that every `POST` and
 `DELETE` counts against, refused ones included; and, for `POST` only, 300

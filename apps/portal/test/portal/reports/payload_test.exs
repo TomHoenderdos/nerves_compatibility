@@ -164,7 +164,7 @@ defmodule Portal.Reports.PayloadTest do
   end
 
   test "known codes are the shared table" do
-    assert length(Payload.known_codes()) == 70
+    assert length(Payload.known_codes()) == 71
     assert "not_built_target" in Payload.known_codes()
 
     # In the client's table order (`Precompiled.Reason`).
@@ -173,9 +173,9 @@ defmodule Portal.Reports.PayloadTest do
 
     refute "unknown" in Payload.known_codes()
     # Appended: earlier codes keep their place.
-    assert List.last(Payload.known_codes()) == "nif_version_differs"
+    assert List.last(Payload.known_codes()) == "closure_unknown"
 
-    assert Enum.take(Payload.known_codes(), -26) ==
+    assert Enum.take(Payload.known_codes(), -27) ==
              ~w(platform_define_differs endian_differs os_type_differs triple_differs
                 nif_version_newer origin_unverified deterministic_not_built
                 foreign_priv_target_compiles foreign_priv_target_missing
@@ -183,7 +183,16 @@ defmodule Portal.Reports.PayloadTest do
                 foreign_priv_device relocated_paths relocated_otp relocation_refused
                 relocated_path_spelling relocated_path_ascii relocated_path_envelope
                 config_all_differs closure_source probe_definer probe_otp_app probe_unknown
-                system_info_differs nif_version_differs)
+                system_info_differs nif_version_differs closure_unknown)
+  end
+
+  # Client 1.0 (manifest format 3, slice C4): a host run whose dependency
+  # tree is unknown has no closure to compare, and misses every build that
+  # needs one as `closure_unknown`, with no arguments.
+  test "closure_unknown is known and stored as itself" do
+    l = line("jason", "1.4.5", "miss", "closure_unknown", [])
+    assert {:ok, %{lines: [line]}} = Payload.validate(%{body() | "lines" => [l]})
+    assert line.reason_code == "closure_unknown" and line.reason_args == []
   end
 
   describe "type confusion" do
