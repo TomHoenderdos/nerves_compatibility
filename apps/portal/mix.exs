@@ -73,7 +73,7 @@ defmodule Portal.MixProject do
       {:nimble_totp, "~> 1.0"},
       {:eqrcode, "~> 0.2"},
       {:req, "~> 0.7"},
-      {:hex_core, "~> 0.21.1"},
+      {:hex_core, "~> 0.22.0"},
       {:earmark_parser, "~> 1.4"},
       {:makeup, "~> 1.2"},
       {:makeup_elixir, "~> 1.0"},
