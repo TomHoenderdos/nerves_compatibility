@@ -9,6 +9,10 @@ config :portal, Portal.Repo,
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: System.schedulers_online() * 2
 
+# Every manifest render is checked against the format-2 golden
+# (`Portal.ManifestGolden`). Temporary, for the manifest format 3 change.
+config :portal, :manifest_observer, Portal.ManifestGolden
+
 # Disable Oban queues + plugins during tests; jobs run inline via `Oban.Testing`.
 config :portal, Oban, testing: :manual
 

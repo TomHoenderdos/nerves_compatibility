@@ -3921,9 +3921,17 @@ defmodule Portal.Catalog do
     |> Enum.reject(&(&1.carried_from_run_id in hidden))
   end
 
-  # Builds are `{version, finished_at, build}` until the end, so the newest of
-  # each key can be picked and `updated_at` taken over what is published.
   defp manifest(sources) do
+    plan = manifest_plan(sources)
+    plan |> render_manifest() |> observed(plan)
+  end
+
+  # What a manifest lists, before it is rendered: the tagged builds
+  # (`listed/1`), the host-native builds and the tagged deterministic
+  # siblings. Builds are `{version, finished_at, build}` until the end, so
+  # the newest of each key can be picked and `updated_at` taken over what is
+  # published.
+  defp manifest_plan(sources) do
     builds =
       (Enum.map(run_builds(sources), &put_foreign_target(&1, sources)) ++
          toolchain_builds(sources) ++ pinned_builds(sources))
@@ -3931,30 +3939,48 @@ defmodule Portal.Catalog do
       |> drop_foreign(sources.foreign_enabled)
       |> drop_relocated(sources.relocated_enabled)
 
-    host_native = host_native_builds(sources)
+    %{
+      package: sources.package_name,
+      builds: builds,
+      host_native: host_native_builds(sources),
+      deterministic:
+        sources
+        |> deterministic_builds(builds)
+        |> listed()
+        |> drop_foreign(sources.foreign_enabled)
+    }
+  end
 
-    deterministic =
-      sources |> deterministic_builds(builds) |> listed() |> drop_foreign(sources.foreign_enabled)
+  defp render_manifest(%{builds: [], host_native: [], deterministic: []}), do: nil
 
-    if builds == [] and host_native == [] and deterministic == [] do
-      nil
-    else
-      %{
-        "format" => Portal.Precompiled.Manifests.format(),
-        "versions" =>
-          builds
-          |> Enum.group_by(fn {_list, {version, _at, _build}} -> version end)
-          |> Map.new(fn {version, list} -> {version, version_builds(list)} end)
-          |> put_host_native(host_native)
-          |> put_deterministic(deterministic),
-        "updated_at" =>
-          (builds ++ deterministic ++ Enum.map(host_native, &{:host_native, &1}))
-          |> Enum.map(fn {_list, {_version, at, _build}} -> at end)
-          |> Enum.reject(&is_nil/1)
-          |> Enum.max(DateTime, fn -> nil end)
-          |> iso8601()
-      }
-    end
+  defp render_manifest(%{builds: builds, host_native: host_native, deterministic: deterministic}) do
+    %{
+      "format" => Portal.Precompiled.Manifests.format(),
+      "versions" =>
+        builds
+        |> Enum.group_by(fn {_list, {version, _at, _build}} -> version end)
+        |> Map.new(fn {version, list} -> {version, version_builds(list)} end)
+        |> put_host_native(host_native)
+        |> put_deterministic(deterministic),
+      "updated_at" =>
+        (builds ++ deterministic ++ Enum.map(host_native, &{:host_native, &1}))
+        |> Enum.map(fn {_list, {_version, at, _build}} -> at end)
+        |> Enum.reject(&is_nil/1)
+        |> Enum.max(DateTime, fn -> nil end)
+        |> iso8601()
+    }
+  end
+
+  # Test builds only (`apps/portal/config/test.exs`): every render goes
+  # past the golden check of the manifest format change
+  # (`Portal.ManifestGolden`), with the plan it was rendered from. Any other
+  # build compiles the plain clause.
+  case Application.compile_env(:portal, :manifest_observer) do
+    nil ->
+      defp observed(manifest, _plan), do: manifest
+
+    observer ->
+      defp observed(manifest, plan), do: unquote(observer).observe(plan, manifest)
   end
 
   # The builds a client can match, each tagged with the list it goes under
