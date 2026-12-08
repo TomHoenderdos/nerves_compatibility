@@ -2658,9 +2658,8 @@ defmodule Portal.Catalog.Ingestion do
   # A build's compile-time inputs (`Compatibility.CompileInputs`), checked
   # whole. A malformed list still says the compile read something it could
   # not record: it is stored as one `config_unrecorded` item, which needs a
-  # check, so the manifest's `builds` leaves the build out (none would make
-  # it a plain build there). The build's `compile_env` is dropped too, so the
-  # manifest leaves it out of `builds_with_inputs` as well. `context`
+  # check, so the build is never a plain build. The build's `compile_env` is
+  # dropped too, so the manifest leaves it out altogether. `context`
   # is used only for the warning; never a value.
   @malformed_inputs [%{"kind" => "config_unrecorded"}]
 

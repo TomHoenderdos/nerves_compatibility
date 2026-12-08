@@ -11,8 +11,10 @@ defmodule Portal.Catalog.DeterministicBuild do
 
   Its own table, never `Portal.Catalog.ToolchainBuild`'s: every reader of
   that table serves its rows to any client, and an old client would take a
-  sibling in a project without the option. It is published only under a
-  version's `deterministic` key, only while the `deterministic_builds_enabled`
+  sibling in a project without the option. It is published only as a
+  manifest entry with `build.erl_compiler_options`, which a client takes
+  only when its project sets exactly that option, only while the
+  `deterministic_builds_enabled`
   setting is on, and only beside its toolchain build while that build is
   served and of the run the sibling was built in (`Portal.Deterministic`):
   every lever that withdraws a toolchain build withdraws its sibling too.
@@ -23,8 +25,7 @@ defmodule Portal.Catalog.DeterministicBuild do
   replaces its sibling, or removes it when the new run brought none. A
   pinned build (`Portal.Catalog.PinnedBuild`) has its sibling the same way,
   owned by `pinned_build_id` instead, and published only beside its served
-  pinned build, in the `builds_closure` list of the version's
-  `deterministic` key. A firmware target's sibling
+  pinned build, `closure_only` as that build is. A firmware target's sibling
   (`NccWorker.FirmwareDeterministic`) is owned by its system result
   (`system_result_id`, `run_id` the id of the result's `catalog_runs` row),
   written with the row by the run's ingest, and published only beside that

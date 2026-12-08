@@ -12,11 +12,11 @@ app. Its rows are stored as toolchain build variant `world_phx`.
 
 ## Where they are served
 
-Only under `versions[v].builds_closure` in the manifest
-(`PRECOMPILED_API.md`). Clients 0.7.0 and later, which check a build's whole
-`deps` closure against their env closure, read that list. A world build never
-appears in `builds`, in `builds_with_inputs`, or in the signed batch's
-payload; the batch only holds the manifest's hash.
+Only as an entry of `versions[v].builds` in the manifest with
+`"closure_only": true` (`PRECOMPILED_API.md`). A client takes such a build only
+when the build's whole `deps` closure equals its env closure, and a device never
+takes one. A world build is never an entry without the flag, and never in the
+signed batch's payload; the batch only holds the manifest's hash.
 
 A world build whose `deps` comes out equal to the version's `with` or `without`
 build is stored as `skipped` with reason `same closure as the with build` (or
@@ -68,7 +68,7 @@ before turning it on.
 ## Turning it off and rolling back
 
 Turning the setting off stops new world builds and new config variants of
-world rows. The world rows already built stay served under `builds_closure`.
+world rows. The world rows already built stay served as `closure_only` builds.
 
 Revoking world rows is **not** needed to roll back to the variant-tolerant
 release (main `c85854ce`) or any later one. Those releases filter every

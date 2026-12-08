@@ -23,8 +23,8 @@ defmodule Portal.Catalog.Coverage do
   build. A revoked build is not served and counts for nothing, not even as
   a build of the version.
 
-  A world build (`Compatibility.Worlds`) counts in neither column: it serves
-  only clients that read `builds_closure`. Nor does a relocated pass (S4,
+  A world build (`Compatibility.Worlds`) counts in neither column: it is a
+  `closure_only` entry, which only an exact env closure takes. Nor does a relocated pass (S4,
   `Portal.Precompiled.Relocated`): it serves only a client of 0.9.0 or
   later, and only while the `relocated_enabled` setting is on.
 

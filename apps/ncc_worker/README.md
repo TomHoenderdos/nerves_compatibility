@@ -628,9 +628,9 @@ no rewrite (`files` empty), but it rests on the same residual, so it is stored, 
 no deterministic sibling. `trace_stats.relocate` says `"off"` without the flag, `"on"` when nothing was held,
 `"relocated"`, `"dependencies"` or `"refused: <why>"`, and in the last case the verdict is the first build's refusal,
 unchanged. No judge revision: without the flag every verdict is today's but for that stat. The portal sends the flag while its `relocate_builds_enabled` setting is on (`Portal.Builder.judge_input/1`),
-stores a relocated pass with its files and record, and lists it only under a version's `relocated` object while its
-`relocated_enabled` setting is on, for clients 0.9.0 and later, which rewrite the beams at install
-(`PRECOMPILED_API.md`, elixir_precompiled `Precompiled.Relocate`). Neither setting reaches a client before 0.9.0.
+stores a relocated pass with its files and record, and lists it only as a relocated manifest entry (its `relocation`
+record) while its `relocated_enabled` setting is on; a client rewrites the beams at install
+(`PRECOMPILED_API.md`, elixir_precompiled `Precompiled.Relocate`).
 
 The residual the roots cannot show: a compile-time test of the path against a constant that none of the three roots
 contains (a prefix such as `/opt/` or `/srv/`, a word no root holds), or any test that answers the same at all three

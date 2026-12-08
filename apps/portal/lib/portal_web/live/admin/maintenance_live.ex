@@ -865,7 +865,9 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             World builds are {if @toolchains.worlds_enabled, do: "on", else: "off"}.
           </span>
           Worlds {Enum.join(@toolchains.worlds, ", ")}, for the {@toolchains.world_top_packages ||
-            "all"} most downloaded packages. Served only under <code class="n-inline-code">builds_closure</code>.
+            "all"} most downloaded packages. Served only as
+          <code class="n-inline-code">closure_only</code>
+          builds.
           Turn on only once every node, toolchain builders included, runs this release.
           Candidates count what the backlog wants, on or off.
         </.setting>
@@ -884,7 +886,9 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           </span>
           Each firmware build also compiles the package per passing target with the
           optional deps a default <code class="n-inline-code">mix nerves.new</code>
-          app has (<code class="n-inline-code">world_nerves</code>), served only under <code class="n-inline-code">builds_closure</code>.
+          app has (<code class="n-inline-code">world_nerves</code>), served only as
+          <code class="n-inline-code">closure_only</code>
+          builds.
           Turn on only once every firmware builder runs a worker image that builds it.
         </.setting>
 
@@ -899,9 +903,9 @@ defmodule PortalWeb.Admin.MaintenanceLive do
             Host-native builds are {if @toolchains.host_native_enabled, do: "on", else: "off"}.
           </span>
           NIF packages built for a glibc Linux triple on the toolchain images, queued,
-          listed under <code class="n-inline-code">builds_host_native</code>
+          listed with <code class="n-inline-code">target: "host_native"</code>
           and their files served only while
-          this is on. Clients use them only with <code class="n-inline-code">host_native: true</code>.
+          this is on. A client takes an exact build by default, any other only with <code class="n-inline-code">host_native: true</code>.
         </.setting>
 
         <.setting

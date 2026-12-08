@@ -118,8 +118,8 @@ defmodule Portal.Reports.RequeueTest do
         {"nerves_system_rpi4", "1.31.0", :pass}
       ])
 
-  # Foreign priv spec 4.4, item 5: a client before 0.8.0 never reads a
-  # version's `foreign_priv` object, nor kino at all (phase 0b).
+  # Foreign priv spec 4.4, item 5: a client before 0.8.0 never took a
+  # foreign build, nor kino at all (phase 0b).
   test "a not_built miss from a client before 0.8.0 for a foreign version triggers nothing" do
     {:ok, _writer} = Portal.Test.ForeignPrivFixtures.ingest!()
     old = miss!("kino_vega_lite", "0.1.13", body: %{"client" => "0.7.3"})
@@ -139,7 +139,7 @@ defmodule Portal.Reports.RequeueTest do
     refute decision(other) == "skipped:foreign_priv_client"
   end
 
-  # S4: a client before 0.9.0 never reads a version's `relocated` object.
+  # S4: a client before 0.9.0 never took a relocated build.
   test "a not_built miss from a client before 0.9.0 for a relocated version triggers nothing" do
     record = Portal.Test.RelocationFixtures.record("fine")
 

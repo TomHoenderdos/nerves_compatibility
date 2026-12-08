@@ -48,10 +48,9 @@ The manifest bytes whose SHA256 a signed batch named in `manifests`.
 Content-addressed: the URL never changes meaning, so the response is
 `cache-control: public, max-age=31536000, immutable` with the quoted SHA256
 as `etag` (`304` on `If-None-Match`). Any sha a batch has named in
-`manifests` since the single manifest format stays servable, so a client
-holding an older (still fresh) batch can fetch what it names; a sha that
-only batches signed before it named in `manifests` (a document of the
-retired shape) answers `404`. A batch that lists `content` origins (see
+`manifests` as a document of the current `format` (3) stays servable, so a
+client holding an older (still fresh) batch can fetch what it names; a sha
+that batches named only as a document of an earlier format answers `404`. A batch that lists `content` origins (see
 `batch.json`) is the signal that this path exists, at the source and at each
 content origin; the reference client tries each content origin, then the
 source's by-sha path, then the per-name path, and keeps only bytes that hash
@@ -318,12 +317,12 @@ Status codes:
 
 ## Manifest
 
-A manifest is a build list per version, which can hold one build per target
-*and* toolchain:
+A manifest is one build list per version. The list holds every build of the
+version, of every kind, and can hold one build per target *and* toolchain:
 
 ```json
 {
-  "format": 2,
+  "format": 3,
   "versions": {
     "1.4.5": {
       "builds": [
@@ -346,6 +345,12 @@ A manifest is a build list per version, which can hold one build per target
           "target": "nerves_system_rpi4",
           "ebin": [...], "priv": [...],
           "build": {"elixir": "1.18.4", "otp": "27", "dep_env": "prod", "mix_target": "rpi4", "system_version": "2.2.1", "...": "..."}
+        },
+        {
+          "target": "pure_elixir",
+          "closure_only": true,
+          "ebin": [...], "priv": [],
+          "build": {"variant": "pinned", "deps": {"decimal": {"version": "2.3.0", "checksum": "..."}}, "...": "..."}
         }
       ]
     }
@@ -354,11 +359,14 @@ A manifest is a build list per version, which can hold one build per target
 }
 ```
 
-- `format` — always `2`, the version of this document's shape. A client
+- `format` — always `3`, the version of this document's shape. A client
   refuses a document whose `format` is any other value, or absent, rather
   than guess.
-- `versions[version].builds` — the builds of that version. An empty or absent
-  list, or a `target` the client does not know, is a miss, not an error.
+- `versions[version]` — an object with exactly one key, `builds`.
+- `versions[version].builds` — every build of that version, of every kind
+  (see "Kinds of build" below). A list that is empty, or a `target` the client does
+  not know, is a miss, not an error. A `builds` that is not a list makes the
+  whole document malformed.
 - `target` — a Nerves system package, or `pure_elixir` for files that are the
   same on every target. A `pure_elixir` build is of a package whose whole
   dependency closure is pure Elixir: no firmware is built for it, its files
@@ -411,15 +419,14 @@ A manifest is a build list per version, which can hold one build per target
     it is the same across a package's targets. A target the pass kept them
     for also publishes its first build, made without them under the run's
     lock (the build the firmware image was made from), with its own files,
-    `deps` and `compile_env`, in `versions[v].builds_closure` only (below): a
-    client that checks the env closure takes it only where Mix compiles the
-    package without the optional dependencies, while a device, which ranks
-    an installed build first and never refuses one for an optional dependency
-    it has, and a client before 0.7.0, which compares only the dependencies
-    it locks, never see it. `builds` lists only the build with them. A target
-    whose own lock was unusable lists no build of its own, rather than one
-    under the run's lock. A target can also list, in `builds_closure` only, a
-    third build: the package compiled with the optional dependencies, at any
+    `deps` and `compile_env`, as a `closure_only` entry (below): a client
+    takes it only where Mix compiles the package without the optional
+    dependencies, while a device, which ranks an installed build first and
+    never refuses one for an optional dependency it has, never takes it. Only
+    the build with them is listed without `closure_only`. A target whose own
+    lock was unusable lists no build of its own, rather than one under the
+    run's lock. A target can also list, as a `closure_only` entry, a third
+    build: the package compiled with the optional dependencies, at any
     depth of its closure, that a default `mix nerves.new` app has (the
     `nerves` world, for example muontrap and nerves_time for nerves_motd, or
     jason, which nerves 1.x brings in), when that closure differs from both
@@ -466,8 +473,8 @@ A manifest is a build list per version, which can hold one build per target
   `pure_elixir`. A client compares it with its own target only for a
   dependency that reads `Mix.target()` at compile time. Builds signed before
   2026-11 lack it; a client then assumes that same conventional name.
-- `build.variant` — optional, informational, only on a build under
-  `builds_closure`: the world it was built in, such as `"world_phx"` (see
+- `build.variant` — optional, informational, only on a `closure_only` build:
+  the world it was built in, such as `"world_phx"` (see
   below), or `"pinned"` for a pinned build. A client matches the build by its
   `deps` and can ignore this key.
 - `build.config_variant` — optional, informational: the config variant a
@@ -698,12 +705,11 @@ What it lists:
   rejects as malformed is stored as `[{"kind": "config_unrecorded"}]` with the build's `compile_env`
   dropped, so the manifest does not list that build.
 - A build with any input to check (anything but `set_by: "build"` with `inputs: "recorded"`) is
-  listed under `versions[v].builds_with_inputs`, never under `builds`. Every
-  version keeps a `builds` list, possibly empty. Clients before 0.6.0 read `builds` alone: they
-  do not know `compile_inputs`, so they would use such a build without comparing its environment
-  or config reads, and to them it does not exist. They also refuse the whole manifest when a
-  version has no `builds` key, which is why it is never left out.
-- `versions[v].builds_closure` also lists pinned builds (`"variant": "pinned"`): the package
+  listed in the same `builds` list as every other build; a client checks its `compile_inputs`
+  (rule 10 below). The newest per key is picked separately among the builds with inputs to check
+  and those without, so a newer build that a client may refuse on its inputs never hides an older
+  one it can use.
+- Pinned builds (`"variant": "pinned"`) are `closure_only` entries too: the package
   compiled against exactly one closure from a project's `mix.lock`, whose `deps` is the lock Mix
   resolved, checked equal to that closure before it is stored; at most 8 closures per version,
   target and system version are listed. A pinned firmware build (a
@@ -713,32 +719,25 @@ What it lists:
   toolchain and system at other paths and artifact names and its beams bound to the published
   ones, so it carries a system result's `native` and `portable` facts and a client applies the same
   release rules.
-- `versions[v].builds_closure` — world builds, read only by clients 0.7.0 and later, which
-  enforce env-closure equality: a build is taken only when the names in its whole `deps` closure
-  equal the closure Mix gives the package in the project's env. A world is a named, pinned set of
+- World builds are `closure_only` entries: a client takes one only when the names in its whole
+  `deps` closure equal the closure Mix gives the package in the project's env. A world is a named, pinned set of
   Hex package names a common application has in its prod env; `phx` is the prod set of a
   `mix phx.new` 1.8.16 app. A world build of a package is made in a plain project to which the
   builder adds, at every depth of the package's closure, each optional dependency that is a
   member of the world, until nothing changes. Its `deps` is then the closure such an app gives
   the package (jason with decimal, phoenix with bandit and jason). It carries an informational
   `build.variant` (`"world_phx"`), and is otherwise listed, picked and matched like any other
-  toolchain build, its config variants included; the `builds_with_inputs` split does not apply
-  to it, since its readers check `compile_inputs` anyway. The key is absent when a version has
-  no world build, so a package without one renders the bytes it did before; a version with only
-  world builds still has `"builds": []`. The same list also holds a firmware target's build
-  without the package's optional dependencies (see `deps` above), which carries no
-  `build.variant`. A world build is never listed in `builds` or
-  `builds_with_inputs`: a client before 0.7.0 compares only the dependencies it
-  locks, so it would take one in a project that has, say, `decimal` only in `:test`, where Mix
-  compiles the package against a closure without it. A world build whose `deps` came out equal
-  to the version's build with or without its optional dependencies is not listed at all.
-- `versions[v].builds_host_native` — host-native builds (board #85): a NIF package built on a
-  toolchain image for one glibc Linux triple, `target: "host_native"`, read by client 0.11.0
-  and later on such a host that is not a Nerves target unless the project set
-  `config :precompiled, host_native: false`, and by clients from 0.7.2 to 0.10.x only when the
-  project opted in (`host_native: true`). Listed only while the portal's `host_native_enabled` setting
-  is on; absent otherwise, and absent when a version has none (a version with only host-native
-  builds keeps `"builds": []`). Besides the toolchain build fields, `build` carries `triple`
+  toolchain build, its config variants included; it is never split by its inputs to check. A
+  firmware target's build without the package's optional dependencies (see `deps` above) is a
+  `closure_only` entry too, and carries no `build.variant`. A world build is never listed without
+  `closure_only`: a client that compared only the dependencies it locks would take one in a
+  project that has, say, `decimal` only in `:test`, where Mix compiles the package against a
+  closure without it. A world build whose `deps` came out equal to the version's build with or
+  without its optional dependencies is not listed at all.
+- Host-native builds (board #85), entries with `target: "host_native"`: a NIF package built on
+  a toolchain image for one glibc Linux triple, read on such a host that is not a Nerves target
+  unless the project set `config :precompiled, host_native: false`, and never on a device. Listed
+  only while the portal's `host_native_enabled` setting is on. Besides the toolchain build fields, `build` carries `triple`
   (`x86_64-linux-gnu` or `aarch64-linux-gnu`), `libc` (`"glibc"`), `otp_full`, `nif_version`,
   `native: true`, `elf.needs` (every soname the priv ELF files need and the symbol versions they
   need from it, read by the portal from the stored files) and `origins`: for a package that
@@ -780,37 +779,30 @@ What it lists:
   other at least weekly, an archive whose last attempt failed again after an hour. A build is
   revoked, with every build of its archive, on a second failed check at least an hour after the
   first (another sum, a 404 or a 410, an empty body); any other failure (a timeout, a 5xx) is
-  retried. Client 0.11.0 takes such a build without the opt-in when, beyond the rules above (the
+  retried. A client takes such a build without the opt-in when, beyond the rules above (the
   Elixir rule every host build has included: the same major.minor, the running patch no older
   than the build's), each `system_info` value equals `to_string(:erlang.system_info(key))` of
   its own VM byte for byte (`system_info_differs`, "built where {0} is {1}, this VM has {2}"),
   the NIF version equals its own (`nif_version_differs`, "built for NIF {0}, this VM has
   {1}"), each `TARGET_*` item is present and unset here too, and every origin names
   `selection`'s archive; the user's own compile then selects the same archive, whose sum its own
-  checksum file pins, so the installed files are the ones it would extract. A client from 0.7.2
-  to 0.10.x with `host_native: true` reads these builds but never takes one: it does not know the
-  `system_info` item kind and treats the entry as malformed. A build without `exact` (none is
-  served today) is taken only with `host_native: true`, and is ABI-compatible with what the host
+  checksum file pins, so the installed files are the ones it would extract. A build without
+  `exact` (none is served today) is taken only with `host_native: true`, and is ABI-compatible with what the host
   would compile, not byte-identical to it.
-- `versions[v].deterministic` — deterministic siblings: toolchain, pinned and firmware target builds
-  compiled again, in the same run and on the same toolchain and lock, with
-  `ERL_COMPILER_OPTIONS=deterministic`, read only by a
-  client whose project's `ERL_COMPILER_OPTIONS` parses (as `compile:env_default_opts/0` parses it) to
-  exactly `[deterministic]` (clients after 0.7.2), which then reads this object **in place of** the
-  version's other lists and never takes a build from those. It is an object of the same lists as the
-  version itself, `builds` (always present), `builds_with_inputs` and `builds_closure`, each holding
-  the siblings of the builds the version lists there, split, picked (newest per key) and matched by
-  the same rules. A sibling is its toolchain build's entry (the same `build` fields: `deps`,
-  `compile_env`, `compile_inputs`, `run_id`, ...) with its own `ebin` and `priv` and
-  `build.erl_compiler_options: ["deterministic"]`. Listed only while the portal's
-  `deterministic_builds_enabled` setting is on, only beside its toolchain build while that build is
-  served (so every lever that withdraws a toolchain build withdraws its sibling, and
-  `Portal.Precompiled.DeterministicRevocation` withdraws a sibling alone), and only when every file
-  it lists is held; absent otherwise, so a version without siblings renders the bytes it always did,
-  and a version with siblings alone keeps `"builds": []`. A client before this never reads it, and
-  takes no build carrying `erl_compiler_options` anyway: a deterministic build in a project without
-  the option would differ from the project's own compile (`module_info(:compile)` has no `options`
-  or `source`).
+- Deterministic siblings, entries with `build.erl_compiler_options`: toolchain, pinned and
+  firmware target builds compiled again, in the same run and on the same toolchain and lock, with
+  `ERL_COMPILER_OPTIONS=deterministic`. A client whose project's `ERL_COMPILER_OPTIONS` parses (as
+  `compile:env_default_opts/0` parses it) to exactly `[deterministic]` takes only siblings, **in
+  place of** the version's other builds, and never a build without the option; any other client
+  never takes a sibling: a deterministic build in a project without the option would differ from
+  the project's own compile (`module_info(:compile)` has no `options` or `source`). A sibling is
+  its build's entry (the same `build` fields: `deps`, `compile_env`, `compile_inputs`, `run_id`,
+  ...) with its own `ebin` and `priv` and `build.erl_compiler_options: ["deterministic"]`, of its
+  build's kind and `closure_only` when its build is; siblings are picked (newest per key) and
+  matched by the same rules. Listed only while the portal's `deterministic_builds_enabled` setting
+  is on, only beside its toolchain build while that build is served (so every lever that withdraws
+  a toolchain build withdraws its sibling, and `Portal.Precompiled.DeterministicRevocation`
+  withdraws a sibling alone), and only when every file it lists is held.
 
   The builder (`NccWorker.Deterministic`, judge revision 29) builds a sibling only after its build
   passed and when the build's own compile neither read nor set `ERL_COMPILER_OPTIONS`. It is a real
@@ -830,12 +822,12 @@ What it lists:
 
   A firmware target's build (a run's target, and a pinned firmware build's one target) has a
   sibling too, its entry its build's (the same `target`, `system_version`, `deps`, ABI facts,
-  `compile_inputs`, `run_id`, ...) with its own files and `erl_compiler_options`, in the
-  `deterministic` list its build is in (a pinned firmware build's in `builds_closure`). It is served
+  `compile_inputs`, `run_id`, ...) with its own files and `erl_compiler_options`, `closure_only`
+  when its build is (a pinned firmware build's). It is served
   only beside that build while the build is served and is the one the version lists for its key:
   the result neither withdrawn (`Portal.Precompiled.FirmwareRefusal`,
   `Portal.Precompiled.FirmwareBuildPathWithdrawal`) nor withheld, of an unrevoked run whose builder
-  publishes, and its own build the entry `builds` or `builds_with_inputs` picked. A newer run of
+  publishes, and its own build the one the version lists for its key. A newer run of
   the same key that brought no sibling withdraws the older one's, as a toolchain rebuild does; a
   carried copy of a result has none. The builder (`NccWorker.FirmwareDeterministic`) compiles the
   package alone for the target with the option, in the target's build env and build tree over the
@@ -853,31 +845,26 @@ What it lists:
   `priv` paths and modes, has its `priv` bytes, passes the same `ebin` comparison, and passes R2 on
   its own beams. The portal checks the closure, paths, priv bytes, beams and R2 outcome again at
   ingest (`Portal.Deterministic.Ingest.firmware_candidate/3`).
-- `build.erl_compiler_options` — only on a build under `versions[v].deterministic`:
-  `["deterministic"]`, the `ERL_COMPILER_OPTIONS` it was compiled with.
-- `versions[v].foreign_priv` — foreign priv builds: toolchain and pinned toolchain builds of a
+- `build.erl_compiler_options` — on every deterministic sibling and on no other build:
+  `["deterministic"]`, the `ERL_COMPILER_OPTIONS` it was compiled with, a non-empty list of known
+  options.
+- Foreign priv builds, entries of kind foreign: toolchain and pinned toolchain builds of a
   package whose compile wrote Kino.JS asset archives into kino's build `priv` (each module's
   `__before_compile__/1` packs its assets into `<kino priv>/assets/<Module_Name>/<hash>.tar.gz`),
   let through by the reviewed rule `kino_js_v1` (kino 0.19.1's `lib/kino/js.ex`), and kino's own
-  builds. Read only by clients 0.8.0 and later, after the version's other lists missed; no client
-  up to 0.7.3 reads this key at the version level or inside `deterministic`, so to them a writer
-  whose only builds are here shows `MISS not built`. It is an object of the same lists as the
-  version itself, `builds` (always present), `builds_with_inputs` and `builds_closure`, split,
-  picked (newest per key) and matched by the same rules. A writer's
+  builds. A client judges them after the version's regular and host-native builds missed, picked
+  (newest per key) and matched by the same rules. A writer's
   entry is its build's usual entry plus `foreign_priv`, the archives to place, each
   `{"app": "kino", "path": "priv/assets/<d>/<h>.tar.gz", "sha256", "size", "mode": 33188}` with the
   path relative to kino's build dir and the file fetched from `/api/precompiled/files/{sha256}`, and
   `build.foreign_priv_rule: "kino_js_v1"`. A build of kino itself carries
-  `build.foreign_priv_target: "kino"` and no `foreign_priv`, and is listed only here, its toolchain
-  builds and its run results alike: none of its builds is in a version's other lists. A client
-  before 0.8.0
-  replaces an installed kino whole and loses every writer's archives in it.
-  `versions[v].deterministic.foreign_priv` holds the siblings of foreign builds the same way, each
-  with its own archives (its compile stamped other tar times; the portal checked that it holds the
-  same members). Listed only while the portal's `foreign_priv_enabled` setting is on, and only when
-  every file the entry lists, foreign ones included, is held; absent otherwise. While it is off,
-  kino's own builds are listed nowhere, so kino has no manifest; a version with
-  no foreign build renders the bytes it did before. The worker accepts exactly the reviewed Kino.JS calls into kino's `priv/assets/<d>` for
+  `build.foreign_priv_target: "kino"` and no `foreign_priv`, which makes it of kind foreign too,
+  its toolchain builds and its run results alike: no build of kino is regular, and a device never
+  takes one. The siblings of foreign builds are foreign entries the same way, each with its own
+  archives (its compile stamped other tar times; the portal checked that it holds the same
+  members). Listed only while the portal's `foreign_priv_enabled` setting is on, and only when
+  every file the entry lists, foreign ones included, is held. While it is off, kino's own builds
+  are listed nowhere, so kino has no manifest. The worker accepts exactly the reviewed Kino.JS calls into kino's `priv/assets/<d>` for
   `d` one of the writer's own modules, proves each archive against the writer's beam (its
   `__assets_info__/0` hash and `assets_path`) and its Hex tarball's files
   (`Compatibility.KinoAssets`), and refuses any read of kino's archives during the compile; the
@@ -886,40 +873,33 @@ What it lists:
 
   ```json
   "0.1.13": {
-    "builds": [],
-    "foreign_priv": {
-      "builds": [],
-      "builds_with_inputs": [
-        {
-          "target": "pure_elixir",
-          "ebin": [{"path": "ebin/Elixir.Kino.VegaLite.beam", "sha256": "...", "size": 1234, "mode": 33188}],
-          "priv": [],
-          "foreign_priv": [
-            {"app": "kino", "path": "priv/assets/Kino_VegaLite/uxwh53kfq2wszgf23hqwgkuiza.tar.gz",
-             "sha256": "...", "size": 51234, "mode": 33188}
-          ],
-          "build": {"elixir": "1.20.3", "otp": "29", "deps": {"kino": {"version": "0.19.1", "checksum": "..."}},
-                    "compile_inputs": [{"kind": "os_type", "family": "unix"}], "foreign_priv_rule": "kino_js_v1",
-                    "...": "..."}
-        }
-      ]
-    }
+    "builds": [
+      {
+        "target": "pure_elixir",
+        "ebin": [{"path": "ebin/Elixir.Kino.VegaLite.beam", "sha256": "...", "size": 1234, "mode": 33188}],
+        "priv": [],
+        "foreign_priv": [
+          {"app": "kino", "path": "priv/assets/Kino_VegaLite/uxwh53kfq2wszgf23hqwgkuiza.tar.gz",
+           "sha256": "...", "size": 51234, "mode": 33188}
+        ],
+        "build": {"elixir": "1.20.3", "otp": "29", "deps": {"kino": {"version": "0.19.1", "checksum": "..."}},
+                  "compile_inputs": [{"kind": "os_type", "family": "unix"}], "foreign_priv_rule": "kino_js_v1",
+                  "...": "..."}
+      }
+    ]
   }
   ```
-- `build.foreign_priv_rule`, `build.foreign_priv_target` — only on a build under a
-  `foreign_priv` object (above).
-- `versions[v].relocated` — relocated builds: toolchain builds whose own beams hold the deps or
+- `build.foreign_priv_rule`, `build.foreign_priv_target` — only on a foreign build (above): the
+  rule beside `foreign_priv` entries, the target on a build of kino itself.
+- Relocated builds, entries with `relocation`: toolchain builds whose own beams hold the deps or
   build path of the compile that made them (a `__DIR__` or `Path.expand/1` literal, an Erlang
   `?FILE`, a path into the build's `priv`), each listed with `relocation`, the record of every
   such occurrence, which the client rewrites to its project's own paths at install; and builds of
   a dependent that passed only because a dependency in its closure was relocated, whose record
-  names the same three roots and lists the occurrences in its own beams, often none. Read only by
-  clients 0.9.0 and later, after the version's other lists (and its `foreign_priv` object)
-  missed; no client up to 0.8.x reads this key, so to them a package whose only builds are here
-  shows `MISS not built`. It is an object of the same lists as the version itself, `builds`
-  (always present), `builds_with_inputs` and `builds_closure`, split, picked (newest per key) and
-  matched by the same rules, and it is never in a version's other lists, in
-  `deterministic` (a relocated build has no sibling) or in `foreign_priv`. An entry is its
+  names the same three roots and lists the occurrences in its own beams, often none. A client
+  judges them last, after the version's regular, host-native and foreign builds missed, picked
+  (newest per key) and matched by the same rules, and never in deterministic mode (a relocated
+  build has no sibling); no relocated entry is also foreign. An entry is its
   toolchain build's usual entry, its `ebin` files the served bytes and their `sha256`, plus
   `relocation`:
 
@@ -1007,9 +987,8 @@ What it lists:
   writes `toolchain_build.relocated_file_manifest` with `file_manifest` nil: a portal before S4
   reads `file_manifest` alone, so it lists, serves and keeps as an earlier build nothing of a
   relocated build (and its backlog builds such a pass with no files again once it is due).
-  Listed only while `relocated_enabled` is on, and only when every file the entry lists is held;
-  absent otherwise, so a version without relocated builds renders the bytes it always did. The
-  files of a relocated build are served only while the setting is on, and its own package's name
+  Listed only while `relocated_enabled` is on, and only when every file the entry lists is held.
+  The files of a relocated build are served only while the setting is on, and its own package's name
   on the withheld list withholds it whatever it records. The coverage numbers on `/admin` count a
   relocated pass apart, not as served.
 
@@ -1036,8 +1015,8 @@ What it lists:
   would become one, an atom over 255 code points or, in a short atom table, over 255 bytes, a
   rewrite of atom 1 (the module's name), and any of the record's paths left in any chunk but
   `CInf`, `Dbgi` and `Docs`; a refusal at install, after the fetch, reports as
-  `relocation_refused` too. A relocation record in any other list, or on a device, is a malformed
-  entry. A record with no files installs the served beams as they are, after the same checks. The
+  `relocation_refused` too. A relocation record on an entry of another kind (two kind markers),
+  or on a device, is a malformed entry. A record with no files installs the served beams as they are, after the same checks. The
   relocated files' hashes go into the install's provenance with the paths they were
   relocated to, so a later run keeps the install while those paths are the project's and installs
   it again, relocated anew, once they are not (a moved project).
@@ -1057,6 +1036,66 @@ What it lists:
   build it replaced listed, up to three earlier `deps` per build: a project
   still locked at the older dependency matches that one, a fresh project the
   new one. A client needs no rule for them either.
+
+### Kinds of build
+
+Each entry of `versions[v].builds` has a kind, read from its own fields:
+
+| Field | Kind |
+| --- | --- |
+| `target` is `"host_native"` | host-native |
+| `foreign_priv` is a non-empty list, or `build.foreign_priv_target` is a string | foreign |
+| `relocation` is an object | relocated |
+| none of these | regular |
+
+The client counts the kinds an entry names. Two or more make the entry malformed, and a client
+never takes it. An entry is also malformed when `relocation` is present and not an object,
+`foreign_priv` is present and not a list (absent, `null` and `[]` name no kind),
+`build.foreign_priv_target` is present and not a string, `closure_only` is present and not a
+boolean, or `build` is not an object. A `target` that is not a string names no kind; the target
+rule then refuses the entry.
+
+Two fields apply to an entry of any kind:
+
+- `closure_only` — optional, written only as `true`. The entry is a closure build (a world build,
+  a pinned build, a firmware target's build without its optional dependencies, or a sibling of
+  one): a client takes it only when the build's whole `deps` closure equals the closure Mix gives
+  the package in the project's env. A client that could not read the project's dependency tree
+  leaves such a build out, and a device never takes one. Absent on every other entry.
+- `build.erl_compiler_options` — present on every deterministic sibling and on no other entry
+  (see the deterministic siblings above).
+
+A client judges the kinds as tiers, in this order: regular, host-native, foreign, relocated. It
+judges a tier only when every earlier tier missed. A miss reports the reason of the first tier
+that had a build to judge (a later tier that misses too keeps it); when no tier had one, the miss
+is `not_built_version`, `not_built_target` or, in deterministic mode beside builds without the
+option, `deterministic_not_built`. Each tier
+holds the entries of that kind that fit the project's mode: in deterministic mode (the project's
+`ERL_COMPILER_OPTIONS` is exactly `[deterministic]`) only siblings, otherwise only entries
+without `build.erl_compiler_options`; host-native entries in either mode, and relocated entries
+never in deterministic mode. Closure builds are in a tier only when the project's dependency tree
+is known, and host-native entries only on a host project that is no Nerves target. Inside the
+tier, every entry is checked by the tier's rules (below), and among the ones that pass the client
+picks by system release first (see "Using a system build on another release"), then by the
+preference order at the end of the rules, then by list order.
+
+The portal lists a version's entries in a fixed order, each group sorted by target, Elixir, OTP
+and run id (host-native entries by triple first): regular builds without inputs to check, with
+inputs to check, closure builds; host-native builds; the same three groups of foreign builds and
+of relocated builds; then the siblings: the three groups of regular siblings and of foreign
+siblings. A stable filter by kind and mode therefore gives each tier in a fixed order, and the
+first of equal builds is the same on every client.
+
+The portal checks every entry before it lists it, and leaves out (with an error in its log)
+one whose fields do not name the kind it was built as, a sibling whose
+`build.erl_compiler_options` is not a non-empty list of known options, a build with that field
+that is no sibling, and an entry whose `closure_only` is not exactly what its build is. A
+missing field cannot be seen on the client's side, so the portal never lists such an entry in
+another tier.
+
+A device takes only regular entries without `closure_only` and without
+`build.erl_compiler_options`. When a version has none and has a foreign writer's build, the
+device misses as `foreign_priv_device`.
 
 ### Matching a build to a project
 
@@ -1091,8 +1130,7 @@ build fails as the reason it was not used:
    lock as one the package may declare.
 9. **compile_env** — `build.compile_env` is present, and every `build.compile_env` item decodes to the value the
    project's config gives for that app and path.
-10. **compile_inputs** (clients 0.6.0 and later; they read `builds` and `builds_with_inputs`, and
-    0.7.0 and later on a Mix project also `builds_closure`) —
+10. **compile_inputs** (every build of the version, `closure_only` ones included) —
     every item holds:
     - an `env` item with `set_by: "host"` decodes to what the project's environment gives for
       `name` (`:error` when unset, `{:ok, value}`), else `env_differs`;
@@ -1324,8 +1362,8 @@ system is `skipped:unbuildable` before anything else but
 
 | Decision | When |
 | --- | --- |
-| `skipped:foreign_priv_client` | A `not_built_*` miss from a client before 0.8.0 (or one that names no version) for a version with a foreign priv build, or of kino. That client never reads a version's `foreign_priv` object, so no build changes what it is served. |
-| `skipped:relocated_client` | A `not_built_*` miss from a client before 0.9.0 (or one that names no version) for a version with a relocated build. That client never reads a version's `relocated` object. |
+| `skipped:foreign_priv_client` | A `not_built_*` miss from a client before 0.8.0 (or one that names no version) for a version with a foreign priv build, or of kino. That client never takes a foreign build, so no build changes what it is served. |
+| `skipped:relocated_client` | A `not_built_*` miss from a client before 0.9.0 (or one that names no version) for a version with a relocated build. That client never takes a relocated build. |
 | `skipped:unknown_package` | The catalog has no run of the package. |
 | `skipped:unbuildable` | No build here produces the missed tuple: a device report without a public system (`custom` included), a system version no run of the last 30 days recorded, or a toolchain no worker image builds. |
 | `skipped:superseded` | A run of the last 30 days recorded a newer version of that system. A build now produces the newer one, so the older tuple would never be judged. |
@@ -1547,7 +1585,7 @@ least the highest offline sequence it has seen.
   still adopt newer roots on their side). The task also refuses an expired
   `--root` unless `--allow-expired-root` is given, a held manifest that
   does not match the batch, a held manifest whose `format` is not exactly
-  `2`, a batch that carries `manifests_v2` (one a portal before the single
+  `3`, a batch that carries `manifests_v2` (one a portal before the single
   manifest format signed), a batch issued more than a day before the
   signer's clock or more than five minutes after it, and an existing
   `offline.json`. A batch can expire after it was signed into

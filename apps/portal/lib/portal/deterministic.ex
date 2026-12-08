@@ -3,10 +3,9 @@ defmodule Portal.Deterministic do
   Deterministic siblings (design addendum to option (a)): a toolchain
   build's package compiled again in the same run with
   `ERL_COMPILER_OPTIONS=deterministic` (`NccWorker.Deterministic`), stored as
-  `Portal.Catalog.DeterministicBuild` and published under a version's
-  `deterministic` key in the manifest, which only a client whose
-  project sets exactly that option reads, in place of the version's other
-  lists.
+  `Portal.Catalog.DeterministicBuild` and published as manifest entries
+  with `build.erl_compiler_options`, which only a client whose project sets
+  exactly that option takes, in place of the version's other builds.
 
   Everything here is behind the `deterministic_builds_enabled` setting
   (`Portal.Settings`, off by default): with it off no toolchain or firmware

@@ -15,9 +15,9 @@ defmodule Portal.Catalog.NotPrecompiled do
       the way `Portal.Catalog.toolchain_counts/0` counts default rows only.
       Both optional-dependency `variant`s count
       (`ToolchainBuild.optional_deps_variants/0`), and no other: a world
-      build's skip speaks only for apps of that world's shape and clients
-      that read `builds_closure`, and a newer release's variant is not read
-      at all.
+      build's skip speaks only for apps of that world's shape (a
+      `closure_only` build), and a newer release's variant is not read at
+      all.
     * Per package and toolchain, only the newest version with a verdict
       counts: the highest version (stable before pre-release, as
       `Portal.Catalog.Coverage` picks) among the non-revoked rows whose

@@ -104,9 +104,9 @@ defmodule Portal.Reports.Requeue do
   alias Portal.Workers.{Build, ToolchainBuild}
 
   @codes ["not_built_version", "not_built_target", "closure_mismatch"]
-  # The first client that reads a version's `foreign_priv` object.
+  # The first client that takes a foreign build.
   @foreign_priv_client Version.parse!("0.8.0")
-  # The first client that reads a version's `relocated` object.
+  # The first client that takes a relocated build.
   @relocated_client Version.parse!("0.9.0")
   @incomplete ~w(available scheduled executing retryable)
   @judged ~w(pass fail skipped)

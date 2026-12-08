@@ -43,8 +43,8 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   compile inputs, `compile_env`, config reads, file manifest and
   `finished_at`. Every reader of published toolchain builds judges it by
   the same predicate as a row, and only beside a row that predicate
-  serves: `Portal.Catalog.precompiled_manifest/1` (`builds`,
-  `builds_with_inputs` and `builds_closure` alike), the files route
+  serves: `Portal.Catalog.precompiled_manifest/1` (plain, with inputs to
+  check and `closure_only` alike), the files route
   (`Portal.Catalog.published_sha256?/1`, which serves a file only for a
   build whose own manifest lists it) and the package list the batch is
   built from. A build whose files are not all memberships of the row and

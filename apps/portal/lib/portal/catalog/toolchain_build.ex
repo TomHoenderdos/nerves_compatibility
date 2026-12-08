@@ -33,8 +33,8 @@ defmodule Portal.Catalog.ToolchainBuild do
   optional dependency at any depth of the closure that is a member of the
   world, until nothing changes: the closure Mix gives the package in an app
   of that shape. Its `optional_deps` also records `world` and `rounds`. A
-  world row is served only in a manifest's `builds_closure` list, which
-  only clients that check the whole env closure read
+  world row is served only as a `closure_only` manifest entry, which only
+  a client that checks the whole env closure takes
   (`Portal.Catalog.precompiled_manifest/1`); it is wanted only while the
   `world_variants_enabled` setting is on (`Portal.Toolchains.worlds/0`).
 
@@ -126,7 +126,7 @@ defmodule Portal.Catalog.ToolchainBuild do
   @spec variants() :: [atom()]
   def variants, do: @variants
 
-  @doc "The `:with` and `:without` variants, the ones every manifest list but `builds_closure` serves."
+  @doc "The `:with` and `:without` variants, the ones a manifest serves as other than `closure_only`."
   @spec optional_deps_variants() :: [atom()]
   def optional_deps_variants, do: @optional_deps_variants
 

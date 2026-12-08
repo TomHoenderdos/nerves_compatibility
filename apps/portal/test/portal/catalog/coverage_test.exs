@@ -302,8 +302,8 @@ defmodule Portal.Catalog.CoverageTest do
       refute gap(row, "jason")
     end
 
-    # A world build serves only clients that read `builds_closure`, so it
-    # counts in neither column.
+    # A world build is `closure_only`: only an exact env closure takes it, so
+    # it counts in neither column.
     test "a world build covers nothing" do
       package!("phoenix", 1_000, ["1.8.16"])
       build!("phoenix", "1.8.16", :pass, variant: :world_phx)

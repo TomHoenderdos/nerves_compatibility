@@ -169,8 +169,8 @@ defmodule Portal.Settings.Setting do
     end
 
     # Whether host-native builds (board #85, `Portal.HostNative`) are queued
-    # and published: their manifest list, `builds_host_native`, and their
-    # files. Off by default; stored rows stay when it is turned off, unserved.
+    # and published: their manifest entries (`target: "host_native"`) and
+    # their files. Off by default; stored rows stay when it is turned off, unserved.
     attribute :host_native_enabled, :boolean do
       allow_nil?(false)
       default(false)
@@ -179,8 +179,8 @@ defmodule Portal.Settings.Setting do
 
     # Whether toolchain and firmware builds are asked for their deterministic
     # siblings (`ERL_COMPILER_OPTIONS=deterministic`, `Portal.Deterministic`)
-    # and siblings are published: a version's `deterministic` key and their
-    # files. Off by default; stored rows stay when it is turned off, unserved.
+    # and siblings are published: their manifest entries (with
+    # `build.erl_compiler_options`) and their files. Off by default; stored rows stay when it is turned off, unserved.
     attribute :deterministic_builds_enabled, :boolean do
       allow_nil?(false)
       default(false)
@@ -188,7 +188,7 @@ defmodule Portal.Settings.Setting do
     end
 
     # Whether foreign priv builds (Kino.JS writers, foreign priv spec 4) are
-    # published under a version's `foreign_priv` object, and toolchain jobs
+    # published as foreign manifest entries, and toolchain jobs
     # carry the judge's `foreign_priv` flag (`Portal.Builder.judge_input/1`).
     # Off by default; stored rows stay when it is turned off, unserved.
     attribute :foreign_priv_enabled, :boolean do
@@ -198,7 +198,7 @@ defmodule Portal.Settings.Setting do
     end
 
     # Whether relocated builds (S4, `Portal.Precompiled.Relocated`) are
-    # published under a version's `relocated` object and their files served.
+    # published as relocated manifest entries and their files served.
     # Off by default; stored rows stay when it is turned off, unserved.
     attribute :relocated_enabled, :boolean do
       allow_nil?(false)

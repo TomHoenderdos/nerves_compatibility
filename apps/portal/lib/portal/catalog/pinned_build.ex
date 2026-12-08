@@ -11,9 +11,9 @@ defmodule Portal.Catalog.PinnedBuild do
   is an atom from a fixed list that every SQL reader of toolchain builds
   (backlog, closure drift, coverage, stats) reads. Nothing that reads runs
   or toolchain builds sees a pinned build, so it never shadows a default
-  build, and it is served only in a version's `builds_closure` list
-  (`Portal.Catalog.precompiled_manifest/1`), which only clients that compare
-  the whole env closure read (0.7.0 and later, never a device).
+  build, and it is served only as a `closure_only` manifest entry
+  (`Portal.Catalog.precompiled_manifest/1`), which a client takes only when
+  it compares the whole env closure, and a device never.
 
   The identity is `(package_id, version, pin_hash, target, system_version,
   toolchain, builder_version, config_variant)`: a new build of the same key

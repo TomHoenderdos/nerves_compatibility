@@ -340,7 +340,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     end
 
     # Plan ruling 1 and spec 4.3: the setting decides whether the writer's
-    # `foreign_priv` object and kino's own builds (0b) render. One turned on
+    # foreign builds and kino's own builds (0b) render. One turned on
     # after a batch's first fingerprint read and off again once its renders
     # read it must leave no manifest rendered while it was on.
     @tag :tmp_dir

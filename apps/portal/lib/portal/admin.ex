@@ -620,7 +620,7 @@ defmodule Portal.Admin do
   @doc """
   Turns host-native builds (`Portal.HostNative`, board #85) on or off: the
   `host_native_enabled` setting under which they are queued, listed in the
-  manifests' `builds_host_native` and their files served. Off stops all
+  manifests (`target: "host_native"`) and their files served. Off stops all
   three at once; the rows already stored stay, unserved.
   """
   @spec set_host_native_enabled(boolean(), %{username: String.t()}) ::
@@ -638,8 +638,8 @@ defmodule Portal.Admin do
   @doc """
   Turns deterministic siblings (`Portal.Deterministic`) on or off: the
   `deterministic_builds_enabled` setting under which toolchain runs are asked
-  for them, they are listed under a version's `deterministic` key and their
-  files served. Off stops all three at once; the rows already stored stay,
+  for them, they are listed in the manifests (with
+  `build.erl_compiler_options`) and their files served. Off stops all three at once; the rows already stored stay,
   unserved.
   """
   @spec set_deterministic_builds_enabled(boolean(), %{username: String.t()}) ::
@@ -658,8 +658,8 @@ defmodule Portal.Admin do
   Turns foreign priv builds (Kino.JS writers, foreign priv spec 4) on or
   off: the `foreign_priv_enabled` setting under which toolchain jobs ask
   the judge for its foreign priv rule (`Portal.Builder.judge_input/1`), and
-  foreign builds and kino's own are listed under a version's `foreign_priv`
-  object and their archives served. Off withdraws every one at the next
+  foreign builds and kino's own are listed in the manifests as foreign
+  entries and their archives served. Off withdraws every one at the next
   batch; the rows already stored stay, unserved.
   """
   @spec set_foreign_priv_enabled(boolean(), %{username: String.t()}) ::
@@ -694,8 +694,8 @@ defmodule Portal.Admin do
 
   @doc """
   Turns relocated builds (`Portal.Precompiled.Relocated`) on or off: the
-  `relocated_enabled` setting under which they are listed under a version's
-  `relocated` object and their files served. Off withdraws every one at the
+  `relocated_enabled` setting under which they are listed in the manifests
+  as relocated entries (with their `relocation`) and their files served. Off withdraws every one at the
   next batch; the rows already stored stay, unserved.
   """
   @spec set_relocated_enabled(boolean(), %{username: String.t()}) ::
