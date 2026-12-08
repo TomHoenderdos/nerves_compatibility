@@ -13,9 +13,10 @@ defmodule Portal.Precompiled.ManifestEntry do
   - I1: an entry the writer places as regular carries no kind marker and no
     `build.erl_compiler_options`.
   - I2: an entry the writer places as a deterministic sibling carries
-    `build.erl_compiler_options`, a non-empty list of
-    `Compatibility.DeterministicBeams.options/0`. Without it a project that
-    does not compile with the option would take beams compiled with it.
+    `build.erl_compiler_options`, exactly
+    `Compatibility.DeterministicBeams.options/0`, the only value a client's
+    deterministic rule takes. Without it a project that does not compile
+    with the option would take beams compiled with it.
   - I6: `closure_only: true` is on exactly the entries the writer places as
     closure builds (pinned, world and firmware `without` builds). Without it
     a device, which has no closure rule, would take one.
@@ -161,8 +162,9 @@ defmodule Portal.Precompiled.ManifestEntry do
     if Map.has_key?(build, "erl_compiler_options"), do: {:error, :options}
   end
 
-  defp valid_options?([_ | _] = options), do: Enum.all?(options, &(&1 in @options))
-  defp valid_options?(_options), do: false
+  # Exactly the options, as the client's `deterministic_ok/2` compares them:
+  # anything else would only miss there.
+  defp valid_options?(options), do: options == @options
 
   defp check_closure(%{closure: true}, %{"closure_only" => true}), do: nil
   defp check_closure(%{closure: true}, _entry), do: {:error, :closure_only}

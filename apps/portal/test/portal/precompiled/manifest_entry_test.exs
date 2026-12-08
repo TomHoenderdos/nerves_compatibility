@@ -145,10 +145,20 @@ defmodule Portal.Precompiled.ManifestEntryTest do
       end
     end
 
-    test "I2: a sibling needs a non-empty list of known erl_compiler_options" do
+    test "I2: a sibling needs exactly the known erl_compiler_options" do
       sibling = place(sibling: true)
 
-      for options <- [nil, [], ["deterministic", "bogus"], ["bogus"], "deterministic", %{}] do
+      # Review N1: exactly `DeterministicBeams.options()`, as the client's
+      # `deterministic_ok/2` takes it; a repeat is a miss there, so none here.
+      for options <- [
+            nil,
+            [],
+            ["deterministic", "bogus"],
+            ["bogus"],
+            ["deterministic", "deterministic"],
+            "deterministic",
+            %{}
+          ] do
         entry = put_build(@base, "erl_compiler_options", options)
 
         assert ManifestEntry.render(sibling, entry) == {:error, :sibling_options},

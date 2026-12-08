@@ -135,13 +135,18 @@ defmodule Portal.Precompiled.ManifestDocument do
     %{kind: kind, sibling: source == :deterministic, closure: list == :closure}
   end
 
-  defp dropped(package, place, {version, _at, build}, reason) do
+  # Reads only what is there: the entry being logged may be one whose
+  # `build` is no map, which is why it is left out.
+  defp dropped(package, place, {version, _at, entry}, reason) do
     Logger.error(
       "manifest entry left out: package=#{package} version=#{version} " <>
-        "place=#{inspect(place)} target=#{inspect(Map.get(build, "target"))} " <>
-        "run_id=#{inspect(get_in(build, ["build", "run_id"]))} reason=#{inspect(reason)}"
+        "place=#{inspect(place)} target=#{inspect(field(entry, "target"))} " <>
+        "run_id=#{inspect(entry |> field("build") |> field("run_id"))} reason=#{inspect(reason)}"
     )
   end
+
+  defp field(%{} = map, key), do: Map.get(map, key)
+  defp field(_other, _key), do: nil
 
   # Today's per-list sort (`build_order` and `host_native_order` of the
   # format-2 writer): a client's pick takes the first of equal builds.

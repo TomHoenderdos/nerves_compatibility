@@ -134,8 +134,16 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
   # Design 7.2, F1: a sibling without a valid options list would be read as
   # a regular build, which a project without the option would take.
   describe "I2: every sibling carries a valid erl_compiler_options list" do
-    test "a sibling whose options are not a non-empty list of known options is left out" do
-      for options <- [nil, [], ["deterministic", "bogus"], ["bogus"], "deterministic", %{}] do
+    test "a sibling whose options are not exactly the known options is left out" do
+      for options <- [
+            nil,
+            [],
+            ["deterministic", "bogus"],
+            ["bogus"],
+            ["deterministic", "deterministic"],
+            "deterministic",
+            %{}
+          ] do
         bad = "bad" |> build() |> put_build("erl_compiler_options", options)
 
         {manifest, log} =
@@ -283,6 +291,47 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
         assert ids(manifest) == ["own"], label
         assert log =~ "manifest entry left out", label
       end
+    end
+
+    # Review L1: the error log reads the run id of a build that may not
+    # be a map; such an entry is left out like any other, never a crash
+    # of the whole manifest.
+    test "an entry whose build is not a map is left out, at any place" do
+      places = [
+        {:builds, :plain},
+        {:builds, {:foreign, :checked}},
+        {:builds, {:relocated, :closure}},
+        {:deterministic, :plain},
+        {:host_native, nil}
+      ]
+
+      for value <- [[], "x", nil, 1], {source, tag} <- places do
+        bad = put(build("bad"), "build", value)
+
+        fields =
+          case source do
+            :host_native ->
+              [builds: [{:plain, build("own")}], host_native: [bad]]
+
+            source ->
+              [builds: [{:plain, build("own")}]]
+              |> Keyword.update(source, [{tag, bad}], &(&1 ++ [{tag, bad}]))
+          end
+
+        {manifest, log} = render(plan(fields))
+        assert ids(manifest) == ["own"], inspect({value, source, tag})
+        assert log =~ "manifest entry left out", inspect({value, source, tag})
+        assert log =~ "reason=:malformed", inspect({value, source, tag})
+        assert log =~ "run_id=nil", inspect({value, source, tag})
+      end
+
+      {manifest, log} =
+        render(
+          plan(builds: [{:plain, build("own")}, {:elsewhere, put(build("bad"), "build", [])}])
+        )
+
+      assert ids(manifest) == ["own"]
+      assert log =~ "reason=:unknown_tag"
     end
 
     test "an unknown tag is left out" do

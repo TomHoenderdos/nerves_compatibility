@@ -846,8 +846,7 @@ What it lists:
   its own beams. The portal checks the closure, paths, priv bytes, beams and R2 outcome again at
   ingest (`Portal.Deterministic.Ingest.firmware_candidate/3`).
 - `build.erl_compiler_options` — on every deterministic sibling and on no other build:
-  `["deterministic"]`, the `ERL_COMPILER_OPTIONS` it was compiled with, a non-empty list of known
-  options.
+  exactly `["deterministic"]`, the `ERL_COMPILER_OPTIONS` it was compiled with.
 - Foreign priv builds, entries of kind foreign: toolchain and pinned toolchain builds of a
   package whose compile wrote Kino.JS asset archives into kino's build `priv` (each module's
   `__before_compile__/1` packs its assets into `<kino priv>/assets/<Module_Name>/<hash>.tar.gz`),
@@ -1086,12 +1085,12 @@ of relocated builds; then the siblings: the three groups of regular siblings and
 siblings. A stable filter by kind and mode therefore gives each tier in a fixed order, and the
 first of equal builds is the same on every client.
 
-The portal checks every entry before it lists it, and leaves out (with an error in its log)
-one whose fields do not name the kind it was built as, a sibling whose
-`build.erl_compiler_options` is not a non-empty list of known options, a build with that field
-that is no sibling, and an entry whose `closure_only` is not exactly what its build is. A
-missing field cannot be seen on the client's side, so the portal never lists such an entry in
-another tier.
+The portal checks every entry before it lists it, and leaves out one whose fields do not name
+the kind it was built as, a sibling whose `build.erl_compiler_options` is not exactly
+`["deterministic"]`, a build with that field that is no sibling, and an entry whose
+`closure_only` is not exactly what its build is. It logs an error for each, on every render of
+the package until the row is fixed or revoked. A missing field cannot be seen on the client's
+side, so the portal never lists such an entry in another tier.
 
 A device takes only regular entries without `closure_only` and without
 `build.erl_compiler_options`. When a version has none and has a foreign writer's build, the

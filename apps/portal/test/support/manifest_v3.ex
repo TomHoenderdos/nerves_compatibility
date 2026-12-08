@@ -2,7 +2,8 @@ defmodule Portal.ManifestV3 do
   @moduledoc """
   The converter of the manifest format 3 design (section 3.3): a format-2
   manifest as the format-3 manifest the portal writes from the same rows.
-  The client's equivalence suite carries the same converter.
+  The client's equivalence suite carries a converter of the same mapping
+  (more lenient: it does not refuse unknown keys).
 
   Each version's lists become one `builds` list, in this order: `builds`,
   `builds_with_inputs`, `builds_closure`, `builds_host_native`, then the

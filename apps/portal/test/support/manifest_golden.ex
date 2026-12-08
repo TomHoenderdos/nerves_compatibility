@@ -206,7 +206,7 @@ defmodule Portal.ManifestGolden do
       (is_map(build) and Map.has_key?(build, "foreign_priv_target"))
   end
 
-  defp valid_options?({:ok, [_ | _] = options}), do: Enum.all?(options, &(&1 in @options))
+  defp valid_options?({:ok, options}), do: options == @options
   defp valid_options?(_options), do: false
 
   # I6: as many `builds_closure` entries as the plan has builds tagged
