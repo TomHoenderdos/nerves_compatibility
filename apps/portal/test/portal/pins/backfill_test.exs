@@ -504,10 +504,10 @@ defmodule Portal.Pins.BackfillTest do
         assert [%DeterministicBuild{status: :pass, run_id: run_id}] = siblings(first)
         assert run_id == rebuilt.run_id
 
-        assert %{"builds_closure" => [_]} =
-                 Catalog.precompiled_manifest(set.package)["versions"][set.version][
-                   "deterministic"
-                 ]
+        assert [_] =
+                 set.package
+                 |> Catalog.precompiled_manifest()
+                 |> Portal.ManifestView.entries(set.version, sibling: true, closure: true)
 
         done!()
         assert {:ok, report} = run(dry_run: false)

@@ -1,14 +1,13 @@
 defmodule Portal.Catalog.ManifestRelocatedTest do
   # S4: a relocated toolchain build (`Portal.Precompiled.Relocated`) is
-  # listed only under a version's `relocated` object, which no client before
-  # 0.9.0 reads, and only while `relocated_enabled` is on.
+  # listed only as an entry of kind relocated (its `relocation` record), and
+  # only while `relocated_enabled` is on.
   use Portal.DataCase, async: false
 
-  alias Portal.Catalog
+  alias Portal.{Catalog, ManifestView}
+  alias Portal.Precompiled.ManifestEntry
 
   import Portal.PrecompiledFixtures, only: [ingest_toolchain_build: 3]
-
-  @regular ~w(builds builds_with_inputs builds_closure builds_host_native)
 
   defp on!, do: {:ok, _} = Portal.Settings.save(%{relocated_enabled: true})
   defp off!, do: {:ok, _} = Portal.Settings.save(%{relocated_enabled: false})
@@ -31,21 +30,23 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
         do: sha
   end
 
-  # No regular list of any version, nor any deterministic one, holds a
-  # relocated entry: a client before 0.9.0 would install its bytes as they
-  # are, with the builder's path in them.
+  # Every entry with a `relocation` is of kind relocated and no sibling: a
+  # client applies its record, and never takes its bytes as they are, with
+  # the builder's path in them.
   defp assert_contract!(nil), do: :ok
 
   defp assert_contract!(%{"versions" => versions}) do
     for {_v, version} <- versions,
-        lists <- [version, version["deterministic"] || %{}],
-        key <- @regular,
-        build <- List.wrap(lists[key]) do
-      refute Map.has_key?(build, "relocation"), inspect({key, build["target"]})
+        entry <- version["builds"],
+        Map.has_key?(entry, "relocation") do
+      assert ManifestEntry.kind(entry) == :relocated, inspect(entry["target"])
+      refute ManifestEntry.sibling?(entry), inspect(entry["target"])
     end
 
     :ok
   end
+
+  defp relocated(version), do: ManifestView.entries(version, kind: :relocated)
 
   setup do
     name = "fine_#{System.unique_integer([:positive])}"
@@ -54,13 +55,13 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
     %{name: name, row: row, plain: plain}
   end
 
-  test "setting on: listed only under relocated, beside an empty builds", %{name: name, row: row} do
+  test "setting on: listed only as a relocated entry", %{name: name, row: row} do
     on!()
     m = manifest(name)
     assert_contract!(m)
     v = m["versions"]["0.2.0"]
-    assert v["builds"] == []
-    assert %{"builds" => [entry]} = v["relocated"]
+    assert [entry] = v["builds"]
+    assert ManifestEntry.kind(entry) == :relocated
     assert entry["target"] == "pure_elixir"
     assert entry["relocation"] == record(name)
     assert entry["build"]["run_id"] == row.run_id
@@ -70,9 +71,9 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
 
   # The umbrella re-review's Q1: a dependent that passed because a
   # dependency was held carries the record with no file to rewrite, and is
-  # gated as a relocated build: never in a regular list, only
-  # under `relocated` while the setting is on.
-  test "a dependent's relocated pass is listed only under relocated, only while on" do
+  # gated as a relocated build: never a regular entry, only a relocated one
+  # while the setting is on.
+  test "a dependent's relocated pass is listed only as relocated, only while on" do
     dep = "fine_dep_#{System.unique_integer([:positive])}"
 
     row =
@@ -90,10 +91,8 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
     on!()
     m = manifest(dep)
     assert_contract!(m)
-    assert m["versions"]["0.2.0"]["builds"] == []
-
-    assert %{"builds" => [%{"relocation" => %{"files" => []}}]} =
-             m["versions"]["0.2.0"]["relocated"]
+    assert [%{"relocation" => %{"files" => []}}] = m["versions"]["0.2.0"]["builds"]
+    assert ManifestView.entries(m, "0.2.0", []) == []
 
     PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
   end
@@ -128,7 +127,7 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
     true
   end
 
-  test "setting off: no relocated object, and the version is not listed", %{name: name} do
+  test "setting off: no relocated entry, and the version is not listed", %{name: name} do
     off!()
     m = manifest(name)
     assert m == nil or not Map.has_key?(m["versions"], "0.2.0")
@@ -190,7 +189,7 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
 
   test "the package's own name on the withheld list withholds its relocated build", %{name: name} do
     on!()
-    assert %{"builds" => [_]} = manifest(name)["versions"]["0.2.0"]["relocated"]
+    assert [_] = relocated(manifest(name)["versions"]["0.2.0"])
 
     old = Application.get_env(:portal, Portal.Precompiled.Withheld)
     on_exit(fn -> restore_withheld(old) end)
@@ -201,8 +200,8 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
   end
 
   # Closure drift keeps the build a rebuild replaced as an earlier build:
-  # one that was relocated keeps its record and is listed under relocated.
-  test "an earlier relocated build keeps its record and is listed under relocated", %{
+  # one that was relocated keeps its record and is listed as relocated.
+  test "an earlier relocated build keeps its record and is listed as relocated", %{
     name: name,
     row: row
   } do
@@ -219,7 +218,8 @@ defmodule Portal.Catalog.ManifestRelocatedTest do
 
     m = manifest(name)
     assert_contract!(m)
-    entries = m["versions"]["0.2.0"]["relocated"]["builds"]
+    entries = relocated(m["versions"]["0.2.0"])
+    assert entries == m["versions"]["0.2.0"]["builds"]
     assert length(entries) == 2
     assert Enum.all?(entries, &(&1["relocation"] == record(name)))
     assert row.deps_lock in Enum.map(entries, & &1["build"]["deps"])

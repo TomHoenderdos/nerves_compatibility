@@ -42,8 +42,27 @@ defmodule Portal.ManifestGolden do
     ExUnit.after_suite(&report/1)
   end
 
+  @doc """
+  Runs `fun` with the check off in this process: for a test that forces a
+  row to break an invariant, where today's writer would list the broken
+  entry and the format-3 writer leaves it out.
+  """
+  def unchecked(fun) do
+    Process.put({__MODULE__, :unchecked}, true)
+
+    try do
+      fun.()
+    after
+      Process.delete({__MODULE__, :unchecked})
+    end
+  end
+
   @doc "Checks `manifest` against the golden of `plan`; returns `manifest`."
   def observe(plan, manifest) do
+    if Process.get({__MODULE__, :unchecked}), do: manifest, else: check(plan, manifest)
+  end
+
+  defp check(plan, manifest) do
     golden = __MODULE__.V2.render(plan)
 
     problems =
@@ -150,26 +169,34 @@ defmodule Portal.ManifestGolden do
   end
 
   defp entry_problems(entry, kind, sibling?) do
-    build = Map.get(entry, "build")
-
-    markers =
-      [
-        Map.get(entry, "target") == "host_native" && :host_native,
-        foreign?(entry, build) && :foreign,
-        Map.has_key?(entry, "relocation") && :relocated
-      ]
-      |> Enum.filter(& &1)
-
-    options = is_map(build) && Map.fetch(build, "erl_compiler_options")
+    markers = markers(entry)
+    options = options(entry)
 
     [
       markers != expected_markers(kind) && {:markers, markers, :in, kind},
-      (sibling? and not valid_options?(options)) && {:sibling_options, options},
-      (not sibling? and options != :error) && {:options_outside_siblings, options},
+      options_problem(sibling?, options),
       Map.has_key?(entry, "closure_only") && :closure_only_in_v2
     ]
     |> Enum.filter(& &1)
   end
+
+  defp markers(entry) do
+    [
+      Map.get(entry, "target") == "host_native" && :host_native,
+      foreign?(entry, Map.get(entry, "build")) && :foreign,
+      Map.has_key?(entry, "relocation") && :relocated
+    ]
+    |> Enum.filter(& &1)
+  end
+
+  defp options(%{"build" => %{} = build}), do: Map.fetch(build, "erl_compiler_options")
+  defp options(_entry), do: :error
+
+  defp options_problem(true, options),
+    do: if(valid_options?(options), do: false, else: {:sibling_options, options})
+
+  defp options_problem(false, :error), do: false
+  defp options_problem(false, options), do: {:options_outside_siblings, options}
 
   defp expected_markers(:regular), do: []
   defp expected_markers(kind), do: [kind]

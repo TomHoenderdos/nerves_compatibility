@@ -1238,7 +1238,7 @@ defmodule Portal.Catalog do
   # in it as values, and so are every build's foreign priv columns. And kino
   # and the packages with a counted foreign priv build (`foreign_pkgs`)
   # while `foreign_priv_enabled` is on, in a suffix of their own: the setting
-  # decides whether their `foreign_priv` objects and kino's own builds are
+  # decides whether their foreign builds and kino's own builds are
   # listed (`Portal.Precompiled.ForeignPriv`), so its flip renders exactly
   # those packages again. So do the packages with a counted relocation
   # record (`relocated_pkgs`, a row's or an earlier build's) while
@@ -3807,7 +3807,7 @@ defmodule Portal.Catalog do
           host_native_builds |> Enum.map(& &1.id) |> HostNative.membership_shas()
 
         # Pinned builds (`Portal.Pins.Served`): one closure from a
-        # project's lock each, listed under `builds_closure` only.
+        # project's lock each, listed as `closure_only` builds.
         pinned_builds = Portal.Pins.Served.served(package.id, package.name, withheld)
 
         shas_by_pinned_id =
@@ -3951,25 +3951,7 @@ defmodule Portal.Catalog do
     }
   end
 
-  defp render_manifest(%{builds: [], host_native: [], deterministic: []}), do: nil
-
-  defp render_manifest(%{builds: builds, host_native: host_native, deterministic: deterministic}) do
-    %{
-      "format" => Portal.Precompiled.Manifests.format(),
-      "versions" =>
-        builds
-        |> Enum.group_by(fn {_list, {version, _at, _build}} -> version end)
-        |> Map.new(fn {version, list} -> {version, version_builds(list)} end)
-        |> put_host_native(host_native)
-        |> put_deterministic(deterministic),
-      "updated_at" =>
-        (builds ++ deterministic ++ Enum.map(host_native, &{:host_native, &1}))
-        |> Enum.map(fn {_list, {_version, at, _build}} -> at end)
-        |> Enum.reject(&is_nil/1)
-        |> Enum.max(DateTime, fn -> nil end)
-        |> iso8601()
-    }
-  end
+  defp render_manifest(plan), do: Portal.Precompiled.ManifestDocument.render(plan)
 
   # Test builds only (`apps/portal/config/test.exs`): every render goes
   # past the golden check of the manifest format change
@@ -3983,14 +3965,13 @@ defmodule Portal.Catalog do
       defp observed(manifest, plan), do: unquote(observer).observe(plan, manifest)
   end
 
-  # The builds a client can match, each tagged with the list it goes under
-  # (`version_builds/1`), the newest per key within each list. A foreign
-  # build (`put_foreign/4`) is tagged `{:foreign, list}`: it goes under the
-  # version's `foreign_priv` object only, which no client before 0.8.0 reads
-  # (foreign priv spec 4.3 and 4.5).
-  # A relocated build (`put_relocated/2`) is tagged `{:relocated, list}`: it
-  # goes under the version's `relocated` object only, which no client before
-  # 0.9.0 reads (`Portal.Precompiled.Relocated`).
+  # The builds a client can match, each tagged with its place (`:plain`,
+  # `:checked` with inputs to check, `:closure`), the newest per key within
+  # each place (`Portal.Precompiled.ManifestDocument` lists them in that
+  # order). A foreign build (`put_foreign/4`) is tagged `{:foreign, tag}` and
+  # a relocated build (`put_relocated/2`) `{:relocated, tag}`: the writer
+  # holds each entry to the kind its tag says
+  # (`Portal.Precompiled.ManifestEntry`).
   defp listed(builds) do
     {relocated, builds} =
       builds
@@ -4031,35 +4012,12 @@ defmodule Portal.Catalog do
   defp drop_foreign(list, true), do: list
   defp drop_foreign(list, _off), do: Enum.reject(list, &match?({{:foreign, _}, _}, &1))
 
-  # Deterministic siblings (`Portal.Deterministic`) go under the version's
-  # `deterministic` key only, as an object of the same lists, each split as
-  # the version's own are (`version_builds/1`): a client reads it only when
-  # its project's `ERL_COMPILER_OPTIONS` is exactly `deterministic`, in place
-  # of the version's other lists, and a client before that never reads it.
-  # A version without siblings renders the bytes it always did; one with
-  # siblings alone keeps an empty `builds`.
-  defp put_deterministic(versions, deterministic) do
-    deterministic
-    |> Enum.group_by(fn {_list, {version, _at, _build}} -> version end)
-    |> Enum.reduce(versions, fn {version, list}, acc ->
-      lists = version_builds(list)
-
-      Map.update(
-        acc,
-        version,
-        %{"builds" => [], "deterministic" => lists},
-        &Map.put(&1, "deterministic", lists)
-      )
-    end)
-  end
-
   # Each served sibling whose files this host holds, rendered as its
   # toolchain, pinned or firmware target build is (the same lock, inputs and
   # run) with its own files and `erl_compiler_options`; a pinned build's
-  # sibling goes under the `deterministic` key's `builds_closure` only, as
-  # its build does. `listed` is the version lists' builds as `listed/1`
-  # picked them: a firmware target's sibling is listed only beside the build
-  # that won its key there (`sibling_results/2`).
+  # sibling is `closure_only`, as its build is. `listed` is the version's
+  # builds as `listed/1` picked them: a firmware target's sibling is listed
+  # only beside the build that won its key there (`sibling_results/2`).
   defp deterministic_builds(sources, listed) do
     builds =
       Map.new(sources.toolchain_builds, &{{&1.id, &1.run_id}, {:toolchain, &1}})
@@ -4104,8 +4062,8 @@ defmodule Portal.Catalog do
 
   # The served firmware results that own a sibling, by id and run: each
   # rendered as `run_builds/1` renders its own build, and only while that
-  # own build is the entry `listed/1` picked for its key in `builds` or
-  # `builds_with_inputs` (`listed`). So a sibling is never served at a
+  # own build is the entry `listed/1` picked for its key as `:plain` or
+  # `:checked` (`listed`). So a sibling is never served at a
   # target, release, lock or run its build is not, nor beside a newer build
   # of its key: a rebuild that brought no sibling leaves its key without
   # one, as a toolchain or pinned rebuild does.
@@ -4138,10 +4096,9 @@ defmodule Portal.Catalog do
   # Pinned builds (`Portal.Catalog.PinnedBuild`, lock-driven builds spec):
   # rendered as the toolchain build of their closure, with `variant`
   # "pinned" (informational, as a world build's), and marked `closure_only`,
-  # so `listed/1` puts them under `builds_closure` only: a client takes one
-  # only where its env closure is exactly the build's `deps`, and a client
-  # before 0.7.0 or a device never reads that list. Their own `deps_lock`,
-  # which ingest held to the set, is the published `deps`.
+  # so `listed/1` tags them `:closure`: a client takes one only where its
+  # env closure is exactly the build's `deps`, and a device never. Their own
+  # `deps_lock`, which ingest held to the set, is the published `deps`.
   defp pinned_builds(sources) do
     for pb <- sources.pinned_builds,
         stored = Map.get(sources.shas_by_pinned_id, pb.id, MapSet.new()),
@@ -4198,67 +4155,11 @@ defmodule Portal.Catalog do
   end
 
   # A build with an input a client must check (`CompileInputs.needs_check?/1`)
-  # goes under `builds_with_inputs`, which a client before 0.6.0 never reads:
-  # to it the build does not exist, as before these builds were published.
-  # The newest per key is picked within each list, so a newer such build
-  # never hides an older plain one those clients can use. Every version keeps
-  # a `builds` list, empty or not: those clients refuse the whole manifest
-  # when a version has none. A version without such a build renders the
-  # bytes it always did.
+  # is tagged `:checked`. The newest per key is picked within each tag, so a
+  # newer such build, which a client may refuse on its inputs, never hides
+  # an older plain one it can use.
   defp needs_check?({_version, _at, %{"build" => build}}),
     do: CompileInputs.needs_check?(build["compile_inputs"])
-
-  defp version_builds(list) do
-    pick = fn tag ->
-      for(
-        {^tag, {_version, _at, build}} <- list,
-        do: Map.drop(build, [:closure_only, :foreign, :relocated])
-      )
-      |> Enum.sort_by(&build_order/1)
-    end
-
-    %{"builds" => pick.(:plain)}
-    |> put_list("builds_with_inputs", pick.(:checked))
-    |> put_list("builds_closure", pick.(:closure))
-    |> put_foreign_lists(pick)
-    |> put_relocated_lists(pick)
-  end
-
-  # A version's relocated builds under its `relocated` object, in the same
-  # lists; a version with none renders the bytes it rendered before.
-  defp put_relocated_lists(version, pick) do
-    case {pick.({:relocated, :plain}), pick.({:relocated, :checked}),
-          pick.({:relocated, :closure})} do
-      {[], [], []} ->
-        version
-
-      {plain, checked, closure} ->
-        lists =
-          %{"builds" => plain}
-          |> put_list("builds_with_inputs", checked)
-          |> put_list("builds_closure", closure)
-
-        Map.put(version, "relocated", lists)
-    end
-  end
-
-  # A version's foreign builds under its `foreign_priv` object, in the same
-  # lists, which keeps `builds` empty or not (foreign priv spec 4.3); a
-  # version with no foreign build renders the bytes it rendered before.
-  defp put_foreign_lists(version, pick) do
-    case {pick.({:foreign, :plain}), pick.({:foreign, :checked}), pick.({:foreign, :closure})} do
-      {[], [], []} ->
-        version
-
-      {plain, checked, closure} ->
-        lists =
-          %{"builds" => plain}
-          |> put_list("builds_with_inputs", checked)
-          |> put_list("builds_closure", closure)
-
-        Map.put(version, "foreign_priv", lists)
-    end
-  end
 
   # A build's counted foreign entries as a manifest lists them, when every
   # one's blob is stored for the build and present on this host (spec 4.1);
@@ -4275,9 +4176,9 @@ defmodule Portal.Catalog do
        else: :absent
   end
 
-  # Tags a writer's build (its counted entries and rule) for the
-  # `foreign_priv` object, and every build of kino itself (phase 0b,
-  # `put_foreign_target/2`); anything else as it was.
+  # Tags a writer's build (its counted entries and rule) as foreign, and
+  # every build of kino itself (phase 0b, `put_foreign_target/2`); anything
+  # else as it was.
   defp put_foreign({version, at, entry}, row, [_ | _] = foreign, _sources) do
     entry =
       entry
@@ -4306,28 +4207,6 @@ defmodule Portal.Catalog do
       {version, at, entry}
     end
   end
-
-  # Host-native builds (`Portal.HostNative`, board #85) go under
-  # `builds_host_native` only: a client reads that list only when its
-  # project opted in (`host_native: true`), and a client before that never
-  # reads it at all. A version with nothing else keeps an empty `builds`.
-  defp put_host_native(versions, host_native) do
-    host_native
-    |> Enum.group_by(fn {version, _at, _build} -> version end)
-    |> Enum.reduce(versions, fn {version, list}, acc ->
-      entries = list |> Enum.map(&elem(&1, 2)) |> Enum.sort_by(&host_native_order/1)
-
-      Map.update(
-        acc,
-        version,
-        %{"builds" => [], "builds_host_native" => entries},
-        &Map.put(&1, "builds_host_native", entries)
-      )
-    end)
-  end
-
-  defp host_native_order(%{"build" => build}),
-    do: {build["triple"], build["elixir"], build["otp"], build["run_id"] || ""}
 
   # A served host-native build whose files this host holds and a client can
   # match: its triple, NIF version, full OTP version and ELF needs known.
@@ -4379,24 +4258,18 @@ defmodule Portal.Catalog do
     |> Enum.map(fn {_key, group} -> Enum.max_by(group, &recency/1) end)
   end
 
-  defp put_list(version, _key, []), do: version
-  defp put_list(version, key, builds), do: Map.put(version, key, builds)
-
-  # A world build (`Compatibility.Worlds`) goes under `builds_closure` only,
-  # whatever its compile inputs: only a client that checks a build's whole
-  # `deps` closure against its project's env closure reads that list (0.7.0
-  # and later). A client before that compares only the dependencies it locks
-  # and would take a world build in an env that compiles the package against
-  # another closure. Readers of `builds_closure` check inputs anyway, so the
-  # `builds_with_inputs` split does not apply to it. A version whose only
-  # builds are world builds keeps an empty `builds` list.
+  # A world build (`Compatibility.Worlds`) is tagged `:closure`, and so
+  # rendered `closure_only`, whatever its compile inputs: a client takes it
+  # only when the build's whole `deps` closure equals its project's env
+  # closure; one that compared only the dependencies it locks would take a
+  # world build in an env that compiles the package against another closure.
   #
   # A firmware target's build without its optional deps (`variant_builds/4`)
-  # goes there too, and only there: a device ranks an installed build first
-  # and only ranks by rule 8, never refusing, so one that has the optional
-  # dependency could take it, and a client before 0.7.0 compares only the
-  # dependencies it locks. A client that checks the env closure takes it
-  # only where Mix compiles the package without them.
+  # is too: a device ranks an installed build first and only ranks by rule
+  # 8, never refusing, so one that has the optional dependency could take
+  # it, and a device never takes a `closure_only` build. A client that
+  # checks the env closure takes it only where Mix compiles the package
+  # without them.
   defp closure_build?({_version, _at, %{closure_only: true}}), do: true
 
   defp closure_build?({_version, _at, %{"build" => build}}),
@@ -4485,8 +4358,8 @@ defmodule Portal.Catalog do
   # A firmware target that kept the package's optional deps also publishes
   # its first build, made without them (`SystemResult.published_variants`):
   # the same target, system version, toolchain and run, with its own files,
-  # `compile_env` and `deps` (the run's lock), listed under `builds_closure`
-  # only (`closure_build?/1`). Like a toolchain build, a variant is only
+  # `compile_env` and `deps` (the run's lock), listed `closure_only`
+  # (`closure_build?/1`). Like a toolchain build, a variant is only
   # its own files: one with a file this row does not own or this host lacks
   # is left out whole. The ABI facts were read from the row's own priv
   # files, so a variant whose priv files differ publishes none of them, and
@@ -4549,7 +4422,7 @@ defmodule Portal.Catalog do
   end
 
   # Tags a build whose record counts (`Portal.Precompiled.Relocated.counted/1`)
-  # for the `relocated` object, its record beside its files. One that is
+  # as relocated, its record beside its files. One that is
   # foreign too is listed nowhere: the ingest stores no such build, and no
   # client applies both.
   defp put_relocated({version, at, entry} = listed, tb) do
@@ -4592,7 +4465,7 @@ defmodule Portal.Catalog do
   end
 
   # Informational, and only for a world build, which `manifest/1` lists
-  # under `builds_closure` by it: a client matches the build by its `deps`
+  # `closure_only` by it: a client matches the build by its `deps`
   # and ignores this key. Left out for `with` and `without`, so a package
   # without world builds renders the bytes it always did.
   defp put_variant(build, variant) when variant in [:with, :without], do: build
@@ -4725,9 +4598,6 @@ defmodule Portal.Catalog do
 
   defp recency({_version, finished_at, %{"build" => build}}),
     do: {DateTime.to_unix(finished_at, :microsecond), build["run_id"] || ""}
-
-  defp build_order(%{"target" => target, "build" => build}),
-    do: {target, build["elixir"], build["otp"], build["run_id"] || ""}
 
   defp published_toolchain_builds(package_id) do
     ToolchainBuild

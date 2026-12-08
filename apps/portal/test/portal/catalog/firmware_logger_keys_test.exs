@@ -36,10 +36,10 @@ defmodule Portal.Catalog.FirmwareLoggerKeysTest do
 
   defp rpi4_entry(result) do
     version = result["package"]["version"]
-    lists = Catalog.precompiled_manifest(result["package"]["name"])["versions"][version]
 
-    ~w(builds builds_with_inputs)
-    |> Enum.flat_map(&List.wrap(lists[&1]))
+    result["package"]["name"]
+    |> Catalog.precompiled_manifest()
+    |> Portal.ManifestView.entries(version, [])
     |> Enum.find(&(&1["target"] == "nerves_system_rpi4"))
   end
 
@@ -134,8 +134,10 @@ defmodule Portal.Catalog.FirmwareLoggerKeysTest do
     untraced = unique()
     {:ok, _row} = ingest_firmware(untraced, pins(untraced), firmware: %{"compile_inputs" => nil})
 
-    assert %{"builds_closure" => [%{"build" => build}]} =
-             Catalog.precompiled_manifest(untraced)["versions"]["1.0.0"]
+    assert [%{"closure_only" => true, "build" => build}] =
+             untraced
+             |> Catalog.precompiled_manifest()
+             |> Portal.ManifestView.entries("1.0.0", closure: true)
 
     assert keys(build["compile_env"]) == logger_keys()
     assert ClientCompileEnv.misses(build["compile_env"]) == []
@@ -143,8 +145,10 @@ defmodule Portal.Catalog.FirmwareLoggerKeysTest do
     traced = unique()
     {:ok, _row} = ingest_firmware(traced, pins(traced), [])
 
-    assert %{"builds_closure" => [%{"build" => build}]} =
-             Catalog.precompiled_manifest(traced)["versions"]["1.0.0"]
+    assert [%{"closure_only" => true, "build" => build}] =
+             traced
+             |> Catalog.precompiled_manifest()
+             |> Portal.ManifestView.entries("1.0.0", closure: true)
 
     assert build["compile_env"] == []
   end
@@ -264,8 +268,10 @@ defmodule Portal.Catalog.FirmwareLoggerKeysTest do
 
       {:ok, _row} = ingest_firmware(name, pins(name), firmware: %{"compile_inputs" => nil})
 
-      assert %{"builds_closure" => [%{"build" => build}]} =
-               Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
+      assert [%{"closure_only" => true, "build" => build}] =
+               name
+               |> Catalog.precompiled_manifest()
+               |> Portal.ManifestView.entries("1.0.0", closure: true)
 
       assert keys(build["compile_env"]) == logger_keys() ++ [{"fx_cfg_app", ["k"]}]
     end
@@ -331,8 +337,10 @@ defmodule Portal.Catalog.FirmwareLoggerKeysTest do
 
       {:ok, _row} = ingest_firmware(name, pins(name), firmware: %{"compile_inputs" => nil})
 
-      assert %{"builds_closure" => [%{"build" => build}]} =
-               Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
+      assert [%{"closure_only" => true, "build" => build}] =
+               name
+               |> Catalog.precompiled_manifest()
+               |> Portal.ManifestView.entries("1.0.0", closure: true)
 
       assert keys(build["compile_env"]) == logger_keys() ++ [{"fx_cfg_app", ["precision"]}]
       assert ClientCompileEnv.misses(build["compile_env"]) == []

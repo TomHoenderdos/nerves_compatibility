@@ -479,7 +479,7 @@ defmodule Portal.HostNativeTest do
       %{name: name, row: row}
     end
 
-    test "listed under builds_host_native and served only while the setting is on", %{name: name} do
+    test "listed as a host-native entry and served only while the setting is on", %{name: name} do
       refute Catalog.published_sha256?(sha(nif()))
       assert Catalog.precompiled_manifest(name) == nil
       refute Map.has_key?(Catalog.precompiled_fingerprints(), name)
@@ -488,10 +488,11 @@ defmodule Portal.HostNativeTest do
       on!()
 
       assert %{"versions" => %{"1.0.0" => version}} = Catalog.precompiled_manifest(name)
-      assert version["builds"] == []
 
-      assert [%{"target" => "host_native", "build" => build, "priv" => [priv]}] =
-               version["builds_host_native"]
+      assert [%{"target" => "host_native", "build" => build, "priv" => [priv]} = entry] =
+               version["builds"]
+
+      assert Portal.Precompiled.ManifestEntry.kind(entry) == :host_native
 
       assert %{"triple" => @triple, "libc" => "glibc", "nif_version" => "2.18", "native" => true} =
                build
@@ -540,7 +541,7 @@ defmodule Portal.HostNativeTest do
 
       assert {:ok, 1} = Revocation.undo(at)
 
-      assert %{"versions" => %{"1.0.0" => %{"builds_host_native" => [_]}}} =
+      assert %{"versions" => %{"1.0.0" => %{"builds" => [%{"target" => "host_native"}]}}} =
                Catalog.precompiled_manifest(name)
     end
 
@@ -616,7 +617,7 @@ defmodule Portal.HostNativeTest do
       {:ok, b2} = Batches.build_and_sign()
       {:ok, bytes} = Manifests.read(Batches.manifests(b2)[name])
       assert {:ok, ^bytes} = Manifests.render(name)
-      refute bytes =~ "builds_host_native"
+      refute bytes =~ ~s("host_native")
     end
 
     # Review S5 S1: a host-native build that ran a rebar3 plugin is withheld
@@ -657,7 +658,7 @@ defmodule Portal.HostNativeTest do
 
       watch.(reviewed)
 
-      assert %{"versions" => %{"1.0.0" => %{"builds_host_native" => [_]}}} =
+      assert %{"versions" => %{"1.0.0" => %{"builds" => [%{"target" => "host_native"}]}}} =
                Catalog.precompiled_manifest(name)
 
       assert name in Catalog.packages_with_precompiled_files()

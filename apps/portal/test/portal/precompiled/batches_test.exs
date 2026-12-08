@@ -161,7 +161,7 @@ defmodule Portal.Precompiled.BatchesTest do
     for package <- [name, tc_only] do
       {:ok, bytes} = Manifests.read(doc["manifests"][package])
       assert {:ok, ^bytes} = Manifests.render(package)
-      assert JSON.decode!(bytes)["format"] == 2
+      assert JSON.decode!(bytes)["format"] == 3
     end
 
     assert Batches.manifests(batch) == doc["manifests"]

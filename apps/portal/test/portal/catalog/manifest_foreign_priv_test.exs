@@ -1,7 +1,7 @@
 defmodule Portal.Catalog.ManifestForeignPrivTest do
   use Portal.DataCase, async: false
 
-  alias Portal.Catalog
+  alias Portal.{Catalog, ManifestView}
   alias Portal.BatchHooks
   alias Portal.Precompiled.{Batches, Manifests}
   alias Portal.Test.ForeignPrivFixtures, as: F
@@ -15,6 +15,9 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
 
   defp manifest(name), do: Catalog.precompiled_manifest(name)
 
+  defp foreign(version, filters \\ []),
+    do: ManifestView.entries(version, Keyword.put(filters, :kind, :foreign))
+
   setup do
     {:ok, writer} = F.ingest!()
     # Recording its config reads (rule 1) keeps kino's build out of the
@@ -24,14 +27,14 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     %{writer: writer, kino: kino, plain: plain}
   end
 
-  test "setting on: the writer is listed only under foreign_priv, beside an empty builds" do
+  test "setting on: the writer is listed only as a foreign entry" do
     on!()
     m = manifest("kino_vega_lite")
     assert_contract!(m)
     v = m["versions"]["0.1.13"]
-    assert v["builds"] == []
-    refute Map.has_key?(v, "builds_with_inputs")
-    assert %{"builds" => [], "builds_with_inputs" => [entry]} = v["foreign_priv"]
+    assert [entry] = v["builds"]
+    assert foreign(v) == [entry]
+    assert [_ | _] = entry["build"]["compile_inputs"]
     assert entry["target"] == "pure_elixir"
     assert entry["build"]["foreign_priv_rule"] == "kino_js_v1"
 
@@ -42,7 +45,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
   end
 
-  test "setting off: no foreign object, and the writer's version is not listed" do
+  test "setting off: no foreign entry, and the writer's version is not listed" do
     off!()
     m = manifest("kino_vega_lite")
     assert m == nil or not Map.has_key?(m["versions"], "0.1.13")
@@ -56,20 +59,19 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
   end
 
   # Phase 0b (ruling 2, plan Ruling 1): kino out of every 0.7.x list at deploy.
-  test "0b: kino's own builds leave the regular lists, setting or not" do
+  test "0b: kino's own builds are never regular, setting or not" do
     off!()
     off = manifest("kino")
     assert_contract!(off)
 
     assert off == nil or
-             Enum.all?(off["versions"], fn {_v, v} ->
-               v["builds"] == [] and not Map.has_key?(v, "builds_with_inputs")
-             end)
+             Enum.all?(off["versions"], fn {_v, v} -> ManifestView.entries(v, :all) == [] end)
 
     on!()
     m = manifest("kino")
     assert_contract!(m)
-    assert %{"builds" => [entry]} = m["versions"]["0.19.1"]["foreign_priv"]
+    assert [entry] = m["versions"]["0.19.1"]["builds"]
+    assert foreign(m["versions"]["0.19.1"]) == [entry]
     assert entry["build"]["foreign_priv_target"] == "kino"
     refute Map.has_key?(entry, "foreign_priv")
     PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
@@ -103,9 +105,9 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     assert m == nil or not Map.has_key?(m["versions"], "0.1.13")
   end
 
-  # Spec 4.3: a foreign build's sibling goes under the version's
-  # `deterministic.foreign_priv` only, with its own archives.
-  test "a foreign build's sibling is listed under deterministic.foreign_priv only" do
+  # Spec 4.3: a foreign build's sibling is a foreign entry with
+  # `erl_compiler_options`, with its own archives.
+  test "a foreign build's sibling is listed as a foreign sibling only" do
     {sibling, beams} = F.sibling()
     result = Map.put(F.writer_result(), "deterministic_build", sibling)
     {:ok, _row} = Catalog.Ingestion.ingest_toolchain(result, F.ingest_opts(F.files_dir!(beams)))
@@ -119,9 +121,10 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     m = manifest("kino_vega_lite")
     assert_contract!(m)
     PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
-    d = m["versions"]["0.1.13"]["deterministic"]
-    assert d["builds"] == []
-    assert %{"builds" => [], "builds_with_inputs" => [entry]} = d["foreign_priv"]
+    v = m["versions"]["0.1.13"]
+    assert ManifestView.entries(v, sibling: true) == []
+    assert [entry] = foreign(v, sibling: true)
+    assert [_writer, ^entry] = v["builds"]
     assert entry["build"]["erl_compiler_options"] == ["deterministic"]
     assert entry["build"]["foreign_priv_rule"] == "kino_js_v1"
 
@@ -131,8 +134,8 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
 
   # Spec 3.8 row 2: a rebuild against another lock keeps the build it
   # replaced as an earlier build, its foreign entries with it, rendered under
-  # `foreign_priv` like the row and its archives still served.
-  test "an earlier build keeps its foreign entries and is listed under foreign_priv", %{
+  # as a foreign entry like the row, and its archives still served.
+  test "an earlier build keeps its foreign entries and is listed as foreign", %{
     writer: writer
   } do
     lock =
@@ -150,7 +153,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     m = manifest("kino_vega_lite")
     assert_contract!(m)
     PortalWeb.ApiSpecAssertions.assert_api_schema(m, "Manifest")
-    %{"builds_with_inputs" => entries} = m["versions"]["0.1.13"]["foreign_priv"]
+    entries = foreign(m["versions"]["0.1.13"])
     assert length(entries) == 2
     assert Enum.all?(entries, &(length(&1["foreign_priv"]) == 2))
     assert entries |> Enum.map(& &1["build"]["deps"]) |> Enum.uniq() |> length() == 2
@@ -184,12 +187,11 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     end)
   end
 
-  # Phase 0b (plan ruling 1): kino's own run results are listed only under a
-  # version's `foreign_priv` object, which only 0.8.0 and later read, and only
-  # while the setting is on; with it off kino has no manifest at all, and the
-  # batch names none.
+  # Phase 0b (plan ruling 1): kino's own run results are listed only as
+  # foreign entries, and only while the setting is on; with it off kino has
+  # no manifest at all, and the batch names none.
   @tag :tmp_dir
-  test "kino's own builds are listed under foreign_priv only, with the setting on",
+  test "kino's own builds are listed as foreign only, with the setting on",
        %{tmp_dir: dir} do
     ingest_with_artifact(kino_pure_run())
     BatchHooks.signing_key!(dir)
@@ -204,7 +206,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     assert Map.has_key?(Batches.manifests(batch), "kino")
     assert_contract!(manifest("kino"))
 
-    builds = get_in(manifest("kino"), ["versions", "0.19.1", "foreign_priv", "builds"])
+    builds = foreign(get_in(manifest("kino"), ["versions", "0.19.1"]))
     assert Enum.any?(builds, &(&1["target"] == "pure_elixir")), inspect(builds)
   end
 
@@ -252,10 +254,11 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
       [%{"sha256" => pinned_sha} | _] = pinned.foreign_priv
 
       foreign = fn ->
-        get_in(manifest("kino_vega_lite") || %{}, ["versions", "0.1.13", "foreign_priv"])
+        version = get_in(manifest("kino_vega_lite") || %{}, ["versions", "0.1.13"])
+        {foreign(version), foreign(version, closure: true)}
       end
 
-      assert %{"builds_with_inputs" => [_], "builds_closure" => [_]} = foreign.()
+      assert {[_], [_]} = foreign.()
       assert Catalog.published_sha256?(sha)
       assert Catalog.published_sha256?(pinned_sha)
 
@@ -266,7 +269,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
         packages: ["kino", "kino_vega_lite", "phoenix_live_view"]
       )
 
-      assert foreign.() == nil
+      assert foreign.() == {[], []}
       refute Catalog.published_sha256?(sha)
       refute Catalog.published_sha256?(beam_sha)
       refute Catalog.published_sha256?(pinned_sha)
@@ -277,7 +280,7 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
         packages: ["kino", "phoenix_live_view"]
       )
 
-      assert %{"builds_with_inputs" => [_]} = foreign.()
+      assert {[_], _} = foreign.()
       assert Catalog.published_sha256?(sha)
     end
 

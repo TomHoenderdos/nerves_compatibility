@@ -5,9 +5,9 @@ defmodule Portal.Precompiled.Relocated do
   every occurrence, which client 0.9.0 and later rewrite to the project's
   own paths at install (`Compatibility.Relocation`). Such a build counts as
   one only while its record's run mark is its own `run_id` (`counted/1`),
-  and renders only under a version's `relocated` object while the
-  `relocated_enabled` setting is on (`Portal.Catalog`), where clients
-  before 0.9.0 never read: a byte copy of one would hold the builder's path.
+  and renders only as an entry of kind relocated (its `relocation` record)
+  while the `relocated_enabled` setting is on (`Portal.Catalog`): a byte
+  copy of one would hold the builder's path.
 
   A dependent that passed only because a dependency was held is one too
   (the umbrella re-review's Q1): its record lists the three roots and often

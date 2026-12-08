@@ -78,14 +78,11 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
     |> Ash.update!(domain: @domain)
   end
 
-  # The run ids of every build the version's manifest serves, in any list.
+  # The run ids of every build the version's manifest serves, of any kind.
   defp served(name) do
     case Catalog.precompiled_manifest(name) do
       %{"versions" => %{@version => version}} ->
-        for list <- ["builds", "builds_with_inputs", "builds_closure"],
-            entry <- Map.get(version, list) || [],
-            uniq: true,
-            do: entry["build"]["run_id"]
+        for entry <- version["builds"], uniq: true, do: entry["build"]["run_id"]
 
       _none ->
         []
@@ -151,8 +148,10 @@ defmodule Portal.Catalog.ToolchainProbeUnrevokeTest do
     assert served(name) == [row.run_id]
 
     # Only client 0.10 checks a probe input: the build is served with its inputs.
-    assert %{"versions" => %{@version => %{"builds" => [], "builds_with_inputs" => [_]}}} =
+    assert %{"versions" => %{@version => %{"builds" => [entry]}}} =
              Catalog.precompiled_manifest(name)
+
+    assert Compatibility.CompileInputs.needs_check?(entry["build"]["compile_inputs"])
   end
 
   test "a passing rebuild with an empty probe_inputs list un-revokes the row" do

@@ -5,7 +5,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
 
   @moduletag :tmp_dir
 
-  @manifest ~s({"format":2,"versions":{}})
+  @manifest ~s({"format":3,"versions":{}})
 
   setup %{tmp_dir: dir} do
     Mix.shell(Mix.Shell.Process)

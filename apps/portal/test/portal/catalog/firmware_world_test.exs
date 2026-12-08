@@ -2,7 +2,7 @@ defmodule Portal.Catalog.FirmwareWorldTest do
   # A firmware target's world build (`NccWorker.WorldTargets`,
   # `published_variants` "world_nerves"): kept at ingest only from a run that
   # echoes the world its job asked for and whose closure differs from both
-  # other builds', and served only in builds_closure.
+  # other builds', and served only closure-only.
   use Portal.DataCase, async: false
 
   require Ash.Query
@@ -97,9 +97,13 @@ defmodule Portal.Catalog.FirmwareWorldTest do
 
   defp kinds(row), do: Enum.map(row.published_variants || [], & &1["variant"])
 
+  # The rpi4 regular builds of version 1.4.1, closure-only ones or not.
   defp rpi4_builds(list) do
     %{"versions" => %{"1.4.1" => version}} = Catalog.precompiled_manifest("jason")
-    version |> Map.get(list, []) |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
+
+    version
+    |> Portal.ManifestView.entries(closure: list == :closure)
+    |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
   end
 
   describe "ingest" do
@@ -183,11 +187,11 @@ defmodule Portal.Catalog.FirmwareWorldTest do
   end
 
   describe "the manifest" do
-    test "three builds of one target: with in builds, without and world in builds_closure" do
+    test "three builds of one target: with regular, without and world closure-only" do
       ingest!(run([without(), world()]))
 
-      assert [%{"build" => %{"deps" => @with_lock}}] = rpi4_builds("builds")
-      closure = rpi4_builds("builds_closure")
+      assert [%{"build" => %{"deps" => @with_lock}}] = rpi4_builds(:regular)
+      closure = rpi4_builds(:closure)
 
       assert Enum.map(closure, & &1["build"]["deps"]) |> Enum.sort() ==
                Enum.sort([@run_lock, @world_lock])
@@ -199,13 +203,13 @@ defmodule Portal.Catalog.FirmwareWorldTest do
 
     # The jason class: no with pass, so no own lock and no without variant.
     # The world build alone must not take the target's own build away.
-    test "a target with only a world build keeps its own build in builds" do
+    test "a target with only a world build keeps its own build regular" do
       ingest!(run([world()], own_lock: nil))
 
       assert rpi4_row().deps_lock == nil
       assert kinds(rpi4_row()) == ["world_nerves"]
-      assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds("builds")
-      assert [%{"build" => %{"deps" => @world_lock}}] = rpi4_builds("builds_closure")
+      assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds(:regular)
+      assert [%{"build" => %{"deps" => @world_lock}}] = rpi4_builds(:closure)
     end
   end
 end

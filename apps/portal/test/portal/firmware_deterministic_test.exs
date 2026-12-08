@@ -2,8 +2,8 @@ defmodule Portal.FirmwareDeterministicTest do
   # A firmware target's deterministic sibling (`NccWorker.FirmwareDeterministic`):
   # ingested with its system result, or with its pinned firmware build, after
   # the host's own checks (`Portal.Deterministic.Ingest.firmware_candidate/3`),
-  # and published under a version's `deterministic` key only, beside its
-  # build and only while that build is served.
+  # and published only as a sibling entry (`build.erl_compiler_options`),
+  # beside its build and only while that build is served.
   use Portal.DataCase, async: false
 
   import ExUnit.CaptureLog
@@ -12,7 +12,7 @@ defmodule Portal.FirmwareDeterministicTest do
 
   import Portal.PinnedFixtures, only: [pins: 1, firmware_result: 3, firmware_opts: 3]
 
-  alias Portal.{ArtifactStore, Catalog, Repo}
+  alias Portal.{ArtifactStore, Catalog, ManifestView, Repo}
   alias Portal.Catalog.{ArtifactMembership, DeterministicBuild, Ingestion, SystemResult}
   alias Portal.Precompiled.{DeterministicRevocation, FirmwareRefusal, Withheld}
 
@@ -163,6 +163,9 @@ defmodule Portal.FirmwareDeterministicTest do
   end
 
   defp ebin_sha(%{"ebin" => [%{"sha256" => sha}]}), do: sha
+
+  # The version's regular deterministic siblings (none for no version).
+  defp siblings(version), do: ManifestView.entries(version, sibling: true)
 
   describe "ingest" do
     test "a passing target's sibling is stored with its system result, with its own files" do
@@ -320,33 +323,38 @@ defmodule Portal.FirmwareDeterministicTest do
     test "with the setting off no manifest lists the sibling and its files are not served",
          ctx do
       version = version(ctx.name)
-      refute Map.has_key?(version, "deterministic")
+      assert siblings(version) == []
       refute Catalog.published_sha256?(sha(ctx.det))
       assert Catalog.published_sha256?(sha(ctx.normal))
     end
 
     # Review focus 4 and 5: the sibling is its own build's entry, at that
-    # build's target, release, lock and run, under `deterministic` alone.
-    test "with it on the sibling is its target's entry under deterministic alone", ctx do
+    # build's target, release, lock and run, the only entry with the option.
+    test "with it on the sibling is its target's entry, the only one with the option", ctx do
       off = Catalog.precompiled_manifest(ctx.name)
       on!()
       manifest = Catalog.precompiled_manifest(ctx.name)
       version = manifest["versions"]["1.0.0"]
 
-      assert Map.delete(version, "deterministic") == off["versions"]["1.0.0"]
-      assert %{"builds" => [sibling]} = version["deterministic"]
+      assert Enum.reject(version["builds"], &Portal.Precompiled.ManifestEntry.sibling?/1) ==
+               off["versions"]["1.0.0"]["builds"]
+
+      assert [sibling] = siblings(version)
+      assert List.last(version["builds"]) == sibling
       assert sibling["target"] == "nerves_system_rpi4"
       assert sibling["build"]["erl_compiler_options"] == ["deterministic"]
       assert ebin_sha(sibling) == sha(ctx.det)
 
-      [normal] = Enum.filter(version["builds"], &(&1["target"] == "nerves_system_rpi4"))
+      [normal] =
+        version |> ManifestView.entries() |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
+
       assert [%{"path" => "priv/nif.so"}] = sibling["priv"]
       assert sibling["priv"] == normal["priv"]
       assert Map.delete(sibling["build"], "erl_compiler_options") == normal["build"]
       assert normal["build"]["system_version"] == "2.2.2"
 
-      # No list but `deterministic` names the sibling's files or the option.
-      for {key, list} <- version, key != "deterministic", entry <- list do
+      # No other entry names the sibling's files or the option.
+      for entry <- version["builds"], entry != sibling do
         refute Map.has_key?(entry["build"], "erl_compiler_options")
         refute ebin_sha(entry) == sha(ctx.det)
       end
@@ -366,12 +374,12 @@ defmodule Portal.FirmwareDeterministicTest do
       assert {:revoked, 1, _, at} =
                DeterministicRevocation.revoke(package: ctx.name, dry_run: false)
 
-      refute Map.has_key?(version(ctx.name), "deterministic")
+      assert siblings(version(ctx.name)) == []
       refute Catalog.published_sha256?(sha(ctx.det))
       assert Catalog.published_sha256?(sha(ctx.normal))
 
       assert {:ok, 1} = DeterministicRevocation.undo(at)
-      assert Map.has_key?(version(ctx.name), "deterministic")
+      assert [_] = siblings(version(ctx.name))
     end
   end
 
@@ -385,8 +393,7 @@ defmodule Portal.FirmwareDeterministicTest do
     defp withdrawn?(ctx) do
       version = version(ctx.name)
 
-      not (is_map(version) and Map.has_key?(version, "deterministic")) and
-        not Catalog.published_sha256?(sha(ctx.det))
+      siblings(version) == [] and not Catalog.published_sha256?(sha(ctx.det))
     end
 
     defp rpi4(ctx), do: ctx.run.id |> results("nerves_system_rpi4") |> hd()
@@ -448,7 +455,7 @@ defmodule Portal.FirmwareDeterministicTest do
 
     test "its own build no longer listed (a blob this host lacks)", ctx do
       File.rm!(ArtifactStore.blob_path(sha(ctx.normal)))
-      refute Map.has_key?(version(ctx.name) || %{}, "deterministic")
+      assert siblings(version(ctx.name)) == []
     end
   end
 
@@ -477,8 +484,7 @@ defmodule Portal.FirmwareDeterministicTest do
     served? = fn ->
       version = version(name)
 
-      is_map(version) and Map.has_key?(version, "deterministic") and
-        Catalog.published_sha256?(sha(det))
+      siblings(version) != [] and Catalog.published_sha256?(sha(det))
     end
 
     refute served?.()
@@ -499,7 +505,7 @@ defmodule Portal.FirmwareDeterministicTest do
   test "a newer build of the same key without a sibling withdraws the older run's sibling" do
     on!()
     ctx = ingested()
-    assert %{"builds" => [_]} = version(ctx.name)["deterministic"]
+    assert [_] = siblings(version(ctx.name))
 
     # The same version, target, toolchain, release and deps; other code.
     {newer, _det} = beams(ctx.module, "f() -> {?FILE, 2}.\n")
@@ -514,7 +520,7 @@ defmodule Portal.FirmwareDeterministicTest do
     assert listed["build"]["run_id"] == second.run_id
     assert ebin_sha(listed) == sha(newer)
 
-    refute Map.has_key?(version, "deterministic")
+    assert siblings(version) == []
   end
 
   # The other side of I1: a newer run at another key (here another release
@@ -531,7 +537,7 @@ defmodule Portal.FirmwareDeterministicTest do
 
     ingest!(ctx.name, result, [newer, @nif])
 
-    assert %{"builds" => [sibling]} = version(ctx.name)["deterministic"]
+    assert [sibling] = siblings(version(ctx.name))
     assert sibling["build"]["system_version"] == "2.2.2"
     assert sibling["build"]["run_id"] == ctx.run.run_id
     assert ebin_sha(sibling) == sha(ctx.det)
@@ -557,7 +563,7 @@ defmodule Portal.FirmwareDeterministicTest do
     assert copy.carried_from_run_id == ctx.run.id
     assert sibling_of(copy) == nil
 
-    assert %{"builds" => [sibling]} = version(ctx.name)["deterministic"]
+    assert [sibling] = siblings(version(ctx.name))
     assert sibling["build"]["system_version"] == "2.2.2"
     assert ebin_sha(sibling) == sha(ctx.det)
   end
@@ -594,7 +600,7 @@ defmodule Portal.FirmwareDeterministicTest do
       |> Ash.read_one!(domain: Catalog)
     end
 
-    test "its target's sibling is stored with it and listed under deterministic's builds_closure" do
+    test "its target's sibling is stored with it and listed as a closure-only sibling" do
       on!()
       %{name: name, row: row, det: det} = pinned_firmware([])
 
@@ -604,7 +610,9 @@ defmodule Portal.FirmwareDeterministicTest do
       assert ebin_sha(sibling.file_manifest) == sha(det)
 
       version = version(name)
-      assert %{"builds" => [], "builds_closure" => [listed]} = version["deterministic"]
+      assert siblings(version) == []
+      assert [listed] = ManifestView.entries(version, closure: true, sibling: true)
+      assert listed["closure_only"] == true
       assert listed["target"] == "nerves_system_rpi4"
       assert listed["build"]["system_version"] == "2.1.2"
       assert listed["build"]["erl_compiler_options"] == ["deterministic"]

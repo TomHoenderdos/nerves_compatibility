@@ -1,15 +1,14 @@
 defmodule Portal.Catalog.ManifestWorldTest do
-  # A world build (`Compatibility.Worlds`) is served only in the manifest's
-  # `builds_closure` list, which only clients that check the whole env
-  # closure read. A client before that never sees it: not in `builds`, not in
-  # `builds_with_inputs` and not in the signed batch beyond the manifest's
-  # own hash.
+  # A world build (`Compatibility.Worlds`) is served only as a
+  # `closure_only` entry, which only a client that checks the whole env
+  # closure takes, and a device never. It is not in the signed batch beyond
+  # the manifest's own hash.
   use Portal.DataCase, async: false
 
   import Portal.PrecompiledFixtures
   import PortalWeb.ApiSpecAssertions
 
-  alias Portal.Catalog
+  alias Portal.{Catalog, ManifestView}
 
   @with_lock %{"jason" => %{"version" => "1.4.4", "checksum" => "j"}}
   @world_lock %{
@@ -35,20 +34,22 @@ defmodule Portal.Catalog.ManifestWorldTest do
     bytes = encode(before)
 
     assert Map.keys(before["versions"]["1.0.0"]) == ["builds"]
-    refute bytes =~ "builds_closure"
+    refute bytes =~ "closure_only"
     refute bytes =~ ~s("variant")
 
     world = ingest_toolchain_build(name, "1.0.0", deps_lock: @world_lock, variant: :world_phx)
     assert world.status == :pass
 
     with_world = Catalog.precompiled_manifest(name)
-    assert with_world["versions"]["1.0.0"]["builds"] == before["versions"]["1.0.0"]["builds"]
+
+    assert ManifestView.entries(with_world, "1.0.0", []) ==
+             ManifestView.entries(before, "1.0.0", :all)
 
     revoke!(world)
     assert encode(Catalog.precompiled_manifest(name)) == bytes
   end
 
-  test "a world build appears only in builds_closure, marked with its variant" do
+  test "a world build appears only closure-only, marked with its variant" do
     name = name("world")
     ingest_toolchain_build(name, "1.0.0", deps_lock: @with_lock)
     ingest_toolchain_build(name, "1.0.0", deps_lock: @world_lock, variant: :world_phx)
@@ -57,17 +58,20 @@ defmodule Portal.Catalog.ManifestWorldTest do
     assert_api_schema(manifest, "Manifest")
     %{"versions" => %{"1.0.0" => version}} = manifest
 
-    assert [%{"build" => with_build}] = version["builds"]
+    assert [with_entry, world_entry] = version["builds"]
+    assert %{"build" => with_build} = with_entry
     assert with_build["deps"] == @with_lock
     refute Map.has_key?(with_build, "variant")
-    refute Map.has_key?(version, "builds_with_inputs")
+    refute Map.has_key?(with_entry, "closure_only")
 
-    assert [%{"target" => "pure_elixir", "build" => world_build}] = version["builds_closure"]
+    assert %{"target" => "pure_elixir", "closure_only" => true, "build" => world_build} =
+             world_entry
+
     assert world_build["deps"] == @world_lock
     assert world_build["variant"] == "world_phx"
   end
 
-  test "a world build with inputs to check is still only in builds_closure" do
+  test "a world build with inputs to check is still closure-only" do
     name = name("inputs")
 
     ingest_toolchain_build(name, "1.0.0",
@@ -78,16 +82,14 @@ defmodule Portal.Catalog.ManifestWorldTest do
 
     version = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
 
-    assert version["builds"] == []
-    refute Map.has_key?(version, "builds_with_inputs")
-    assert [%{"build" => %{"compile_inputs" => [_]}}] = version["builds_closure"]
+    assert [%{"closure_only" => true, "build" => %{"compile_inputs" => [_]}}] = version["builds"]
   end
 
-  test "a version with only world builds still has an empty builds list" do
+  test "a version with only world builds lists only closure-only builds" do
     name = name("only_world")
     ingest_toolchain_build(name, "1.0.0", deps_lock: @world_lock, variant: :world_phx)
 
-    assert %{"versions" => %{"1.0.0" => %{"builds" => [], "builds_closure" => [_]}}} =
+    assert %{"versions" => %{"1.0.0" => %{"builds" => [%{"closure_only" => true}]}}} =
              Catalog.precompiled_manifest(name)
   end
 
@@ -98,19 +100,19 @@ defmodule Portal.Catalog.ManifestWorldTest do
     name = name("batch")
     ingest_toolchain_build(name, "1.0.0", deps_lock: @world_lock, variant: :world_phx)
 
-    assert %{"versions" => %{"1.0.0" => %{"builds" => [], "builds_closure" => [_]}}} =
+    assert %{"versions" => %{"1.0.0" => %{"builds" => [%{"closure_only" => true}]}}} =
              Catalog.precompiled_manifest(name)
 
     {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
 
     refute batch.payload =~ "world_phx"
-    refute batch.payload =~ "builds_closure"
+    refute batch.payload =~ "closure_only"
     sha = Portal.Precompiled.Batches.manifests(batch)[name]
     assert {:ok, bytes} = Portal.Precompiled.Manifests.read(sha)
     assert bytes =~ "world_phx"
   end
 
-  test "the newest world build per closure is picked within builds_closure" do
+  test "the newest world build per closure is picked among the closure-only builds" do
     name = name("newest")
 
     ingest_toolchain_build(name, "1.0.0",
@@ -126,8 +128,8 @@ defmodule Portal.Catalog.ManifestWorldTest do
       finished_at: "2026-11-01T10:00:00Z"
     )
 
-    assert [%{"build" => build}] =
-             Catalog.precompiled_manifest(name)["versions"]["1.0.0"]["builds_closure"]
+    assert [%{"closure_only" => true, "build" => build}] =
+             Catalog.precompiled_manifest(name)["versions"]["1.0.0"]["builds"]
 
     assert build["run_id"] != nil
   end

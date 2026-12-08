@@ -1,8 +1,8 @@
 defmodule Portal.Catalog.WorldConfigVariantsTest do
   # A world build's config variants: a served `world_phx` default whose
   # compile read LiveView's config wants its `phx_*` variants like any
-  # default, and a named world row is served beside its default, in
-  # `builds_closure`. Not async: swaps the `Portal.Toolchains` application
+  # default, and a named world row is served beside its default, as a
+  # `closure_only` build. Not async: swaps the `Portal.Toolchains` application
   # env and drops the legacy identity index inside the sandbox.
   use Portal.DataCase, async: false
 
@@ -70,7 +70,7 @@ defmodule Portal.Catalog.WorldConfigVariantsTest do
     assert named(name) == []
   end
 
-  test "a named world row is served beside its default, in builds_closure only" do
+  test "a named world row is served beside its default, closure-only" do
     name = name()
     world_default!(name)
 
@@ -87,9 +87,10 @@ defmodule Portal.Catalog.WorldConfigVariantsTest do
 
     version = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
 
-    assert version["builds"] == []
+    assert Portal.ManifestView.entries(version) == []
 
-    assert version["builds_closure"]
+    assert version
+           |> Portal.ManifestView.entries(closure: true)
            |> Enum.map(&{&1["build"]["variant"], &1["build"]["config_variant"]})
            |> Enum.sort() == [{"world_phx", nil}, {"world_phx", "phx_dev"}]
   end
@@ -109,6 +110,6 @@ defmodule Portal.Catalog.WorldConfigVariantsTest do
     ingest_toolchain_build(name, "1.0.0", compile_env: lv_default_env(), compile_env_rule: 1)
 
     version = Catalog.precompiled_manifest(name)["versions"]["1.0.0"]
-    refute Map.has_key?(version, "builds_closure")
+    assert Portal.ManifestView.entries(version, closure: true) == []
   end
 end

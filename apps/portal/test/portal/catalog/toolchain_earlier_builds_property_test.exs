@@ -75,16 +75,21 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsPropertyTest do
   defp inherit!(row, :skipped), do: update!(row, "status = 'skipped'")
   defp inherit!(_row, _state), do: :ok
 
-  # The list the build of `certifi` and `config` is in, or nil.
+  # How the build of `certifi` and `config` is listed (`:closure` when
+  # closure-only, `:checked` with inputs to check, else `:plain`), or nil.
   defp listed(name, certifi, config) do
-    with %{"versions" => %{@version => version}} <- Catalog.precompiled_manifest(name) do
-      Enum.find(["builds", "builds_with_inputs", "builds_closure"], fn list ->
-        Enum.any?(
-          version[list] || [],
-          &(get_in(&1, ["build", "deps", "certifi", "version"]) == certifi and
-              (&1["build"]["config_variant"] || "default") == config)
-        )
-      end)
+    with %{"versions" => %{@version => version}} <- Catalog.precompiled_manifest(name),
+         %{} = entry <-
+           Enum.find(
+             version["builds"],
+             &(get_in(&1, ["build", "deps", "certifi", "version"]) == certifi and
+                 (&1["build"]["config_variant"] || "default") == config)
+           ) do
+      cond do
+        entry["closure_only"] == true -> :closure
+        Compatibility.CompileInputs.needs_check?(entry["build"]["compile_inputs"]) -> :checked
+        true -> :plain
+      end
     end
   end
 
@@ -144,8 +149,8 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsPropertyTest do
     outcomes = Enum.map(combinations(), &check/1)
 
     assert nil in outcomes
-    assert "builds" in outcomes
-    assert "builds_with_inputs" in outcomes
-    assert "builds_closure" in outcomes
+    assert :plain in outcomes
+    assert :checked in outcomes
+    assert :closure in outcomes
   end
 end

@@ -9,7 +9,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
 
   import PortalWeb.ApiSpecAssertions
 
-  alias Portal.{ArtifactStore, Catalog, Repo}
+  alias Portal.{ArtifactStore, Catalog, ManifestView, Repo}
   alias Portal.Catalog.{Ingestion, SystemResult}
 
   @fixture Path.join([__DIR__, "..", "..", "support", "fixtures", "result.json"])
@@ -90,21 +90,20 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
     run
   end
 
-  # The rpi4 builds of one list of version 1.4.1 ("builds" by default).
-  defp rpi4_builds(list \\ "builds") do
+  # The rpi4 regular builds of version 1.4.1, closure-only ones or not.
+  defp rpi4_builds(closure \\ :regular) do
     %{"versions" => %{"1.4.1" => version}} = Catalog.precompiled_manifest("jason")
-    version |> Map.get(list, []) |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
+
+    version
+    |> ManifestView.entries(closure: closure == :closure)
+    |> Enum.filter(&(&1["target"] == "nerves_system_rpi4"))
   end
 
-  # Every list but builds_closure, the way a device reads a version
-  # (`Precompiled.Device.Rules`: builds ++ builds_with_inputs) and every
-  # client before 0.7.0 reads it.
+  # Every entry a device reads (design 5: regular, not closure-only, no
+  # `erl_compiler_options`).
   defp device_visible do
     %{"versions" => versions} = Catalog.precompiled_manifest("jason")
-
-    Enum.flat_map(versions, fn {_version, v} ->
-      v["builds"] ++ Map.get(v, "builds_with_inputs", [])
-    end)
+    Enum.flat_map(versions, fn {_version, v} -> ManifestView.entries(v) end)
   end
 
   defp shas(builds), do: for(b <- builds, e <- b["ebin"] ++ b["priv"], do: e["sha256"])
@@ -207,7 +206,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       |> ingest!()
 
       assert [with_build] = rpi4_builds()
-      assert [without_build] = rpi4_builds("builds_closure")
+      assert [without_build] = rpi4_builds(:closure)
 
       for build <- [with_build, without_build] do
         env = build["build"]["compile_env"]
@@ -230,7 +229,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       ingest!(kept_run([variant()]))
 
       assert [with_build] = rpi4_builds()
-      assert [without_build] = rpi4_builds("builds_closure")
+      assert [without_build] = rpi4_builds(:closure)
 
       assert with_build["ebin"] == [
                %{"path" => "ebin/jason.beam", "sha256" => sha256(@with_bytes), "mode" => 33_188}
@@ -266,10 +265,8 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       assert [%{"build" => %{"deps" => @with_lock}}] = rpi4_builds()
       assert [%{published_variants: nil}] = rows("nerves_system_rpi4")
 
-      refute Map.has_key?(
-               Catalog.precompiled_manifest("jason")["versions"]["1.4.1"],
-               "builds_closure"
-             )
+      assert rpi4_builds(:closure) == []
+      refute Jason.encode!(Catalog.precompiled_manifest("jason")) =~ "closure_only"
     end
 
     # A target's compile_inputs were recorded against its own build
@@ -282,20 +279,21 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       |> put_in(["systems", "nerves_system_rpi4", "compile_inputs"], inputs)
       |> ingest!()
 
-      assert [%{"build" => %{"compile_inputs" => ^inputs}}] = rpi4_builds("builds_with_inputs")
-      assert [without] = rpi4_builds("builds_closure")
+      assert [%{"build" => %{"compile_inputs" => ^inputs}}] = rpi4_builds()
+      assert [without] = rpi4_builds(:closure)
       refute Map.has_key?(without["build"], "compile_inputs")
     end
 
     # A device ranks an installed build first and only ranks by rule 8, so
     # a device that has the optional dependency could take the build
-    # without it. Only clients that check the whole env closure read
-    # builds_closure.
-    test "the build without is only in builds_closure, which no device reads" do
+    # without it. Only clients that check the whole env closure take a
+    # `closure_only` build.
+    test "the build without is only closure-only, which no device reads" do
       ingest!(kept_run([variant()]))
 
-      assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds("builds_closure")
-      assert rpi4_builds("builds_with_inputs") == []
+      assert [%{"build" => %{"deps" => @run_lock}} = without] = rpi4_builds(:closure)
+      assert without["closure_only"] == true
+      assert [%{"build" => %{"deps" => @with_lock}}] = rpi4_builds()
       refute sha256(@without_bytes) in shas(device_visible())
       assert sha256(@with_bytes) in shas(device_visible())
     end
@@ -311,14 +309,14 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       assert [%{deps_lock: nil}] = rows("nerves_system_rpi4")
       assert rpi4_builds() == []
       refute sha256(@with_bytes) in shas(device_visible())
-      assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds("builds_closure")
+      assert [%{"build" => %{"deps" => @run_lock}}] = rpi4_builds(:closure)
     end
 
     test "a variant whose blob the run did not deliver is left out; the target's own build stays" do
       ingest!(kept_run([variant()]), [@with_bytes])
 
       assert [%{"build" => %{"deps" => @with_lock}}] = rpi4_builds()
-      assert rpi4_builds("builds_closure") == []
+      assert rpi4_builds(:closure) == []
     end
 
     test "a variant missing a file it lists is left out whole" do
@@ -352,7 +350,7 @@ defmodule Portal.Catalog.FirmwareVariantsTest do
       )
 
       assert [with_build] = rpi4_builds()
-      assert [without_build] = rpi4_builds("builds_closure")
+      assert [without_build] = rpi4_builds(:closure)
 
       assert with_build["build"]["native"] == false
       refute Map.has_key?(without_build["build"], "native")

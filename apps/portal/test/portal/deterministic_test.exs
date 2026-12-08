@@ -1,14 +1,14 @@
 defmodule Portal.DeterministicTest do
   # Deterministic siblings: ingested beside their toolchain build after the
-  # host's own checks (`Portal.Deterministic.Ingest`), and published under a
-  # version's `deterministic` key, with their files, only while the
+  # host's own checks (`Portal.Deterministic.Ingest`), and published as an
+  # entry with `build.erl_compiler_options`, with their files, only while the
   # `deterministic_builds_enabled` setting is on and their build is served.
   use Portal.DataCase, async: false
 
   import ExUnit.CaptureLog
   require Ash.Query
 
-  alias Portal.Catalog
+  alias Portal.{Catalog, ManifestView}
   alias Portal.Catalog.{ArtifactMembership, DeterministicBuild, Ingestion, ToolchainBuild}
   alias Portal.BatchHooks
 
@@ -135,6 +135,9 @@ defmodule Portal.DeterministicTest do
   end
 
   defp ebin_sha(%{"ebin" => [%{"sha256" => sha}]}), do: sha
+
+  # The version's regular deterministic siblings (none for no version).
+  defp siblings(version), do: ManifestView.entries(version, sibling: true)
 
   describe "ingest" do
     test "a sibling that holds is stored beside its build, with its own files" do
@@ -314,7 +317,7 @@ defmodule Portal.DeterministicTest do
     test "with the setting off no manifest lists the sibling and its files are not served",
          ctx do
       version = version(ctx.name)
-      refute Map.has_key?(version, "deterministic")
+      assert siblings(version) == []
       assert [%{"build" => build} = listed] = version["builds"]
       refute Map.has_key?(build, "erl_compiler_options")
       assert ebin_sha(listed) == sha(ctx.normal)
@@ -322,23 +325,59 @@ defmodule Portal.DeterministicTest do
       assert Catalog.published_sha256?(sha(ctx.normal))
     end
 
-    test "with it on the sibling is listed under deterministic alone, with its own files", ctx do
+    test "with it on the sibling is listed as a sibling entry, with its own files", ctx do
       off = Catalog.precompiled_manifest(ctx.name)
       on!()
       manifest = Catalog.precompiled_manifest(ctx.name)
       version = manifest["versions"]["1.0.0"]
 
-      assert Map.delete(version, "deterministic") == off["versions"]["1.0.0"]
-      assert %{"builds" => [%{"build" => build} = sibling]} = version["deterministic"]
+      assert [normal_entry, %{"build" => build} = sibling] = version["builds"]
+      assert [normal_entry] == off["versions"]["1.0.0"]["builds"]
+      assert siblings(version) == [sibling]
       assert build["erl_compiler_options"] == ["deterministic"]
       assert ebin_sha(sibling) == sha(ctx.sibling)
       assert sibling["target"] == "pure_elixir"
 
-      [%{"build" => normal}] = version["builds"]
+      %{"build" => normal} = normal_entry
       assert Map.delete(build, "erl_compiler_options") == normal
 
       PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "Manifest")
       assert Catalog.published_sha256?(sha(ctx.sibling))
+    end
+
+    # Design 2.3 I2 (review F1): a sibling without a valid options list
+    # would be read as a regular build, which a project without the option
+    # would take. The writer leaves it out, with an error, wherever it is.
+    test "a sibling row whose options are not a valid list is left out with an error", ctx do
+      on!()
+      row = sibling_of(ctx.tb)
+
+      for options <- [[], ["deterministic", "bogus"], ["bogus"]] do
+        Repo.query!(
+          "UPDATE catalog_deterministic_builds SET erl_compiler_options = $2 WHERE id = $1",
+          [Ecto.UUID.dump!(row.id), options]
+        )
+
+        {version, log} =
+          with_log(fn -> Portal.ManifestGolden.unchecked(fn -> version(ctx.name) end) end)
+
+        assert [%{"build" => build} = listed] = version["builds"], inspect(options)
+        refute Map.has_key?(build, "erl_compiler_options")
+        assert ebin_sha(listed) == sha(ctx.normal)
+
+        for entry <- version["builds"],
+            do: refute(ebin_sha(entry) == sha(ctx.sibling), inspect(options))
+
+        assert log =~ "manifest entry left out: package=#{ctx.name} version=1.0.0"
+        assert log =~ "reason=:sibling_options"
+      end
+
+      Repo.query!(
+        "UPDATE catalog_deterministic_builds SET erl_compiler_options = $2 WHERE id = $1",
+        [Ecto.UUID.dump!(row.id), ["deterministic"]]
+      )
+
+      assert [_] = siblings(version(ctx.name))
     end
 
     test "a package's fingerprint changes with its sibling's publication only", ctx do
@@ -411,13 +450,13 @@ defmodule Portal.DeterministicTest do
                DeterministicRevocation.revoke(package: ctx.name, dry_run: false)
 
       assert package == ctx.name
-      refute Map.has_key?(version(ctx.name), "deterministic")
+      assert siblings(version(ctx.name)) == []
       assert [_] = version(ctx.name)["builds"]
       refute Catalog.published_sha256?(sha(ctx.sibling))
       assert sibling_of(ctx.tb).revoked_reason == DeterministicRevocation.reason()
 
       assert {:ok, 1} = DeterministicRevocation.undo(at)
-      assert Map.has_key?(version(ctx.name), "deterministic")
+      assert [_] = siblings(version(ctx.name))
       assert {:error, :filter_required} = DeterministicRevocation.revoke(dry_run: false)
     end
   end
@@ -431,8 +470,7 @@ defmodule Portal.DeterministicTest do
     defp withdrawn?(ctx) do
       version = version(ctx.name)
 
-      not (is_map(version) and Map.has_key?(version, "deterministic")) and
-        not Catalog.published_sha256?(sha(ctx.sibling))
+      siblings(version) == [] and not Catalog.published_sha256?(sha(ctx.sibling))
     end
 
     test "rule 2 revocation (`ToolchainRevocation`), and its undo", ctx do

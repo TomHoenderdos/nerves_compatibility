@@ -36,16 +36,19 @@ defmodule Portal.Precompiled.ManifestRefsTest do
   # Batches signed before the single format recorded the retired document
   # shape's shas under another format; such a row names nothing a client reads.
   test "a sha recorded under another format is not named" do
-    sha = String.duplicate("d", 64)
+    assert Manifests.format() == 3
 
-    Portal.Repo.query!(
-      "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) VALUES ($1, 1, 1)",
-      [sha]
-    )
+    for {format, sha} <- [{1, String.duplicate("d", 64)}, {2, String.duplicate("e", 64)}] do
+      Portal.Repo.query!(
+        "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) " <>
+          "VALUES ($1, $2, 1)",
+        [sha, format]
+      )
 
-    refute ManifestRefs.named?(sha)
-    :ok = ManifestRefs.record(2, %{"x" => sha})
-    assert ManifestRefs.named?(sha)
+      refute ManifestRefs.named?(sha), inspect(format)
+      :ok = ManifestRefs.record(2, %{"x" => sha})
+      assert ManifestRefs.named?(sha), inspect(format)
+    end
   end
 
   test "current/1 picks the shas named under the current format, in one query" do

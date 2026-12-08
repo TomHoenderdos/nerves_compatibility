@@ -258,9 +258,10 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsTest do
   # `Portal.Workers.ClosureDrift` keeps the row's build before queueing its
   # rebuild, and a release that does not know the column may ingest one that
   # came back with the same lock and the same files. The newest per key is
-  # picked within each list only: the build the rebuild replaced must not
-  # stay in `builds` while the rebuild's inputs move the row to
-  # `builds_with_inputs`, where a client takes the old one when they differ.
+  # picked within each place only (plain, with inputs to check): the build
+  # the rebuild replaced must not stay listed as plain while the rebuild's
+  # inputs make the row one with inputs, where a client takes the old one
+  # when they differ.
   test "an earlier build with the row's own lock is never listed" do
     name = name()
     built = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"))
@@ -283,8 +284,8 @@ defmodule Portal.Catalog.ToolchainEarlierBuildsTest do
 
     version = Catalog.precompiled_manifest(name)["versions"]["0.4.0"]
 
-    assert version["builds"] == []
-    assert [%{"build" => %{"run_id" => "tc-old-release"}}] = version["builds_with_inputs"]
+    assert [%{"build" => %{"run_id" => "tc-old-release", "compile_inputs" => [_]}}] =
+             version["builds"]
   end
 
   # A rebuild un-revokes a row only once `Catalog.mark_withheld_revoked/2`

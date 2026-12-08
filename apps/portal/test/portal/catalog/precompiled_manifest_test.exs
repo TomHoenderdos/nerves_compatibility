@@ -34,7 +34,7 @@ defmodule Portal.Catalog.PrecompiledManifestTest do
     ingest_toolchain_build("jason", "1.4.1", finished_at: "2026-10-24T10:00:00Z")
 
     manifest = Catalog.precompiled_manifest("jason")
-    assert manifest["format"] == 2
+    assert manifest["format"] == 3
     assert manifest["updated_at"] == "2026-10-24T10:00:00.000000Z"
 
     assert %{"nerves_system_rpi4" => [rpi4], "pure_elixir" => [tc]} =
@@ -361,7 +361,7 @@ defmodule Portal.Catalog.PrecompiledManifestTest do
 
       facts = ~w(native portable otp_full toolchain elf)
       assert Map.drop(rpi4["build"], facts) == Map.drop(before["build"], facts)
-      assert Catalog.precompiled_manifest("jason")["format"] == 2
+      assert Catalog.precompiled_manifest("jason")["format"] == 3
     end
 
     test "a beam-only build says so and carries no elf" do
@@ -393,7 +393,7 @@ defmodule Portal.Catalog.PrecompiledManifestTest do
       for key <- ~w(native portable otp_full toolchain elf),
           do: refute(Map.has_key?(build, key), key)
 
-      assert Catalog.precompiled_manifest("jason")["format"] == 2
+      assert Catalog.precompiled_manifest("jason")["format"] == 3
     end
 
     test "a toolchain without its package or version is left out" do

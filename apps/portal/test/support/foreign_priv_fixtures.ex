@@ -11,8 +11,6 @@ defmodule Portal.Test.ForeignPrivFixtures do
 
   alias Portal.Catalog.Ingestion
 
-  @regular ~w(builds builds_with_inputs builds_closure builds_host_native)
-
   @dir Path.expand("../../../compatibility/test/fixtures/kino_assets", __DIR__)
   @dirs [
     {"Kino_VegaLite", "Elixir.Kino.VegaLite", "lib/assets/vega_lite/build"},
@@ -176,24 +174,25 @@ defmodule Portal.Test.ForeignPrivFixtures do
     do: Ingestion.ingest_toolchain(writer_result(over), ingest_opts(files_dir!(), hex))
 
   @doc """
-  Spec 4.5's contract, over any rendered manifest: no regular list,
-  at the top or in `deterministic`, carries a foreign entry, a foreign rule
-  or a 0b target. Clients before 0.8.0 read those lists only.
+  Spec 4.5's contract, over any rendered format-3 manifest: every entry has
+  one kind (`Portal.Precompiled.ManifestEntry.kind/1`), and a foreign rule
+  only beside foreign entries, so a foreign build is never read as regular.
   """
   def assert_contract!(nil), do: :ok
 
   def assert_contract!(%{"versions" => versions}) do
-    for {_v, version} <- versions,
-        lists <- [version, version["deterministic"] || %{}],
-        key <- @regular,
-        build <- List.wrap(lists[key]) do
-      refute Map.has_key?(build, "foreign_priv"), inspect({key, build["target"]})
+    for {_v, version} <- versions, entry <- version["builds"] do
+      kind = Portal.Precompiled.ManifestEntry.kind(entry)
+      refute kind == :malformed, inspect(entry["target"])
 
-      refute Map.has_key?(build["build"] || %{}, "foreign_priv_target"),
-             inspect({key, build["target"]})
+      if Map.has_key?(entry["build"], "foreign_priv_rule") do
+        assert [_ | _] = entry["foreign_priv"], inspect(entry["target"])
+      end
 
-      refute Map.has_key?(build["build"] || %{}, "foreign_priv_rule"),
-             inspect({key, build["target"]})
+      if Map.has_key?(entry, "foreign_priv") or
+           Map.has_key?(entry["build"], "foreign_priv_target") do
+        assert kind == :foreign, inspect(entry["target"])
+      end
     end
 
     :ok

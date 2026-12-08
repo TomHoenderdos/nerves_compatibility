@@ -1,13 +1,13 @@
 defmodule Portal.PinnedManifestTest do
-  # Pinned builds are served only under a version's `builds_closure`, under
-  # the lock they were built with, and every lever that withdraws a build,
+  # Pinned builds are served only as `closure_only` entries, under the lock
+  # they were built with, and every lever that withdraws a build,
   # the files route and the batch fingerprint cover them.
   use Portal.DataCase, async: false
 
   import Portal.PinnedFixtures
   import Portal.PrecompiledFixtures, only: [plugin_registry: 0, plugin_registry: 1]
 
-  alias Portal.Catalog
+  alias Portal.{Catalog, ManifestView}
   alias Portal.Precompiled.{DeterministicRevocation, ToolchainRevocation}
 
   @b String.duplicate("b", 64)
@@ -17,6 +17,14 @@ defmodule Portal.PinnedManifestTest do
       %{"versions" => %{"1.0.0" => version}} -> version
       other -> other
     end
+  end
+
+  # Every entry of `version` is a closure-only build that is not a sibling:
+  # those entries.
+  defp closure!(version) do
+    entries = ManifestView.entries(version, closure: true)
+    assert entries == ManifestView.entries(version, :all)
+    entries
   end
 
   defp ingested(opts \\ []) do
@@ -29,16 +37,16 @@ defmodule Portal.PinnedManifestTest do
   defp dep(name, version),
     do: %{"name" => name, "hex" => name, "version" => version, "checksum" => @b}
 
-  test "a pinned build is listed under builds_closure only, with the lock it was built with" do
+  test "a pinned build is listed closure-only, with the lock it was built with" do
     %{name: name, row: row} = ingested()
 
-    assert %{"builds" => [], "builds_closure" => [entry]} = version = version(name)
-    refute Map.has_key?(version, "builds_with_inputs")
+    assert [entry] = closure!(version(name))
     assert entry["target"] == "pure_elixir"
     assert entry["build"]["deps"] == row.deps_lock
     assert entry["build"]["variant"] == "pinned"
     assert entry["build"]["run_id"] == row.run_id
     refute Map.has_key?(entry, :closure_only)
+    assert entry["closure_only"] == true
     assert name in Catalog.packages_with_precompiled_files()
   end
 
@@ -70,7 +78,7 @@ defmodule Portal.PinnedManifestTest do
 
     Portal.Precompiled.PluginWatch.refresh(plugin_registry())
 
-    assert %{"builds_closure" => [_]} = version(name)
+    assert [_] = closure!(version(name))
 
     watch = &Portal.Precompiled.PluginWatch.refresh(plugin_registry([{"rebar3_hex", &1}]))
 
@@ -80,7 +88,7 @@ defmodule Portal.PinnedManifestTest do
     refute name in Catalog.packages_with_precompiled_files()
 
     watch.(reviewed)
-    assert %{"builds_closure" => [_]} = version(name)
+    assert [_] = closure!(version(name))
     assert Catalog.published_sha256?(sha)
   end
 
@@ -94,7 +102,7 @@ defmodule Portal.PinnedManifestTest do
 
     # Marked by its own ingest (review S5 final N1), before any sweep.
     assert version(name) == nil
-    assert %{"builds_closure" => [_]} = version(plain)
+    assert [_] = closure!(version(plain))
 
     # From before os_type_reads, with a release in its lock that runs
     # rebar3_hex (mimerl 1.0.0, `PluginWatch.Declared`).
@@ -105,14 +113,14 @@ defmodule Portal.PinnedManifestTest do
 
     # Ones an older release ingested are marked by the sweep.
     Portal.Repo.query!("DELETE FROM rebar3_plugin_runs WHERE package = '*'", [])
-    assert %{"builds_closure" => [_]} = version(name)
-    assert %{"builds_closure" => [_]} = version(old)
+    assert [_] = closure!(version(name))
+    assert [_] = closure!(version(old))
 
     assert :ok = Portal.Precompiled.PluginWatch.mark_unrecorded()
     assert version(name) == nil
     refute Catalog.published_sha256?(sha)
     assert version(old) == nil
-    assert %{"builds_closure" => [_]} = version(plain)
+    assert [_] = closure!(version(plain))
   end
 
   test "rule-2 revocation reaches a pinned build, the files route and the fingerprint follow" do
@@ -191,7 +199,7 @@ defmodule Portal.PinnedManifestTest do
         name |> opts(pins, files(["beam-" <> name])) |> Map.put(:builder_id, builder.id)
       )
 
-    assert %{"builds_closure" => [_]} = version(name)
+    assert [_] = closure!(version(name))
     before = Catalog.precompiled_fingerprints()[name]
 
     {:ok, _} = Portal.Builders.set_publishing(builder, false)
@@ -207,12 +215,12 @@ defmodule Portal.PinnedManifestTest do
       {:ok, _} = ingest(name, pins, beams: ["beam-#{name}-#{i}"])
     end
 
-    assert %{"builds_closure" => listed} = version(name)
+    assert listed = closure!(version(name))
     assert length(listed) == 8
     assert listed |> Enum.map(& &1["build"]["deps"]) |> Enum.uniq() |> length() == 8
   end
 
-  test "a pinned build's sibling is served under deterministic.builds_closure and revocable" do
+  test "a pinned build's sibling is served as a closure-only sibling and revocable" do
     {:ok, _} = Portal.Settings.save(%{deterministic_builds_enabled: true})
     name = unique()
     pins = pins(name)
@@ -230,7 +238,10 @@ defmodule Portal.PinnedManifestTest do
     {:ok, _row} =
       Catalog.Ingestion.ingest_pinned(result, opts(name, pins, files([normal, sibling])))
 
-    assert %{"deterministic" => %{"builds" => [], "builds_closure" => [entry]}} = version(name)
+    version = version(name)
+    assert [pinned, entry] = version["builds"]
+    assert ManifestView.entries(version, closure: true) == [pinned]
+    assert ManifestView.entries(version, closure: true, sibling: true) == [entry]
     assert entry["build"]["erl_compiler_options"] == ["deterministic"]
     assert Catalog.published_sha256?(sha(sibling))
 
@@ -250,13 +261,12 @@ defmodule Portal.PinnedManifestTest do
       %{name: name, pins: pins, row: row, sha: sha("beam-" <> name)}
     end
 
-    # Review focus 4: never under a list a client that does not compare the
-    # env closure reads.
-    test "is listed under builds_closure only, at its target and release" do
+    # Review focus 4: only as an entry a client takes only when it compares
+    # the env closure.
+    test "is listed closure-only, at its target and release" do
       %{name: name, row: row, sha: sha} = ingested_firmware()
 
-      assert %{"builds" => [], "builds_closure" => [entry]} = version = version(name)
-      refute Map.has_key?(version, "builds_with_inputs")
+      assert [entry] = closure!(version(name))
       assert entry["target"] == "nerves_system_rpi4"
       assert entry["build"]["system_version"] == "2.1.2"
       assert entry["build"]["mix_target"] == "rpi4"
@@ -280,7 +290,7 @@ defmodule Portal.PinnedManifestTest do
       %{name: name, row: row} = ingested_firmware()
       assert row.native == false and row.portable == true
 
-      assert %{"builds_closure" => [%{"build" => build}]} = version(name)
+      assert [%{"build" => build}] = closure!(version(name))
 
       for key <- ["native", "portable", "elf"],
           do: refute(Map.has_key?(build, key), key)
@@ -298,7 +308,7 @@ defmodule Portal.PinnedManifestTest do
         [Ecto.UUID.dump!(row.id), %{"libc.so.6" => ["GLIBC_2.17"]}]
       )
 
-      assert %{"builds_closure" => [%{"build" => build}]} = version(name)
+      assert [%{"build" => build}] = closure!(version(name))
       assert build["native"] == true
       assert build["elf"] == %{"needs" => %{"libc.so.6" => ["GLIBC_2.17"]}}
       refute Map.has_key?(build, "portable")
@@ -313,7 +323,7 @@ defmodule Portal.PinnedManifestTest do
       %{name: name, row: row} = ingested_firmware(judge: pass)
       assert row.native == false and row.portable == true and row.compile_inputs == []
 
-      assert %{"builds_closure" => [%{"build" => build}]} = version(name)
+      assert [%{"build" => build}] = closure!(version(name))
       assert build["native"] == false
       assert build["portable"] == true
       assert build["otp_full"] == "29.0.6"
@@ -323,7 +333,7 @@ defmodule Portal.PinnedManifestTest do
             {pass, nil}
           ] do
         %{name: name} = ingested_firmware(judge: judge, firmware: %{"compile_inputs" => inputs})
-        assert %{"builds_closure" => [%{"build" => build}]} = version(name)
+        assert [%{"build" => build}] = closure!(version(name))
 
         for key <- ["native", "portable", "elf"],
             do: refute(Map.has_key?(build, key), "#{key} #{inspect(judge)}")
@@ -360,7 +370,7 @@ defmodule Portal.PinnedManifestTest do
           job: [system_version: "2.2.0"]
         )
 
-      assert %{"builds_closure" => listed} = version(name)
+      assert listed = closure!(version(name))
 
       assert listed |> Enum.map(& &1["build"]["system_version"]) |> Enum.sort() == [
                "2.1.2",

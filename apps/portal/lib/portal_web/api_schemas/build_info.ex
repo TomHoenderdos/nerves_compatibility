@@ -43,8 +43,7 @@ defmodule PortalWeb.ApiSchemas.BuildInfo do
           items: CompileInputItem,
           description:
             "Optional: the compile-time inputs a client checks itself. Absent on builds " <>
-              "made before they were recorded. A build with any item to check is listed " <>
-              "under `builds_with_inputs`."
+              "made before they were recorded."
         },
         defined_modules: %Schema{
           type: :array,
@@ -62,17 +61,32 @@ defmodule PortalWeb.ApiSchemas.BuildInfo do
           type: :string,
           enum: Enum.map(Compatibility.Worlds.variants(), &Atom.to_string/1) ++ ["pinned"],
           description:
-            "Optional, informational: the world a build under `builds_closure` was made " <>
-              "in, or `pinned` for a build of one closure from a project's lock. Absent " <>
-              "on every other build. A client matches the build by its `deps`."
+            "Optional, informational: the world a `closure_only` build was made in, or " <>
+              "`pinned` for a build of one closure from a project's lock. Absent on every " <>
+              "other build. A client matches the build by its `deps`."
         },
         erl_compiler_options: %Schema{
           type: :array,
           items: %Schema{type: :string, enum: Compatibility.DeterministicBeams.options()},
           description:
-            "Only on a build under a version's `deterministic` key: the " <>
+            "Only on a deterministic sibling, and on every one: the " <>
               "`ERL_COMPILER_OPTIONS` it was compiled with, `[\"deterministic\"]`. A client " <>
-              "takes such a build only when its own project sets exactly that option."
+              "takes such a build only when its own project sets exactly that option, and " <>
+              "then no build without it."
+        },
+        foreign_priv_rule: %Schema{
+          type: :string,
+          enum: Enum.map(Compatibility.ForeignPriv.rules(), & &1.id),
+          description:
+            "Only on a build with `foreign_priv` files: the reviewed rule they were let " <>
+              "through by. A client that does not know it does not take the build."
+        },
+        foreign_priv_target: %Schema{
+          type: :string,
+          enum: [Compatibility.ForeignPriv.target()],
+          description:
+            "On a build of the app foreign priv builds write into (kino) itself: it makes " <>
+              "the entry of kind foreign."
         },
         config_variant: %Schema{
           type: :string,

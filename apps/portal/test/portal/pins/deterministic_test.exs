@@ -234,11 +234,11 @@ defmodule Portal.Pins.DeterministicTest do
     do:
       Map.put(result, "deterministic_build", %{"status" => "skipped", "reason" => "did not hold"})
 
-  defp deterministic_listed(name, version) do
-    case Catalog.precompiled_manifest(name) do
-      %{"versions" => %{^version => %{"deterministic" => lists}}} -> lists
-      _ -> nil
-    end
+  # The version's regular deterministic siblings, closure-only ones or not.
+  defp deterministic_listed(name, version, closure \\ :regular) do
+    name
+    |> Catalog.precompiled_manifest()
+    |> Portal.ManifestView.entries(version, sibling: true, closure: closure == :closure)
   end
 
   describe "the option off, or the setting off" do
@@ -302,7 +302,7 @@ defmodule Portal.Pins.DeterministicTest do
     test "a closure served with a listed sibling is served" do
       jason = set("jason")
       served_with_sibling!(jason)
-      assert %{"builds" => [_]} = deterministic_listed("jason", "1.4.4")
+      assert [_] = deterministic_listed("jason", "1.4.4")
 
       assert {:ok, report} = run(deterministic: true)
       assert reasons(report)["jason"] == "served"
@@ -317,7 +317,7 @@ defmodule Portal.Pins.DeterministicTest do
       assert {:revoked, 1, _rows, _at} =
                Portal.Precompiled.DeterministicRevocation.revoke(package: "jason", dry_run: false)
 
-      assert deterministic_listed("jason", "1.4.4") == nil
+      assert deterministic_listed("jason", "1.4.4") == []
 
       assert {:ok, report} = run(deterministic: true, dry_run: false)
       assert reasons(report)["jason"] == "sibling_revoked"
@@ -361,7 +361,7 @@ defmodule Portal.Pins.DeterministicTest do
     test "a pinned build with a listed sibling is judged" do
       jason = set("jason")
       row = pinned!(jason, sibling: :pass)
-      assert %{"builds_closure" => [_]} = deterministic_listed("jason", "1.4.4")
+      assert [_] = deterministic_listed("jason", "1.4.4", :closure)
 
       # Even a row written before the attempt was recorded.
       Repo.query!("UPDATE catalog_pinned_builds SET sibling_attempted = false WHERE id = $1", [
@@ -488,7 +488,7 @@ defmodule Portal.Pins.DeterministicTest do
       nif = set("nif", native_lock())
       {normal, det} = beams("nif")
       firmware_run!(nif, normal, det, "2026-11-19T12:00:00Z")
-      assert %{"builds" => [listed]} = deterministic_listed("nif", "1.0.0")
+      assert [listed] = deterministic_listed("nif", "1.0.0")
       assert listed["target"] == "nerves_system_rpi4"
 
       assert {:ok, report} = run(lock: native_lock(), deterministic: true)
@@ -498,7 +498,7 @@ defmodule Portal.Pins.DeterministicTest do
       # that brought no sibling takes the key, and the sibling with it.
       {newer, _det} = beams("nif-newer")
       firmware_run!(nif, newer, nil, "2026-11-20T12:00:00Z")
-      assert deterministic_listed("nif", "1.0.0") == nil
+      assert deterministic_listed("nif", "1.0.0") == []
 
       assert {:ok, report} = run(lock: native_lock(), deterministic: true, dry_run: false)
       assert %{no_sibling: true, target: "nerves_system_rpi4"} = queued(report)["nif"]

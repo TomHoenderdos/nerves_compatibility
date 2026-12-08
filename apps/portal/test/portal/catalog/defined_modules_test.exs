@@ -55,21 +55,24 @@ defmodule Portal.Catalog.DefinedModulesTest do
 
   # A dependency a project matches only by a pinned build (its lock-driven
   # build) has the list too.
-  test "a pinned pass stores the list and serves it under builds_closure" do
+  test "a pinned pass stores the list and serves it closure-only" do
     name = PinnedFixtures.unique()
     list = ["Elixir.Pkg.MixProject"]
     {:ok, row} = PinnedFixtures.ingest(name, PinnedFixtures.pins(name), defined_modules: list)
     assert row.defined_modules == list
 
     manifest = Catalog.precompiled_manifest(name)
-    assert [entry] = manifest["versions"]["1.0.0"]["builds_closure"]
+    assert [%{"closure_only" => true} = entry] = manifest["versions"]["1.0.0"]["builds"]
     assert entry["build"]["defined_modules"] == list
     assert_api_schema(manifest, "Manifest")
 
     plain = PinnedFixtures.unique()
     {:ok, row} = PinnedFixtures.ingest(plain, PinnedFixtures.pins(plain))
     assert row.defined_modules == nil
-    [entry] = Catalog.precompiled_manifest(plain)["versions"]["1.0.0"]["builds_closure"]
+
+    [%{"closure_only" => true} = entry] =
+      Catalog.precompiled_manifest(plain)["versions"]["1.0.0"]["builds"]
+
     refute Map.has_key?(entry["build"], "defined_modules")
   end
 end

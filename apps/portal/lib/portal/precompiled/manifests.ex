@@ -15,7 +15,7 @@ defmodule Portal.Precompiled.Manifests do
   `Portal.Precompiled.ManifestRef` row records for the shas it names.
   """
   @spec format() :: pos_integer()
-  def format, do: 2
+  def format, do: 3
 
   @doc "The manifest (`Portal.Catalog.precompiled_manifest/1`) as bytes."
   @spec render(String.t()) :: {:ok, binary()} | :none

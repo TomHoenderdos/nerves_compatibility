@@ -181,7 +181,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     body = json_response(conn, 200)
     assert_documented_response(conn, "getManifest")
 
-    assert body["format"] == 2
+    assert body["format"] == 3
     assert is_binary(body["updated_at"])
     assert [rpi4] = target_builds(body, "1.4.1", "nerves_system_rpi4")
     assert [%{"path" => "ebin/jason.beam", "sha256" => ^sha}] = rpi4["ebin"]
@@ -686,7 +686,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     body = json_response(resp, 200)
     assert_documented_response(resp, "getManifest")
 
-    assert body["format"] == 2
+    assert body["format"] == 3
     assert is_binary(body["updated_at"])
     assert %{"1.4.1" => %{"builds" => [%{"target" => "pure_elixir"} = build]}} = body["versions"]
     assert build["build"]["dep_env"] == "prod"
@@ -1151,7 +1151,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       resp = conn |> get("/api/precompiled/manifests/#{name}.json")
       assert Base.encode16(:crypto.hash(:sha256, response(resp, 200)), case: :lower) == sha
       assert get_resp_header(resp, "etag") == [~s("#{sha}")]
-      assert json_response(resp, 200)["format"] == 2
+      assert json_response(resp, 200)["format"] == 3
       assert_documented_response(resp, "getManifest")
     end
 
@@ -1181,7 +1181,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       resp = build_conn() |> get(path)
       assert sha_of(response(resp, 200)) == sha
-      assert json_response(resp, 200)["format"] == 2
+      assert json_response(resp, 200)["format"] == 3
       assert get_resp_header(resp, "cache-control") == ["public, max-age=31536000, immutable"]
       assert get_resp_header(resp, "etag") == [~s("#{sha}")]
       assert_documented_response(resp, "getManifestBySha")
@@ -1196,19 +1196,24 @@ defmodule PortalWeb.CatalogApiControllerTest do
     # in the store, but no client reads them: by sha they answer as a sha no
     # batch named.
     test "a sha recorded only for a retired format is not served" do
-      bytes = ~s({"versions":{"1.0.0":{"nerves_system_rpi4":{"ebin":[],"priv":[]}}}})
-      {:ok, sha} = Portal.Precompiled.Manifests.store(bytes)
+      for {format, bytes} <- [
+            {1, ~s({"versions":{"1.0.0":{"nerves_system_rpi4":{"ebin":[],"priv":[]}}}})},
+            {2, ~s({"format":2,"versions":{"1.0.0":{"builds":[]}},"updated_at":null})}
+          ] do
+        {:ok, sha} = Portal.Precompiled.Manifests.store(bytes)
 
-      Portal.Repo.query!(
-        "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) VALUES ($1, 1, 1)",
-        [sha]
-      )
+        Portal.Repo.query!(
+          "INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence) " <>
+            "VALUES ($1, $2, 1)",
+          [sha, format]
+        )
 
-      resp = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
-      assert response(resp, 404)
-      assert get_resp_header(resp, "cache-control") == ["no-store"]
-      assert get_resp_header(resp, "etag") == []
-      assert_documented_response(resp, "getManifestBySha")
+        resp = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
+        assert response(resp, 404), inspect(format)
+        assert get_resp_header(resp, "cache-control") == ["no-store"]
+        assert get_resp_header(resp, "etag") == []
+        assert_documented_response(resp, "getManifestBySha")
+      end
     end
 
     test "a manifest an older batch named stays servable by sha" do

@@ -18,10 +18,12 @@ defmodule Portal.Precompiled.RelocationRevocationTest do
     %{a: a, b: b, ra: ra, rb: rb, plain: plain}
   end
 
-  defp listed?(name),
-    do:
-      get_in(Catalog.precompiled_manifest(name) || %{}, ["versions", "1.0.0", "relocated"]) !=
-        nil
+  defp listed?(name) do
+    name
+    |> Catalog.precompiled_manifest()
+    |> Portal.ManifestView.entries("1.0.0", kind: :relocated)
+    |> Enum.any?()
+  end
 
   test "a dry run is the default, counts, and writes nothing", %{a: a, b: b} do
     assert {:dry_run, rows} = RelocationRevocation.revoke(package: a)

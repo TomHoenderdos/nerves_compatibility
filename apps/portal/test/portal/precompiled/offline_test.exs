@@ -4,7 +4,7 @@ defmodule Portal.Precompiled.OfflineTest do
 
   @moduletag :tmp_dir
 
-  @manifest ~s({"format":2,"versions":{}})
+  @manifest ~s({"format":3,"versions":{}})
 
   setup %{tmp_dir: dir} do
     key = Keys.generate()
@@ -25,7 +25,7 @@ defmodule Portal.Precompiled.OfflineTest do
 
     test "a manifest that does not hash to the batch's sha is refused",
          %{tmp_dir: dir, trusted: t} do
-      File.write!(Path.join(dir, "manifests/recon.json"), ~s({"format":2}))
+      File.write!(Path.join(dir, "manifests/recon.json"), ~s({"format":3}))
       assert {:error, "manifest recon does not match the batch"} = Offline.check_bundle(dir, t)
     end
 
@@ -166,20 +166,21 @@ defmodule Portal.Precompiled.OfflineTest do
                Offline.check_bundle(dir, t)
     end
 
-    test "a held manifest whose format is not 2 is refused",
+    test "a held manifest whose format is not 3 is refused",
          %{tmp_dir: dir, key: key, trusted: t} do
       for bytes <- [
             ~s({"versions":{"1.0.0":{"pure_elixir":{"ebin":[],"priv":[]}}}}),
             ~s({"format":1,"versions":{}}),
-            ~s({"format":3,"versions":{}}),
-            ~s({"format":"2","versions":{}}),
-            ~s({"format":2.0,"versions":{}}),
+            ~s({"format":2,"versions":{}}),
+            ~s({"format":4,"versions":{}}),
+            ~s({"format":"3","versions":{}}),
+            ~s({"format":3.0,"versions":{}}),
             "not json"
           ] do
         File.write!(Path.join(dir, "manifests/recon.json"), bytes)
         write_batch!(dir, key, %{"manifests" => %{"recon" => sha256(bytes)}})
 
-        assert {:error, "manifest recon is not a manifest of format 2"} =
+        assert {:error, "manifest recon is not a manifest of format 3"} =
                  Offline.check_bundle(dir, t),
                bytes
       end
