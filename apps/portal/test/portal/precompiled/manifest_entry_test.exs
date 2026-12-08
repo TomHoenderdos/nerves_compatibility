@@ -108,6 +108,26 @@ defmodule Portal.Precompiled.ManifestEntryTest do
       for value <- [nil, 1, ["host_native"], %{}],
           do: assert(ManifestEntry.kind(Map.put(@base, "target", value)) == :regular)
     end
+
+    # As the client's kind/1 (precompiled 561d3b9): "host" is a host
+    # project's own system name, no build target; as a regular build it
+    # would pass the target rule on any host.
+    test "target \"host\" is malformed, whatever else the entry carries" do
+      host = Map.put(@base, "target", "host")
+      assert ManifestEntry.kind(host) == :malformed
+
+      for {marker, put} <- markers(), marker != :host_native do
+        assert ManifestEntry.kind(put.(host)) == :malformed, inspect(marker)
+      end
+
+      assert ManifestEntry.kind(Map.put(host, "closure_only", true)) == :malformed
+
+      assert ManifestEntry.kind(put_build(host, "erl_compiler_options", ["deterministic"])) ==
+               :malformed
+
+      for target <- ["Host", "host_native", "hosts", "pure_elixir", "nerves_system_rpi4"],
+          do: refute(ManifestEntry.kind(Map.put(@base, "target", target)) == :malformed)
+    end
   end
 
   describe "sibling?/1" do

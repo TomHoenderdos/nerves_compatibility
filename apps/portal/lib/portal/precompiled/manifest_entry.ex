@@ -50,7 +50,10 @@ defmodule Portal.Precompiled.ManifestEntry do
   So is a `relocation` that is not a map, a `foreign_priv` that is not a
   list, nil or empty, a `build.foreign_priv_target` that is not a string, a
   `closure_only` that is not a boolean, and a `build` that is not a map.
-  A non-string `target` counts as no marker: a target rule refuses it.
+  So is `target: "host"`, the name a host project's own system has: no
+  build is made for it, and the regular target rule would match it on any
+  host (as the client's `kind/1`). A non-string `target` counts as no
+  marker: a target rule refuses it.
   """
   @spec kind(term()) :: kind()
   def kind(%{"build" => %{} = build} = entry) do
@@ -68,6 +71,7 @@ defmodule Portal.Precompiled.ManifestEntry do
   defp one_kind(_kinds), do: :malformed
 
   defp host_native(%{"target" => "host_native"}), do: :host_native
+  defp host_native(%{"target" => "host"}), do: :malformed
   defp host_native(_entry), do: nil
 
   defp foreign(entry, build) do

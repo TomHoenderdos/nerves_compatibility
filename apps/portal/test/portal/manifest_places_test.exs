@@ -143,4 +143,25 @@ defmodule Portal.ManifestPlacesTest do
       assert entry["build"]["variant"] == "world_phx"
     end
   end
+
+  # A run's passing `host` system (its host compile) is never a build: the
+  # writer emits no entry with `target: "host"`, which a client reads as
+  # malformed, so no real render loses a build to that rule.
+  test "a run with a passing host system renders no host entry and drops nothing" do
+    import Portal.PrecompiledFixtures, only: [ingest_with_artifact: 0]
+    import ExUnit.CaptureLog
+
+    {manifest, log} =
+      with_log(fn ->
+        result = ingest_with_artifact()
+        assert result["systems"]["host"]["status"] == "pass"
+        Catalog.precompiled_manifest(result["package"]["name"])
+      end)
+
+    entries = for {_v, v} <- manifest["versions"], e <- v["builds"], do: e
+    assert entries != []
+    refute Enum.any?(entries, &(&1["target"] == "host"))
+    refute Enum.any?(entries, &(ManifestEntry.kind(&1) == :malformed))
+    refute log =~ "manifest entry left out"
+  end
 end

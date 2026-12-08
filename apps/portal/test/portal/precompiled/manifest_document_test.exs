@@ -334,6 +334,31 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
       assert log =~ "reason=:unknown_tag"
     end
 
+    test "an entry with target \"host\" is left out with an error, at any place" do
+      for {source, tag} <- [{:builds, :plain}, {:builds, :closure}, {:deterministic, :plain}] do
+        bad = build("bad", target: "host")
+        bad = if tag == :closure, do: put(bad, :closure_only, true), else: bad
+
+        bad =
+          if source == :deterministic,
+            do: put_build(bad, "erl_compiler_options", ["deterministic"]),
+            else: bad
+
+        fields =
+          Keyword.update(
+            [builds: [{:plain, build("own")}]],
+            source,
+            [{tag, bad}],
+            &(&1 ++ [{tag, bad}])
+          )
+
+        {manifest, log} = render(plan(fields))
+        assert ids(manifest) == ["own"], inspect({source, tag})
+        assert log =~ ~s(target="host"), inspect({source, tag})
+        assert log =~ "reason=:malformed", inspect({source, tag})
+      end
+    end
+
     test "an unknown tag is left out" do
       {manifest, log} = render(plan(builds: [{:plain, build("own")}, {:elsewhere, build("bad")}]))
       assert ids(manifest) == ["own"]
