@@ -9,11 +9,11 @@ defmodule Portal.Precompiled.ManifestDocument do
   kind and mode from its own fields (`Portal.Precompiled.ManifestEntry`) and
   judges the kinds as tiers in this order: regular, host-native, foreign,
   relocated. The writer keeps the order a client's pick depends on: within
-  a version the entries come by place, as the format-2 lists did
-  (regular, regular with inputs to check, regular closure, host-native,
-  the same three of foreign and of relocated builds, then the deterministic
-  siblings' regular and foreign ones), and within a place sorted by target,
-  toolchain and run (host-native ones by triple first).
+  a version the entries come by place (regular without inputs to check,
+  with inputs to check, closure; host-native; the same three of foreign
+  and then of relocated builds; then the same three of regular siblings
+  and of foreign siblings), and within a place sorted by target, Elixir,
+  OTP and run id (host-native ones by triple, Elixir, OTP and run id).
 
   Every entry goes through `Portal.Precompiled.ManifestEntry.render/2`; one
   that breaks an invariant is left out and logged with `Logger.error`, never
@@ -148,8 +148,9 @@ defmodule Portal.Precompiled.ManifestDocument do
   defp field(%{} = map, key), do: Map.get(map, key)
   defp field(_other, _key), do: nil
 
-  # Today's per-list sort (`build_order` and `host_native_order` of the
-  # format-2 writer): a client's pick takes the first of equal builds.
+  # The sort within a place: target, Elixir, OTP, run id (host-native
+  # builds by triple first). A client's pick takes the first of equal
+  # builds, so this order decides which of them a client installs.
   defp order(:host_native, %{"build" => build}),
     do: {build["triple"], build["elixir"], build["otp"], build["run_id"] || ""}
 

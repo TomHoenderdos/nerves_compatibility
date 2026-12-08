@@ -1051,8 +1051,9 @@ The client counts the kinds an entry names. Two or more make the entry malformed
 never takes it. An entry is also malformed when `relocation` is present and not an object,
 `foreign_priv` is present and not a list (absent, `null` and `[]` name no kind),
 `build.foreign_priv_target` is present and not a string, `closure_only` is present and not a
-boolean, or `build` is not an object. A `target` that is not a string names no kind; the target
-rule then refuses the entry.
+boolean, `build` is not an object, or `target` is `"host"` (a host project's own system name, for
+which no build is made; as a regular build it would pass the target rule on any host). A `target`
+that is not a string names no kind; the target rule then refuses the entry.
 
 Two fields apply to an entry of any kind:
 
@@ -1060,15 +1061,18 @@ Two fields apply to an entry of any kind:
   a pinned build, a firmware target's build without its optional dependencies, or a sibling of
   one): a client takes it only when the build's whole `deps` closure equals the closure Mix gives
   the package in the project's env. A client that could not read the project's dependency tree
-  leaves such a build out, and a device never takes one. Absent on every other entry.
+  does not judge such a build at all (and every other build misses there as `closure_unknown`,
+  rule 7 below), and a device never takes one. Absent on every other entry.
 - `build.erl_compiler_options` — present on every deterministic sibling and on no other entry
   (see the deterministic siblings above).
 
 A client judges the kinds as tiers, in this order: regular, host-native, foreign, relocated. It
-judges a tier only when every earlier tier missed. A miss reports the reason of the first tier
-that had a build to judge (a later tier that misses too keeps it); when no tier had one, the miss
-is `not_built_version`, `not_built_target` or, in deterministic mode beside builds without the
-option, `deterministic_not_built`. Each tier
+judges a tier only when every earlier tier missed. The regular tier gives the first reason: that
+of the regular build that came furthest, or, with no regular build to judge, `not_built_version`
+(`deterministic_not_built` in deterministic mode when the version has regular builds without the
+option). A later tier that has builds and misses replaces that reason only when it is
+`not_built_version` or `not_built_target`, with the reason of its own closest build; any other
+reason stays, so does `deterministic_not_built`. Each tier
 holds the entries of that kind that fit the project's mode: in deterministic mode (the project's
 `ERL_COMPILER_OPTIONS` is exactly `[deterministic]`) only siblings, otherwise only entries
 without `build.erl_compiler_options`; host-native entries in either mode, and relocated entries
@@ -1093,8 +1097,9 @@ the package until the row is fixed or revoked. A missing field cannot be seen on
 side, so the portal never lists such an entry in another tier.
 
 A device takes only regular entries without `closure_only` and without
-`build.erl_compiler_options`. When a version has none and has a foreign writer's build, the
-device misses as `foreign_priv_device`.
+`build.erl_compiler_options`. When a version has none and has a foreign writer's build (an entry
+with `foreign_priv` entries that is neither `closure_only` nor a sibling), the device misses as
+`foreign_priv_device`.
 
 ### Matching a build to a project
 
@@ -1117,7 +1122,17 @@ build fails as the reason it was not used:
 6. **Package checksum** — `build.package_checksum` equals the outer checksum
    of the project's own `mix.lock` entry for the package.
 7. **Dependencies** — every dependency in `build.deps` is in the project's
-   `mix.lock` with the same version and outer checksum.
+   `mix.lock` with the same version and outer checksum (`closure_checksum`,
+   `closure_mismatch`, `closure_absent` otherwise). On a host, `build.deps`
+   must also name exactly the package's transitive dependencies as Mix loads
+   them in this env (the env closure), which the lock cannot tell: it holds a
+   project's `only: :test` dependency in every env and lacks a path dependency
+   Mix loads all the same. A dependency the build has that Mix leaves out
+   misses as `closure_env_absent`, one Mix loads that the build lacks as
+   `closure_without`. Where the client could not read that dependency tree,
+   every build misses as `closure_unknown` (client 1.0.0; earlier clients let
+   the lock decide), and `closure_only` builds are not judged at all. A device
+   does not use the env closure: it takes no `closure_only` build.
 8. **Declared dependencies** — every dependency the package declares in its
    own `mix.exs` (optional ones included) that is in the project's `mix.lock`
    is also in `build.deps`. A package compiles differently when an optional
