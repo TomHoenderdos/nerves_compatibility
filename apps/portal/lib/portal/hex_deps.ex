@@ -7,8 +7,11 @@ defmodule Portal.HexDeps do
   `/versions`, and it is served from the CDN for the same reason: Hex's team
   asked the project to poll the repository, not the API.
   `Compatibility.HexRootKeys` verifies it with hex.pm's root keys and
-  `:hex_core` decodes it; nothing here parses protobuf. A key revoked by
-  hex.pm's key lists empties the cache below.
+  `:hex_core` decodes it; nothing here parses protobuf. Each cached answer
+  carries the key list generation read before it was fetched
+  (`Compatibility.HexRootKeys.generation/1`), and one of an older
+  generation is a miss: a key revoked by hex.pm's key lists drops what was
+  verified under it, whichever reader on the node found the revocation.
 
   [spec]: https://github.com/hexpm/specifications/blob/main/registry-v2.md
 
@@ -79,11 +82,13 @@ defmodule Portal.HexDeps do
     cache? = Keyword.get(opts, :cache, true)
     negative? = cache? and Keyword.get(opts, :negative_cache, false)
 
-    with :miss <- if(cache?, do: cached(name), else: :miss),
-         :miss <- if(negative?, do: cached({:negative, name}), else: :miss) do
-      case fetch_and_store(name, opts, cache?) do
+    generation = generation(opts)
+
+    with :miss <- if(cache?, do: cached(name, generation), else: :miss),
+         :miss <- if(negative?, do: cached({:negative, name}, generation), else: :miss) do
+      case fetch_and_store(name, opts, cache?, generation) do
         {:error, _reason} = error when negative? ->
-          :ets.insert(@table, {{:negative, name}, error, now() + @ttl_seconds})
+          :ets.insert(@table, {{:negative, name}, error, now() + @ttl_seconds, generation})
           error
 
         other ->
@@ -114,7 +119,8 @@ defmodule Portal.HexDeps do
   def outer_checksum(name, version, opts \\ []) when is_binary(name) and is_binary(version) do
     with {:ok, releases} <- releases(name, opts),
          :miss <- find_checksum(releases, version),
-         {:ok, releases} <- fetch_and_store(name, opts, Keyword.get(opts, :cache, true)),
+         {:ok, releases} <-
+           fetch_and_store(name, opts, Keyword.get(opts, :cache, true), generation(opts)),
          :miss <- find_checksum(releases, version) do
       {:error, :unknown_release}
     else
@@ -215,9 +221,11 @@ defmodule Portal.HexDeps do
     end
   end
 
-  defp fetch_and_store(name, opts, cache?) do
+  # `generation` is read before the fetch, so a revocation found while this
+  # fetch verifies leaves its answer already stale, never newer than it is.
+  defp fetch_and_store(name, opts, cache?, generation) do
     with {:ok, releases} <- fetch(name, opts) do
-      if cache?, do: :ets.insert(@table, {name, releases, now() + @ttl_seconds})
+      if cache?, do: :ets.insert(@table, {name, releases, now() + @ttl_seconds, generation})
       {:ok, releases}
     end
   end
@@ -245,20 +253,21 @@ defmodule Portal.HexDeps do
     {:noreply, state}
   end
 
-  # Rows are `{name, releases, expires_at}`, or `{{:negative, name}, error,
-  # expires_at}`; delete every one that has expired.
+  # Rows are `{name, releases, expires_at, generation}`, or
+  # `{{:negative, name}, error, expires_at, generation}`; delete every one
+  # that has expired.
   defp sweep do
     now = now()
-    :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:"=<", :"$1", now}], [true]}])
+    :ets.select_delete(@table, [{{:_, :_, :"$1", :_}, [{:"=<", :"$1", now}], [true]}])
   end
 
   defp schedule_sweep, do: Process.send_after(self(), :sweep, :timer.seconds(@ttl_seconds))
 
-  defp cached(key) do
+  defp cached(key, generation) do
     now = now()
 
     case :ets.lookup(@table, key) do
-      [{^key, releases, expires_at}] when expires_at > now -> {:ok, releases}
+      [{^key, releases, expires_at, ^generation}] when expires_at > now -> {:ok, releases}
       _ -> :miss
     end
   end
@@ -348,14 +357,9 @@ defmodule Portal.HexDeps do
   # signature, a body that is not gzip, a file for another package) is
   # undecodable.
   defp unpack(name, body, headers, opts) do
-    verify_opts =
-      opts
-      |> Keyword.take([:root_keys, :root_threshold, :min_key_list_version, :now])
-      |> Keyword.put(:on_revoked, &flush/0)
-
     get = &key_list(&1, opts)
 
-    case Compatibility.HexRootKeys.unpack({:package, name}, body, headers, get, verify_opts) do
+    case Compatibility.HexRootKeys.unpack({:package, name}, body, headers, get, verify_opts(opts)) do
       {:ok, %{releases: releases}} ->
         {:ok, Enum.map(releases, &normalise/1)}
 
@@ -409,6 +413,11 @@ defmodule Portal.HexDeps do
   # 32 bytes in the protobuf; anything else is no checksum Hex could match.
   defp checksum_hex(<<_::256>> = bytes), do: Base.encode16(bytes, case: :lower)
   defp checksum_hex(_other), do: nil
+
+  defp verify_opts(opts),
+    do: Keyword.take(opts, [:root_keys, :root_threshold, :min_key_list_version, :now])
+
+  defp generation(opts), do: Compatibility.HexRootKeys.generation(verify_opts(opts))
 
   defp now, do: System.system_time(:second)
 end

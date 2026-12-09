@@ -11,8 +11,10 @@ defmodule NccAgent.HexRegistry do
   from the CDN rather than the rate-limited API, and one fetch answers every
   version of a package. Answers are kept for an hour per package in a
   node-wide table (`create_table/0`, from `NccAgent.Application`); errors
-  never are, and a key that hex.pm's key lists revoke empties the table. A
-  version the kept answer lacks is asked about once more, since it may be
+  never are. Each answer carries the key list generation read before it was
+  fetched (`Compatibility.HexRootKeys.generation/1`), and one of an older
+  generation is a miss, so a key that hex.pm's key lists revoke drops what
+  was verified under it. A version the kept answer lacks is asked about once more, since it may be
   newer than the hour.
   """
 
@@ -55,9 +57,11 @@ defmodule NccAgent.HexRegistry do
   """
   @spec outer_checksum(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, error()}
   def outer_checksum(name, version, opts \\ []) do
-    with :miss <- cached(name, version),
+    generation = Compatibility.HexRootKeys.generation(verify_opts(opts))
+
+    with :miss <- cached(name, version, generation),
          {:ok, versions} <- fetch(name, opts) do
-      store(name, versions)
+      store(name, versions, generation)
 
       case Map.fetch(versions, version) do
         {:ok, checksum} when is_binary(checksum) -> {:ok, checksum}
@@ -70,11 +74,12 @@ defmodule NccAgent.HexRegistry do
     end
   end
 
-  defp cached(name, version) do
+  defp cached(name, version, generation) do
     now = System.system_time(:second)
 
     case :ets.lookup(@table, name) do
-      [{^name, versions, expires_at}] when expires_at > now and is_map_key(versions, version) ->
+      [{^name, versions, expires_at, ^generation}]
+      when expires_at > now and is_map_key(versions, version) ->
         {:hit, Map.fetch!(versions, version)}
 
       _ ->
@@ -86,10 +91,10 @@ defmodule NccAgent.HexRegistry do
 
   # Expired rows go on every store, so the table holds at most an hour of
   # packages however long the agent runs.
-  defp store(name, versions) do
+  defp store(name, versions, generation) do
     now = System.system_time(:second)
-    :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:"=<", :"$1", now}], [true]}])
-    :ets.insert(@table, {name, versions, now + @ttl_seconds})
+    :ets.select_delete(@table, [{{:_, :_, :"$1", :_}, [{:"=<", :"$1", now}], [true]}])
+    :ets.insert(@table, {name, versions, now + @ttl_seconds, generation})
   rescue
     ArgumentError -> false
   end
@@ -167,14 +172,9 @@ defmodule NccAgent.HexRegistry do
 
   # Every refusal, a failed fetch of the key lists included, is "ask later".
   defp unpack(name, body, headers, opts) do
-    verify_opts =
-      opts
-      |> Keyword.take([:root_keys, :root_threshold, :min_key_list_version, :now])
-      |> Keyword.put(:on_revoked, &flush/0)
-
     get = &key_list(&1, opts)
 
-    case Compatibility.HexRootKeys.unpack({:package, name}, body, headers, get, verify_opts) do
+    case Compatibility.HexRootKeys.unpack({:package, name}, body, headers, get, verify_opts(opts)) do
       {:ok, %{releases: releases}} ->
         {:ok, Map.new(releases, &{&1.version, hex(Map.get(&1, :outer_checksum))})}
 
@@ -182,6 +182,9 @@ defmodule NccAgent.HexRegistry do
         unavailable(name, inspect(reason))
     end
   end
+
+  defp verify_opts(opts),
+    do: Keyword.take(opts, [:root_keys, :root_threshold, :min_key_list_version, :now])
 
   defp hex(<<_::256>> = bytes), do: Base.encode16(bytes, case: :lower)
   defp hex(_other), do: nil

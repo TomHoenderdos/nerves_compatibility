@@ -42,6 +42,8 @@ defmodule Portal.HexRegistry do
   require Logger
 
   @repo_url "https://repo.hex.pm"
+  # `/names` and `/versions` are about 360 KB each, gzipped.
+  @max_bytes 16 * 1024 * 1024
 
   @typedoc "One registry package: the newest version published, and when it last changed."
   @type entry :: %{
@@ -58,6 +60,7 @@ defmodule Portal.HexRegistry do
   the defaults are the real client and hex.pm's own root keys:
 
     * `:client` - HTTP client module exposing `get/2` (default `Req`).
+    * `:max_bytes` - the cap on one response body (default 16 MiB).
     * `:root_keys`, `:root_threshold`, `:min_key_list_version`, `:now` - for
       `Compatibility.HexRootKeys.unpack/5` (default hex.pm's).
 
@@ -68,13 +71,12 @@ defmodule Portal.HexRegistry do
   """
   @spec snapshot(keyword()) :: {:ok, [entry()]} | {:error, term()}
   def snapshot(opts \\ []) do
-    client = Keyword.get(opts, :client, Req)
     all? = Keyword.get(opts, :all_versions, false)
 
-    with {:ok, names_response} <- fetch(client, "/names"),
-         {:ok, versions_response} <- fetch(client, "/versions"),
-         {:ok, names} <- unpack(:names, names_response, client, opts),
-         {:ok, versions} <- unpack(:versions, versions_response, client, opts) do
+    with {:ok, names_response} <- fetch("/names", opts),
+         {:ok, versions_response} <- fetch("/versions", opts),
+         {:ok, names} <- unpack(:names, names_response, opts),
+         {:ok, versions} <- unpack(:versions, versions_response, opts) do
       {:ok, join(names, versions, all?)}
     end
   end
@@ -84,14 +86,30 @@ defmodule Portal.HexRegistry do
   # itself; if Req advertises gzip and the CDN answers with a
   # `content-encoding` header, Req unwraps it first and the decode below fails
   # on a body that is already valid protobuf.
-  defp fetch(client, path) do
+  #
+  # Every request, the key lists' included, follows no redirect (only
+  # repo.hex.pm serves the registry), is not retried (a failure waits for
+  # the next tick) and is capped while it streams in (`Portal.HexDeps.capped/1`),
+  # and again here for a client that ignores `:into`.
+  defp fetch(path, opts) do
+    client = Keyword.get(opts, :client, Req)
+    max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
+
     case client.get("#{@repo_url}#{path}",
            compressed: false,
            decode_body: false,
-           receive_timeout: 30_000
+           receive_timeout: 30_000,
+           redirect: false,
+           retry: false,
+           into: Portal.HexDeps.capped(max_bytes)
          ) do
-      {:ok, %{status: 200, body: body} = response} when is_binary(body) ->
+      {:ok, %{status: 200, body: body} = response}
+      when is_binary(body) and byte_size(body) <= max_bytes ->
         {:ok, {body, Map.get(response, :headers, %{})}}
+
+      {:ok, %{status: 200}} ->
+        Logger.warning("Hex registry #{path} is over #{max_bytes} bytes")
+        {:error, :hex_registry_unavailable}
 
       {:ok, %{status: status}} ->
         Logger.warning("Hex registry #{path} failed: HTTP #{status}")
@@ -103,14 +121,14 @@ defmodule Portal.HexRegistry do
     end
   end
 
-  # The key lists come through `fetch/2` too, with the same options. A
+  # The key lists come through `fetch/2` too, with the same request. A
   # failed fetch of them is reported as unavailable; any other refusal, a
   # body that is not gzip included, as undecodable, so a truncated CDN
   # response defers the check to the next tick rather than crashing the
   # worker.
-  defp unpack(resource, {body, headers}, client, opts) do
+  defp unpack(resource, {body, headers}, opts) do
     get = fn path ->
-      with {:ok, {key_list, _headers}} <- fetch(client, path), do: {:ok, key_list}
+      with {:ok, {key_list, _headers}} <- fetch(path, opts), do: {:ok, key_list}
     end
 
     case Compatibility.HexRootKeys.unpack(resource, body, headers, get, verify_options(opts)) do

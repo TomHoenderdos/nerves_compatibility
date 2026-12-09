@@ -59,7 +59,9 @@ defmodule Portal.HexRegistryTest do
   # under test runs in the test process, so the canned bodies live in its
   # process dictionary and the stub needs no state of its own.
   defmodule Client do
-    def get(url, _opts) do
+    def get(url, opts) do
+      send(self(), {:fetched, URI.parse(url).path, opts})
+
       case Process.get({:body, URI.parse(url).path}) do
         {:error, _reason} = error -> error
         {:status, status} -> {:ok, %{status: status, body: ""}}
@@ -197,6 +199,38 @@ defmodule Portal.HexRegistryTest do
 
     assert {:error, :hex_registry_undecodable} =
              HexRegistry.snapshot([client: Client] ++ HexRepo.options(repo))
+  end
+
+  # Every request, the key lists' included: no redirect (only repo.hex.pm
+  # serves the registry), no retry (a failure waits for the next tick) and a
+  # body capped while it streams in.
+  test "fetches every resource without redirect or retry, capped", context do
+    names = names_resource([{"pkg", 0}], context.repo)
+    versions = versions_resource([{"pkg", ["1.0.0"]}], context.repo)
+    assert {:ok, _} = snapshot(names, versions, context)
+
+    paths =
+      for path <- ~w(/names /versions /keys/intermediate /keys/signing) do
+        assert_received {:fetched, ^path, opts}
+        assert opts[:redirect] == false, path
+        assert opts[:retry] == false, path
+        assert is_function(opts[:into], 2), path
+        path
+      end
+
+    assert length(paths) == 4
+  end
+
+  test "a body over the cap is unavailable", context do
+    names = names_resource([{"pkg", 0}], context.repo)
+    versions = versions_resource([{"pkg", ["1.0.0"]}], context.repo)
+    Process.put({:body, "/names"}, names)
+    Process.put({:body, "/versions"}, versions)
+
+    assert {:error, :hex_registry_unavailable} =
+             HexRegistry.snapshot(
+               [client: Client, max_bytes: 16] ++ HexRepo.options(context.repo)
+             )
   end
 
   describe "snapshot/1 failures" do

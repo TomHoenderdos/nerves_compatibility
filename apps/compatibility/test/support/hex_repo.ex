@@ -10,7 +10,10 @@ if Code.ensure_loaded?(:hex_registry) do
     `options/1` gives the options that make a reader trust this root key
     (threshold 1, lowest key list version 0) instead of hex.pm's. Each
     hierarchy has its own root key, so its kept key lists never meet
-    another test's.
+    another test's. A hierarchy fixes its clock when it is made: the
+    default expiries derive from it, so a list built again in a later
+    second is the same list, not one with the same version and other bytes
+    (which a reader refuses as a conflict).
     """
 
     @day 24 * 60 * 60
@@ -24,7 +27,8 @@ if Code.ensure_loaded?(:hex_registry) do
         root: key(),
         intermediate: key(),
         signing: key(),
-        freshness: if(Keyword.get(opts, :freshness, false), do: key())
+        freshness: if(Keyword.get(opts, :freshness, false), do: key()),
+        now: now()
       }
     end
 
@@ -61,7 +65,7 @@ if Code.ensure_loaded?(:hex_registry) do
     def intermediate_list(repo, opts \\ []) do
       list = %{
         version: Keyword.get(opts, :version, 1),
-        expires_at: Keyword.get_lazy(opts, :expires_at, fn -> now() + 300 * @day end),
+        expires_at: Keyword.get_lazy(opts, :expires_at, fn -> repo.now + 300 * @day end),
         intermediate_keys: [entry(repo.intermediate)],
         root_keys: [entry(repo.root)]
       }
@@ -77,7 +81,7 @@ if Code.ensure_loaded?(:hex_registry) do
     def signing_list(repo, opts \\ []) do
       list = %{
         version: Keyword.get(opts, :version, 1),
-        expires_at: Keyword.get_lazy(opts, :expires_at, fn -> now() + 30 * @day end),
+        expires_at: Keyword.get_lazy(opts, :expires_at, fn -> repo.now + 30 * @day end),
         signing_keys:
           Enum.map(Keyword.get(opts, :signing_keys, [repo.signing]), &entry/1) ++
             Enum.map(Keyword.get(opts, :revoked, []), &entry(&1, :KEY_REVOKED)),

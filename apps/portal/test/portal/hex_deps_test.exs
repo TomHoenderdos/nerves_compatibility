@@ -158,6 +158,62 @@ defmodule Portal.HexDepsTest do
     refute_received {:fetched, "/packages/jason"}
   end
 
+  # The key lists are one store per node, so the reader that updates them
+  # is often another one (`Portal.HexRegistry` on the hourly update check).
+  # A revocation it finds must still drop what this cache verified under
+  # the revoked key, or a checksum from such a file would keep admitting
+  # tarballs to the Hex cache for the rest of the hour.
+  test "a key another reader's update revokes drops the cached answers", context do
+    %{repo: repo} = context
+    now = HexRepo.now()
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], repo))
+    assert {:ok, [_]} = releases("jason", context, negative_cache: true)
+    assert {:error, :not_found} = releases("gone", context, negative_cache: true)
+    _ = flush_fetched()
+
+    replacement = HexRepo.key()
+
+    revoking =
+      HexRepo.key_lists(repo,
+        signing: [version: 2, signing_keys: [replacement], revoked: [repo.signing]]
+      )
+
+    Enum.each(revoking, fn {path, body} -> Process.put({:body, path}, body) end)
+    names = %{repository: "hexpm", packages: [%{name: "jason"}]}
+    versions = %{repository: "hexpm", packages: [%{name: "jason", versions: ["1.4.4"]}]}
+    Process.put({:body, "/names"}, HexRepo.file(repo, :names, names, signed_by: [replacement]))
+
+    Process.put(
+      {:body, "/versions"},
+      HexRepo.file(repo, :versions, versions, signed_by: [replacement])
+    )
+
+    later = [now: now + 25 * 60 * 60]
+
+    assert {:ok, [_]} =
+             Portal.HexRegistry.snapshot([client: Client] ++ later ++ HexRepo.options(repo))
+
+    _ = flush_fetched()
+
+    # The CDN still has the file only the revoked key signed.
+    assert releases("jason", context, later ++ [negative_cache: true]) ==
+             {:error, :hex_registry_undecodable}
+
+    assert "/packages/jason" in flush_fetched()
+
+    assert releases("gone", context, later ++ [negative_cache: true]) == {:error, :not_found}
+    assert "/packages/gone" in flush_fetched()
+  end
+
+  defp flush_fetched do
+    receive do
+      {:fetched, path} -> [path | flush_fetched()]
+      {:opts, _} -> flush_fetched()
+    after
+      0 -> []
+    end
+  end
+
   test "errors are not cached", context do
     serve("jason", {:status, 503})
     assert {:error, :hex_registry_unavailable} = releases("jason", context)
@@ -299,8 +355,8 @@ defmodule Portal.HexDepsTest do
   # through `releases/2` without waiting out the TTL.
   test "the sweep removes expired entries and keeps fresh ones" do
     now = System.system_time(:second)
-    :ets.insert(HexDeps, {"stale", [], now - 1})
-    :ets.insert(HexDeps, {"fresh", [], now + 3600})
+    :ets.insert(HexDeps, {"stale", [], now - 1, 0})
+    :ets.insert(HexDeps, {"fresh", [], now + 3600, 0})
 
     pid = Process.whereis(HexDeps)
     send(pid, :sweep)
@@ -308,6 +364,6 @@ defmodule Portal.HexDepsTest do
     :sys.get_state(pid)
 
     assert :ets.lookup(HexDeps, "stale") == []
-    assert [{"fresh", [], _}] = :ets.lookup(HexDeps, "fresh")
+    assert [{"fresh", [], _, 0}] = :ets.lookup(HexDeps, "fresh")
   end
 end

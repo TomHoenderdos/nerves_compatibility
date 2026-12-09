@@ -35,8 +35,9 @@ defmodule Compatibility.HexCache do
        included, skips this miss and every later one in the call, since that
        is Hex being unreachable, not the build's fault. Each request of a
        lookup must answer within `lookup_timeout_ms/0`, a lookup makes at
-       most three, and the budget is checked again once it has
-       answered, so a call overruns its budget by at most `max_overrun_ms/0`.
+       most three and is cut off at three times that, and the budget is
+       checked again once it has answered, so a call overruns its budget by
+       at most `max_overrun_ms/0`.
     4. The SHA-256 of the bytes read equals that checksum. The checksum the
        worker reported is never used. Because what is written is exactly the
        bytes that were hashed, a file swapped after the `lstat` can only ever
@@ -86,7 +87,9 @@ defmodule Compatibility.HexCache do
 
   @doc """
   How long one request of a checksum lookup may take, connect and receive
-  together: the callers' HTTP timeouts are set from this.
+  together: the callers' HTTP timeouts are set from this. The `promote/5`
+  option of the same name sets it per call; the whole lookup is cut off at
+  three times it.
   """
   @spec lookup_timeout_ms() :: pos_integer()
   def lookup_timeout_ms, do: @lookup_timeout_ms
@@ -360,7 +363,7 @@ defmodule Compatibility.HexCache do
 
   # Step 3.
   defp published({name, version}, lookup, timeout_ms) do
-    case bounded(fn -> lookup.(name, version) end, timeout_ms) do
+    case bounded(fn -> lookup.(name, version) end, @lookup_requests * timeout_ms) do
       {:ok, checksum} when is_binary(checksum) ->
         checksum = String.downcase(checksum)
 

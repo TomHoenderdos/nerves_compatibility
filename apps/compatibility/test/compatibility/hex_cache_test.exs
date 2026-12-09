@@ -209,7 +209,7 @@ defmodule Compatibility.HexCacheTest do
       assert_received {:asked, "jason"}
       refute_received {:asked, "plug"}
       refute File.exists?(dest(root, "jason-1.4.4.tar"))
-      assert HexCache.max_overrun_ms() >= HexCache.lookup_timeout_ms()
+      assert HexCache.max_overrun_ms() >= 3 * HexCache.lookup_timeout_ms()
     end
 
     # The container owns everything under its work dir: a link anywhere on
@@ -279,8 +279,9 @@ defmodule Compatibility.HexCacheTest do
     end
 
     # The lookup's own HTTP timeouts are per phase; this bound is the whole
-    # call, so `max_overrun_ms/0` holds whatever the lookup does.
-    test "a lookup that hangs is cut off at the lookup timeout", %{tmp_dir: tmp} do
+    # call (three requests' worth), so `max_overrun_ms/0` holds whatever the
+    # lookup does.
+    test "a lookup that hangs is cut off at three lookup timeouts", %{tmp_dir: tmp} do
       {source, root} = dirs(tmp)
       File.write!(Path.join(source, "jason-1.4.4.tar"), @tarball)
 
@@ -297,6 +298,22 @@ defmodule Compatibility.HexCacheTest do
       end)
 
       assert System.monotonic_time(:millisecond) - started < 2_000
+    end
+
+    # A lookup is up to three requests (the registry file and hex.pm's two
+    # key lists), each held to `lookup_timeout_ms` by the caller's own HTTP
+    # timeouts, so the whole lookup gets three times that.
+    test "a lookup of three slow requests is still answered", %{tmp_dir: tmp} do
+      {source, root} = dirs(tmp)
+      File.write!(Path.join(source, "jason-1.4.4.tar"), @tarball)
+
+      lookup = fn _name, _version ->
+        Process.sleep(250)
+        {:ok, sha(@tarball)}
+      end
+
+      assert %{promoted: 1} =
+               hc_promote([miss("jason", "1.4.4")], source, root, lookup, lookup_timeout_ms: 100)
     end
 
     test "a lookup that raises skips, it does not crash the caller", %{tmp_dir: tmp} do

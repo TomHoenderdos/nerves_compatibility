@@ -199,30 +199,37 @@ defmodule Compatibility.HexRootKeysTest do
     assert fetched() == ["/keys/intermediate", "/keys/signing"]
   end
 
-  test "tells the caller when an update revokes a key it had usable", %{repo: repo} do
+  # Every reader on the node caches decoded answers; the generation is how
+  # each of them learns that an update by any other reader revoked a key.
+  test "an update that revokes a usable key bumps the node's generation", %{repo: repo} do
     now = HexRepo.now()
+    options = HexRepo.options(repo)
+    assert HexRootKeys.generation(options) == 0
+
     assert {:ok, _} = unpack(repo, package(repo), now: now)
+    assert HexRootKeys.generation(options) == 0
+
+    # A newer list that revokes nothing leaves it as it is.
+    serve(HexRepo.key_lists(repo, signing: [version: 2]))
+    assert {:ok, _} = unpack(repo, package(repo), now: now + 25 * @hour)
+    assert HexRootKeys.generation(options) == 0
 
     replacement = HexRepo.key()
 
     serve(
       HexRepo.key_lists(repo,
-        signing: [version: 2, signing_keys: [replacement], revoked: [repo.signing]]
+        signing: [version: 3, signing_keys: [replacement], revoked: [repo.signing]]
       )
     )
 
-    test = self()
-    on_revoked = fn -> send(test, :revoked) end
+    assert {:ok, _} = unpack(repo, package(repo, signed_by: [replacement]), now: now + 50 * @hour)
+    assert HexRootKeys.generation(options) == 1
 
-    assert {:ok, _} =
-             unpack(repo, package(repo, signed_by: [replacement]),
-               now: now + 25 * @hour,
-               on_revoked: on_revoked
-             )
+    assert unpack(repo, package(repo), now: now + 50 * @hour) == {:error, :untrusted_signature}
+    assert HexRootKeys.generation(options) == 1
 
-    assert_received :revoked
-
-    assert unpack(repo, package(repo), now: now + 25 * @hour) == {:error, :untrusted_signature}
+    # Another hierarchy's kept lists, and so its generation, are its own.
+    assert HexRootKeys.generation(HexRepo.options(HexRepo.new())) == 0
   end
 
   describe "with a freshness key" do

@@ -38,11 +38,18 @@ if Code.ensure_loaded?(:hex_registry) do
       * A file that does not verify, or whose freshness header has no valid
         entry, gets one update of the key lists per call (for a key hex.pm
         added since) and is then checked once more.
+      * An update that finds a key revoked which the kept lists had usable
+        bumps the kept lists' generation (`generation/1`). The key lists are
+        one store per node whichever reader updates them, so every reader
+        that caches decoded answers notes the generation it read before
+        fetching and treats an answer of an older generation as a miss: a
+        revocation drops what any reader on the node verified before it.
 
     The key lists are fetched through the caller's own `get` function, so
-    they come with the caller's timeouts, size cap and no-redirect rule. A
-    call therefore makes at most two requests of its own, besides the one
-    for the file.
+    they come with the caller's request options (`Portal.HexRegistry`,
+    `Portal.HexDeps` and `NccAgent.HexRegistry` all fetch with no redirect
+    and no retry, capped while the body streams in). A call therefore makes
+    at most two requests of its own, besides the one for the file.
 
     [spec]: https://github.com/hexpm/specifications/blob/main/registry-signing-keys.md
     """
@@ -75,10 +82,7 @@ if Code.ensure_loaded?(:hex_registry) do
 
     `get` fetches `/keys/intermediate` and `/keys/signing` when the key
     lists are due. Options: `:root_keys` (PEM-encoded), `:root_threshold`,
-    `:min_key_list_version`, `:now` (Unix seconds) and `:on_revoked`, a
-    function called with no arguments when an update finds a key revoked
-    that the kept lists had usable, so the caller can drop what it cached.
-    Never raises.
+    `:min_key_list_version` and `:now` (Unix seconds). Never raises.
     """
     @spec unpack(resource(), binary(), map() | list() | nil, get(), keyword()) ::
             {:ok, map()} | {:error, error()}
@@ -91,8 +95,27 @@ if Code.ensure_loaded?(:hex_registry) do
       end
     rescue
       error ->
-        Logger.warning("Hex registry file did not decode: #{Exception.message(error)}")
+        Logger.warning(
+          "Hex registry file refused on an exception: " <>
+            Exception.format(:error, error, __STACKTRACE__)
+        )
+
         {:error, :untrusted_signature}
+    end
+
+    @doc """
+    How many updates of the node's kept key lists for these root keys
+    (options as for `unpack/5`) have revoked a key the lists before them had
+    usable; 0 while none has, or none are kept. A reader that caches what it
+    verified reads this before it fetches, stores it with the answer, and
+    uses an answer only while it is still current.
+    """
+    @spec generation(keyword()) :: non_neg_integer()
+    def generation(opts \\ []) do
+      case :persistent_term.get({__MODULE__, store_key(opts)}, nil) do
+        %{generation: generation} -> generation
+        nil -> 0
+      end
     end
 
     defp verify(kind, signed, header, get, config) do
@@ -177,9 +200,11 @@ if Code.ensure_loaded?(:hex_registry) do
 
       case :hex_registry.update_key_lists(fetched, stored, key_options(config)) do
         {:ok, lists, info} ->
-          state = %{lists: lists, updated_at: config.now}
+          generation = if(kept, do: kept.generation, else: 0)
+          generation = if(info.revoked, do: generation + 1, else: generation)
+          state = %{lists: lists, updated_at: config.now, generation: generation}
           :persistent_term.put({__MODULE__, config.store}, state)
-          report(info, config)
+          report(info)
           {:ok, state}
 
         {:error, _reason} = error ->
@@ -187,10 +212,9 @@ if Code.ensure_loaded?(:hex_registry) do
       end
     end
 
-    defp report(info, config) do
+    defp report(info) do
       if info.revoked do
         Logger.warning("hex.pm's key lists revoke a key; dropping what was cached")
-        config.on_revoked.()
       end
 
       if info.root_keys_retiring do
@@ -245,18 +269,28 @@ if Code.ensure_loaded?(:hex_registry) do
 
     defp config(opts) do
       defaults = :hex_core.default_config()
-      pems = Keyword.get(opts, :root_keys, defaults.repo_root_keys)
-      threshold = Keyword.get(opts, :root_threshold, defaults.repo_root_threshold)
+      {pems, threshold} = root_trust(opts)
 
       %{
         root_keys: Enum.map(pems, &root_key/1),
         threshold: threshold,
         min_version: Keyword.get(opts, :min_key_list_version, defaults.repo_min_key_list_version),
         now: Keyword.get_lazy(opts, :now, fn -> System.system_time(:second) end),
-        on_revoked: Keyword.get(opts, :on_revoked, fn -> :ok end),
-        # The spec keeps key lists per set of root keys and root threshold.
-        store: :crypto.hash(:sha256, :erlang.term_to_binary({Enum.sort(pems), threshold}))
+        store: store_key(opts)
       }
+    end
+
+    # The spec keeps key lists per set of root keys and root threshold.
+    defp store_key(opts) do
+      {pems, threshold} = root_trust(opts)
+      :crypto.hash(:sha256, :erlang.term_to_binary({Enum.sort(pems), threshold}))
+    end
+
+    defp root_trust(opts) do
+      defaults = :hex_core.default_config()
+
+      {Keyword.get(opts, :root_keys, defaults.repo_root_keys),
+       Keyword.get(opts, :root_threshold, defaults.repo_root_threshold)}
     end
 
     defp key_options(config) do

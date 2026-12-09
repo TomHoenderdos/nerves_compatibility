@@ -77,6 +77,39 @@ defmodule NccAgent.HexRegistryTest do
     assert checksum("jason", "9.9.9", ctx) == {:error, :unknown_release}
   end
 
+  # The key lists are one store per node: an update by any reader there
+  # that revokes a key drops the answers this cache verified under it.
+  test "a key another reader's update revokes drops the cached answers", ctx do
+    %{repo: repo} = ctx
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], repo)
+    assert {:ok, _} = checksum("jason", "1.4.4", ctx)
+    assert_received {:fetched, "/packages/jason"}
+
+    replacement = HexRepo.key()
+
+    revoking =
+      HexRepo.key_lists(repo,
+        signing: [version: 2, signing_keys: [replacement], revoked: [repo.signing]]
+      )
+
+    later = [now: HexRepo.now() + 25 * 60 * 60]
+    other = %{name: "plug", repository: "hexpm", releases: []}
+    body = HexRepo.file(repo, :package, other, signed_by: [replacement])
+    get = fn path -> Map.fetch(revoking, path) end
+
+    assert {:ok, _} =
+             Compatibility.HexRootKeys.unpack(
+               {:package, "plug"},
+               body,
+               %{},
+               get,
+               later ++ HexRepo.options(repo)
+             )
+
+    assert checksum("jason", "1.4.4", ctx, later) == {:error, :hex_registry_unavailable}
+    assert_received {:fetched, "/packages/jason"}
+  end
+
   test "an unknown package or a release without a checksum is unknown", ctx do
     assert checksum("nope", "1.0.0", ctx) == {:error, :unknown_release}
 
@@ -163,7 +196,7 @@ defmodule NccAgent.HexRegistryTest do
 
   # Without a sweep every package a builder ever promoted stays resident.
   test "storing an answer sweeps expired rows", ctx do
-    :ets.insert(HexRegistry, {"stale", %{}, System.system_time(:second) - 1})
+    :ets.insert(HexRegistry, {"stale", %{}, System.system_time(:second) - 1, 0})
     serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo)
 
     assert {:ok, _} = checksum("jason", "1.4.4", ctx)
