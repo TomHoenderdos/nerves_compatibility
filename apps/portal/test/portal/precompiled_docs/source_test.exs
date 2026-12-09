@@ -2,8 +2,8 @@ defmodule Portal.PrecompiledDocs.SourceTest do
   @moduledoc """
   Tests for `Portal.PrecompiledDocs.Source`.
 
-  The registry resource is built with `:hex_registry.build_package/2` and
-  signed with a key generated here, and every tarball with
+  The registry resource is built and signed by a local key hierarchy
+  (`Compatibility.Test.HexRepo`), and every tarball with
   `:hex_tarball.create/2`, so the signature check, the outer checksum and the
   unpack run through `Portal.HexDeps` exactly as against `repo.hex.pm` (the
   approach of `Portal.HexDepsTest`). Nothing reaches the network.
@@ -11,6 +11,7 @@ defmodule Portal.PrecompiledDocs.SourceTest do
 
   use ExUnit.Case, async: true
 
+  alias Compatibility.Test.HexRepo
   alias Portal.PrecompiledDocs.Source
 
   # The failure paths log a warning by design.
@@ -19,10 +20,10 @@ defmodule Portal.PrecompiledDocs.SourceTest do
 
   @guides ~w(setup nerves device configuration matching trust troubleshooting limitations)
 
-  setup_all do
-    private = :public_key.generate_key({:rsa, 2048, 65_537})
-    public = {:RSAPublicKey, elem(private, 2), elem(private, 3)}
-    %{private: private, public: public}
+  setup do
+    repo = HexRepo.new()
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    %{repo: repo, root_keys: HexRepo.options(repo)[:root_keys]}
   end
 
   # `:cache false` keeps `Portal.HexDeps`'s node-wide table out of it, and an
@@ -31,7 +32,9 @@ defmodule Portal.PrecompiledDocs.SourceTest do
     %{
       opts: [
         client: __MODULE__.Client,
-        public_key: context.public,
+        root_keys: context.root_keys,
+        root_threshold: 1,
+        min_key_list_version: 0,
         cache: false,
         hex_cache: context.tmp_dir
       ]
@@ -66,9 +69,9 @@ defmodule Portal.PrecompiledDocs.SourceTest do
       end)
 
     resource =
-      :hex_registry.build_package(
+      HexRepo.build_package(
         %{name: "precompiled", repository: "hexpm", releases: entries},
-        context.private
+        context.repo
       )
 
     Process.put({:body, "/packages/precompiled"}, resource)

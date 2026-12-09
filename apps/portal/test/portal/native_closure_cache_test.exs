@@ -11,13 +11,14 @@ defmodule Portal.NativeClosureCacheTest do
 
   import ExUnit.CaptureLog, only: [capture_log: 2]
 
+  alias Compatibility.Test.HexRepo
   alias Portal.HexDeps
   alias Portal.NativeClosure
 
-  setup_all do
-    private = :public_key.generate_key({:rsa, 2048, 65_537})
-    public = {:RSAPublicKey, elem(private, 2), elem(private, 3)}
-    %{private: private, public: public}
+  setup do
+    repo = HexRepo.new()
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    %{repo: repo, root_keys: HexRepo.options(repo)[:root_keys]}
   end
 
   setup do
@@ -49,16 +50,21 @@ defmodule Portal.NativeClosureCacheTest do
       end)
 
     body =
-      :hex_registry.build_package(
+      HexRepo.build_package(
         %{name: name, repository: "hexpm", releases: releases},
-        context.private
+        context.repo
       )
 
     Process.put({:body, "/packages/#{name}"}, body)
   end
 
   defp classify(name, version, context) do
-    NativeClosure.classify(name, version, client: Client, public_key: context.public)
+    NativeClosure.classify(name, version,
+      client: Client,
+      root_keys: context.root_keys,
+      root_threshold: 1,
+      min_key_list_version: 0
+    )
   end
 
   # `Portal.Workers.UpdateCheck` hands over a release it has only just seen. A
@@ -90,7 +96,13 @@ defmodule Portal.NativeClosureCacheTest do
 
     log =
       capture_log([level: :info], fn ->
-        NativeClosure.dry_run(names, client: Client, public_key: context.public, cache: false)
+        NativeClosure.dry_run(names,
+          client: Client,
+          root_keys: context.root_keys,
+          root_threshold: 1,
+          min_key_list_version: 0,
+          cache: false
+        )
       end)
 
     assert log =~ "NativeClosure.dry_run: 500 classified (pure 0, native 500, errors 0)"

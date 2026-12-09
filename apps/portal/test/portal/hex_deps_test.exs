@@ -2,28 +2,25 @@ defmodule Portal.HexDepsTest do
   @moduledoc """
   Tests for `Portal.HexDeps`.
 
-  Fixtures are real registry package resources built with
-  `:hex_registry.build_package/2` and signed with a key generated here, so the
-  gzip, signature check and protobuf decode are exercised exactly as against
+  Fixtures are real registry package resources built and signed by a local
+  key hierarchy (`Compatibility.Test.HexRepo`), so the gzip, the root-key
+  verification and the protobuf decode are exercised exactly as against
   `repo.hex.pm`. See `Portal.HexRegistryTest` for the same approach.
   """
 
   use ExUnit.Case, async: false
 
+  alias Compatibility.Test.HexRepo
   alias Portal.HexDeps
 
   # Several tests exercise failure paths that log a warning by design.
   @moduletag :capture_log
 
-  setup_all do
-    private = :public_key.generate_key({:rsa, 2048, 65_537})
-    public = {:RSAPublicKey, elem(private, 2), elem(private, 3)}
-    %{private: private, public: public}
-  end
-
   setup do
     HexDeps.flush()
-    :ok
+    repo = HexRepo.new()
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    %{repo: repo}
   end
 
   defmodule Client do
@@ -34,13 +31,14 @@ defmodule Portal.HexDepsTest do
       case Process.get({:body, URI.parse(url).path}) do
         {:error, _reason} = error -> error
         {:status, status} -> {:ok, %{status: status, body: ""}}
+        {body, headers} -> {:ok, %{status: 200, body: body, headers: headers}}
         body when is_binary(body) -> {:ok, %{status: 200, body: body}}
         nil -> {:ok, %{status: 404, body: ""}}
       end
     end
   end
 
-  defp resource(name, releases, private) do
+  defp resource(name, releases, repo, opts \\ []) do
     releases =
       Enum.map(releases, fn {version, deps, extra} ->
         Map.merge(
@@ -49,16 +47,13 @@ defmodule Portal.HexDepsTest do
         )
       end)
 
-    :hex_registry.build_package(
-      %{name: name, repository: "hexpm", releases: releases},
-      private
-    )
+    HexRepo.file(repo, :package, %{name: name, repository: "hexpm", releases: releases}, opts)
   end
 
   defp serve(name, body), do: Process.put({:body, "/packages/#{name}"}, body)
 
   defp releases(name, context, opts \\ []) do
-    HexDeps.releases(name, [client: Client, public_key: context.public] ++ opts)
+    HexDeps.releases(name, opts ++ [client: Client] ++ HexRepo.options(context.repo))
   end
 
   test "decodes releases, dependencies and retirement", context do
@@ -74,7 +69,7 @@ defmodule Portal.HexDepsTest do
              %{package: "telemetry", requirement: "~> 1.0", optional: true, repository: "hexpm"}
            ], %{}}
         ],
-        context.private
+        context.repo
       )
     )
 
@@ -103,9 +98,38 @@ defmodule Portal.HexDepsTest do
   end
 
   test "a signature from another key is undecodable", context do
-    other = :public_key.generate_key({:rsa, 2048, 65_537})
-    serve("jason", resource("jason", [{"1.4.4", [], %{}}], other))
+    other = HexRepo.key()
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo, signed_by: [other]))
     assert releases("jason", context) == {:error, :hex_registry_undecodable}
+  end
+
+  test "a resource signed only with the old RSA key is undecodable", context do
+    rsa = :public_key.generate_key({:rsa, 2048, 65_537})
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo, rsa: rsa))
+    assert releases("jason", context) == {:error, :hex_registry_undecodable}
+  end
+
+  test "key lists that cannot be fetched are an outage, not cached", context do
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo))
+    keys = Process.delete({:body, "/keys/signing"})
+    assert releases("jason", context) == {:error, :hex_registry_unavailable}
+
+    Process.put({:body, "/keys/signing"}, keys)
+    assert {:ok, [_]} = releases("jason", context)
+  end
+
+  test "the freshness header reaches the check" do
+    repo = HexRepo.new(freshness: true)
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    package = %{name: "jason", repository: "hexpm", releases: []}
+    body = HexRepo.file(repo, :package, package)
+    opts = [client: Client, cache: false] ++ HexRepo.options(repo)
+
+    Process.put({:body, "/packages/jason"}, {body, HexRepo.headers(repo, :package, package)})
+    assert HexDeps.releases("jason", opts) == {:ok, []}
+
+    serve("jason", body)
+    assert HexDeps.releases("jason", opts) == {:error, :hex_registry_undecodable}
   end
 
   test "garbage bytes are undecodable, not a crash", context do
@@ -126,7 +150,7 @@ defmodule Portal.HexDepsTest do
   end
 
   test "a second call is served from the cache", context do
-    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.private))
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo))
     assert {:ok, _} = releases("jason", context)
     assert_received {:fetched, "/packages/jason"}
 
@@ -138,7 +162,7 @@ defmodule Portal.HexDepsTest do
     serve("jason", {:status, 503})
     assert {:error, :hex_registry_unavailable} = releases("jason", context)
 
-    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.private))
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo))
     assert {:ok, [_]} = releases("jason", context)
   end
 
@@ -147,7 +171,7 @@ defmodule Portal.HexDepsTest do
     assert {:error, :hex_registry_unavailable} = releases("jason", context, negative_cache: true)
     assert_received {:fetched, "/packages/jason"}
 
-    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.private))
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo))
     assert {:error, :hex_registry_unavailable} = releases("jason", context, negative_cache: true)
     refute_received {:fetched, "/packages/jason"}
 
@@ -161,7 +185,7 @@ defmodule Portal.HexDepsTest do
   end
 
   test "cache: false always fetches", context do
-    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.private))
+    serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo))
     assert {:ok, _} = releases("jason", context, cache: false)
     assert {:ok, _} = releases("jason", context, cache: false)
     assert_received {:fetched, "/packages/jason"}
@@ -170,7 +194,11 @@ defmodule Portal.HexDepsTest do
 
   describe "outer_checksum/3" do
     defp checksum(name, version, context, opts \\ []) do
-      HexDeps.outer_checksum(name, version, [client: Client, public_key: context.public] ++ opts)
+      HexDeps.outer_checksum(
+        name,
+        version,
+        opts ++ [client: Client] ++ HexRepo.options(context.repo)
+      )
     end
 
     @outer :crypto.hash(:sha256, "jason 1.4.4 tarball")
@@ -178,7 +206,7 @@ defmodule Portal.HexDepsTest do
     test "the signed registry's outer checksum, in lowercase hex", context do
       serve(
         "jason",
-        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.private)
+        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.repo)
       )
 
       assert checksum("jason", "1.4.4", context) == {:ok, Base.encode16(@outer, case: :lower)}
@@ -192,7 +220,7 @@ defmodule Portal.HexDepsTest do
     test "a version the cached resource lacks is asked about once more", context do
       serve(
         "jason",
-        resource("jason", [{"1.4.3", [], %{outer_checksum: @outer}}], context.private)
+        resource("jason", [{"1.4.3", [], %{outer_checksum: @outer}}], context.repo)
       )
 
       assert {:ok, _} = checksum("jason", "1.4.3", context)
@@ -202,7 +230,7 @@ defmodule Portal.HexDepsTest do
         resource(
           "jason",
           [{"1.4.3", [], %{outer_checksum: @outer}}, {"1.4.4", [], %{outer_checksum: @outer}}],
-          context.private
+          context.repo
         )
       )
 
@@ -213,7 +241,7 @@ defmodule Portal.HexDepsTest do
     test "an unknown package or a release without a checksum is unknown", context do
       assert checksum("nope", "1.0.0", context) == {:error, :unknown_release}
 
-      serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.private))
+      serve("jason", resource("jason", [{"1.4.4", [], %{}}], context.repo))
       assert checksum("jason", "1.4.4", context) == {:error, :unknown_release}
     end
 
@@ -223,13 +251,18 @@ defmodule Portal.HexDepsTest do
       serve("jason", {:status, 429})
       assert checksum("jason", "1.4.4", context) == {:error, :hex_registry_unavailable}
 
-      other = :public_key.generate_key({:rsa, 2048, 65_537})
-      serve("jason", resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], other))
+      other = [signed_by: [HexRepo.key()]]
+
+      serve(
+        "jason",
+        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.repo, other)
+      )
+
       assert checksum("jason", "1.4.4", context) == {:error, :hex_registry_unavailable}
 
       serve(
         "jason",
-        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.private)
+        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.repo)
       )
 
       assert {:ok, _} = checksum("jason", "1.4.4", context)
@@ -240,7 +273,7 @@ defmodule Portal.HexDepsTest do
     test "a signed resource for another package name is unavailable", context do
       serve(
         "jason",
-        resource("plug", [{"1.4.4", [], %{outer_checksum: @outer}}], context.private)
+        resource("plug", [{"1.4.4", [], %{outer_checksum: @outer}}], context.repo)
       )
 
       assert checksum("jason", "1.4.4", context) == {:error, :hex_registry_unavailable}
@@ -249,7 +282,7 @@ defmodule Portal.HexDepsTest do
     test "follows no redirect and refuses a body over the cap", context do
       serve(
         "jason",
-        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.private)
+        resource("jason", [{"1.4.4", [], %{outer_checksum: @outer}}], context.repo)
       )
 
       assert checksum("jason", "1.4.4", context, max_bytes: 16) ==

@@ -33,9 +33,10 @@ defmodule Compatibility.HexCache do
        with the name and version; both hosts read the signed registry). An
        unknown release is refused; any other lookup failure, a rate limit
        included, skips this miss and every later one in the call, since that
-       is Hex being unreachable, not the build's fault. A lookup must answer
-       within `lookup_timeout_ms/0`, and the budget is checked again once it
-       has, so a call overruns its budget by at most `max_overrun_ms/0`.
+       is Hex being unreachable, not the build's fault. Each request of a
+       lookup must answer within `lookup_timeout_ms/0`, a lookup makes at
+       most three, and the budget is checked again once it has
+       answered, so a call overruns its budget by at most `max_overrun_ms/0`.
     4. The SHA-256 of the bytes read equals that checksum. The checksum the
        worker reported is never used. Because what is written is exactly the
        bytes that were hashed, a file swapped after the `lstat` can only ever
@@ -58,6 +59,9 @@ defmodule Compatibility.HexCache do
   @max 256
   @budget_ms 60_000
   @lookup_timeout_ms 10_000
+  # The package's registry file, and both of hex.pm's key lists when they
+  # are fetched (`Compatibility.HexRootKeys`).
+  @lookup_requests 3
   # A 16 MiB read, hash and write on a local disk, generously.
   @read_slack_ms 5_000
   @max_bytes 16 * 1024 * 1024
@@ -81,8 +85,8 @@ defmodule Compatibility.HexCache do
   def budget_ms, do: @budget_ms
 
   @doc """
-  How long one checksum lookup may take, connect and receive together: the
-  callers' HTTP timeouts are set from this.
+  How long one request of a checksum lookup may take, connect and receive
+  together: the callers' HTTP timeouts are set from this.
   """
   @spec lookup_timeout_ms() :: pos_integer()
   def lookup_timeout_ms, do: @lookup_timeout_ms
@@ -90,10 +94,13 @@ defmodule Compatibility.HexCache do
   @doc """
   How far past `budget_ms/0` one `promote/5` call can run: one lookup that
   started just before the deadline, plus the read and write of the miss
-  being considered then. Nothing starts after the deadline.
+  being considered then. Nothing starts after the deadline. A lookup is up
+  to three requests: the package's registry file and, when
+  hex.pm's key lists are due or the file needs them fetched again, both
+  key lists (`Compatibility.HexRootKeys`).
   """
   @spec max_overrun_ms() :: pos_integer()
-  def max_overrun_ms, do: @lookup_timeout_ms + @read_slack_ms
+  def max_overrun_ms, do: @lookup_requests * @lookup_timeout_ms + @read_slack_ms
 
   @doc """
   The `{name, version}` pairs a run's `result.json` says it locked: the

@@ -1,6 +1,7 @@
 defmodule Portal.HexPackageLookupTest do
   use Portal.DataCase, async: false
 
+  alias Compatibility.Test.HexRepo
   alias Portal.Catalog.Ingestion
   alias Portal.HexPackageLookup
 
@@ -11,7 +12,7 @@ defmodule Portal.HexPackageLookupTest do
     def get(url, opts) do
       send(self(), {:fetched, URI.parse(url).path, opts})
 
-      case Process.get(:cdn_answer) do
+      case Process.get({:body, URI.parse(url).path}) || Process.get(:cdn_answer) do
         {:error, _reason} = error -> error
         {:status, status} -> {:ok, %{status: status, body: ""}}
         body when is_binary(body) -> {:ok, %{status: 200, body: body}}
@@ -19,28 +20,30 @@ defmodule Portal.HexPackageLookupTest do
     end
   end
 
-  setup_all do
-    private = :public_key.generate_key({:rsa, 2048, 65_537})
-    public = {:RSAPublicKey, elem(private, 2), elem(private, 3)}
-    %{private: private, public: public}
+  setup do
+    repo = HexRepo.new()
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    %{repo: repo, root_keys: HexRepo.options(repo)[:root_keys]}
   end
 
   defp exists?(name, context),
     do:
       HexPackageLookup.package_exists?(name,
         client: Client,
-        public_key: context.public,
+        root_keys: context.root_keys,
+        root_threshold: 1,
+        min_key_list_version: 0,
         cache: false
       )
 
-  defp signed_package(name, private) do
-    :hex_registry.build_package(
+  defp signed_package(name, repo) do
+    HexRepo.build_package(
       %{
         name: name,
         repository: "hexpm",
         releases: [%{version: "1.0.0", inner_checksum: <<0::256>>, dependencies: []}]
       },
-      private
+      repo
     )
   end
 
@@ -71,7 +74,7 @@ defmodule Portal.HexPackageLookupTest do
   end
 
   test "a package the CDN serves exists", context do
-    Process.put(:cdn_answer, signed_package("cdnpkg", context.private))
+    Process.put(:cdn_answer, signed_package("cdnpkg", context.repo))
 
     assert exists?("cdnpkg", context) == {:ok, true}
     assert_received {:fetched, "/packages/cdnpkg", _opts}

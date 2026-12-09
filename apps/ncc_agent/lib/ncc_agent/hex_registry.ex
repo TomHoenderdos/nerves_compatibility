@@ -5,13 +5,15 @@ defmodule NccAgent.HexRegistry do
   `Portal.HexDeps.outer_checksum/3`.
 
   The per-package resource `repo.hex.pm/packages/<name>` is a gzipped,
-  signed protobuf; `:hex_core` checks its signature against hex.pm's key
-  and decodes it. It is what Hex itself checks a tarball against, it comes
+  signed protobuf; `Compatibility.HexRootKeys` verifies it with hex.pm's
+  root keys and signed key lists (fetched the same way, and kept per node),
+  and `:hex_core` decodes it. It is what Hex itself checks a tarball against, it comes
   from the CDN rather than the rate-limited API, and one fetch answers every
   version of a package. Answers are kept for an hour per package in a
   node-wide table (`create_table/0`, from `NccAgent.Application`); errors
-  never are. A version the kept answer lacks is asked about once more,
-  since it may be newer than the hour.
+  never are, and a key that hex.pm's key lists revoke empties the table. A
+  version the kept answer lacks is asked about once more, since it may be
+  newer than the hour.
   """
 
   require Logger
@@ -47,8 +49,9 @@ defmodule NccAgent.HexRegistry do
   list or lists without an outer checksum; `{:error, :hex_registry_unavailable}`
   for a rate limit, an outage, a transport error or a resource that does not
   verify. `name` must already be a valid Hex name
-  (`Compatibility.HexCache.pair/1`). Options `:client` (default `Req`) and
-  `:public_key` (default hex.pm's) are for tests.
+  (`Compatibility.HexCache.pair/1`). Options `:client` (default `Req`),
+  `:root_keys`, `:root_threshold`, `:min_key_list_version` and `:now`
+  (default hex.pm's root keys) are for tests.
   """
   @spec outer_checksum(String.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, error()}
   def outer_checksum(name, version, opts \\ []) do
@@ -91,29 +94,17 @@ defmodule NccAgent.HexRegistry do
     ArgumentError -> false
   end
 
-  # Fails fast, inside `Compatibility.HexCache.lookup_timeout_ms/0`: the
+  # Fails fast: each request stays inside
+  # `Compatibility.HexCache.lookup_timeout_ms/0`, and the key lists add at
+  # most two (`Compatibility.HexCache.max_overrun_ms/0` counts them). The
   # slot stays busy while promotion runs.
   defp fetch(name, opts) do
-    client = Keyword.get(opts, :client, Req)
-    key = Keyword.get(opts, :public_key, Compatibility.HexRegistryKey.pem())
-    half = div(Compatibility.HexCache.lookup_timeout_ms(), 2)
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
 
-    # `compressed: false`, `decode_body: false`: `:hex_core` gunzips itself.
-    # No redirect: the resource is served from repo.hex.pm and nowhere else.
-    # The body is capped while it streams in, and again here for a client
-    # that ignores `:into`.
-    case client.get("#{@repo_url}/packages/#{name}",
-           compressed: false,
-           decode_body: false,
-           retry: false,
-           redirect: false,
-           receive_timeout: half,
-           connect_options: [timeout: half],
-           into: capped(max_bytes)
-         ) do
-      {:ok, %{status: 200, body: body}} when is_binary(body) and byte_size(body) <= max_bytes ->
-        unpack(name, body, key)
+    case request("/packages/#{name}", opts) do
+      {:ok, %{status: 200, body: body} = response}
+      when is_binary(body) and byte_size(body) <= max_bytes ->
+        unpack(name, body, Map.get(response, :headers, %{}), opts)
 
       {:ok, %{status: 200}} ->
         unavailable(name, "over #{max_bytes} bytes")
@@ -129,6 +120,41 @@ defmodule NccAgent.HexRegistry do
     end
   end
 
+  # `compressed: false`, `decode_body: false`: `:hex_core` gunzips itself.
+  # No redirect: the resource is served from repo.hex.pm and nowhere else.
+  # The body is capped while it streams in, and again by the callers for a
+  # client that ignores `:into`.
+  defp request(path, opts) do
+    client = Keyword.get(opts, :client, Req)
+    half = div(Compatibility.HexCache.lookup_timeout_ms(), 2)
+    max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
+
+    client.get("#{@repo_url}#{path}",
+      compressed: false,
+      decode_body: false,
+      retry: false,
+      redirect: false,
+      receive_timeout: half,
+      connect_options: [timeout: half],
+      into: capped(max_bytes)
+    )
+  end
+
+  # hex.pm's key lists, for `Compatibility.HexRootKeys`: the same request
+  # and cap as the package resource.
+  defp key_list(path, opts) do
+    max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
+
+    case request(path, opts) do
+      {:ok, %{status: 200, body: body}} when is_binary(body) and byte_size(body) <= max_bytes ->
+        {:ok, body}
+
+      other ->
+        Logger.warning("Hex registry #{path}: #{inspect(other, limit: 5)}")
+        {:error, :hex_registry_unavailable}
+    end
+  end
+
   defp capped(max_bytes) do
     fn {:data, data}, {req, resp} ->
       body = if is_binary(resp.body), do: resp.body <> data, else: data
@@ -139,17 +165,22 @@ defmodule NccAgent.HexRegistry do
     end
   end
 
-  # A bad signature is an error tuple; a body that is not gzip raises.
-  defp unpack(name, body, key) do
-    case :hex_registry.unpack_package(body, "hexpm", name, key) do
+  # Every refusal, a failed fetch of the key lists included, is "ask later".
+  defp unpack(name, body, headers, opts) do
+    verify_opts =
+      opts
+      |> Keyword.take([:root_keys, :root_threshold, :min_key_list_version, :now])
+      |> Keyword.put(:on_revoked, &flush/0)
+
+    get = &key_list(&1, opts)
+
+    case Compatibility.HexRootKeys.unpack({:package, name}, body, headers, get, verify_opts) do
       {:ok, %{releases: releases}} ->
         {:ok, Map.new(releases, &{&1.version, hex(Map.get(&1, :outer_checksum))})}
 
       {:error, reason} ->
         unavailable(name, inspect(reason))
     end
-  rescue
-    e -> unavailable(name, Exception.message(e))
   end
 
   defp hex(<<_::256>> = bytes), do: Base.encode16(bytes, case: :lower)

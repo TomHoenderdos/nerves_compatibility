@@ -29,7 +29,9 @@ defmodule NccWorker.HexHome do
   Hex 2.6 renamed that file: it writes `cache.bin` (a header, a CRC32 and one
   term, replaced by rename), reads `cache.ets` only when there is no
   `cache.bin`, and leaves `cache.ets` where it is; 2.5 and earlier read and
-  write only `cache.ets`, an ETS file. Both are seeded and published, each
+  write only `cache.ets`, an ETS file. Hex 2.8, the first to verify hex.pm's
+  registry with root keys, keeps `cache.bin` in the same format and stores
+  the key lists in it too. Both are seeded and published, each
   under its own name and never under the other's, so a Hex only ever finds
   the format it reads. Sharing only `cache.ets` after the image moved to 2.6
   shared nothing: every target fetched the whole registry again. The image
@@ -61,7 +63,7 @@ defmodule NccWorker.HexHome do
   # Hex release line => the registry cache it reads and writes, from
   # `Hex.Registry.Server`'s `@filename`. Add a line only after reading that
   # release's source.
-  @registry_by_hex %{{2, 5} => "cache.ets", {2, 6} => "cache.bin"}
+  @registry_by_hex %{{2, 5} => "cache.ets", {2, 6} => "cache.bin", {2, 8} => "cache.bin"}
   # Newest first: the file the pinned Hex uses leads.
   @registries ["cache.bin", "cache.ets"]
   @config "hex.config"

@@ -26,7 +26,7 @@ ARG NERVES_BOOTSTRAP_VERSION=1.17.4
 # Hex is pinned, not the latest: 2.6 renamed its registry cache, which
 # NccWorker.HexHome shares between targets by name. Bump it together with
 # HexHome.registry_file/1 (NccWorker.DockerfileTest checks the two agree).
-ARG HEX_VERSION=2.6.0
+ARG HEX_VERSION=2.8.0
 RUN mix local.hex ${HEX_VERSION} --force && \
     mix local.rebar --force && \
     mix archive.install hex nerves_bootstrap ${NERVES_BOOTSTRAP_VERSION} --force && \

@@ -135,6 +135,7 @@ defmodule NccWorker.HexHomeTest do
   end
 
   test "knows the registry file of the Hex versions it was checked against" do
+    assert HexHome.registry_file("2.8.0") == {:ok, "cache.bin"}
     assert HexHome.registry_file("2.6.0") == {:ok, "cache.bin"}
     assert HexHome.registry_file("2.5.1") == {:ok, "cache.ets"}
     assert HexHome.registry_file("2.7.0") == :error

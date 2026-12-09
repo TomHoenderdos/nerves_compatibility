@@ -11,8 +11,9 @@ defmodule Portal.HexRegistry do
   API and cost hex.pm nothing.
 
   The protocol is [registry v2][spec]. Each resource is a gzipped, signed
-  protobuf; `:hex_core` verifies the signature against hex.pm's public key and
-  decodes it, so nothing here parses protobuf by hand.
+  protobuf; `Compatibility.HexRootKeys` verifies it with hex.pm's root keys
+  and its signed key lists, and `:hex_core` decodes it, so nothing here
+  parses protobuf by hand.
 
   [spec]: https://github.com/hexpm/specifications/blob/main/registry-v2.md
 
@@ -41,7 +42,6 @@ defmodule Portal.HexRegistry do
   require Logger
 
   @repo_url "https://repo.hex.pm"
-  @repository "hexpm"
 
   @typedoc "One registry package: the newest version published, and when it last changed."
   @type entry :: %{
@@ -53,12 +53,13 @@ defmodule Portal.HexRegistry do
   @doc """
   Fetch and decode the whole registry.
 
-  Both options exist so the decode and join can be exercised against a locally
-  built registry. Neither is passed by anything in the application, and the
-  defaults are the real client and hex.pm's own key:
+  These options exist so the decode and join can be exercised against a
+  locally built registry. None is passed by anything in the application, and
+  the defaults are the real client and hex.pm's own root keys:
 
     * `:client` - HTTP client module exposing `get/2` (default `Req`).
-    * `:public_key` - key the signature is checked against (default hex.pm's).
+    * `:root_keys`, `:root_threshold`, `:min_key_list_version`, `:now` - for
+      `Compatibility.HexRootKeys.unpack/5` (default hex.pm's).
 
   `all_versions: true` adds `versions` (every release, ascending, as
   `/versions` lists them) and `retired` (the retired ones) to each entry, for
@@ -68,13 +69,12 @@ defmodule Portal.HexRegistry do
   @spec snapshot(keyword()) :: {:ok, [entry()]} | {:error, term()}
   def snapshot(opts \\ []) do
     client = Keyword.get(opts, :client, Req)
-    key = Keyword.get(opts, :public_key, public_key())
     all? = Keyword.get(opts, :all_versions, false)
 
-    with {:ok, names_body} <- fetch(client, "/names"),
-         {:ok, versions_body} <- fetch(client, "/versions"),
-         {:ok, names} <- unpack(:names, names_body, key),
-         {:ok, versions} <- unpack(:versions, versions_body, key) do
+    with {:ok, names_response} <- fetch(client, "/names"),
+         {:ok, versions_response} <- fetch(client, "/versions"),
+         {:ok, names} <- unpack(:names, names_response, client, opts),
+         {:ok, versions} <- unpack(:versions, versions_response, client, opts) do
       {:ok, join(names, versions, all?)}
     end
   end
@@ -90,8 +90,8 @@ defmodule Portal.HexRegistry do
            decode_body: false,
            receive_timeout: 30_000
          ) do
-      {:ok, %{status: 200, body: body}} when is_binary(body) ->
-        {:ok, body}
+      {:ok, %{status: 200, body: body} = response} when is_binary(body) ->
+        {:ok, {body, Map.get(response, :headers, %{})}}
 
       {:ok, %{status: status}} ->
         Logger.warning("Hex registry #{path} failed: HTTP #{status}")
@@ -103,31 +103,30 @@ defmodule Portal.HexRegistry do
     end
   end
 
-  # Wrapped in try/rescue because the failure is not uniform: a bad signature
-  # comes back as `{:error, :unverified}`, but a body that is not valid gzip
-  # raises out of `:zlib` instead. A truncated CDN response should defer the
-  # check to the next tick, not crash the worker.
-  defp unpack(resource, body, key) do
-    unpacker =
-      case resource do
-        :names -> &:hex_registry.unpack_names/3
-        :versions -> &:hex_registry.unpack_versions/3
-      end
+  # The key lists come through `fetch/2` too, with the same options. A
+  # failed fetch of them is reported as unavailable; any other refusal, a
+  # body that is not gzip included, as undecodable, so a truncated CDN
+  # response defers the check to the next tick rather than crashing the
+  # worker.
+  defp unpack(resource, {body, headers}, client, opts) do
+    get = fn path ->
+      with {:ok, {key_list, _headers}} <- fetch(client, path), do: {:ok, key_list}
+    end
 
-    case unpacker.(body, @repository, key) do
+    case Compatibility.HexRootKeys.unpack(resource, body, headers, get, verify_options(opts)) do
       {:ok, %{packages: packages}} -> {:ok, packages}
+      {:error, :key_list_unavailable} -> {:error, :hex_registry_unavailable}
       {:error, reason} -> registry_error(resource, reason)
     end
-  rescue
-    error -> registry_error(resource, error)
   end
+
+  defp verify_options(opts),
+    do: Keyword.take(opts, [:root_keys, :root_threshold, :min_key_list_version, :now])
 
   defp registry_error(resource, reason) do
     Logger.warning("Hex registry /#{resource} did not decode: #{inspect(reason)}")
     {:error, :hex_registry_undecodable}
   end
-
-  defp public_key, do: Compatibility.HexRegistryKey.pem()
 
   defp join(names, versions, all?) do
     updated = Map.new(names, &{&1.name, timestamp(&1)})

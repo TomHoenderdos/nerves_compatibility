@@ -5,8 +5,10 @@ defmodule Portal.HexDeps do
   This is the per-package resource of [registry v2][spec], the same signed,
   gzipped protobuf protocol `Portal.HexRegistry` reads for `/names` and
   `/versions`, and it is served from the CDN for the same reason: Hex's team
-  asked the project to poll the repository, not the API. `:hex_core` verifies
-  the signature and decodes; nothing here parses protobuf.
+  asked the project to poll the repository, not the API.
+  `Compatibility.HexRootKeys` verifies it with hex.pm's root keys and
+  `:hex_core` decodes it; nothing here parses protobuf. A key revoked by
+  hex.pm's key lists empties the cache below.
 
   [spec]: https://github.com/hexpm/specifications/blob/main/registry-v2.md
 
@@ -63,9 +65,10 @@ defmodule Portal.HexDeps do
   @doc """
   Every release of `name`, oldest first, with its dependencies.
 
-  Options: `:client` (module exposing `get/2`, default `Req`), `:public_key`
-  (default hex.pm's), `:cache` (default `true`). The first two exist for tests,
-  as in `Portal.HexRegistry.snapshot/1`. `:receive_timeout` (default 30 s) and
+  Options: `:client` (module exposing `get/2`, default `Req`), `:root_keys`,
+  `:root_threshold`, `:min_key_list_version` and `:now` (default hex.pm's
+  root keys), `:cache` (default `true`). All but the last exist for tests, as
+  in `Portal.HexRegistry.snapshot/1`. `:receive_timeout` (default 30 s) and
   `:retry` (default Req's) and `:connect_options` pass through to the
   request, for a caller with someone waiting on the answer.
   `:negative_cache` (default `false`) also keeps an error for the TTL and
@@ -261,31 +264,12 @@ defmodule Portal.HexDeps do
   end
 
   defp fetch(name, opts) do
-    client = Keyword.get(opts, :client, Req)
-    key = Keyword.get(opts, :public_key, public_key())
-
-    # `compressed: false` and `decode_body: false` for the reason documented in
-    # `Portal.HexRegistry`: `:hex_core` gunzips the body itself.
-    # No redirect: the resource is served from repo.hex.pm and nowhere else.
-    # The body is capped while it streams in (`capped/1`), and again here for
-    # a client that ignores `:into`.
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
 
-    request_opts =
-      Keyword.merge(
-        [
-          compressed: false,
-          decode_body: false,
-          receive_timeout: 30_000,
-          redirect: false,
-          into: capped(max_bytes)
-        ],
-        Keyword.take(opts, [:receive_timeout, :retry, :connect_options])
-      )
-
-    case client.get("#{@repo_url}/packages/#{name}", request_opts) do
-      {:ok, %{status: 200, body: body}} when is_binary(body) and byte_size(body) <= max_bytes ->
-        unpack(name, body, key)
+    case request("/packages/#{name}", opts) do
+      {:ok, %{status: 200, body: body} = response}
+      when is_binary(body) and byte_size(body) <= max_bytes ->
+        unpack(name, body, Map.get(response, :headers, %{}), opts)
 
       {:ok, %{status: 200}} ->
         Logger.warning("Hex registry /packages/#{name} is over #{max_bytes} bytes")
@@ -306,6 +290,46 @@ defmodule Portal.HexDeps do
     end
   end
 
+  # `compressed: false` and `decode_body: false` for the reason documented in
+  # `Portal.HexRegistry`: `:hex_core` gunzips the body itself.
+  # No redirect: the resource is served from repo.hex.pm and nowhere else.
+  # The body is capped while it streams in (`capped/1`), and again by the
+  # callers for a client that ignores `:into`.
+  defp request(path, opts) do
+    client = Keyword.get(opts, :client, Req)
+    max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
+
+    request_opts =
+      Keyword.merge(
+        [
+          compressed: false,
+          decode_body: false,
+          receive_timeout: 30_000,
+          redirect: false,
+          into: capped(max_bytes)
+        ],
+        Keyword.take(opts, [:receive_timeout, :retry, :connect_options])
+      )
+
+    client.get("#{@repo_url}#{path}", request_opts)
+  end
+
+  # hex.pm's key lists (`keys/intermediate`, `keys/signing`), for
+  # `Compatibility.HexRootKeys`: the same request, cap and timeouts as the
+  # package resource.
+  defp key_list(path, opts) do
+    max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
+
+    case request(path, opts) do
+      {:ok, %{status: 200, body: body}} when is_binary(body) and byte_size(body) <= max_bytes ->
+        {:ok, body}
+
+      other ->
+        Logger.warning("Hex registry #{path} failed: #{inspect(other, limit: 5)}")
+        {:error, :hex_registry_unavailable}
+    end
+  end
+
   @doc false
   # A Req `:into` that collects the body and stops the download once it is
   # over `max_bytes`, leaving `:too_large` as the body.
@@ -320,21 +344,28 @@ defmodule Portal.HexDeps do
     end
   end
 
-  # try/rescue for the same reason as `Portal.HexRegistry.unpack/3`: a bad
-  # signature is an error tuple, but a body that is not gzip raises in `:zlib`.
-  defp unpack(name, body, key) do
-    case :hex_registry.unpack_package(body, @repository, name, key) do
+  # A failed fetch of the key lists is an outage; any other refusal (a bad
+  # signature, a body that is not gzip, a file for another package) is
+  # undecodable.
+  defp unpack(name, body, headers, opts) do
+    verify_opts =
+      opts
+      |> Keyword.take([:root_keys, :root_threshold, :min_key_list_version, :now])
+      |> Keyword.put(:on_revoked, &flush/0)
+
+    get = &key_list(&1, opts)
+
+    case Compatibility.HexRootKeys.unpack({:package, name}, body, headers, get, verify_opts) do
       {:ok, %{releases: releases}} ->
         {:ok, Enum.map(releases, &normalise/1)}
+
+      {:error, :key_list_unavailable} ->
+        {:error, :hex_registry_unavailable}
 
       {:error, reason} ->
         Logger.warning("Hex registry /packages/#{name} did not decode: #{inspect(reason)}")
         {:error, :hex_registry_undecodable}
     end
-  rescue
-    error ->
-      Logger.warning("Hex registry /packages/#{name} did not decode: #{inspect(error)}")
-      {:error, :hex_registry_undecodable}
   end
 
   # Optional protobuf fields are simply absent from the decoded map. An absent
@@ -378,8 +409,6 @@ defmodule Portal.HexDeps do
   # 32 bytes in the protobuf; anything else is no checksum Hex could match.
   defp checksum_hex(<<_::256>> = bytes), do: Base.encode16(bytes, case: :lower)
   defp checksum_hex(_other), do: nil
-
-  defp public_key, do: Compatibility.HexRegistryKey.pem()
 
   defp now, do: System.system_time(:second)
 end

@@ -6,12 +6,13 @@ defmodule Portal.NativeClosureTest do
 
   use ExUnit.Case, async: true
 
+  alias Compatibility.Test.HexRepo
   alias Portal.NativeClosure
 
-  setup_all do
-    private = :public_key.generate_key({:rsa, 2048, 65_537})
-    public = {:RSAPublicKey, elem(private, 2), elem(private, 3)}
-    %{private: private, public: public}
+  setup do
+    repo = HexRepo.new()
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    %{repo: repo, root_keys: HexRepo.options(repo)[:root_keys]}
   end
 
   defmodule Client do
@@ -35,9 +36,9 @@ defmodule Portal.NativeClosureTest do
         end)
 
       body =
-        :hex_registry.build_package(
+        HexRepo.build_package(
           %{name: name, repository: "hexpm", releases: releases},
-          context.private
+          context.repo
         )
 
       Process.put({:body, "/packages/#{name}"}, body)
@@ -57,7 +58,9 @@ defmodule Portal.NativeClosureTest do
   defp classify(name, version, context) do
     NativeClosure.classify(name, version,
       client: Client,
-      public_key: context.public,
+      root_keys: context.root_keys,
+      root_threshold: 1,
+      min_key_list_version: 0,
       cache: false
     )
   end
@@ -264,7 +267,9 @@ defmodule Portal.NativeClosureTest do
     report =
       NativeClosure.dry_run(["pure", "nif", "down", "gone"],
         client: Client,
-        public_key: context.public,
+        root_keys: context.root_keys,
+        root_threshold: 1,
+        min_key_list_version: 0,
         cache: false
       )
 

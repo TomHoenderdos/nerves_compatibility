@@ -1,27 +1,24 @@
 defmodule NccAgent.HexRegistryTest do
   @moduledoc """
-  Fixtures are registry package resources built with
-  `:hex_registry.build_package/2` and signed with a key generated here, as in
-  `Portal.HexDepsTest`, so the gzip, signature check and decode run exactly
-  as against the real repository.
+  Fixtures are registry package resources built and signed by a local key
+  hierarchy (`Compatibility.Test.HexRepo`), as in `Portal.HexDepsTest`, so
+  the gzip, the root-key verification and the decode run exactly as against
+  the real repository.
   """
   use ExUnit.Case, async: false
 
   @moduletag :capture_log
 
+  alias Compatibility.Test.HexRepo
   alias NccAgent.HexRegistry
 
   @outer :crypto.hash(:sha256, "jason tarball")
 
-  setup_all do
-    private = :public_key.generate_key({:rsa, 2048, 65_537})
-    public = {:RSAPublicKey, elem(private, 2), elem(private, 3)}
-    %{private: private, public: public}
-  end
-
   setup do
     HexRegistry.flush()
-    :ok
+    repo = HexRepo.new()
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    %{repo: repo}
   end
 
   defmodule Client do
@@ -33,17 +30,17 @@ defmodule NccAgent.HexRegistryTest do
       case Process.get({:body, path}) do
         {:error, _reason} = error -> error
         {:status, status} -> {:ok, %{status: status, body: ""}}
+        {body, headers} -> {:ok, %{status: 200, body: body, headers: headers}}
         body when is_binary(body) -> {:ok, %{status: 200, body: body}}
         nil -> {:ok, %{status: 404, body: ""}}
       end
     end
   end
 
-  defp serve(name, releases, key) do
+  defp serve(name, releases, repo, opts \\ []) do
     releases = Enum.map(releases, &Map.merge(%{inner_checksum: <<0::256>>, dependencies: []}, &1))
-
-    body =
-      :hex_registry.build_package(%{name: name, repository: "hexpm", releases: releases}, key)
+    package = %{name: name, repository: "hexpm", releases: releases}
+    body = HexRepo.file(repo, :package, package, opts)
 
     Process.put({:body, "/packages/#{name}"}, body)
   end
@@ -53,11 +50,11 @@ defmodule NccAgent.HexRegistryTest do
       HexRegistry.outer_checksum(
         name,
         version,
-        [client: Client, public_key: ctx.public] ++ opts
+        opts ++ [client: Client] ++ HexRepo.options(ctx.repo)
       )
 
   test "the signed registry's checksum, once per package", ctx do
-    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.private)
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo)
     hex = Base.encode16(@outer, case: :lower)
 
     assert checksum("jason", "1.4.4", ctx) == {:ok, hex}
@@ -67,13 +64,13 @@ defmodule NccAgent.HexRegistryTest do
   end
 
   test "a version the cached resource lacks is asked about once more", ctx do
-    serve("jason", [%{version: "1.4.3", outer_checksum: @outer}], ctx.private)
+    serve("jason", [%{version: "1.4.3", outer_checksum: @outer}], ctx.repo)
     assert {:ok, _} = checksum("jason", "1.4.3", ctx)
 
     serve(
       "jason",
       [%{version: "1.4.3", outer_checksum: @outer}, %{version: "1.4.4", outer_checksum: @outer}],
-      ctx.private
+      ctx.repo
     )
 
     assert {:ok, _} = checksum("jason", "1.4.4", ctx)
@@ -83,7 +80,7 @@ defmodule NccAgent.HexRegistryTest do
   test "an unknown package or a release without a checksum is unknown", ctx do
     assert checksum("nope", "1.0.0", ctx) == {:error, :unknown_release}
 
-    serve("jason", [%{version: "1.4.4"}], ctx.private)
+    serve("jason", [%{version: "1.4.4"}], ctx.repo)
     assert checksum("jason", "1.4.4", ctx) == {:error, :unknown_release}
   end
 
@@ -93,18 +90,53 @@ defmodule NccAgent.HexRegistryTest do
       assert checksum("jason", "1.4.4", ctx) == {:error, :hex_registry_unavailable}
     end
 
-    other = :public_key.generate_key({:rsa, 2048, 65_537})
-    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], other)
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo,
+      signed_by: [HexRepo.key()]
+    )
+
     assert checksum("jason", "1.4.4", ctx) == {:error, :hex_registry_unavailable}
 
-    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.private)
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo)
     assert {:ok, _} = checksum("jason", "1.4.4", ctx)
   end
 
   test "a resource signed by another key is unavailable", ctx do
-    other = :public_key.generate_key({:rsa, 2048, 65_537})
-    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], other)
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo,
+      signed_by: [HexRepo.key()]
+    )
+
     assert checksum("jason", "1.4.4", ctx) == {:error, :hex_registry_unavailable}
+  end
+
+  # hex.pm still fills the old RSA `signature` field; a root-key reader
+  # never reads it.
+  test "a resource signed only with the old RSA key is unavailable", ctx do
+    rsa = :public_key.generate_key({:rsa, 2048, 65_537})
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo, rsa: rsa)
+    assert checksum("jason", "1.4.4", ctx) == {:error, :hex_registry_unavailable}
+  end
+
+  test "key lists that cannot be fetched are unavailable", ctx do
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo)
+    Process.put({:body, "/keys/intermediate"}, {:status, 503})
+    assert checksum("jason", "1.4.4", ctx) == {:error, :hex_registry_unavailable}
+  end
+
+  test "the freshness header reaches the check" do
+    repo = HexRepo.new(freshness: true)
+    Enum.each(HexRepo.key_lists(repo), fn {path, body} -> Process.put({:body, path}, body) end)
+    releases = [%{version: "1.4.4", outer_checksum: @outer, inner_checksum: <<0::256>>}]
+    package = %{name: "jason", repository: "hexpm", releases: releases}
+    body = HexRepo.file(repo, :package, package)
+    opts = [client: Client] ++ HexRepo.options(repo)
+
+    Process.put({:body, "/packages/jason"}, body)
+
+    assert HexRegistry.outer_checksum("jason", "1.4.4", opts) ==
+             {:error, :hex_registry_unavailable}
+
+    Process.put({:body, "/packages/jason"}, {body, HexRepo.headers(repo, :package, package)})
+    assert {:ok, _} = HexRegistry.outer_checksum("jason", "1.4.4", opts)
   end
 
   test "a correctly signed resource for another package name is unavailable", ctx do
@@ -113,10 +145,7 @@ defmodule NccAgent.HexRegistryTest do
     ]
 
     body =
-      :hex_registry.build_package(
-        %{name: "plug", repository: "hexpm", releases: releases},
-        ctx.private
-      )
+      HexRepo.file(ctx.repo, :package, %{name: "plug", repository: "hexpm", releases: releases})
 
     Process.put({:body, "/packages/jason"}, body)
 
@@ -124,7 +153,7 @@ defmodule NccAgent.HexRegistryTest do
   end
 
   test "follows no redirect and refuses a body over the cap", ctx do
-    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.private)
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo)
 
     assert checksum("jason", "1.4.4", ctx, max_bytes: 16) == {:error, :hex_registry_unavailable}
     assert_received {:opts, opts}
@@ -135,7 +164,7 @@ defmodule NccAgent.HexRegistryTest do
   # Without a sweep every package a builder ever promoted stays resident.
   test "storing an answer sweeps expired rows", ctx do
     :ets.insert(HexRegistry, {"stale", %{}, System.system_time(:second) - 1})
-    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.private)
+    serve("jason", [%{version: "1.4.4", outer_checksum: @outer}], ctx.repo)
 
     assert {:ok, _} = checksum("jason", "1.4.4", ctx)
     assert :ets.lookup(HexRegistry, "stale") == []
