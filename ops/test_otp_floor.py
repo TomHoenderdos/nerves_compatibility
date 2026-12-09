@@ -1,0 +1,88 @@
+"""Hold every OTP we build or ship with to the 2026-12-09 security floor.
+
+The OTP security release of 2026-12-09 fixed, among others, an ssl denial
+of service that reaches a TLS server asking for client certificates (the
+mTLS builder endpoint), an x86-64 JIT binary-match bug, and a compiler bug
+whose faulty code stays in every module an affected compiler built until it
+is recompiled. Fixed in OTP 27.3.4.21, 28.5.0.10 and 29.2.
+
+The portal release (ops/build-release.sh's BUILDER) and the ncc_agent
+release (deploy.yml's agent-release job) ship their own ERTS and are
+compiled where they are built, so both pin an OTP at or above the floor of
+its major. So do the toolchain images (the Makefile's TOOLCHAIN_IMAGES),
+whose compiler builds what the portal publishes. Stdlib only, like the rest
+of ops/.
+"""
+
+from pathlib import Path
+import re
+import unittest
+
+
+ROOT = Path(__file__).resolve().parent.parent
+
+# The fixed patch of each OTP major.
+FLOORS = {"27": "27.3.4.21", "28": "28.5.0.10", "29": "29.2"}
+
+
+def parts(version):
+    return [int(p) for p in version.split(".")]
+
+
+def at_floor(version):
+    """Whether `version` (`28.5.0.10`) is at or above its major's floor."""
+    major = version.split(".")[0]
+    floor = FLOORS.get(major)
+    if floor is None:
+        return False
+    v, f = parts(version), parts(floor)
+    n = max(len(v), len(f))
+    return v + [0] * (n - len(v)) >= f + [0] * (n - len(f))
+
+
+def hexpm_otp(image):
+    """The OTP of a `hexpm/elixir:<elixir>-erlang-<otp>-<os>` reference."""
+    match = re.fullmatch(r"hexpm/elixir:[0-9.]+-erlang-([0-9.]+)-[a-z0-9.-]+", image)
+    if not match:
+        raise AssertionError(f"not a pinned hexpm/elixir image: {image}")
+    return match.group(1)
+
+
+class OtpFloorTest(unittest.TestCase):
+    def test_the_floor_check_itself(self):
+        self.assertTrue(at_floor("28.5.0.10"))
+        self.assertTrue(at_floor("28.6"))
+        self.assertTrue(at_floor("29.2"))
+        self.assertTrue(at_floor("29.2.1"))
+        self.assertFalse(at_floor("28.5.0.9"))
+        self.assertFalse(at_floor("29.1.3"))
+        self.assertFalse(at_floor("27.3.4.20"))
+        self.assertFalse(at_floor("26.2.5"))
+
+    def test_the_portal_release_builder_is_at_the_floor(self):
+        script = (ROOT / "ops" / "build-release.sh").read_text()
+        builders = re.findall(r"(?m)^BUILDER=(\S+)$", script)
+        self.assertEqual(len(builders), 1, builders)
+        otp = hexpm_otp(builders[0])
+        self.assertTrue(at_floor(otp), f"build-release.sh builds on OTP {otp}")
+        # A release links against the builder's glibc: both hosts are Ubuntu 24.04.
+        self.assertIn("-ubuntu-noble-", builders[0])
+
+    def test_the_agent_release_pins_an_otp_at_the_floor(self):
+        workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+        job = workflow.split("\n  agent-release:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        otp = re.search(r'otp-version: "([0-9.]+)"', job).group(1)
+        self.assertTrue(at_floor(otp), f"agent-release builds on OTP {otp}")
+        # A loose "28" resolves to whatever is newest on the runner's day.
+        self.assertRegex(job, r"(?m)^\s+version-type: strict$")
+
+    def test_the_agent_and_the_portal_release_share_one_otp(self):
+        script = (ROOT / "ops" / "build-release.sh").read_text()
+        builder = re.search(r"(?m)^BUILDER=(\S+)$", script).group(1)
+        workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+        job = workflow.split("\n  agent-release:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        self.assertEqual(re.search(r'otp-version: "([0-9.]+)"', job).group(1), hexpm_otp(builder))
+
+
+if __name__ == "__main__":
+    unittest.main()

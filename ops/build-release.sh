@@ -50,7 +50,13 @@ if [[ $DEST != "$NCC_INSTALL_DIR"/* ]] || [[ /$DEST/ == */../* ]]; then
   exit 1
 fi
 BUILD_SHA=$(git -C "$SRC" rev-parse HEAD)
-BUILDER=hexpm/elixir:1.20.3-erlang-28.5.0.5-ubuntu-noble-20260810
+# The release ships this image's ERTS, and its compiler builds every module in
+# it, so this OTP is the one the portal runs. It must be at or above the patch
+# of the 2026-12-09 OTP security release (28.5.0.10: the ssl client
+# certificate DoS that reaches the mTLS builder endpoint, the x86-64 JIT
+# binary-match skip, the compiler's literal corruption, which only a
+# recompile fixes). ops/test_otp_floor.py holds every pin to that floor.
+BUILDER=hexpm/elixir:1.20.5-erlang-28.5.0.10-ubuntu-noble-20261120.1
 
 docker run --rm \
   -v "$SRC":/src -w /src \

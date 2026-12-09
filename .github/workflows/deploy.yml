@@ -427,10 +427,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Pinned, not the floating "28": the release ships this ERTS
+      # (include_erts) and every module in it is compiled here, so it must be
+      # at or above the 2026-12-09 OTP security patch (28.5.0.10), and the
+      # same OTP as the portal's release (ops/build-release.sh).
+      # ops/test_otp_floor.py checks both.
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         with:
-          elixir-version: "1.20"
-          otp-version: "28"
+          version-type: strict
+          elixir-version: "1.20.5"
+          otp-version: "28.5.0.10"
       - name: Build release
         env:
           MIX_ENV: prod
