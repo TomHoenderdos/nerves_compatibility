@@ -358,8 +358,7 @@ defmodule Portal.DeterministicTest do
           [Ecto.UUID.dump!(row.id), options]
         )
 
-        {version, log} =
-          with_log(fn -> Portal.ManifestGolden.unchecked(fn -> version(ctx.name) end) end)
+        {version, log} = with_log(fn -> version(ctx.name) end)
 
         assert [%{"build" => build} = listed] = version["builds"], inspect(options)
         refute Map.has_key?(build, "erl_compiler_options")

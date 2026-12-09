@@ -3,10 +3,8 @@ defmodule Portal.ManifestPlacesTest do
   # lists had no render from real rows in the suite (L6 a sibling with
   # inputs to check, L8 a plain foreign sibling, L10 a foreign closure
   # sibling, L15 a checked relocated build, L16 a closure relocated build).
-  # Each test here ingests rows that make one of them, and every render goes
-  # past the golden check (`Portal.ManifestGolden`) as in the rest of the
-  # suite. The assertions name the entry a client sees: its kind, flag and
-  # mode.
+  # Each test here ingests rows that make one of them. The assertions name
+  # the entry a client sees: its kind, flag and mode.
   use Portal.DataCase, async: false
 
   import Portal.PinnedFixtures

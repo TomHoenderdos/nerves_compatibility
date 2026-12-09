@@ -8,7 +8,6 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
 
   import ExUnit.CaptureLog
 
-  alias Portal.{ManifestGolden, ManifestV3}
   alias Portal.Precompiled.ManifestDocument
 
   @at ~U[2026-12-01 10:00:00Z]
@@ -100,7 +99,6 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
 
       {manifest, log} = render(plan)
       assert log == ""
-      assert manifest == plan |> ManifestGolden.V2.render() |> ManifestV3.from_v2()
 
       assert ids(manifest) ==
                ~w(rplain1 rplain2 rchecked1 rchecked2 rclosure1 rclosure2 h1 h2
@@ -110,7 +108,7 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
                   dfplain1 dfplain2 dfchecked1 dfchecked2 dfclosure1 dfclosure2)
     end
 
-    test "a plan with nothing renders nil; versions and updated_at as the format-2 writer's" do
+    test "a plan with nothing renders nil; versions and updated_at come from the plan" do
       assert ManifestDocument.render(plan([])) == nil
 
       plan =
@@ -124,8 +122,8 @@ defmodule Portal.Precompiled.ManifestDocumentTest do
         )
 
       {manifest, ""} = render(plan)
-      assert manifest == plan |> ManifestGolden.V2.render() |> ManifestV3.from_v2()
       assert manifest["format"] == 3
+      assert ids(manifest) |> Enum.sort() == ~w(a h s)
       assert Map.keys(manifest["versions"]) == ["1.0.0", "2.0.0", "3.0.0"]
       assert manifest["updated_at"] == "2026-12-02T10:00:00Z"
     end

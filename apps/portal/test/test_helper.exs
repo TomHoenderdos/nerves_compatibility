@@ -16,6 +16,3 @@ Ecto.Adapters.SQL.Sandbox.mode(Portal.Repo, :manual)
 # the toolchain benchmark (`:benchmark`).
 # Run explicitly with: mix test --only integration (or --only e2e, --only benchmark)
 ExUnit.start(exclude: [:integration, :e2e, :benchmark])
-
-# The golden check of the manifest format 3 change (temporary).
-Portal.ManifestGolden.start()

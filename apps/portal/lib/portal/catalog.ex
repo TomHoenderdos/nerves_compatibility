@@ -3921,10 +3921,7 @@ defmodule Portal.Catalog do
     |> Enum.reject(&(&1.carried_from_run_id in hidden))
   end
 
-  defp manifest(sources) do
-    plan = manifest_plan(sources)
-    plan |> render_manifest() |> observed(plan)
-  end
+  defp manifest(sources), do: sources |> manifest_plan() |> render_manifest()
 
   # What a manifest lists, before it is rendered: the tagged builds
   # (`listed/1`), the host-native builds and the tagged deterministic
@@ -3952,18 +3949,6 @@ defmodule Portal.Catalog do
   end
 
   defp render_manifest(plan), do: Portal.Precompiled.ManifestDocument.render(plan)
-
-  # Test builds only (`apps/portal/config/test.exs`): every render goes
-  # past the golden check of the manifest format change
-  # (`Portal.ManifestGolden`), with the plan it was rendered from. Any other
-  # build compiles the plain clause.
-  case Application.compile_env(:portal, :manifest_observer) do
-    nil ->
-      defp observed(manifest, _plan), do: manifest
-
-    observer ->
-      defp observed(manifest, plan), do: unquote(observer).observe(plan, manifest)
-  end
 
   # The builds a client can match, each tagged with its place (`:plain`,
   # `:checked` with inputs to check, `:closure`), the newest per key within
