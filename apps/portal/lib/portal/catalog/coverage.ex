@@ -41,6 +41,14 @@ defmodule Portal.Catalog.Coverage do
   `repo.hex.pm` (`Portal.HexDeps`); a version whose declarations cannot be
   read is not counted, since nothing shows its build has them.
 
+  A third column, `covered_fixed`, counts only what a client at or past
+  the 2026-12-09 OTP compiler floor takes: a covering build whose compiler
+  (`otp_compiler`, recorded by the build's own run) is on the fixed side of
+  its major's floor (`Portal.Precompiled.OtpFloors.side/2`). Such a client
+  takes no build made before the fix, nor one whose compiler is unknown,
+  so after the fix this column restarts from the builds made since; a
+  report stored before it existed reads it as nil.
+
   Each uncovered package is a gap with the first reason that applies:
 
     * `:no_host_build` - no build of any version on the toolchain, or only
@@ -100,6 +108,8 @@ defmodule Portal.Catalog.Coverage do
           percent: float(),
           covered_with_optional: non_neg_integer(),
           percent_with_optional: float(),
+          covered_fixed: non_neg_integer() | nil,
+          percent_fixed: float() | nil,
           gaps: [gap()]
         }
   @typedoc """
@@ -209,6 +219,8 @@ defmodule Portal.Catalog.Coverage do
       percent: as_float(row["percent"]),
       covered_with_optional: row["covered_with_optional"],
       percent_with_optional: as_float(row["percent_with_optional"]),
+      covered_fixed: row["covered_fixed"],
+      percent_fixed: if(row["percent_fixed"], do: as_float(row["percent_fixed"])),
       gaps: Enum.map(row["gaps"] || [], &gap_from_stored/1)
     }
   end
@@ -309,7 +321,10 @@ defmodule Portal.Catalog.Coverage do
       :status,
       :deps_lock,
       :run_id,
-      :relocation_run_id
+      :relocation_run_id,
+      :otp,
+      :otp_compiler,
+      :otp_compiler_run_id
     ])
     |> Ash.read!(domain: Portal.Catalog)
     |> Enum.group_by(& &1.toolchain)
@@ -326,6 +341,12 @@ defmodule Portal.Catalog.Coverage do
     total = length(packages)
     covered = Enum.count(verdicts, fn {_, _, verdict} -> verdict in [:covered, :without] end)
     with_optional = Enum.count(verdicts, fn {_, _, verdict} -> verdict == :covered end)
+
+    fixed =
+      Enum.count(packages, fn package ->
+        package_builds = builds |> Map.get(package.id, []) |> Enum.filter(&fixed?/1)
+        verdict(package_builds, Map.get(latest, package.id), complete?) in [:covered, :without]
+      end)
 
     gaps =
       for {package, version, verdict} <- verdicts, verdict != :covered do
@@ -344,6 +365,8 @@ defmodule Portal.Catalog.Coverage do
       percent: percent(covered, total),
       covered_with_optional: with_optional,
       percent_with_optional: percent(with_optional, total),
+      covered_fixed: fixed,
+      percent_fixed: percent(fixed, total),
       gaps: gaps
     }
   end
@@ -376,6 +399,14 @@ defmodule Portal.Catalog.Coverage do
   # own run's. The record itself is not read: it can be large.
   defp relocated?(%{relocation_run_id: run_id, run_id: run_id}) when is_binary(run_id), do: true
   defp relocated?(_build), do: false
+
+  # Compiled on the fixed side of its major's floor, by the build's own run
+  # (a major without a floor has one side, which every client takes).
+  defp fixed?(%{otp_compiler: v, otp_compiler_run_id: run, run_id: run, otp: otp})
+       when is_binary(run),
+       do: Portal.Precompiled.OtpFloors.side(v, otp) in [:with, :none]
+
+  defp fixed?(%{otp: otp}), do: Portal.Precompiled.OtpFloors.side(nil, otp) == :none
 
   defp served_verdict(passing, complete?),
     do: if(Enum.any?(passing, complete?), do: :covered, else: :without)

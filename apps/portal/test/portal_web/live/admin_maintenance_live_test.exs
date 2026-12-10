@@ -750,6 +750,8 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
       assert has_element?(view, row)
       assert has_element?(view, row <> ~s( [data-column="covered"]), "50.0%")
       assert has_element?(view, row <> ~s( [data-column="covered_with_optional"]))
+      # Review L3: what a client past the OTP compiler floor takes.
+      assert has_element?(view, row <> ~s( [data-column="covered_fixed"]), "0.0%")
 
       assert has_element?(
                view,

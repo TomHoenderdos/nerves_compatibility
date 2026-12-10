@@ -73,6 +73,9 @@ defmodule Portal.Catalog.CoverageTest do
         deps_lock: Keyword.get(opts, :deps_lock, %{}),
         run_id: Keyword.get(opts, :run_id),
         relocation: Keyword.get(opts, :relocation),
+        otp: Keyword.get(opts, :otp),
+        otp_compiler: Keyword.get(opts, :otp_compiler),
+        otp_compiler_run_id: Keyword.get(opts, :otp_compiler) && Keyword.get(opts, :run_id),
         finished_at: DateTime.utc_now()
       })
       |> Ash.create!(domain: Catalog)
@@ -104,6 +107,48 @@ defmodule Portal.Catalog.CoverageTest do
       versions: versions,
       retired: retired
     }
+  end
+
+  # Review L3: a client with the 2026-12-09 compiler floor takes only a
+  # build known to be compiled on the fixed side; the report shows that
+  # column beside the one every client counts toward.
+  describe "covered for a client at or past the compiler floor" do
+    test "counts only builds compiled at or past the floor of their major" do
+      for {name, opts} <- [
+            {"fixed", [otp: "28", otp_compiler: "28.5.0.10", run_id: "r-fixed"]},
+            {"prefix", [otp: "28", otp_compiler: "28.5.0.2", run_id: "r-prefix"]},
+            {"unknown", [otp: "28", run_id: "r-unknown"]},
+            # Recorded by another run: not the build's own, so unknown.
+            {"stale", [otp: "28", otp_compiler: "28.5.0.10", run_id: "r-stale"]}
+          ] do
+        package!(name, 1_000, ["1.0.0"])
+        build = build!(name, "1.0.0", :pass, opts)
+
+        if name == "stale",
+          do:
+            Repo.query!("UPDATE catalog_toolchain_builds SET run_id = 'other' WHERE id = $1", [
+              Ecto.UUID.dump!(build.id)
+            ])
+      end
+
+      row = report() |> toolchain("1.19/28")
+      assert %{total: 4, covered: 4, covered_fixed: 1, percent_fixed: 25.0} = row
+    end
+
+    test "a report stored before the column reads it as unknown" do
+      package!("jason", 1_000, ["1.4.5"])
+      build!("jason", "1.4.5", :pass, otp: "28", otp_compiler: "28.5.0.10", run_id: "r1")
+      report = report()
+      stored = report |> JSON.encode!() |> JSON.decode!()
+
+      stored =
+        update_in(stored["toolchains"], fn rows ->
+          Enum.map(rows, &Map.drop(&1, ["covered_fixed", "percent_fixed"]))
+        end)
+
+      {:ok, _} = Coverage.store(stored)
+      assert [%{covered_fixed: nil, percent_fixed: nil} | _] = Coverage.latest().report.toolchains
+    end
   end
 
   describe "what counts as covered" do

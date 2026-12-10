@@ -26,6 +26,10 @@ defmodule Portal.Precompiled.OtpFloorsTest do
     # A major without a floor has one side.
     assert OtpFloors.side("26.2.5", "26") == :none
     assert OtpFloors.side(nil, "26") == :none
+
+    # No major to place it in.
+    assert OtpFloors.side("28.5.0.10", nil) == :unknown
+    assert OtpFloors.side("28.5.0.10", 28) == :unknown
   end
 
   # ops/test_otp_floor.py holds the release builders and the toolchain

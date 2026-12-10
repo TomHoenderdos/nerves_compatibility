@@ -1141,6 +1141,12 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                       <th class="n-lt__num">Ranked</th>
                       <th class="n-lt__num">Covered</th>
                       <th class="n-lt__num">With optional deps</th>
+                      <th
+                        class="n-lt__num"
+                        title="Only builds a client at or past the 2026-12-09 OTP compiler fix takes"
+                      >
+                        Fixed compiler
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -1152,6 +1158,13 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                       </td>
                       <td data-column="covered_with_optional" class="n-lt__num">
                         {row.covered_with_optional} ({format_percent(row.percent_with_optional)})
+                      </td>
+                      <td data-column="covered_fixed" class="n-lt__num">
+                        <%= if row.covered_fixed do %>
+                          {row.covered_fixed} ({format_percent(row.percent_fixed)})
+                        <% else %>
+                          –
+                        <% end %>
                       </td>
                     </tr>
                   </tbody>
