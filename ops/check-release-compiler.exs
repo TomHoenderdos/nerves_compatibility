@@ -1,5 +1,9 @@
-# Fails unless every beam of a release was compiled by a compiler at or above
-# MIN_COMPILER: the release's own modules, its dependencies' and Elixir's.
+# Fails unless every beam of a release was compiled by MIN_COMPILER or a
+# compiler that descends from it in OTP's version tree (versions:compare/2,
+# as Portal.Precompiled.OtpFloors.relation/2): the release's own modules, its
+# dependencies' and Elixir's. Of the floor's own series only: a 10.0.x
+# compiler (OTP 29 before 29.2) is no descendant of 9.0.6.5, and nor is 9.0.7,
+# on another branch; neither is known to hold the fix.
 # The 2026-12-09 OTP security release fixed the compiler (CVE-2026-133560),
 # and a module an affected compiler built keeps the faulty code until it is
 # compiled again, so a release built on a fixed OTP with a prebuilt Elixir
@@ -15,7 +19,7 @@
 
 defmodule CheckReleaseCompiler do
   def main([dir, min]) do
-    floor = parts!(min)
+    _ = parts!(min)
 
     otp_apps =
       [to_string(:code.root_dir()), "lib", "*"]
@@ -45,9 +49,9 @@ defmodule CheckReleaseCompiler do
             [{Path.relative_to(beam, dir), "unknown"}]
 
           version ->
-            if compare(parts!(version), floor) == :lt,
-              do: [{Path.relative_to(beam, dir), version}],
-              else: []
+            if holds_fix?(version, min),
+              do: [],
+              else: [{Path.relative_to(beam, dir), version}]
         end
       end)
 
@@ -56,13 +60,16 @@ defmodule CheckReleaseCompiler do
 
     case below do
       [] ->
-        IO.puts("compiler check: #{length(beams)} beams at or above #{min} (OTP's own left out)")
+        IO.puts("compiler check: #{length(beams)} beams compiled by #{min} or a descendant (OTP's own left out)")
 
       list ->
         {shown, rest} = Enum.split(Enum.sort(list), 20)
         for {beam, v} <- shown, do: IO.puts(:stderr, "  #{beam}: compiler #{v}")
         if rest != [], do: IO.puts(:stderr, "  ... and #{length(rest)} more")
-        fail("#{length(list)} of #{length(beams)} beams were compiled below #{min}")
+
+        fail(
+          "#{length(list)} of #{length(beams)} beams were compiled by a compiler not known to hold #{min}"
+        )
     end
   end
 
@@ -87,16 +94,29 @@ defmodule CheckReleaseCompiler do
       else: fail("not a version: #{inspect(v)}")
   end
 
-  defp compare(a, b) do
-    n = max(length(a), length(b))
-    pad = fn l -> l ++ List.duplicate(0, n - length(l)) end
-
-    cond do
-      pad.(a) < pad.(b) -> :lt
-      pad.(a) > pad.(b) -> :gt
-      true -> :eq
-    end
+  # The floor itself or a descendant of it, of the floor's own series.
+  defp holds_fix?(version, floor) do
+    hd(parts!(version)) == hd(parts!(floor)) and
+      relation(parts!(version), parts!(floor)) in [:same, :descendant]
   end
+
+  # OTP's version tree (versions:compare/2): a normal version (at most three
+  # parts) is read with its omitted trailing zeros put back.
+  defp relation(a, b), do: cmp(normal(a), normal(b), length(a) <= 3, length(b) <= 3)
+
+  defp normal(v) when length(v) < 3, do: v ++ List.duplicate(0, 3 - length(v))
+  defp normal(v), do: v
+
+  defp cmp([x | a], [x | b], an, bn), do: cmp(a, b, an, bn)
+  defp cmp([], [], _an, _bn), do: :same
+  defp cmp([], _b, _an, _bn), do: :ancestor
+  defp cmp(_a, [], _an, _bn), do: :descendant
+
+  defp cmp([x | a], [y | _], an, _bn) when x < y,
+    do: if(an or a == [], do: :ancestor, else: :undefined)
+
+  defp cmp([_ | _], [_ | b], _an, bn),
+    do: if(bn or b == [], do: :descendant, else: :undefined)
 
   defp fail(message) do
     IO.puts(:stderr, "compiler check: " <> message)

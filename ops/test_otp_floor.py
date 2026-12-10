@@ -168,9 +168,21 @@ class OtpFloorTest(unittest.TestCase):
                                       capture_output=True, text=True, timeout=120)
 
             self.assertEqual(run(here).returncode, 0, run(here).stderr)
+
+            # Re-review L-b: only the floor's own series, in OTP's version
+            # tree. A compiler of a later series (10.0.x against a 9.0.6.5
+            # floor) or on another branch (9.0.7 against 9.0.6.5) is not
+            # known to hold the fix.
+            major = int(here.split(".")[0])
+            for floor in (f"{major - 1}.0", here.rsplit(".", 1)[0] + ".0.1"
+                          if here.count(".") >= 2 else f"{major}.0.0.1"):
+                other = run(floor)
+                self.assertEqual(other.returncode, 1, f"{here} against {floor}")
+                self.assertIn("not known to hold", other.stderr)
+
             failed = run(here + ".1")
             self.assertEqual(failed.returncode, 1)
-            self.assertIn("compiled below", failed.stderr)
+            self.assertIn("not known to hold", failed.stderr)
 
             # A stripped beam has no compiler record: unknown fails.
             beam = str(next(ebin.glob("*.beam")))
