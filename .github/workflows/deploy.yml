@@ -82,10 +82,10 @@ jobs:
       - name: Validate deployment scripts
         run: |
           # `bash -n a b` parses only `a` (the rest are its arguments): one file per call.
-          for script in ops/deploy.sh ops/deploy-bootstrap.sh ops/blue-green.sh ops/portal-rpc.sh ops/wait-for-checks.sh ops/wait-for-images.sh ops/builder-deploy.sh ops/ssh-deploy.sh ops/deploy-builders.sh ops/images-sync.sh ops/build-release.sh ops/build-reaper.sh apps/ncc_agent/priv/egress.sh apps/ncc_agent/rel/overlays/builder-host-setup.sh ops/remote-builders-golive.sh; do
+          for script in ops/deploy.sh ops/deploy-bootstrap.sh ops/blue-green.sh ops/portal-rpc.sh ops/wait-for-checks.sh ops/wait-for-images.sh ops/builder-deploy.sh ops/ssh-deploy.sh ops/deploy-builders.sh ops/images-sync.sh ops/build-release.sh ops/build-elixir.sh ops/build-reaper.sh apps/ncc_agent/priv/egress.sh apps/ncc_agent/rel/overlays/builder-host-setup.sh ops/remote-builders-golive.sh; do
             bash -n "$script"
           done
-          shellcheck -x ops/deploy.sh ops/deploy-bootstrap.sh ops/blue-green.sh ops/portal-rpc.sh ops/wait-for-checks.sh ops/wait-for-images.sh ops/builder-deploy.sh ops/ssh-deploy.sh ops/deploy-builders.sh ops/images-sync.sh ops/build-release.sh ops/build-reaper.sh apps/ncc_agent/priv/egress.sh apps/ncc_agent/rel/overlays/builder-host-setup.sh ops/remote-builders-golive.sh
+          shellcheck -x ops/deploy.sh ops/deploy-bootstrap.sh ops/blue-green.sh ops/portal-rpc.sh ops/wait-for-checks.sh ops/wait-for-images.sh ops/builder-deploy.sh ops/ssh-deploy.sh ops/deploy-builders.sh ops/images-sync.sh ops/build-release.sh ops/build-elixir.sh ops/build-reaper.sh apps/ncc_agent/priv/egress.sh apps/ncc_agent/rel/overlays/builder-host-setup.sh ops/remote-builders-golive.sh
           python3 -m unittest discover -s ops -p 'test_*.py'
 
   # Publishes what a remote builder needs to mean the same thing as a local
@@ -433,23 +433,35 @@ jobs:
         with:
           persist-credentials: false
       # Pinned, not the floating "28": the release ships this ERTS
-      # (include_erts) and every module in it is compiled here, so it must be
-      # at or above the 2026-12-09 OTP security patch (28.5.0.10), and the
-      # same OTP as the portal's release (ops/build-release.sh).
-      # ops/test_otp_floor.py checks both.
+      # (include_erts), so it must be at or above the 2026-12-09 OTP security
+      # patch (28.5.0.10), and the portal release's OTP (ops/build-release.sh).
+      # OTP only: setup-beam's Elixir is the builds.hex.pm zip, whose modules
+      # an unfixed compiler built, so Elixir is compiled from source on this
+      # OTP below, and every beam of the release is checked against the fixed
+      # compiler (9.0.6.5). ops/test_otp_floor.py checks all of it.
       - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1
         with:
           version-type: strict
-          elixir-version: "1.20.5"
           otp-version: "28.5.0.10"
+      - name: Build Elixir from source
+        env:
+          ELIXIR_TAG: v1.20.5
+          ELIXIR_COMMIT: 4a28692668bef879029291b7ff329a84a1f933bb
+        run: |
+          bash ops/build-elixir.sh "$ELIXIR_TAG" "$ELIXIR_COMMIT" "$RUNNER_TEMP/elixir"
+          echo "$RUNNER_TEMP/elixir/bin" >> "$GITHUB_PATH"
       - name: Build release
         env:
           MIX_ENV: prod
+          MIN_COMPILER: 9.0.6.5
         run: |
           sha="$GITHUB_SHA"
           export NCC_AGENT_VERSION="$(git show -s --format=%ct "$sha").${sha:0:12}"
+          mix local.hex --force
+          mix local.rebar --force
           mix deps.get --only prod
           mix release ncc_agent --overwrite
+          elixir ops/check-release-compiler.exs _build/prod/rel/ncc_agent "$MIN_COMPILER"
           tar -C _build/prod/rel -czf "ncc-agent-${{ matrix.arch }}.tar.gz" ncc_agent
           sha256sum "ncc-agent-${{ matrix.arch }}.tar.gz" > "ncc-agent-${{ matrix.arch }}.tar.gz.sha256"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

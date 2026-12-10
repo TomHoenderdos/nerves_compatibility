@@ -26,7 +26,7 @@ defmodule Portal.Precompiled.OtpFloorsTest do
   test "every configured toolchain has an image in TOOLCHAIN_IMAGES, on its Elixir and OTP" do
     entries =
       Regex.scan(
-        ~r/(ncc-worker:[\w.-]+)=hexpm\/erlang:([\d.]+)-[\w.-]+=v(\d+\.\d+\.\d+)-otp-(\d+)/,
+        ~r/(ncc-worker:[\w.-]+)=hexpm\/erlang:([\d.]+)-[\w.-]+@sha256:[0-9a-f]{64}=v(\d+\.\d+\.\d+)-otp-(\d+)/,
         File.read!(@makefile),
         capture: :all_but_first
       )

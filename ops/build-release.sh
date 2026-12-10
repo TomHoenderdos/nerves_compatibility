@@ -50,17 +50,26 @@ if [[ $DEST != "$NCC_INSTALL_DIR"/* ]] || [[ /$DEST/ == */../* ]]; then
   exit 1
 fi
 BUILD_SHA=$(git -C "$SRC" rev-parse HEAD)
-# The release ships this image's ERTS, and its compiler builds every module in
-# it, so this OTP is the one the portal runs. It must be at or above the patch
-# of the 2026-12-09 OTP security release (28.5.0.10: the ssl client
-# certificate DoS that reaches the mTLS builder endpoint, the x86-64 JIT
-# binary-match skip, the compiler's literal corruption, which only a
-# recompile fixes). ops/test_otp_floor.py holds every pin to that floor.
-BUILDER=hexpm/elixir:1.20.5-erlang-28.5.0.10-ubuntu-noble-20261120.1
+# The release ships this image's ERTS, so this OTP is the one the portal runs.
+# It must be at or above the patch of the 2026-12-09 OTP security release
+# (28.5.0.10: the ssl client certificate DoS that reaches the mTLS builder
+# endpoint, the x86-64 JIT binary-match skip, the compiler's literal
+# corruption). Pinned by its multi-arch index digest, the tag kept for
+# reading. ops/test_otp_floor.py holds every pin to that floor.
+BUILDER=hexpm/erlang:28.5.0.10-ubuntu-noble-20261120.1@sha256:1e47510d33be41c298225b6a9e0d8e0decf5cc7cf7a4d18be2d2947ef676ee75
+# Elixir is compiled from source on that OTP (ops/build-elixir.sh), cached in
+# the checkout's .buildhome per tag, commit and OTP release: a prebuilt Elixir
+# ships modules an unfixed compiler built, which only a recompile fixes. Every
+# beam of the release is then checked against the fixed compiler, 9.0.6.5
+# (ops/check-release-compiler.exs).
+ELIXIR_TAG=v1.20.5
+ELIXIR_COMMIT=4a28692668bef879029291b7ff329a84a1f933bb
+MIN_COMPILER=9.0.6.5
 
 docker run --rm \
   -v "$SRC":/src -w /src \
   -e MIX_ENV=prod -e HOME=/src/.buildhome \
+  -e ELIXIR_TAG="$ELIXIR_TAG" -e ELIXIR_COMMIT="$ELIXIR_COMMIT" -e MIN_COMPILER="$MIN_COMPILER" \
   "$BUILDER" \
   bash -euo pipefail -c '
     # archive.ubuntu.com and security.ubuntu.com answer plain HTTP from these
@@ -77,6 +86,8 @@ docker run --rm \
     # every HTTPS call to hex.pm dies on :no_cacerts_found without this.
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends ca-certificates git build-essential >/dev/null
+    bash ops/build-elixir.sh "$ELIXIR_TAG" "$ELIXIR_COMMIT" "/src/.buildhome/elixir/$ELIXIR_TAG"
+    export PATH="/src/.buildhome/elixir/$ELIXIR_TAG/bin:$PATH"
     mix local.hex --force >/dev/null
     mix local.rebar --force >/dev/null
 
@@ -118,6 +129,7 @@ docker run --rm \
     mix assets.setup
     mix assets.deploy
     mix release portal --overwrite
+    elixir ops/check-release-compiler.exs _build/prod/rel/portal "$MIN_COMPILER"
   '
 
 rm -rf "$DEST"

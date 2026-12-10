@@ -20,7 +20,10 @@ defmodule NervesCompatibility.MixProject do
     [
       portal: [
         applications: [compatibility: :permanent, portal: :permanent],
-        include_executables_for: [:unix]
+        include_executables_for: [:unix],
+        # Each beam keeps its compiler record, which
+        # ops/check-release-compiler.exs reads (the 2026-12-09 OTP compiler fix).
+        strip_beams: [keep: ["CInf"]]
       ],
       # The remote builder agent: ships its own ERTS so a builder host needs
       # only Docker, not an Erlang install.
@@ -30,6 +33,8 @@ defmodule NervesCompatibility.MixProject do
         applications: [compatibility: :permanent, ncc_agent: :permanent, hex_core: :load],
         include_executables_for: [:unix],
         include_erts: true,
+        # As the portal's: the compiler check reads each beam's record.
+        strip_beams: [keep: ["CInf"]],
         # env.sh.eex, plus overlays/ (the systemd unit, the env example)
         # copied into the release root.
         rel_templates_path: "apps/ncc_agent/rel"

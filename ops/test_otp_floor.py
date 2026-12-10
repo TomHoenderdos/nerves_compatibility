@@ -16,7 +16,9 @@ of ops/.
 
 from pathlib import Path
 import re
+import shutil
 import subprocess
+import tempfile
 import unittest
 
 
@@ -42,12 +44,27 @@ def at_floor(version):
     return v + [0] * (n - len(v)) >= f + [0] * (n - len(f))
 
 
+# The compiler application of each fixed release.
+COMPILERS = {"27": "8.6.1.9", "28": "9.0.6.5", "29": "10.0.9"}
+
+# The Elixir the releases compile from source, and the commit its tag names
+# (builds.hex.pm builds/elixir/builds.txt).
+RELEASE_ELIXIR = ("v1.20.5", "4a28692668bef879029291b7ff329a84a1f933bb")
+
+DIGEST = r"@sha256:[0-9a-f]{64}"
+
+
 def hexpm_otp(image):
-    """The OTP of a `hexpm/elixir:<elixir>-erlang-<otp>-<os>` reference."""
-    match = re.fullmatch(r"hexpm/elixir:[0-9.]+-erlang-([0-9.]+)-[a-z0-9.-]+", image)
+    """The OTP of a `hexpm/erlang:<otp>-<os>@sha256:<digest>` reference."""
+    match = re.fullmatch(r"hexpm/erlang:([0-9.]+)-[a-z0-9.-]+" + DIGEST, image)
     if not match:
-        raise AssertionError(f"not a pinned hexpm/elixir image: {image}")
+        raise AssertionError(f"not a digest-pinned hexpm/erlang image: {image}")
     return match.group(1)
+
+
+def agent_job():
+    workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
+    return workflow.split("\n  agent-release:\n", 1)[1].split("\n  publish:\n", 1)[0]
 
 
 class OtpFloorTest(unittest.TestCase):
@@ -71,8 +88,7 @@ class OtpFloorTest(unittest.TestCase):
         self.assertIn("-ubuntu-noble-", builders[0])
 
     def test_the_agent_release_pins_an_otp_at_the_floor(self):
-        workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
-        job = workflow.split("\n  agent-release:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        job = agent_job()
         otp = re.search(r'otp-version: "([0-9.]+)"', job).group(1)
         self.assertTrue(at_floor(otp), f"agent-release builds on OTP {otp}")
         # A loose "28" resolves to whatever is newest on the runner's day.
@@ -81,9 +97,63 @@ class OtpFloorTest(unittest.TestCase):
     def test_the_agent_and_the_portal_release_share_one_otp(self):
         script = (ROOT / "ops" / "build-release.sh").read_text()
         builder = re.search(r"(?m)^BUILDER=(\S+)$", script).group(1)
-        workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
-        job = workflow.split("\n  agent-release:\n", 1)[1].split("\n  publish:\n", 1)[0]
+        job = agent_job()
         self.assertEqual(re.search(r'otp-version: "([0-9.]+)"', job).group(1), hexpm_otp(builder))
+
+    # A prebuilt Elixir (setup-beam's, hexpm/elixir's) carries modules a
+    # pre-fix compiler built: both releases compile Elixir from source on the
+    # fixed OTP, and check every beam's compiler before they ship.
+    def test_both_releases_compile_elixir_on_the_fixed_otp_and_check_it(self):
+        tag, commit = RELEASE_ELIXIR
+        script = (ROOT / "ops" / "build-release.sh").read_text()
+        job = agent_job()
+        otp = hexpm_otp(re.search(r"(?m)^BUILDER=(\S+)$", script).group(1))
+        compiler = COMPILERS[otp.split(".")[0]]
+        for name, text in (("build-release.sh", script), ("agent-release", job)):
+            self.assertRegex(text, rf"ELIXIR_TAG(=|: ){re.escape(tag)}\n", name)
+            self.assertRegex(text, rf"ELIXIR_COMMIT(=|: ){commit}\n", name)
+            self.assertRegex(text, rf"MIN_COMPILER(=|: ){re.escape(compiler)}\n", name)
+            self.assertIn('build-elixir.sh "$ELIXIR_TAG" "$ELIXIR_COMMIT" ', text, name)
+            self.assertRegex(text, r'check-release-compiler\.exs _build/prod/rel/\w+ "\$MIN_COMPILER"', name)
+        self.assertNotRegex(job, r"(?m)^\s+elixir-version:", "setup-beam would install a prebuilt Elixir")
+
+    @unittest.skipUnless(shutil.which("elixirc") and shutil.which("elixir"), "needs Elixir")
+    def test_the_compiler_check_fails_below_its_floor(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ebin = root / "rel" / "lib" / "elixir-0" / "ebin"
+            ebin.mkdir(parents=True)
+            (root / "enum.ex").write_text("defmodule Enum do\n  def x, do: 1\nend\n")
+            subprocess.run(["elixirc", "--ignore-module-conflict", "-o", str(ebin), str(root / "enum.ex")],
+                           check=True, capture_output=True, timeout=120)
+            here = subprocess.run(
+                ["erl", "-noshell", "-eval",
+                 'application:load(compiler), {ok, V} = application:get_key(compiler, vsn), '
+                 'io:format("~s", [V]), halt().'],
+                check=True, capture_output=True, text=True, timeout=60).stdout
+            check = ROOT / "ops" / "check-release-compiler.exs"
+
+            def run(floor):
+                return subprocess.run(["elixir", str(check), str(root / "rel"), floor],
+                                      capture_output=True, text=True, timeout=120)
+
+            self.assertEqual(run(here).returncode, 0, run(here).stderr)
+            failed = run(here + ".1")
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn("compiled below", failed.stderr)
+
+            # A stripped beam has no compiler record: unknown fails.
+            beam = str(next(ebin.glob("*.beam")))
+            subprocess.run(["erl", "-noshell", "-eval",
+                            f'{{ok, _}} = beam_lib:strip("{beam}"), halt().'],
+                           check=True, capture_output=True, timeout=60)
+            stripped = run(here)
+            self.assertEqual(stripped.returncode, 1)
+            self.assertIn("compiler unknown", stripped.stderr)
+
+    def test_both_releases_keep_the_compiler_record(self):
+        mix = (ROOT / "mix.exs").read_text()
+        self.assertEqual(mix.count('strip_beams: [keep: ["CInf"]]'), 2)
 
     def test_every_toolchain_image_is_at_the_floor(self):
         out = subprocess.run(["make", "-s", "toolchain-pairs"], cwd=ROOT, check=True,
@@ -94,7 +164,7 @@ class OtpFloorTest(unittest.TestCase):
             match = re.fullmatch(r"ncc-worker:elixir-(\d+\.\d+)-otp-(\d+)", tag)
             self.assertTrue(match, tag)
             minor, major = match.groups()
-            base_otp = re.fullmatch(r"hexpm/erlang:([0-9.]+)-debian-bookworm-\d+-slim", base)
+            base_otp = re.fullmatch(r"hexpm/erlang:([0-9.]+)-debian-bookworm-\d+-slim" + DIGEST, base)
             self.assertTrue(base_otp, f"{tag}: not a pinned hexpm/erlang bookworm slim base: {base}")
             otp = base_otp.group(1)
             self.assertTrue(at_floor(otp), f"{tag} builds on OTP {otp}")

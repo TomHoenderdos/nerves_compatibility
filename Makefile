@@ -10,7 +10,9 @@ export DOCKER_BUILDKIT := 1
 
 # Toolchain images, as space-separated `tag=base=elixir` entries: the worker on
 # a plain Elixir/OTP pair (apps/ncc_worker/Dockerfile.toolchain). Each tag must
-# also be in Portal.Toolchains' images. `base` is a pinned hexpm/erlang image,
+# also be in Portal.Toolchains' images. `base` is a hexpm/erlang image pinned by
+# its multi-arch index digest (the tag kept for reading; CI builds each
+# architecture in its own job, and a tag can be pushed again),
 # `elixir` the Elixir release compiled on it (`v<version>-otp-<major>`), whose
 # commit the Dockerfile pins; without `=elixir` the base's own Elixir is used.
 #
@@ -27,8 +29,8 @@ export DOCKER_BUILDKIT := 1
 # deploy.yml pushes for the commit (ops/builder-deploy.sh), and builds them only
 # when that pull fails.
 TOOLCHAIN_IMAGES := \
-  ncc-worker:elixir-1.20-otp-29=hexpm/erlang:29.2-debian-bookworm-20261123-slim=v1.20.3-otp-29 \
-  ncc-worker:elixir-1.19-otp-28=hexpm/erlang:28.5.0.10-debian-bookworm-20261123-slim=v1.19.3-otp-28
+  ncc-worker:elixir-1.20-otp-29=hexpm/erlang:29.2-debian-bookworm-20261123-slim@sha256:41dd43032c85c6a3b720bd1fb022702497d330b3d66c398e9bce5457c861c87f=v1.20.3-otp-29 \
+  ncc-worker:elixir-1.19-otp-28=hexpm/erlang:28.5.0.10-debian-bookworm-20261123-slim@sha256:a34ac6700128e1d776e91b7d849b422bf6548652cf57a03c89109692757f9ddb=v1.19.3-otp-28
 TOOLCHAIN_SUFFIX :=
 # The commit each toolchain image is built from, as its `ncc.commit` label: a
 # deploy that falls back to a prebuilt image (ops/builder-deploy.sh) accepts
