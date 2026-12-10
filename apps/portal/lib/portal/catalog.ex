@@ -4114,7 +4114,7 @@ defmodule Portal.Catalog do
         "image_digest" => pb.image_digest,
         "variant" => "pinned"
       }
-      |> put_known("otp_compiler", pb.otp_compiler)
+      |> put_known("otp_compiler", own_otp_compiler(pb))
       |> put_declared(pb.declared)
       |> put_manager(pb.manager)
       |> put_pinned_abi_facts(pb)
@@ -4134,6 +4134,7 @@ defmodule Portal.Catalog do
         :elixir,
         :otp,
         :otp_compiler,
+        :otp_compiler_run_id,
         :deps_lock,
         :compile_env
       ])
@@ -4449,7 +4450,7 @@ defmodule Portal.Catalog do
 
     build =
       build
-      |> put_known("otp_compiler", Map.get(tb, :otp_compiler))
+      |> put_known("otp_compiler", own_otp_compiler(tb))
       |> put_variant(tb.variant)
       |> put_config_variant(tb.config_variant)
       |> put_declared(tb.declared)
@@ -4459,6 +4460,14 @@ defmodule Portal.Catalog do
 
     {tb.version, tb.finished_at, Map.merge(files, %{"target" => "pure_elixir", "build" => build})}
   end
+
+  # The release that compiled a toolchain or pinned build, only while the
+  # run that recorded it is the build's own (review M1).
+  defp own_otp_compiler(%{otp_compiler: v, otp_compiler_run_id: run, run_id: run})
+       when is_binary(v) and is_binary(run),
+       do: v
+
+  defp own_otp_compiler(_build), do: nil
 
   # Informational, and only for a world build, which `manifest/1` lists
   # `closure_only` by it: a client matches the build by its `deps`
@@ -4610,6 +4619,7 @@ defmodule Portal.Catalog do
       :elixir,
       :otp,
       :otp_compiler,
+      :otp_compiler_run_id,
       :image_digest,
       :run_id,
       :deps_lock,

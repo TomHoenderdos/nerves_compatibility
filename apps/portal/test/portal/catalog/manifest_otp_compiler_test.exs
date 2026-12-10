@@ -29,7 +29,7 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
 
   describe "Ingestion.otp_compiler/1" do
     test "takes a full release of the run's own OTP major" do
-      for full <- ["28.5.0.10", "28", "28.6"] do
+      for full <- ["28.5.0.10", "28.6", "28.0"] do
         assert Ingestion.otp_compiler(tc(full, "28")) == full
       end
     end
@@ -37,6 +37,9 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
     test "is nil for another major, a malformed or a missing release" do
       for {full, major} <- [
             {"29.2", "28"},
+            # A bare major says nothing about a boundary inside it, and the
+            # client reads it as unknown.
+            {"28", "28"},
             {"28.5.0.10-rc1", "28"},
             {"", "28"},
             {"28..1", "28"},
@@ -63,10 +66,39 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
     assert_api_schema(Catalog.precompiled_manifest(name), "Manifest")
   end
 
+  # Review M1: a release that does not know the column re-ingests the row
+  # under its own run and leaves the value it did not produce: the value
+  # counts only beside the run that recorded it.
+  test "a release recorded by another run is not published" do
+    name = name()
+    tb = ingest_toolchain_build(name, "0.3.0", otp_full: "28.5.0.10")
+    assert tb.otp_compiler_run_id == tb.run_id
+
+    Repo.query!("UPDATE catalog_toolchain_builds SET run_id = 'old-node-run' WHERE id = $1", [
+      Ecto.UUID.dump!(tb.id)
+    ])
+
+    assert [%{"build" => build}] = builds(name)
+    refute Map.has_key?(build, "otp_compiler")
+  end
+
+  test "a pinned build's release recorded by another run is not published" do
+    name = PinnedFixtures.unique()
+    {:ok, row} = PinnedFixtures.ingest(name, PinnedFixtures.pins(name), otp_full: "28.5.0.10")
+    assert row.otp_compiler_run_id == row.run_id
+
+    Repo.query!("UPDATE catalog_pinned_builds SET run_id = 'old-node-run' WHERE id = $1", [
+      Ecto.UUID.dump!(row.id)
+    ])
+
+    assert [%{"build" => build}] = builds(name)
+    refute Map.has_key?(build, "otp_compiler")
+  end
+
   test "a build without the release renders no key" do
     name = name()
     tb = ingest_toolchain_build(name, "0.3.0")
-    assert tb.otp_compiler == nil
+    assert tb.otp_compiler == nil and tb.otp_compiler_run_id == nil
     assert [%{"build" => build}] = builds(name)
     refute Map.has_key?(build, "otp_compiler")
   end
@@ -89,7 +121,8 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
     name = name()
     ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.2")
     tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.19.0"), otp_full: "28.5.0.10")
-    assert [%{"otp_compiler" => "28.5.0.2"}] = tb.earlier_builds
+    assert [%{"otp_compiler" => "28.5.0.2", "otp_compiler_run_id" => run}] = tb.earlier_builds
+    assert run == hd(tb.earlier_builds)["run_id"]
 
     by_lock =
       Map.new(builds(name), fn %{"build" => b} ->

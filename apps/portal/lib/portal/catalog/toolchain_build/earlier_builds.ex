@@ -68,6 +68,7 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
     :elixir,
     :otp,
     :otp_compiler,
+    :otp_compiler_run_id,
     :image_digest,
     :run_id,
     :deps_lock,

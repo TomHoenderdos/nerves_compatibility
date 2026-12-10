@@ -82,6 +82,7 @@ defmodule Portal.Catalog.ToolchainBuild do
     :elixir,
     :otp,
     :otp_compiler,
+    :otp_compiler_run_id,
     :image_digest,
     :run_id,
     :deps_lock,
@@ -450,6 +451,13 @@ defmodule Portal.Catalog.ToolchainBuild do
     # with the OTP compiler floors (`Portal.Precompiled.OtpFloors`). nil for a
     # build from before it was recorded.
     attribute :otp_compiler, :string do
+      public?(true)
+    end
+
+    # The run that recorded `otp_compiler`; the manifest publishes the value
+    # only while it is the row's own `run_id` (a release that does not know
+    # the column re-ingests the row and leaves it).
+    attribute :otp_compiler_run_id, :string do
       public?(true)
     end
 

@@ -59,6 +59,7 @@ defmodule Portal.Catalog.PinnedBuild do
     :otp,
     :otp_full,
     :otp_compiler,
+    :otp_compiler_run_id,
     :image_digest,
     :run_id,
     :builder_id,
@@ -186,6 +187,7 @@ defmodule Portal.Catalog.PinnedBuild do
           :otp,
           :otp_full,
           :otp_compiler,
+          :otp_compiler_run_id,
           :image_digest,
           :run_id,
           :package_checksum
