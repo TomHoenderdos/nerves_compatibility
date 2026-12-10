@@ -277,6 +277,108 @@ come from one snapshot of the index: a release is in the read set exactly
 when its definers are in the sets, from the same tarball. Rendered
 for every batch; absent before any release was read. An added field.
 
+`otp_compiler_floors` maps an OTP major (`"28"`) to an OTP release of that
+major (`"28.5.0.10"`) at which the compiler's output changed: the patches of
+the OTP security release of 2026-12-09 (27.3.4.21, 28.5.0.10, 29.2; compiler
+8.6.1.9, 9.0.6.5, 10.0.9), which fixed a compiler bug (CVE-2026-133560) whose
+faulty code stays in every module an affected compiler built until it is
+compiled again. Each entry is a boundary: the client ships these, and an
+entry above every boundary it has for that major adds one; an entry never
+replaces or removes a boundary. A client takes a build only when the release
+that compiled it (`build.otp_compiler`) is known to be on the user's own side
+of every boundary of the major: a build made before the fix never stands in
+for a fixed compile, nor a fixed build for a pre-fix one, and a build whose
+compiler is unknown, or a user whose release cannot be read, misses wherever
+the major has a boundary (`toolchain_otp_compiler`). So the manifest lists one
+build per side (see "What it lists"). In every batch. An added field:
+`version` stays `1`, and a client that does not know it ignores it (the 1.0
+client reads only the keys it knows).
+
+An `etag` header of the SHA256 of the envelope bytes is set, with
+`cache-control: public, max-age=60, must-revalidate`. A request whose
+`If-None-Match` names that tag is answered `304` with no body. The reference
+client, [elixir_precompiled](https://github.com/TomHoenderdos/elixir_precompiled),
+ships a copy of a root as its trust anchor.
+
+### GET /api/precompiled/roots/{version}.json
+
+Returns root `version` exactly as it was signed. Versions run 1, 2, 3, ...
+without a gap, and a published version never changes; `root.json` is the
+highest. They are committed to this repository as
+`apps/portal/priv/precompiled/roots/{version}.json`. A client more than one
+version behind walks them upward, each verifying under the one before it.
+
+Status codes: `200`, `304` (as for `root.json`), `404` for a version that
+does not exist (`cache-control: no-store`).
+
+### GET /api/precompiled/batch.json
+
+Returns the newest signed batch: every package with precompiled files and the SHA256 of its manifest bytes. See Trust.
+
+Response: a signed envelope wrapping:
+
+```json
+{
+  "version": 1,
+  "sequence": 42,
+  "issued": "2026-10-21T00:00:00Z",
+  "expires": "2026-10-28T00:00:00Z",
+  "manifests": {
+    "circuits_gpio": "96b613f9050e8e3fba6639d9695a65386c699ccac6608d2e972f9e25a4fc81a7",
+    "jason": "8a2e..."
+  },
+  "content": ["https://cdn.example"],
+  "systems": "5d1a...",
+  "otp_compiler_floors": {"27": "27.3.4.21", "28": "28.5.0.10", "29": "29.2"}
+}
+```
+
+`manifests` names every package that has a manifest (see "Manifest" below),
+by the SHA256 of its bytes, served at
+`/api/precompiled/manifests/<package>.json` and by that SHA256 at
+`/api/precompiled/manifests/by-sha/<sha256>.json`. A package with files but
+no build a client can match (every build of it lacks a toolchain record,
+dependency lock, package checksum or `compile_env`) has no manifest and is
+not named.
+
+`content`, when present, lists content origins: https URLs that serve this
+API's content-addressed paths under their own prefix
+(`<origin>/files/<sha256>`, `<origin>/manifests/by-sha/<sha256>.json`,
+`<origin>/systems/by-sha/<sha256>.json`,
+`<origin>/release-index/by-sha/<sha256>.json`). It is signed with the rest of
+the payload, so only the portal's key can add an origin. A client may fetch
+those paths there first and must fall back to the source; everything is
+checked against the hashes the batch and manifests name. Its presence also
+says the source serves the by-sha paths. Absent when no origin is
+configured. An added field: `version` stays `1`, and a client that does not
+know it ignores it.
+
+`systems`, when present, is the SHA256 of the systems table bytes, served at
+`/api/precompiled/systems/by-sha/<sha256>.json` (and at each content
+origin's `systems/by-sha/` path). It is rendered for every batch and absent
+while the portal knows no release. Another added field: `version` stays `1`,
+and a client that does not know it ignores it.
+
+`release_index`, when present (S10 round 5, client 0.10.0), is the module
+index per release (`Portal.Catalog.ReleaseIndex`): every release of every Hex
+package the registry lists, read from the sources Mix or rebar3 compiles,
+with the modules our passing builds of it wrote. `{"format": 1, "shards":
+{"00": sha, ..., "ff": sha}, "modules": {module: sha}}`: `shards` holds the
+read releases, in 256 documents by the first byte of the SHA-256 of the
+package name, each `{"format": 1, "shard": "ab", "read": {package:
+[[version, outer_checksum]]}}`, the registry's outer checksum of the tarball
+each release was read from; a lock whose outer checksum for the release
+differs (a release replaced with `mix hex.publish --replace` since) is
+unread to a client, and the index reads a release read in the last three
+hours again when the registry's checksum changes; `modules` holds, for each module a served build's declared
+`probe` item names, `{"format": 1, "module", "definers": {package: [version
+that defines it]}}`. Each is served at
+`/api/precompiled/release-index/by-sha/<sha256>.json` (content-addressed,
+immutable, and at each content origin's `release-index/by-sha/` path). Both
+come from one snapshot of the index: a release is in the read set exactly
+when its definers are in the sets, from the same tarball. Rendered
+for every batch; absent before any release was read. An added field.
+
 `otp_compiler_floors` maps an OTP major (`"28"`) to the lowest OTP release of
 that major (`"28.5.0.10"`) whose compiler a build may come from: the patches
 of the OTP security release of 2026-12-09 (27.3.4.21, 28.5.0.10, 29.2), which
@@ -513,13 +615,13 @@ version, of every kind, and can hold one build per target *and* toolchain:
   `"28.5.0.10"`), on every build kind: toolchain, pinned, deterministic
   sibling, firmware and full-run results, and the foreign and relocated
   builds among them. A host-native build carries it in its own `otp_full`
-  instead. The OTP security release of 2026-12-09 fixed a compiler bug
-  (CVE-2026-133560) whose faulty code stays in every module an affected
-  compiler built, so a client at or past its major's floor in the batch's
-  `otp_compiler_floors` misses a build compiled below that floor, or one
-  without this field, as `toolchain_otp_compiler`. Absent on builds made
-  before it was recorded; such a build is served to clients below the floor
-  only, until it is rebuilt.
+  instead. A client places it on one side of each compiler boundary of its
+  major (the batch's `otp_compiler_floors`) and takes the build only on its
+  own side of every one; a build without this field is on neither side and
+  misses for every user of a major with a boundary (27, 28 and 29), as
+  `toolchain_otp_compiler`. Builds made before it was recorded have it
+  filled from their image where the image is still known, else are absent
+  until rebuilt.
 - `build.native`, `build.portable`, `build.otp_full`, `build.toolchain`,
   `build.elf` — optional, Nerves system builds only, each absent while
   unknown (builds made before they were recorded).
@@ -1045,7 +1147,11 @@ What it lists:
   relocated to, so a later run keeps the install while those paths are the project's and installs
   it again, relocated anew, once they are not (a moved project).
 - One build per target, toolchain (`"<elixir minor>/<otp>"`),
-  `system_version`, `deps` and config variant: the newest wins. A toolchain
+  `system_version`, `deps`, config variant and side of the compiler boundary
+  of its OTP major (`build.otp_compiler`, or a host-native build's
+  `otp_full`: before the 2026-12-09 fix, with it, or unknown): the newest
+  wins. So a build made before the fix and its rebuild after it are both
+  listed, each for the users on its own side. A toolchain
   build with and one without the package's optional dependencies differ in
   `deps`, so both are listed. A toolchain build whose compile read LiveView's
   compile-time config is also made in up to three config variants
@@ -1141,10 +1247,11 @@ build fails as the reason it was not used:
    macros can expand to helpers an earlier one lacks.
 4. **OTP major** — exactly equal. Record layouts from OTP headers
    (`Record.extract`) are baked into the BEAM at compile time and change
-   between majors. Then the compiler floor: a client whose OTP release is at
-   or past its major's `otp_compiler_floors` entry in the batch takes only a
-   build whose `build.otp_compiler` is at or past it too
-   (`toolchain_otp_compiler`).
+   between majors. Then the compiler boundaries: the user's release (read
+   from its `compiler` application's version where the boundary names one,
+   else the full release) and `build.otp_compiler` must be known to be on
+   the same side of every boundary of the major (`otp_compiler_floors`);
+   an unknown side on either misses (`toolchain_otp_compiler`).
 5. **Dependency compile env** — `build.dep_env` equals the env the project
    compiles the dependency under (`env:` on the dep, `prod` when unset).
 6. **Package checksum** — `build.package_checksum` equals the outer checksum
@@ -1382,8 +1489,9 @@ probe codes of client 0.10.0: `probe_definer` ("built where {0} is absent; {1} c
 `probe_otp_app` ("built where OTP application {0} is absent; it is installed here") and
 `probe_unknown` ("built where {0} is absent; cannot tell whether this project supplies it"), and
 client 1.0.0's `closure_unknown` ("the dependency tree Mix loads here is unknown; no closure to
-compare"), and `toolchain_otp_compiler`, a build compiled on an OTP below its major's
-`otp_compiler_floors` entry in the batch. Another code is stored as `unknown`.
+compare"), and `toolchain_otp_compiler` ("built on OTP {0}, {1} the compiler fix in {2};
+running {3}, {4} it": a build and a user on different sides of a compiler boundary of
+`otp_compiler_floors`, or either unknown). Another code is stored as `unknown`.
 
 Limits: 10 requests an hour per client, one budget that every `POST` and
 `DELETE` counts against, refused ones included; and, for `POST` only, 300

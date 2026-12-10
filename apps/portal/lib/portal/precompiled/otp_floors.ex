@@ -8,10 +8,13 @@ defmodule Portal.Precompiled.OtpFloors do
   free of it.
 
   Signed into every batch as `otp_compiler_floors` (`Portal.Precompiled.Batches`,
-  PRECOMPILED_API.md), a map of OTP major to version, so a client can refuse a
-  build compiled below its major's floor (miss reason `toolchain_otp_compiler`)
-  without a client release when a floor moves. A major the map does not name
-  has no floor.
+  PRECOMPILED_API.md), a map of OTP major to version. Each is a boundary
+  (the client ships these and takes a higher batch entry as one more): a
+  client takes a build only when the release that compiled it
+  (`build.otp_compiler`) is known to be on the user's own side of every
+  boundary of the major, both directions, and an unknown side on either
+  misses (`toolchain_otp_compiler`). So the manifest keeps one build per side
+  (`side/2`). A major the map does not name has no boundary.
 
   `ops/test_otp_floor.py` holds the release builders and the toolchain images
   to the same table; change both together.

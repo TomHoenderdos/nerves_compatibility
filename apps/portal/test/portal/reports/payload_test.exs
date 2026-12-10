@@ -186,12 +186,15 @@ defmodule Portal.Reports.PayloadTest do
                 system_info_differs nif_version_differs closure_unknown toolchain_otp_compiler)
   end
 
-  # The OTP security release of 2026-12-09: a build whose compiler is below
-  # its major's floor in the batch's `otp_compiler_floors` misses.
-  test "toolchain_otp_compiler is known and stored as itself" do
-    l = line("jason", "1.4.5", "miss", "toolchain_otp_compiler", ["28.5.0.2", "28.5.0.10"])
+  # The OTP security release of 2026-12-09: a build and a user on different
+  # sides of a compiler boundary, or either unknown. Five arguments, as the
+  # client's "built on OTP {0}, {1} the compiler fix in {2}; running {3},
+  # {4} it".
+  test "toolchain_otp_compiler is known and stored as itself, with its five arguments" do
+    args = ["28.5.0.2", "before", "28.5.0.10", "28.5.0.10", "with"]
+    l = line("jason", "1.4.5", "miss", "toolchain_otp_compiler", args)
     assert {:ok, %{lines: [line]}} = Payload.validate(%{body() | "lines" => [l]})
-    assert line.reason_code == "toolchain_otp_compiler"
+    assert line.reason_code == "toolchain_otp_compiler" and line.reason_args == args
   end
 
   # Client 1.0 (manifest format 3, slice C4): a host run whose dependency

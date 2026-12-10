@@ -290,7 +290,12 @@ config :portal, Portal.Catalog.Cache, ttl_ms: :timer.seconds(60)
 # TOOLCHAIN_IMAGES; 1.20/29 is no longer the firmware image `ncc-worker:local`,
 # whose OTP comes from its Nerves base). `images` is runtime-
 # overridable from NCC_TOOLCHAINS in config/runtime.exs. Bumping
-# `builder_version` makes every toolchain build stale. `max_per_run` caps how
+# `builder_version` makes every toolchain build stale. Bump it only once
+# every node that runs `toolchain` or `toolchain_big` runs the new images
+# (and its NCC_TOOLCHAINS names them): a job carries the version it was
+# queued under, so a node still on an old image would write the new
+# version's rows with the old compiler, and the backlog would count them
+# done. `max_per_run` caps how
 # many builds one toolchain sweep enqueues. `sweep_skip_when_queued` is the
 # cron's top-up guard: an unforced run that finds at least this many
 # ToolchainBuild jobs already available/scheduled/retryable on `:toolchain`

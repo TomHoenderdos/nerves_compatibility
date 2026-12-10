@@ -132,9 +132,9 @@ defmodule PortalWeb.ApiSchemas.BuildInfo do
           type: :string,
           description:
             "Optional: the full OTP release whose compiler built the files, such as " <>
-              "`28.5.0.10`. A client at or past its major's `otp_compiler_floors` entry " <>
-              "in the batch misses a build below it, or without this field. Absent on " <>
-              "builds made before it was recorded."
+              "`28.5.0.10`. A client takes the build only on its own side of every " <>
+              "compiler boundary of its major (the batch's `otp_compiler_floors`); a " <>
+              "build without this field misses for every user of a major with one."
         },
         toolchain: %Schema{
           type: :object,
