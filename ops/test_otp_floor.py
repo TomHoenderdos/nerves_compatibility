@@ -193,6 +193,45 @@ class OtpFloorTest(unittest.TestCase):
             self.assertEqual(stripped.returncode, 1)
             self.assertIn("compiler unknown", stripped.stderr)
 
+    # Re-review L-d: a change of the Elixir/OTP pair (an OTP-only bump
+    # included) leaves no beam an older compiler built in _build/prod.
+    def test_a_new_toolchain_wipes_the_release_build_dir(self):
+        stamp_script = ROOT / "ops" / "release-stamp.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            elixir = root / "elixir"
+            elixir.mkdir()
+            (elixir / ".ncc-built").write_text("v1.20.5 abc 28.5.0.10\n")
+            build = root / "_build" / "prod"
+
+            def run(action):
+                return subprocess.run(["bash", str(stamp_script), action, str(elixir), str(build)],
+                                      capture_output=True, text=True, timeout=10)
+
+            # A build dir from before the stamp existed is wiped.
+            (build / "lib" / "x").mkdir(parents=True)
+            self.assertEqual(run("check").returncode, 0)
+            self.assertFalse(build.exists())
+
+            # Recorded after a release, it is kept while the pair holds.
+            (build / "lib" / "x").mkdir(parents=True)
+            self.assertEqual(run("record").returncode, 0)
+            self.assertEqual(run("check").returncode, 0)
+            self.assertTrue((build / "lib" / "x").exists())
+
+            # An OTP-only bump changes the stamp: wiped.
+            (elixir / ".ncc-built").write_text("v1.20.5 abc 28.5.0.11\n")
+            self.assertEqual(run("check").returncode, 0)
+            self.assertFalse(build.exists())
+
+            # No Elixir stamp at all is an error, never a silent keep.
+            (elixir / ".ncc-built").unlink()
+            self.assertNotEqual(run("check").returncode, 0)
+
+        script = (ROOT / "ops" / "build-release.sh").read_text()
+        self.assertIn('bash ops/release-stamp.sh check "$ELIXIR_HOME" _build/prod', script)
+        self.assertIn('bash ops/release-stamp.sh record "$ELIXIR_HOME" _build/prod', script)
+
     def test_both_releases_keep_the_compiler_record(self):
         mix = (ROOT / "mix.exs").read_text()
         self.assertEqual(mix.count('strip_beams: [keep: ["CInf"]]'), 2)

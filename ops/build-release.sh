@@ -86,8 +86,12 @@ docker run --rm \
     # every HTTPS call to hex.pm dies on :no_cacerts_found without this.
     apt-get update -qq
     apt-get install -y -qq --no-install-recommends ca-certificates git build-essential >/dev/null
-    bash ops/build-elixir.sh "$ELIXIR_TAG" "$ELIXIR_COMMIT" "/src/.buildhome/elixir/$ELIXIR_TAG"
-    export PATH="/src/.buildhome/elixir/$ELIXIR_TAG/bin:$PATH"
+    ELIXIR_HOME="/src/.buildhome/elixir/$ELIXIR_TAG"
+    bash ops/build-elixir.sh "$ELIXIR_TAG" "$ELIXIR_COMMIT" "$ELIXIR_HOME"
+    export PATH="$ELIXIR_HOME/bin:$PATH"
+    # A new Elixir/OTP pair starts from an empty _build/prod, so no beam an
+    # older compiler built survives into the release (ops/release-stamp.sh).
+    bash ops/release-stamp.sh check "$ELIXIR_HOME" _build/prod
     mix local.hex --force >/dev/null
     mix local.rebar --force >/dev/null
 
@@ -130,6 +134,7 @@ docker run --rm \
     mix assets.deploy
     mix release portal --overwrite
     elixir ops/check-release-compiler.exs _build/prod/rel/portal "$MIN_COMPILER"
+    bash ops/release-stamp.sh record "$ELIXIR_HOME" _build/prod
   '
 
 rm -rf "$DEST"
