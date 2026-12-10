@@ -3,10 +3,18 @@
 # `mode: "toolchain"` runs (NccWorker.RunScope). Such a run compiles the
 # package in a `mix new` project on the host only, so this image carries no
 # Nerves system, no nerves_bootstrap and no argus. `make build-toolchains`
-# builds one image per pair in the Makefile's TOOLCHAIN_IMAGES, each from a
-# pinned hexpm/elixir BASE; the main image (Dockerfile) stays the 1.20/29 one.
+# builds one image per entry in the Makefile's TOOLCHAIN_IMAGES, each from a
+# pinned hexpm/erlang BASE and the ELIXIR build installed on it (below). The
+# main image (Dockerfile) is the firmware one; every toolchain, 1.20/29
+# included, is built here.
 ARG BASE
 FROM ${BASE}
+
+# The Elixir to install (`v1.19.3-otp-28`: the release tag and the BASE's OTP
+# major), or empty to use the BASE's own Elixir. Only the releases pinned
+# below are accepted, each at the commit builds.hex.pm lists for its tag
+# (builds/elixir/builds.txt).
+ARG ELIXIR
 
 # The slim images lack a compiler, cmake and git. A package's own build
 # (elixir_make, rebar3 port hooks, cmake-based NIFs, build scripts that ask
@@ -30,6 +38,31 @@ RUN apt-get update && \
       libzstd-dev liblz4-dev libbz2-dev \
       libnl-3-dev libnl-genl-3-dev libsrtp2-dev && \
     rm -rf /var/lib/apt/lists/*
+
+# The Elixir patch is the oldest the client's audience runs (Makefile,
+# TOOLCHAIN_IMAGES); the OTP under it comes from the BASE. Elixir is compiled
+# here, on that OTP, rather than taken prebuilt: a prebuilt Elixir's own
+# modules were compiled by whatever OTP built it, and the 2026-12-09 OTP
+# security release (CVE-2026-133560) leaves an affected compiler's faulty code
+# in every module it built until it is compiled again.
+RUN set -eu; \
+    if [ -n "${ELIXIR}" ]; then \
+      case "${ELIXIR}" in \
+        v1.19.3-otp-28) commit=427d21e410d1846c232d0a0b0e87cce629884dfa ;; \
+        v1.20.3-otp-29) commit=6efe0fc7cb471fa6f92bdde41c7541eb4e968781 ;; \
+        *) echo "no pinned commit for Elixir ${ELIXIR}" >&2; exit 1 ;; \
+      esac; \
+      otp="${ELIXIR##*-otp-}"; \
+      running="$(erl -noshell -eval 'io:format("~s", [erlang:system_info(otp_release)]), halt().')"; \
+      [ "$running" = "$otp" ] || { echo "Elixir ${ELIXIR} on a base of OTP $running" >&2; exit 1; }; \
+      git clone -q --depth 1 --branch "${ELIXIR%-otp-*}" https://github.com/elixir-lang/elixir.git /tmp/elixir; \
+      [ "$(git -C /tmp/elixir rev-parse HEAD)" = "$commit" ] || { echo "Elixir ${ELIXIR} is not at $commit" >&2; exit 1; }; \
+      make -C /tmp/elixir -j"$(nproc)" compile; \
+      make -C /tmp/elixir install PREFIX=/usr/local/elixir; \
+      rm -rf /tmp/elixir; \
+    fi
+
+ENV PATH=/usr/local/elixir/bin:${PATH}
 
 # No user: Portal.Builder runs the container as an arbitrary `--user uid:gid`
 # with HOME=/home/nerves, so the home has to be usable by any uid.

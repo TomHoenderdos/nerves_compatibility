@@ -286,7 +286,9 @@ config :portal, :queue_filter, enabled: false
 config :portal, Portal.Catalog.Cache, ttl_ms: :timer.seconds(60)
 
 # The toolchains packages are built on beyond the firmware run, each with the
-# worker image that carries it (`make build-toolchains`). `images` is runtime-
+# toolchain image that carries it (`make build-toolchains`, the Makefile's
+# TOOLCHAIN_IMAGES; 1.20/29 is no longer the firmware image `ncc-worker:local`,
+# whose OTP comes from its Nerves base). `images` is runtime-
 # overridable from NCC_TOOLCHAINS in config/runtime.exs. Bumping
 # `builder_version` makes every toolchain build stale. `max_per_run` caps how
 # many builds one toolchain sweep enqueues. `sweep_skip_when_queued` is the
@@ -304,7 +306,7 @@ config :portal, Portal.Catalog.Cache, ttl_ms: :timer.seconds(60)
 # send there, so they do not take its cap; new builds still go there.
 config :portal, Portal.Toolchains,
   images: [
-    %{toolchain: "1.20/29", image: "ncc-worker:local"},
+    %{toolchain: "1.20/29", image: "ncc-worker:elixir-1.20-otp-29"},
     %{toolchain: "1.19/28", image: "ncc-worker:elixir-1.19-otp-28"}
   ],
   builder_version: 1,

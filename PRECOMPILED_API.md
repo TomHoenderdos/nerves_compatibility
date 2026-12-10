@@ -226,7 +226,8 @@ Response: a signed envelope wrapping:
     "jason": "8a2e..."
   },
   "content": ["https://cdn.example"],
-  "systems": "5d1a..."
+  "systems": "5d1a...",
+  "otp_compiler_floors": {"27": "27.3.4.21", "28": "28.5.0.10", "29": "29.2"}
 }
 ```
 
@@ -275,6 +276,18 @@ immutable, and at each content origin's `release-index/by-sha/` path). Both
 come from one snapshot of the index: a release is in the read set exactly
 when its definers are in the sets, from the same tarball. Rendered
 for every batch; absent before any release was read. An added field.
+
+`otp_compiler_floors` maps an OTP major (`"28"`) to the lowest OTP release of
+that major (`"28.5.0.10"`) whose compiler a build may come from: the patches
+of the OTP security release of 2026-12-09 (27.3.4.21, 28.5.0.10, 29.2), which
+fixed a compiler bug (CVE-2026-133560) whose faulty code stays in every
+module an affected compiler built until it is compiled again. A client may
+refuse a build compiled on an OTP below its major's floor, as the miss
+reason `toolchain_otp_compiler`; a major the map does not name has no floor.
+It sits in the batch, not in the client, so a floor moves with the next
+batch and no client release. In every batch. An added field: `version`
+stays `1`, and a client that does not know it ignores it (the 1.0 client
+reads only the keys it knows).
 
 An `etag` header of the SHA256 of the envelope bytes (quoted, strong) is set,
 with `cache-control: public, max-age=60, must-revalidate`. Send it back as
@@ -1354,7 +1367,8 @@ probe codes of client 0.10.0: `probe_definer` ("built where {0} is absent; {1} c
 `probe_otp_app` ("built where OTP application {0} is absent; it is installed here") and
 `probe_unknown` ("built where {0} is absent; cannot tell whether this project supplies it"), and
 client 1.0.0's `closure_unknown` ("the dependency tree Mix loads here is unknown; no closure to
-compare"). Another code is stored as `unknown`.
+compare"), and `toolchain_otp_compiler`, a build compiled on an OTP below its major's
+`otp_compiler_floors` entry in the batch. Another code is stored as `unknown`.
 
 Limits: 10 requests an hour per client, one budget that every `POST` and
 `DELETE` counts against, refused ones included; and, for `POST` only, 300

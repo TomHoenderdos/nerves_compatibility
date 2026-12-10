@@ -5,8 +5,10 @@ defmodule Portal.Toolchains do
 
   A toolchain is written `"<elixir major.minor>/<otp major>"`, e.g.
   `"1.19/28"`. The images are built by `make build-toolchains` (the Makefile's
-  `TOOLCHAIN_IMAGES`) beside the main `ncc-worker:local`, which is the 1.20/29
-  one. Configured under `config :portal, Portal.Toolchains`; `config/runtime.exs`
+  `TOOLCHAIN_IMAGES`), each on the oldest Elixir patch the client's audience
+  runs and the newest OTP patch of its major. The firmware image
+  `ncc-worker:local` is none of them: its OTP comes from its Nerves base.
+  Configured under `config :portal, Portal.Toolchains`; `config/runtime.exs`
   replaces `images` from `NCC_TOOLCHAINS` (see `parse/1`).
 
   `builder_version/0` names the build recipe. Bumping it makes every
@@ -198,7 +200,7 @@ defmodule Portal.Toolchains do
 
   @doc """
   Parse `NCC_TOOLCHAINS`: comma-separated `toolchain=image` pairs, e.g.
-  `"1.20/29=ncc-worker:local,1.19/28=ncc-worker:elixir-1.19-otp-28"`.
+  `"1.20/29=ncc-worker:elixir-1.20-otp-29,1.19/28=ncc-worker:elixir-1.19-otp-28"`.
 
   Raises `ArgumentError` naming the offending pair when a pair has no `=`, an
   empty image, a toolchain not shaped like `1.19/28`, or repeats a toolchain,

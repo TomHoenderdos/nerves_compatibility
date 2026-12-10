@@ -164,7 +164,7 @@ defmodule Portal.Reports.PayloadTest do
   end
 
   test "known codes are the shared table" do
-    assert length(Payload.known_codes()) == 71
+    assert length(Payload.known_codes()) == 72
     assert "not_built_target" in Payload.known_codes()
 
     # In the client's table order (`Precompiled.Reason`).
@@ -173,9 +173,9 @@ defmodule Portal.Reports.PayloadTest do
 
     refute "unknown" in Payload.known_codes()
     # Appended: earlier codes keep their place.
-    assert List.last(Payload.known_codes()) == "closure_unknown"
+    assert List.last(Payload.known_codes()) == "toolchain_otp_compiler"
 
-    assert Enum.take(Payload.known_codes(), -27) ==
+    assert Enum.take(Payload.known_codes(), -28) ==
              ~w(platform_define_differs endian_differs os_type_differs triple_differs
                 nif_version_newer origin_unverified deterministic_not_built
                 foreign_priv_target_compiles foreign_priv_target_missing
@@ -183,7 +183,15 @@ defmodule Portal.Reports.PayloadTest do
                 foreign_priv_device relocated_paths relocated_otp relocation_refused
                 relocated_path_spelling relocated_path_ascii relocated_path_envelope
                 config_all_differs closure_source probe_definer probe_otp_app probe_unknown
-                system_info_differs nif_version_differs closure_unknown)
+                system_info_differs nif_version_differs closure_unknown toolchain_otp_compiler)
+  end
+
+  # The OTP security release of 2026-12-09: a build whose compiler is below
+  # its major's floor in the batch's `otp_compiler_floors` misses.
+  test "toolchain_otp_compiler is known and stored as itself" do
+    l = line("jason", "1.4.5", "miss", "toolchain_otp_compiler", ["28.5.0.2", "28.5.0.10"])
+    assert {:ok, %{lines: [line]}} = Payload.validate(%{body() | "lines" => [l]})
+    assert line.reason_code == "toolchain_otp_compiler"
   end
 
   # Client 1.0 (manifest format 3, slice C4): a host run whose dependency

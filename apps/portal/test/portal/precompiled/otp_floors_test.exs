@@ -1,0 +1,49 @@
+defmodule Portal.Precompiled.OtpFloorsTest do
+  # Reads the application's toolchain config, which other tests replace.
+  use ExUnit.Case, async: false
+
+  alias Portal.Precompiled.OtpFloors
+
+  @ops_test Path.expand("../../../../../ops/test_otp_floor.py", __DIR__)
+  @makefile Path.expand("../../../../../Makefile", __DIR__)
+
+  test "the floors are the patches of the 2026-12-09 OTP security release" do
+    assert OtpFloors.floors() == %{"27" => "27.3.4.21", "28" => "28.5.0.10", "29" => "29.2"}
+  end
+
+  # ops/test_otp_floor.py holds the release builders and the toolchain
+  # images to its own copy of the table.
+  test "ops/test_otp_floor.py checks the same table" do
+    [line] = Regex.run(~r/^FLOORS = (\{.*\})$/m, File.read!(@ops_test), capture: :all_but_first)
+    assert JSON.decode!(line) == OtpFloors.floors()
+  end
+
+  # The 1.20/29 toolchain build and a full run's `pure_elixir` result share
+  # one manifest key (Elixir minor and OTP major), so the toolchain image
+  # installs the firmware image's Elixir patch: a newer one would raise the
+  # patch floor its builds reach clients at (a client takes a build made on
+  # x.y.N only on x.y.M >= N).
+  test "every configured toolchain has an image in TOOLCHAIN_IMAGES, on its Elixir and OTP" do
+    entries =
+      Regex.scan(
+        ~r/(ncc-worker:[\w.-]+)=hexpm\/erlang:([\d.]+)-[\w.-]+=v(\d+\.\d+\.\d+)-otp-(\d+)/,
+        File.read!(@makefile),
+        capture: :all_but_first
+      )
+      |> Map.new(fn [tag, otp, elixir, otp_major] -> {tag, {otp, elixir, otp_major}} end)
+
+    worker = File.read!(Path.expand("../../../../ncc_worker/Dockerfile", __DIR__))
+
+    [firmware_elixir] =
+      Regex.run(~r{builds/elixir/v(\d+\.\d+\.\d+)-otp-29\.zip}, worker, capture: :all_but_first)
+
+    for %{toolchain: toolchain, image: image} <-
+          Application.fetch_env!(:portal, Portal.Toolchains)[:images] do
+      assert {otp, elixir, otp_major} = Map.fetch!(entries, image)
+      [minor, major] = String.split(toolchain, "/")
+      assert String.starts_with?(elixir, minor <> ".")
+      assert otp_major == major and hd(String.split(otp, ".")) == major
+      if toolchain == "1.20/29", do: assert(elixir == firmware_elixir)
+    end
+  end
+end

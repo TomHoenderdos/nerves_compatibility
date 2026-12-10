@@ -154,7 +154,10 @@ defmodule Portal.Precompiled.BatchesTest do
     assert doc["version"] == 1
 
     assert doc |> Map.drop(["content", "systems", "release_index"]) |> Map.keys() |> Enum.sort() ==
-             ["expires", "issued", "manifests", "sequence", "version"]
+             ["expires", "issued", "manifests", "otp_compiler_floors", "sequence", "version"]
+
+    assert doc["otp_compiler_floors"] ==
+             %{"27" => "27.3.4.21", "28" => "28.5.0.10", "29" => "29.2"}
 
     assert doc["manifests"] |> Map.keys() |> Enum.sort() == Enum.sort([name, tc_only])
 

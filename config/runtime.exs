@@ -145,7 +145,7 @@ if portal_available? do
   config :portal, Oban, queues: parsed_queues
 
   # Which toolchains to build on, as comma-separated `toolchain=image` pairs:
-  # `1.20/29=ncc-worker:local,1.19/28=ncc-worker:elixir-1.19-otp-28`. A
+  # `1.20/29=ncc-worker:elixir-1.20-otp-29,1.19/28=ncc-worker:elixir-1.19-otp-28`. A
   # toolchain is `<elixir major.minor>/<otp major>`; the image is a local tag
   # on the build host (`make build-toolchains`). Unset keeps the list in
   # config.exs. A malformed entry stops the boot (`Portal.Toolchains.parse/1`).

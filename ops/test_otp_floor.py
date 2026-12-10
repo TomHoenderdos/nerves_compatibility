@@ -16,12 +16,14 @@ of ops/.
 
 from pathlib import Path
 import re
+import subprocess
 import unittest
 
 
 ROOT = Path(__file__).resolve().parent.parent
 
-# The fixed patch of each OTP major.
+# The fixed patch of each OTP major: the same table the portal signs into
+# the batch as `otp_compiler_floors` (Portal.Precompiled.OtpFloors).
 FLOORS = {"27": "27.3.4.21", "28": "28.5.0.10", "29": "29.2"}
 
 
@@ -82,6 +84,29 @@ class OtpFloorTest(unittest.TestCase):
         workflow = (ROOT / ".github" / "workflows" / "deploy.yml").read_text()
         job = workflow.split("\n  agent-release:\n", 1)[1].split("\n  publish:\n", 1)[0]
         self.assertEqual(re.search(r'otp-version: "([0-9.]+)"', job).group(1), hexpm_otp(builder))
+
+    def test_every_toolchain_image_is_at_the_floor(self):
+        out = subprocess.run(["make", "-s", "toolchain-pairs"], cwd=ROOT, check=True,
+                             capture_output=True, text=True, timeout=10).stdout.split()
+        self.assertTrue(out)
+        for entry in out:
+            tag, base, *elixir = entry.split("=")
+            match = re.fullmatch(r"ncc-worker:elixir-(\d+\.\d+)-otp-(\d+)", tag)
+            self.assertTrue(match, tag)
+            minor, major = match.groups()
+            base_otp = re.fullmatch(r"hexpm/erlang:([0-9.]+)-debian-bookworm-\d+-slim", base)
+            self.assertTrue(base_otp, f"{tag}: not a pinned hexpm/erlang bookworm slim base: {base}")
+            otp = base_otp.group(1)
+            self.assertTrue(at_floor(otp), f"{tag} builds on OTP {otp}")
+            self.assertEqual(otp.split(".")[0], major, tag)
+            # The Elixir build matches the tag's minor and the base's major.
+            self.assertEqual(len(elixir), 1, f"{tag} names no Elixir build")
+            build = re.fullmatch(r"v(\d+\.\d+)\.\d+-otp-(\d+)", elixir[0])
+            self.assertTrue(build, elixir[0])
+            self.assertEqual(build.groups(), (minor, major), tag)
+            # And the Dockerfile pins its commit.
+            dockerfile = (ROOT / "apps" / "ncc_worker" / "Dockerfile.toolchain").read_text()
+            self.assertRegex(dockerfile, rf"\n\s+{re.escape(elixir[0])}\) commit=[0-9a-f]{{40}} ;;")
 
 
 if __name__ == "__main__":

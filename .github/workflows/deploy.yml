@@ -282,7 +282,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # One build per TOOLCHAIN_IMAGES pair, with the options the worker
+      # One build per TOOLCHAIN_IMAGES entry, with the options the worker
       # image's build-push-action step passes: plain platform manifests (no
       # provenance or SBOM index around them), pushed by digest only. The
       # `ncc.commit` label is the one `make build-toolchains` sets.
@@ -297,8 +297,12 @@ jobs:
           seen=' '
           pairs="$(make -s toolchain-pairs)"
           for pair in $pairs; do
+            # `tag=base=elixir`, `=elixir` optional (the Makefile's TOOLCHAIN_IMAGES).
             tag="${pair%%=*}"
-            base="${pair#*=}"
+            rest="${pair#*=}"
+            base="${rest%%=*}"
+            elixir=""
+            [[ $rest != *=* ]] || elixir="${rest#*=}"
             name="${tag##*:}"
             # `candidate-<name>-<sha>` must stay within a tag's 128 characters.
             [[ $name =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$ ]] || { echo "bad toolchain tag: $tag" >&2; exit 1; }
@@ -308,6 +312,7 @@ jobs:
             docker buildx build \
               --file apps/ncc_worker/Dockerfile.toolchain \
               --build-arg "BASE=$base" \
+              --build-arg "ELIXIR=$elixir" \
               --label "ncc.commit=$GITHUB_SHA" \
               --platform "$PLATFORM" \
               --provenance=false --sbom=false \

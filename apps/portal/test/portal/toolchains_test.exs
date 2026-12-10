@@ -63,7 +63,7 @@ defmodule Portal.ToolchainsTest do
 
     test "the shipped config lists both toolchains" do
       assert Toolchains.images() == [
-               %{toolchain: "1.20/29", image: "ncc-worker:local"},
+               %{toolchain: "1.20/29", image: "ncc-worker:elixir-1.20-otp-29"},
                %{toolchain: "1.19/28", image: "ncc-worker:elixir-1.19-otp-28"}
              ]
 

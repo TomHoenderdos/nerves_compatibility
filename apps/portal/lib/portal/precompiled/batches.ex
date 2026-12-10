@@ -64,6 +64,11 @@ defmodule Portal.Precompiled.Batches do
   index (S10 round 5, `Portal.Catalog.ReleaseIndex.render_docs/0`): named
   as `release_index`, its read set in 256 shards and one definer set per
   probed module, each a document served by its sha.
+
+  Every payload also carries `otp_compiler_floors`
+  (`Portal.Precompiled.OtpFloors`): per OTP major, the lowest OTP whose
+  compiler a build may come from. A client that does not know the key
+  ignores it (the 1.0 client reads only the keys it knows).
   """
   require Ash.Query
   require Logger
@@ -77,6 +82,7 @@ defmodule Portal.Precompiled.Batches do
     Lanes,
     ManifestRefs,
     Manifests,
+    OtpFloors,
     Root,
     Roots,
     SystemAbi
@@ -230,7 +236,8 @@ defmodule Portal.Precompiled.Batches do
         "sequence" => sequence,
         "issued" => DateTime.to_iso8601(issued),
         "expires" => DateTime.to_iso8601(expires),
-        "manifests" => manifests
+        "manifests" => manifests,
+        "otp_compiler_floors" => OtpFloors.floors()
       }
       |> put_content(Content.origins())
       |> put_systems(systems)

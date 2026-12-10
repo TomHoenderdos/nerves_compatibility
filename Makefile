@@ -8,14 +8,27 @@ WORKER_IMAGE := ncc-worker:local
 # falling back to the legacy builder and failing deep inside the image build.
 export DOCKER_BUILDKIT := 1
 
-# Toolchain images, as space-separated `tag=base` pairs: the worker on a plain
-# Elixir/OTP pair (apps/ncc_worker/Dockerfile.toolchain). Each tag must also be
-# in Portal.Toolchains' images. Bases are pinned: Elixir 1.19.3 on the newest
-# OTP 28 patch, bookworm, slim. A deploy passes TOOLCHAIN_SUFFIX=-deploy to
-# build candidate tags beside the live ones; by default it pulls them instead,
-# from the per-architecture images deploy.yml pushes for the commit
-# (ops/builder-deploy.sh), and builds them only when that pull fails.
-TOOLCHAIN_IMAGES := ncc-worker:elixir-1.19-otp-28=hexpm/elixir:1.19.3-erlang-28.5.0.2-debian-bookworm-20260610-slim
+# Toolchain images, as space-separated `tag=base=elixir` entries: the worker on
+# a plain Elixir/OTP pair (apps/ncc_worker/Dockerfile.toolchain). Each tag must
+# also be in Portal.Toolchains' images. `base` is a pinned hexpm/erlang image,
+# `elixir` the Elixir release compiled on it (`v<version>-otp-<major>`), whose
+# commit the Dockerfile pins; without `=elixir` the base's own Elixir is used.
+#
+# The Elixir patch is the oldest the client's audience runs, never the newest:
+# a client takes a build made on x.y.N only on x.y.M for M >= N (precompiled
+# client, `Precompiled.Match.elixir_ok/2`), so a newer patch here drops every
+# user on an older one. The OTP is the newest patch of its major, at or above
+# the 2026-12-09 security release (27.3.4.21, 28.5.0.10, 29.2): the image's
+# compiler builds every module the portal publishes from it, and a module an
+# affected compiler built keeps the faulty code (ops/test_otp_floor.py).
+#
+# A deploy passes TOOLCHAIN_SUFFIX=-deploy to build candidate tags beside the
+# live ones; by default it pulls them instead, from the per-architecture images
+# deploy.yml pushes for the commit (ops/builder-deploy.sh), and builds them only
+# when that pull fails.
+TOOLCHAIN_IMAGES := \
+  ncc-worker:elixir-1.20-otp-29=hexpm/erlang:29.2-debian-bookworm-20261123-slim=v1.20.3-otp-29 \
+  ncc-worker:elixir-1.19-otp-28=hexpm/erlang:28.5.0.10-debian-bookworm-20261123-slim=v1.19.3-otp-28
 TOOLCHAIN_SUFFIX :=
 # The commit each toolchain image is built from, as its `ncc.commit` label: a
 # deploy that falls back to a prebuilt image (ops/builder-deploy.sh) accepts
@@ -66,9 +79,10 @@ build-clean: apps/ncc_worker/Dockerfile
 
 build-toolchains: apps/ncc_worker/Dockerfile.toolchain
 	@set -e; for pair in $(TOOLCHAIN_IMAGES); do \
-	  tag=$${pair%%=*}; base=$${pair#*=}; \
-	  echo "Building toolchain image $$tag$(TOOLCHAIN_SUFFIX) from $$base..."; \
-	  docker build -f apps/ncc_worker/Dockerfile.toolchain --build-arg BASE=$$base --label ncc.commit=$(TOOLCHAIN_COMMIT) -t $$tag$(TOOLCHAIN_SUFFIX) .; \
+	  tag=$${pair%%=*}; rest=$${pair#*=}; base=$${rest%%=*}; elixir=; \
+	  case $$rest in *=*) elixir=$${rest#*=} ;; esac; \
+	  echo "Building toolchain image $$tag$(TOOLCHAIN_SUFFIX) from $$base $$elixir..."; \
+	  docker build -f apps/ncc_worker/Dockerfile.toolchain --build-arg BASE=$$base --build-arg ELIXIR=$$elixir --label ncc.commit=$(TOOLCHAIN_COMMIT) -t $$tag$(TOOLCHAIN_SUFFIX) .; \
 	done
 	@echo "Toolchain images built."
 
