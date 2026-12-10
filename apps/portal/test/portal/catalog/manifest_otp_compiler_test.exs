@@ -29,7 +29,7 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
 
   describe "Ingestion.otp_compiler/1" do
     test "takes a full release of the run's own OTP major" do
-      for full <- ["28.5.0.10", "28.6", "28.0"] do
+      for full <- ["28.5.0.10", "28.5.0.11", "28.0"] do
         assert Ingestion.otp_compiler(tc(full, "28")) == full
       end
     end
@@ -164,11 +164,11 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
 
       ingest_toolchain_build(name, "0.3.0",
         builder_version: 2,
-        otp_full: "28.6",
+        otp_full: "28.5.0.11",
         finished_at: "2026-12-11T00:00:00Z"
       )
 
-      assert compilers(name) == ["28.6"]
+      assert compilers(name) == ["28.5.0.11"]
     end
 
     # A same-identity rebuild with the same lock on the other side keeps the
@@ -181,10 +181,47 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
       assert compilers(name) == ["28.5.0.10", "28.5.0.2"]
 
       # On the same side, the rebuild replaces it, as before.
-      tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.6")
+      tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.11")
       assert [%{"otp_compiler" => "28.5.0.2"}] = tb.earlier_builds
-      assert compilers(name) == ["28.5.0.2", "28.6"]
+      assert compilers(name) == ["28.5.0.11", "28.5.0.2"]
     end
+  end
+
+  # Re-review L-c: the files route selects an earlier build by the same
+  # guarded {lock, side} slot the manifest lists it by: a value another run
+  # recorded counts as unknown in both.
+  test "the files route serves an earlier build exactly when the manifest lists it" do
+    name = name()
+    old = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.2")
+    [%{"sha256" => old_sha}] = old.file_manifest["ebin"]
+    tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.10")
+    assert [_entry] = tb.earlier_builds
+    assert Catalog.published_sha256?(old_sha)
+
+    # The entry's value is now the row's, but recorded by another run: its
+    # side is unknown, the row's is "with", so the manifest lists it.
+    [entry] = tb.earlier_builds
+    stale = %{entry | "otp_compiler" => "28.5.0.10", "otp_compiler_run_id" => "elsewhere"}
+
+    Repo.query!("UPDATE catalog_toolchain_builds SET earlier_builds = $2 WHERE id = $1", [
+      Ecto.UUID.dump!(tb.id),
+      [stale]
+    ])
+
+    assert compilers(name) == [nil, "28.5.0.10"]
+    assert Catalog.published_sha256?(old_sha)
+
+    # The same release, of its own run, on the row's side: the manifest
+    # leaves it out, and so do the files.
+    own = %{stale | "otp_compiler_run_id" => stale["run_id"], "otp_compiler" => "28.5.0.11"}
+
+    Repo.query!("UPDATE catalog_toolchain_builds SET earlier_builds = $2 WHERE id = $1", [
+      Ecto.UUID.dump!(tb.id),
+      [own]
+    ])
+
+    assert compilers(name) == ["28.5.0.10"]
+    refute Catalog.published_sha256?(old_sha)
   end
 
   test "a pinned build stores and publishes it" do

@@ -1561,6 +1561,22 @@ defmodule Portal.Catalog do
       "AND #{PluginWatch.served_clause("#{table}.run_id")}"
   end
 
+  # The OTP floors as a SQL jsonb literal, for `ncc_otp_side/3`.
+  @otp_floors_sql "'" <> JSON.encode!(Portal.Precompiled.OtpFloors.floors()) <> "'::jsonb"
+
+  @doc false
+  # The floors literal `ncc_otp_side/3` takes (tests compare it with
+  # `Portal.Precompiled.OtpFloors.side/2`).
+  @spec otp_floors_sql() :: String.t()
+  def otp_floors_sql, do: @otp_floors_sql
+
+  # A build's side of its major's compiler floor in SQL, as
+  # `EarlierBuilds.side/1` reads it: its `otp_compiler` only while the run
+  # that recorded it is its own, else unknown.
+  otp_side = fn release, recorded_by, run, major ->
+    "ncc_otp_side(CASE WHEN #{recorded_by} = #{run} THEN #{release} END, #{major}, #{@otp_floors_sql})"
+  end
+
   # The toolchain builds a selector of published files judges, aliased `t`,
   # for the row `r` of the package `p`: the row itself, and each of its
   # earlier builds (`ToolchainBuild.EarlierBuilds`) as a virtual row, as
@@ -1590,7 +1606,9 @@ defmodule Portal.Catalog do
            e->>'foreign_priv_run_id', e->>'relocation_run_id', e->'relocated_file_manifest'
     FROM unnest(r.earlier_builds) AS e
     WHERE (e->'deps_lock' IS DISTINCT FROM r.deps_lock
-           OR e->>'otp_compiler' IS DISTINCT FROM r.otp_compiler)
+           OR #{otp_side.("e->>'otp_compiler'", "e->>'otp_compiler_run_id'", "e->>'run_id'", "e->>'otp'")}
+              IS DISTINCT FROM
+              #{otp_side.("r.otp_compiler", "r.otp_compiler_run_id", "r.run_id", "r.otp")})
       AND #{served_toolchain.("r")}
   ) t
   """
