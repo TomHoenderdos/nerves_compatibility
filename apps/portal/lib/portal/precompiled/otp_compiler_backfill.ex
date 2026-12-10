@@ -21,7 +21,9 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   its own run (`otp_compiler_run_id` is not its `run_id`), whose OTP major
   is the release's, and stamps it with the row's own run; so it is
   idempotent, never overwrites what a build recorded, and a row whose digest
-  no host can read any more stays unknown. It fills toolchain builds, their
+  no host can read any more stays unknown. It fills every row of the digest,
+  of every `variant` and `config_variant` alike (one image compiled them
+  all, and the release is the image's), in toolchain builds, their
   earlier builds (each by its own digest), pinned builds and runs' `toolchain`
   map (a run's results read it from there). Each write changes the row, so
   the next batch renders the package again.
