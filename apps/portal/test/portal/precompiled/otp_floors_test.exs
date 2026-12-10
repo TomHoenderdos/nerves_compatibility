@@ -11,6 +11,23 @@ defmodule Portal.Precompiled.OtpFloorsTest do
     assert OtpFloors.floors() == %{"27" => "27.3.4.21", "28" => "28.5.0.10", "29" => "29.2"}
   end
 
+  test "side/2 places a release of a major on one side of its floor" do
+    assert OtpFloors.side("28.5.0.2", "28") == :before
+    assert OtpFloors.side("28.5.0.10", "28") == :with
+    assert OtpFloors.side("28.6", "28") == :with
+    assert OtpFloors.side("29.1.3", "29") == :before
+    assert OtpFloors.side("29.2", "29") == :with
+    assert OtpFloors.side("27.3.4.20", "27") == :before
+
+    # Unknown: no release, a bare major, another major, not a version.
+    for {v, major} <- [{nil, "28"}, {"28", "28"}, {"29.2", "28"}, {"x.y", "28"}, {28, "28"}],
+        do: assert(OtpFloors.side(v, major) == :unknown, inspect(v))
+
+    # A major without a floor has one side.
+    assert OtpFloors.side("26.2.5", "26") == :none
+    assert OtpFloors.side(nil, "26") == :none
+  end
+
   # ops/test_otp_floor.py holds the release builders and the toolchain
   # images to its own copy of the table.
   test "ops/test_otp_floor.py checks the same table" do

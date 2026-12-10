@@ -471,6 +471,25 @@ defmodule Portal.HostNativeTest do
     end
   end
 
+  # Review H1: a host-native build's compiler is its own `otp_full`; one
+  # made before the 2026-12-09 compiler fix and one after it are both
+  # listed, each for the users on its own side of the floor.
+  test "a pre-fix and a fixed host-native build of one key are both listed" do
+    on!()
+    name = unique()
+    {tarball, origins, blobs} = downloader()
+    {:ok, %{status: :pass}} = ingest(name, tarball, origins, blobs)
+
+    fixed = put_in(result(name, tarball, origins), ["host_native_build", "otp_full"], "29.2")
+    opts = opts(name, files_dir(blobs), tarball, %{builder_version: 3})
+    {:ok, %{status: :pass}} = Ingest.ingest(fixed, opts)
+
+    assert %{"versions" => %{"1.0.0" => %{"builds" => builds}}} =
+             Catalog.precompiled_manifest(name)
+
+    assert builds |> Enum.map(& &1["build"]["otp_full"]) |> Enum.sort() == ["29.0.1", "29.2"]
+  end
+
   describe "publication" do
     setup do
       name = unique()

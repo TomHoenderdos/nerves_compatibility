@@ -55,7 +55,7 @@ defmodule Portal.Catalog do
   alias Portal.Catalog.ToolchainBuild.EarlierBuilds
   alias Portal.Deterministic
   alias Portal.HostNative
-  alias Portal.Precompiled.{ForeignPriv, PluginWatch, Relocated, Withheld}
+  alias Portal.Precompiled.{ForeignPriv, OtpFloors, PluginWatch, Relocated, Withheld}
   alias Portal.Repo
 
   @statuses ~w(pass fail error skipped unknown)
@@ -1589,7 +1589,8 @@ defmodule Portal.Catalog do
            CASE WHEN jsonb_typeof(e->'foreign_priv') = 'array' THEN e->'foreign_priv' END,
            e->>'foreign_priv_run_id', e->>'relocation_run_id', e->'relocated_file_manifest'
     FROM unnest(r.earlier_builds) AS e
-    WHERE e->'deps_lock' IS DISTINCT FROM r.deps_lock
+    WHERE (e->'deps_lock' IS DISTINCT FROM r.deps_lock
+           OR e->>'otp_compiler' IS DISTINCT FROM r.otp_compiler)
       AND #{served_toolchain.("r")}
   ) t
   """
@@ -4248,8 +4249,10 @@ defmodule Portal.Catalog do
     end
     |> Enum.filter(&matchable?/1)
     |> Enum.group_by(fn {version, _at, %{"build" => build}} ->
+      # A host-native build's compiler is its own `otp_full` (the builder
+      # VM's): one per side of the floor, as `newest_per_key/1`.
       {version, build["triple"], "#{elixir_minor(build["elixir"])}/#{build["otp"]}",
-       build["deps"]}
+       build["deps"], OtpFloors.side(build["otp_full"], build["otp"])}
     end)
     |> Enum.map(fn {_key, group} -> Enum.max_by(group, &recency/1) end)
   end
@@ -4586,11 +4589,17 @@ defmodule Portal.Catalog do
   # listed side by side, each its own key; a rebuild of a variant, of any
   # builder version, still replaces its predecessor. Run results are all
   # the default variant.
+  #
+  # The compiler's side of its OTP major's floor (`OtpFloors.side/2`) is
+  # part of the key too: the client takes a build only on the user's own
+  # side, so a build made before the 2026-12-09 compiler fix and one made
+  # after it are both listed, each for its own users.
   defp newest_per_key(builds) do
     builds
     |> Enum.group_by(fn {version, _finished_at, %{"target" => target, "build" => build}} ->
       {version, target, "#{elixir_minor(build["elixir"])}/#{build["otp"]}",
-       build["system_version"], build["deps"], build["config_variant"] || "default"}
+       build["system_version"], build["deps"], build["config_variant"] || "default",
+       OtpFloors.side(build["otp_compiler"], build["otp"])}
     end)
     |> Enum.map(fn {_key, group} -> Enum.max_by(group, &recency/1) end)
   end

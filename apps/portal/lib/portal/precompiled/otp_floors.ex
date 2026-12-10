@@ -22,4 +22,45 @@ defmodule Portal.Precompiled.OtpFloors do
   @doc "The floors, OTP major to the lowest OTP version of that major."
   @spec floors() :: %{String.t() => String.t()}
   def floors, do: @floors
+
+  @doc """
+  Which side of its major's floor `release` (the full OTP release that
+  compiled a build, `28.5.0.10`) is on, for a build of OTP major `major`:
+  `:before` or `:with` the fix, `:unknown` when it is not a release of that
+  major (nil, a bare major, another major, not a version), and `:none` for
+  a major without a floor, where every build is on one side.
+
+  The client takes a build only when it is known to be on the user's own
+  side of every floor of the major, so the manifest keeps one build per
+  side where it keeps one per key, and a build of unknown side serves no
+  client on a major with a floor.
+  """
+  @spec side(term(), term()) :: :before | :with | :unknown | :none
+  def side(release, major) do
+    case Map.fetch(@floors, to_string(major)) do
+      :error -> :none
+      {:ok, floor} -> side_of(release, to_string(major), floor)
+    end
+  end
+
+  defp side_of(release, major, floor) when is_binary(release) do
+    with true <- Regex.match?(~r/\A\d{1,4}(\.\d{1,6}){1,5}\z/, release),
+         [^major | _] = parts <- String.split(release, ".") do
+      if compare(Enum.map(parts, &String.to_integer/1), parts(floor)) == :lt,
+        do: :before,
+        else: :with
+    else
+      _ -> :unknown
+    end
+  end
+
+  defp side_of(_release, _major, _floor), do: :unknown
+
+  defp parts(v), do: v |> String.split(".") |> Enum.map(&String.to_integer/1)
+
+  defp compare(a, b) do
+    n = max(length(a), length(b))
+    pad = fn l -> l ++ List.duplicate(0, n - length(l)) end
+    if pad.(a) < pad.(b), do: :lt, else: :ge
+  end
 end

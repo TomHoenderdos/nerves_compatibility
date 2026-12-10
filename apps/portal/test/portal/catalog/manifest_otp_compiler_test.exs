@@ -132,6 +132,61 @@ defmodule Portal.Catalog.ManifestOtpCompilerTest do
     assert by_lock == %{"2.18.0" => "28.5.0.2", "2.19.0" => "28.5.0.10"}
   end
 
+  describe "both sides of a floor are served (review H1)" do
+    # The client takes a build only on the user's own side of every floor of
+    # its major: a rebuild on the fixed OTP must not take the pre-fix build
+    # away from users still below the floor, nor the reverse.
+    defp compilers(name),
+      do: name |> builds() |> Enum.map(&get_in(&1, ["build", "otp_compiler"])) |> Enum.sort()
+
+    test "a pre-fix and a fixed build of one key are both listed" do
+      name = name()
+      ingest_toolchain_build(name, "0.3.0", builder_version: 1, otp_full: "28.5.0.2")
+      ingest_toolchain_build(name, "0.3.0", builder_version: 2, otp_full: "28.5.0.10")
+      assert compilers(name) == ["28.5.0.10", "28.5.0.2"]
+    end
+
+    test "an unknown compiler is its own side" do
+      name = name()
+      ingest_toolchain_build(name, "0.3.0", builder_version: 1)
+      ingest_toolchain_build(name, "0.3.0", builder_version: 2, otp_full: "28.5.0.10")
+      assert compilers(name) == [nil, "28.5.0.10"]
+    end
+
+    test "two builds on one side stay one: the newest" do
+      name = name()
+
+      ingest_toolchain_build(name, "0.3.0",
+        builder_version: 1,
+        otp_full: "28.5.0.10",
+        finished_at: "2026-12-10T00:00:00Z"
+      )
+
+      ingest_toolchain_build(name, "0.3.0",
+        builder_version: 2,
+        otp_full: "28.6",
+        finished_at: "2026-12-11T00:00:00Z"
+      )
+
+      assert compilers(name) == ["28.6"]
+    end
+
+    # A same-identity rebuild with the same lock on the other side keeps the
+    # build it replaced as an earlier build, as one with another lock does.
+    test "a rebuild of one identity and lock across the floor keeps the build it replaced" do
+      name = name()
+      ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.2")
+      tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.10")
+      assert [%{"otp_compiler" => "28.5.0.2"}] = tb.earlier_builds
+      assert compilers(name) == ["28.5.0.10", "28.5.0.2"]
+
+      # On the same side, the rebuild replaces it, as before.
+      tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.6")
+      assert [%{"otp_compiler" => "28.5.0.2"}] = tb.earlier_builds
+      assert compilers(name) == ["28.5.0.2", "28.6"]
+    end
+  end
+
   test "a pinned build stores and publishes it" do
     name = PinnedFixtures.unique()
     pins = PinnedFixtures.pins(name)

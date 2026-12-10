@@ -23,8 +23,9 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   Each entry is the served columns of the replaced row (`entry/1`), its
   verdict and what it ran of rebar3 plugins (`"plugins"`, review S5 S1: an
   entry is served under its own run id, which the plugin watch keys on, and
-  keeps no observations), newest first, at most `max/0`, at most one per lock and never
-  the row's own lock. Its files stay memberships of the row
+  keeps no observations), newest first, at most `max/0`, at most one per lock
+  and side of the OTP compiler floor (`side/1`) and never the row's own lock
+  on the row's own side. Its files stay memberships of the row
   (`Portal.Catalog.Ingestion` keeps them). Only a passing rebuild keeps
   them: one that does not pass is a verdict on the package's build (a
   refusal, a skip), not on one lock, and the ingest drops them with the
@@ -140,7 +141,10 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   `new`, the row as the rebuild wrote it: none unless `new` passes, nor when
   `replaced` served nothing; else `replaced`'s own build first, then
   `earlier` (with no `replaced`, `earlier` alone), without
-  any entry of `new`'s lock, one per lock, at most `max/0`.
+  any entry of `new`'s lock on `new`'s side of the OTP compiler floor
+  (`side/1`), one per lock and side, at most `max/0`. So a rebuild on the
+  fixed compiler keeps the pre-fix build of the same lock for the users
+  still below the floor, and the reverse.
   """
   @spec push(ToolchainBuild.t() | nil, [map()] | nil, ToolchainBuild.t()) :: [map()]
   def push(replaced, earlier, %ToolchainBuild{status: :pass} = new) do
@@ -152,8 +156,8 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
       {_replaced, nil} -> []
       {_replaced, entry} -> [entry | List.wrap(earlier)]
     end
-    |> Enum.reject(&(&1["deps_lock"] == new.deps_lock))
-    |> Enum.uniq_by(& &1["deps_lock"])
+    |> Enum.reject(&(slot(&1) == slot(new)))
+    |> Enum.uniq_by(&slot/1)
     |> Enum.take(@max)
   end
 
@@ -172,9 +176,31 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
       nil -> List.wrap(row.earlier_builds)
       entry -> [entry | List.wrap(row.earlier_builds)]
     end
-    |> Enum.uniq_by(& &1["deps_lock"])
+    |> Enum.uniq_by(&slot/1)
     |> Enum.take(@max)
   end
+
+  @doc """
+  The side of the OTP compiler floor (`Portal.Precompiled.OtpFloors.side/2`)
+  of a row or an entry: of the release that compiled it, counted only
+  beside the run that recorded it (`otp_compiler_run_id`).
+  """
+  @spec side(ToolchainBuild.t() | map()) :: :before | :with | :unknown | :none
+  def side(%ToolchainBuild{} = row),
+    do: side(row.otp_compiler, row.otp_compiler_run_id, row.run_id, row.otp)
+
+  def side(%{} = entry),
+    do: side(entry["otp_compiler"], entry["otp_compiler_run_id"], entry["run_id"], entry["otp"])
+
+  defp side(release, run, run, major) when is_binary(run),
+    do: Portal.Precompiled.OtpFloors.side(release, major)
+
+  defp side(_release, _recorded_by, _run, major),
+    do: Portal.Precompiled.OtpFloors.side(nil, major)
+
+  # One build per lock and side of the floor.
+  defp slot(%ToolchainBuild{} = row), do: {row.deps_lock, side(row)}
+  defp slot(entry), do: {entry["deps_lock"], side(entry)}
 
   @doc """
   Every file sha the earlier builds list, which the row keeps as
@@ -222,14 +248,14 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   @doc """
   The virtual rows of `row`'s earlier builds (moduledoc, "Served as a
   virtual row"): `row` with each entry's columns in place of its own and no
-  earlier builds of its own. An entry of `row`'s own lock has none: that
-  lock's build is the row's, and a release that does not know the column
+  earlier builds of its own. An entry of `row`'s own lock and side has none:
+  that build is the row's, and a release that does not know the column
   can leave the one a rebuild replaced beside it. The caller serves them
   only beside a row it serves.
   """
   @spec virtual_rows(ToolchainBuild.t()) :: [ToolchainBuild.t()]
   def virtual_rows(%ToolchainBuild{earlier_builds: [_ | _] = earlier} = row) do
-    for entry <- earlier, entry["deps_lock"] != row.deps_lock, do: as_row(row, entry)
+    for entry <- earlier, slot(entry) != slot(row), do: as_row(row, entry)
   end
 
   def virtual_rows(_row), do: []
