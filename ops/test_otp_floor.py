@@ -33,15 +33,37 @@ def parts(version):
     return [int(p) for p in version.split(".")]
 
 
+def relation(a, b):
+    """How version `a` relates to `b` in OTP's version tree (OTP's
+    `versions:compare/2`, as the portal's `OtpFloors.relation/2` and the
+    client's `OtpFloor.relation/2` read it): "same", "ancestor",
+    "descendant" or "undefined" (another branch)."""
+    if not all(re.fullmatch(r"\d{1,6}(\.\d{1,6}){0,7}", v) for v in (a, b)):
+        return "undefined"
+    pa, pb = parts(a), parts(b)
+    an, bn = len(pa) <= 3, len(pb) <= 3
+    pa, pb = pa + [0] * (3 - len(pa)), pb + [0] * (3 - len(pb))
+    i = 0
+    while True:
+        if i == len(pa) and i == len(pb):
+            return "same"
+        if i == len(pa):
+            return "ancestor"
+        if i == len(pb):
+            return "descendant"
+        if pa[i] < pb[i]:
+            return "ancestor" if an or i == len(pa) - 1 else "undefined"
+        if pa[i] > pb[i]:
+            return "descendant" if bn or i == len(pb) - 1 else "undefined"
+        i += 1
+
+
 def at_floor(version):
-    """Whether `version` (`28.5.0.10`) is at or above its major's floor."""
-    major = version.split(".")[0]
-    floor = FLOORS.get(major)
-    if floor is None:
-        return False
-    v, f = parts(version), parts(floor)
-    n = max(len(v), len(f))
-    return v + [0] * (n - len(v)) >= f + [0] * (n - len(f))
+    """Whether `version` (`28.5.0.10`) is its major's floor or a descendant of
+    it in OTP's version tree: a release on another branch (28.5.1, 28.6
+    against 28.5.0.10) is not known to hold the fix."""
+    floor = FLOORS.get(version.split(".")[0])
+    return floor is not None and relation(version, floor) in ("same", "descendant")
 
 
 # The compiler application of each fixed release.
@@ -70,9 +92,17 @@ def agent_job():
 class OtpFloorTest(unittest.TestCase):
     def test_the_floor_check_itself(self):
         self.assertTrue(at_floor("28.5.0.10"))
-        self.assertTrue(at_floor("28.6"))
+        self.assertTrue(at_floor("28.5.0.11"))
         self.assertTrue(at_floor("29.2"))
         self.assertTrue(at_floor("29.2.1"))
+        self.assertTrue(at_floor("29.3"))
+        self.assertTrue(at_floor("27.3.4.21"))
+        # OTP's version tree (review L-a): a release on another branch is not
+        # known to hold the fix, so a pin to one fails.
+        self.assertFalse(at_floor("28.6"))
+        self.assertFalse(at_floor("28.5.1"))
+        self.assertFalse(at_floor("27.3.5"))
+        self.assertFalse(at_floor("27.4"))
         self.assertFalse(at_floor("28.5.0.9"))
         self.assertFalse(at_floor("29.1.3"))
         self.assertFalse(at_floor("27.3.4.20"))
