@@ -1229,6 +1229,11 @@ second; every other build, a build whose optional dependencies were dropped incl
 No firmware, no argus (`argus.status` is `"skipped"`), no Nerves systems,
 no Hex metadata fetch; `toolchain.nerves_bootstrap` is `"absent"`.
 
+Every run's `toolchain.otp_full` is the worker VM's full OTP release (`releases/<major>/OTP_VERSION`, such as
+`28.5.0.10`; null when unreadable). That VM compiles every beam the run builds, host and target, so the portal
+publishes it as each build's `otp_compiler`, which the client compares with the OTP compiler floors of the
+2026-12-09 security release.
+
 `"optional_deps"` in `NCC_INPUT` picks the build: `"include"` (the default, also when absent) adds the optional
 dependencies before the compile, `"exclude"` adds none, so the package is built and published without its optional
 dependencies, and `result.json`'s `optional_deps` is `{"added": [], "dropped": [], "skipped": [], "reason":

@@ -1804,6 +1804,21 @@ defmodule Portal.Catalog.Ingestion do
     |> Ash.read_one(domain: @domain)
   end
 
+  @doc """
+  The full OTP release whose compiler built a run's files: the worker's
+  `toolchain.otp_full` (`28.5.0.10`), its VM's, which compiles every beam the
+  run builds. nil when absent or not a release of the run's own OTP major.
+  """
+  @spec otp_compiler(map()) :: String.t() | nil
+  def otp_compiler(%{"toolchain" => %{"otp_full" => full, "erlang" => major}})
+      when is_binary(full) and is_binary(major) and byte_size(full) <= 32 do
+    if Regex.match?(~r/\A\d{1,4}(\.\d{1,6}){0,5}\z/, full) and
+         hd(String.split(full, ".")) == major,
+       do: full
+  end
+
+  def otp_compiler(_result), do: nil
+
   defp upsert_toolchain_build(result, build, {{status, reason}, attempts}, opts, package_id) do
     {inputs, compiled_env} = inputs_and_env(build, {opts.package, opts.version})
 
@@ -1819,6 +1834,7 @@ defmodule Portal.Catalog.Ingestion do
       reason: judged_reason(reason, build),
       elixir: build["elixir"],
       otp: build["otp"],
+      otp_compiler: otp_compiler(result),
       image_digest: opts.image_digest,
       run_id: opts.run_id,
       deps_lock: deps_lock(build["deps_lock"]),
@@ -2269,6 +2285,7 @@ defmodule Portal.Catalog.Ingestion do
       reason: judged_reason(reason, build),
       elixir: build["elixir"],
       otp: build["otp"],
+      otp_compiler: otp_compiler(result),
       image_digest: opts.image_digest,
       run_id: opts.run_id,
       builder_id: Map.get(opts, :builder_id),

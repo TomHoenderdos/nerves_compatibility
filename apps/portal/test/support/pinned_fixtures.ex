@@ -93,6 +93,17 @@ defmodule Portal.PinnedFixtures do
         )
     }
     |> then(&if(opts[:sibling], do: Map.put(&1, "deterministic_build", opts[:sibling]), else: &1))
+    |> then(
+      &if(opts[:otp_full],
+        do:
+          Map.put(&1, "toolchain", %{
+            "elixir" => "1.20.5",
+            "erlang" => "28",
+            "otp_full" => opts[:otp_full]
+          }),
+        else: &1
+      )
+    )
   end
 
   def opts(name, pins, files_dir) do
@@ -158,7 +169,9 @@ defmodule Portal.PinnedFixtures do
       "scope" => Keyword.get(opts, :scope, "targets"),
       "finished_at" => Keyword.get(opts, :finished_at, "2026-11-19T11:00:00Z"),
       "package" => %{"name" => name, "version" => "1.0.0"},
-      "toolchain" => %{"elixir" => "1.20.5", "erlang" => Keyword.get(opts, :otp, "29")},
+      "toolchain" =>
+        %{"elixir" => "1.20.5", "erlang" => Keyword.get(opts, :otp, "29")}
+        |> then(&if(opts[:otp_full], do: Map.put(&1, "otp_full", opts[:otp_full]), else: &1)),
       "systems" =>
         %{"host" => %{"status" => "pass"}}
         |> Map.merge(Keyword.get(opts, :systems, %{target => sys})),

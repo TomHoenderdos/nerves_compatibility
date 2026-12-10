@@ -128,6 +128,14 @@ defmodule PortalWeb.ApiSchemas.BuildInfo do
           type: :string,
           description: "Optional: the system's full OTP version, such as `28.1.2`."
         },
+        otp_compiler: %Schema{
+          type: :string,
+          description:
+            "Optional: the full OTP release whose compiler built the files, such as " <>
+              "`28.5.0.10`. A client at or past its major's `otp_compiler_floors` entry " <>
+              "in the batch misses a build below it, or without this field. Absent on " <>
+              "builds made before it was recorded."
+        },
         toolchain: %Schema{
           type: :object,
           description: "Optional: the Nerves toolchain the build's lock resolved.",

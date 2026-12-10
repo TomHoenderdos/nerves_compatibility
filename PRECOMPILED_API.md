@@ -282,8 +282,8 @@ that major (`"28.5.0.10"`) whose compiler a build may come from: the patches
 of the OTP security release of 2026-12-09 (27.3.4.21, 28.5.0.10, 29.2), which
 fixed a compiler bug (CVE-2026-133560) whose faulty code stays in every
 module an affected compiler built until it is compiled again. A client may
-refuse a build compiled on an OTP below its major's floor, as the miss
-reason `toolchain_otp_compiler`; a major the map does not name has no floor.
+refuse a build compiled on an OTP below its major's floor (its
+`build.otp_compiler`), as the miss reason `toolchain_otp_compiler`; a major the map does not name has no floor.
 It sits in the batch, not in the client, so a floor moves with the next
 batch and no client release. In every batch. An added field: `version`
 stays `1`, and a client that does not know it ignores it (the 1.0 client
@@ -508,6 +508,18 @@ version, of every kind, and can hold one build per target *and* toolchain:
   gives `:manager`, `:compile` or `:system_env` options. Toolchain builds
   only; absent on builds made before it was recorded, and a client that
   does not know the field ignores it.
+- `build.otp_compiler` — optional: the full OTP release whose compiler built
+  the files (`releases/<major>/OTP_VERSION` of the builder's VM, such as
+  `"28.5.0.10"`), on every build kind: toolchain, pinned, deterministic
+  sibling, firmware and full-run results, and the foreign and relocated
+  builds among them. A host-native build carries it in its own `otp_full`
+  instead. The OTP security release of 2026-12-09 fixed a compiler bug
+  (CVE-2026-133560) whose faulty code stays in every module an affected
+  compiler built, so a client at or past its major's floor in the batch's
+  `otp_compiler_floors` misses a build compiled below that floor, or one
+  without this field, as `toolchain_otp_compiler`. Absent on builds made
+  before it was recorded; such a build is served to clients below the floor
+  only, until it is rebuilt.
 - `build.native`, `build.portable`, `build.otp_full`, `build.toolchain`,
   `build.elf` — optional, Nerves system builds only, each absent while
   unknown (builds made before they were recorded).
@@ -1129,7 +1141,10 @@ build fails as the reason it was not used:
    macros can expand to helpers an earlier one lacks.
 4. **OTP major** — exactly equal. Record layouts from OTP headers
    (`Record.extract`) are baked into the BEAM at compile time and change
-   between majors.
+   between majors. Then the compiler floor: a client whose OTP release is at
+   or past its major's `otp_compiler_floors` entry in the batch takes only a
+   build whose `build.otp_compiler` is at or past it too
+   (`toolchain_otp_compiler`).
 5. **Dependency compile env** — `build.dep_env` equals the env the project
    compiles the dependency under (`env:` on the dep, `prod` when unset).
 6. **Package checksum** — `build.package_checksum` equals the outer checksum

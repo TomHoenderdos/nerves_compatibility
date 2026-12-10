@@ -500,7 +500,11 @@ defmodule NccWorker.Worker do
             erlang: String.t(),
             mix: String.t(),
             # "absent" for a toolchain run, whose image has no nerves_bootstrap.
-            nerves_bootstrap: String.t() | nil
+            nerves_bootstrap: String.t() | nil,
+            # This VM's full OTP release (`releases/<major>/OTP_VERSION`,
+            # `28.5.0.10`): the compiler of every beam the run builds, host
+            # and target alike. nil when unreadable.
+            otp_full: String.t() | nil
           },
           systems: %{
             String.t() => %{
@@ -3458,7 +3462,8 @@ defmodule NccWorker.Worker do
        elixir: elixir_version,
        erlang: erlang_version,
        mix: mix_version,
-       nerves_bootstrap: nerves_bootstrap_version
+       nerves_bootstrap: nerves_bootstrap_version,
+       otp_full: NccWorker.HostNative.otp_full()
      }}
   end
 

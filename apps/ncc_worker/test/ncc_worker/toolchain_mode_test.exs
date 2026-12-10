@@ -594,6 +594,16 @@ defmodule NccWorker.ToolchainModeTest do
     assert elixir == System.version()
   end
 
+  # The client's compiler floor reads the full release that compiled a
+  # build (`build.otp_compiler`), which the portal takes from here.
+  test "the toolchain probe records this VM's full OTP release" do
+    assert {:ok, %{otp_full: otp_full, erlang: major}} = Worker.detect_toolchain(:toolchain)
+
+    file = Path.join([to_string(:code.root_dir()), "releases", major, "OTP_VERSION"])
+    assert otp_full == file |> File.read!() |> String.trim()
+    assert otp_full =~ ~r/\A#{major}(\.\d+)*\z/
+  end
+
   defp result(build) do
     %{
       run_id: "run-1",

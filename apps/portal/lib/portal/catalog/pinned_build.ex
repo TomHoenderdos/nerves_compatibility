@@ -58,6 +58,7 @@ defmodule Portal.Catalog.PinnedBuild do
     :elixir,
     :otp,
     :otp_full,
+    :otp_compiler,
     :image_digest,
     :run_id,
     :builder_id,
@@ -178,7 +179,17 @@ defmodule Portal.Catalog.PinnedBuild do
       constraints(one_of: [:pass, :skipped, :error, :fail])
     end
 
-    for name <- [:reason, :elixir, :otp, :otp_full, :image_digest, :run_id, :package_checksum] do
+    # `otp_compiler` as `Portal.Catalog.ToolchainBuild`'s.
+    for name <- [
+          :reason,
+          :elixir,
+          :otp,
+          :otp_full,
+          :otp_compiler,
+          :image_digest,
+          :run_id,
+          :package_checksum
+        ] do
       attribute(name, :string, public?: true)
     end
 

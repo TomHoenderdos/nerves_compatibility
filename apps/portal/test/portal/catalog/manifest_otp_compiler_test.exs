@@ -1,0 +1,141 @@
+defmodule Portal.Catalog.ManifestOtpCompilerTest do
+  @moduledoc """
+  `build.otp_compiler`: the full OTP release whose compiler built a build's
+  files (the worker's `toolchain.otp_full`), stored with every build and
+  published on every build kind, which the client compares with the batch's
+  `otp_compiler_floors` (the OTP security release of 2026-12-09).
+  """
+  use Portal.DataCase, async: false
+
+  import Portal.PrecompiledFixtures
+  import PortalWeb.ApiSpecAssertions
+
+  alias Portal.Catalog
+  alias Portal.Catalog.Ingestion
+  alias Portal.PinnedFixtures
+
+  @fixture Path.expand("../../support/fixtures/result.json", __DIR__)
+
+  defp builds(name) do
+    case Catalog.precompiled_manifest(name) do
+      nil -> []
+      %{"versions" => versions} -> versions |> Map.values() |> Enum.flat_map(& &1["builds"])
+    end
+  end
+
+  defp name, do: "otpc_#{System.unique_integer([:positive])}"
+
+  defp lock(certifi), do: %{"certifi" => %{"version" => certifi, "checksum" => "c-#{certifi}"}}
+
+  describe "Ingestion.otp_compiler/1" do
+    test "takes a full release of the run's own OTP major" do
+      for full <- ["28.5.0.10", "28", "28.6"] do
+        assert Ingestion.otp_compiler(tc(full, "28")) == full
+      end
+    end
+
+    test "is nil for another major, a malformed or a missing release" do
+      for {full, major} <- [
+            {"29.2", "28"},
+            {"28.5.0.10-rc1", "28"},
+            {"", "28"},
+            {"28..1", "28"},
+            {String.duplicate("1", 40), "1" <> String.duplicate("1", 39)},
+            {28, "28"},
+            {nil, "28"}
+          ] do
+        assert Ingestion.otp_compiler(tc(full, major)) == nil, inspect(full)
+      end
+
+      assert Ingestion.otp_compiler(%{"toolchain" => %{"erlang" => "28"}}) == nil
+      assert Ingestion.otp_compiler(%{}) == nil
+    end
+
+    defp tc(full, major), do: %{"toolchain" => %{"erlang" => major, "otp_full" => full}}
+  end
+
+  test "a toolchain build stores and publishes the release that compiled it" do
+    name = name()
+    tb = ingest_toolchain_build(name, "0.3.0", otp_full: "28.5.0.10")
+    assert tb.otp_compiler == "28.5.0.10"
+    assert [%{"build" => build}] = builds(name)
+    assert build["otp_compiler"] == "28.5.0.10"
+    assert_api_schema(Catalog.precompiled_manifest(name), "Manifest")
+  end
+
+  test "a build without the release renders no key" do
+    name = name()
+    tb = ingest_toolchain_build(name, "0.3.0")
+    assert tb.otp_compiler == nil
+    assert [%{"build" => build}] = builds(name)
+    refute Map.has_key?(build, "otp_compiler")
+  end
+
+  # A rebuild clears a release the new build does not report, as it does
+  # every other mutable field.
+  test "a rebuild replaces the release" do
+    name = name()
+    ingest_toolchain_build(name, "0.3.0", otp_full: "28.5.0.2")
+    tb = ingest_toolchain_build(name, "0.3.0", otp_full: "28.5.0.10")
+    assert tb.otp_compiler == "28.5.0.10"
+
+    tb = ingest_toolchain_build(name, "0.3.0")
+    assert tb.otp_compiler == nil
+  end
+
+  # An earlier build keeps the release it was compiled on: the client
+  # judges each served build by its own.
+  test "an earlier build keeps its own release" do
+    name = name()
+    ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.18.0"), otp_full: "28.5.0.2")
+    tb = ingest_toolchain_build(name, "0.4.0", deps_lock: lock("2.19.0"), otp_full: "28.5.0.10")
+    assert [%{"otp_compiler" => "28.5.0.2"}] = tb.earlier_builds
+
+    by_lock =
+      Map.new(builds(name), fn %{"build" => b} ->
+        {b["deps"]["certifi"]["version"], b["otp_compiler"]}
+      end)
+
+    assert by_lock == %{"2.18.0" => "28.5.0.2", "2.19.0" => "28.5.0.10"}
+  end
+
+  test "a pinned build stores and publishes it" do
+    name = PinnedFixtures.unique()
+    pins = PinnedFixtures.pins(name)
+    {:ok, row} = PinnedFixtures.ingest(name, pins, otp_full: "28.5.0.10")
+    assert row.otp_compiler == "28.5.0.10"
+    assert [%{"build" => build}] = builds(name)
+    assert build["otp_compiler"] == "28.5.0.10"
+  end
+
+  test "a pinned firmware build stores and publishes it, beside the system's otp_full" do
+    name = PinnedFixtures.unique()
+    pins = PinnedFixtures.pins(name)
+    {:ok, row} = PinnedFixtures.ingest_firmware(name, pins, otp_full: "29.2")
+    assert row.otp_compiler == "29.2"
+    assert [%{"build" => build}] = builds(name)
+    assert build["otp_compiler"] == "29.2"
+    assert build["otp_full"] == "29.0.6"
+  end
+
+  # A firmware or full-run result takes it from its run's `toolchain` map,
+  # which the run row keeps.
+  test "a run result publishes its run's release" do
+    name = name()
+
+    @fixture
+    |> File.read!()
+    |> Jason.decode!()
+    |> Map.put("deps_lock", %{"jason" => %{"version" => "1.4.1", "checksum" => "j"}})
+    |> Map.put("package_checksum", "outer")
+    |> put_in(["systems", "nerves_system_rpi4", "compile_env"], [])
+    |> put_in(["toolchain", "otp_full"], "26.2.5")
+    |> put_in(["package", "name"], name)
+    |> Map.put("run_id", "#{name}-run")
+    |> ingest_with_artifact()
+
+    assert [%{"target" => "nerves_system_rpi4", "build" => build}] = builds(name)
+    assert build["otp_compiler"] == "26.2.5"
+    assert_api_schema(Catalog.precompiled_manifest(name), "Manifest")
+  end
+end

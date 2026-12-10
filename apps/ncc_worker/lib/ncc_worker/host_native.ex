@@ -95,8 +95,15 @@ defmodule NccWorker.HostNative do
     }
   end
 
+  @doc """
+  This VM's full OTP release, as rebar3 reads it
+  (`releases/<major>/OTP_VERSION`, `28.5.0.10`); nil when unreadable. Every
+  beam a run builds is compiled by this VM, so it is also the result's
+  `toolchain.otp_full`, the release whose compiler built them.
+  """
+  @spec otp_full() :: String.t() | nil
   # sobelow_skip ["Traversal.FileModule"]
-  defp otp_full do
+  def otp_full do
     major = List.to_string(:erlang.system_info(:otp_release))
     path = Path.join([:code.root_dir() |> List.to_string(), "releases", major, "OTP_VERSION"])
 

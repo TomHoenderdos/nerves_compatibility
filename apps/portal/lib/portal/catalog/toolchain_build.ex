@@ -81,6 +81,7 @@ defmodule Portal.Catalog.ToolchainBuild do
     :reason,
     :elixir,
     :otp,
+    :otp_compiler,
     :image_digest,
     :run_id,
     :deps_lock,
@@ -441,6 +442,14 @@ defmodule Portal.Catalog.ToolchainBuild do
     end
 
     attribute :otp, :string do
+      public?(true)
+    end
+
+    # The full OTP release whose compiler built the files (`28.5.0.10`), the
+    # worker's `toolchain.otp_full`; published as `otp_compiler` and compared
+    # with the OTP compiler floors (`Portal.Precompiled.OtpFloors`). nil for a
+    # build from before it was recorded.
+    attribute :otp_compiler, :string do
       public?(true)
     end
 

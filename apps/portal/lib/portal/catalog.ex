@@ -35,6 +35,7 @@ defmodule Portal.Catalog do
     CoverageReport,
     FindingTriage,
     Cache,
+    Ingestion,
     LatestRun,
     Package,
     PackageOverride,
@@ -4113,6 +4114,7 @@ defmodule Portal.Catalog do
         "image_digest" => pb.image_digest,
         "variant" => "pinned"
       }
+      |> put_known("otp_compiler", pb.otp_compiler)
       |> put_declared(pb.declared)
       |> put_manager(pb.manager)
       |> put_pinned_abi_facts(pb)
@@ -4126,7 +4128,15 @@ defmodule Portal.Catalog do
   defp pinned_build(pb, files, _keys) do
     {version, at, entry} =
       pb
-      |> Map.take([:version, :finished_at, :elixir, :otp, :deps_lock, :compile_env])
+      |> Map.take([
+        :version,
+        :finished_at,
+        :elixir,
+        :otp,
+        :otp_compiler,
+        :deps_lock,
+        :compile_env
+      ])
       |> Map.merge(Map.take(pb, [:package_checksum, :run_id, :image_digest, :declared, :manager]))
       |> Map.merge(%{
         variant: :pinned,
@@ -4439,6 +4449,7 @@ defmodule Portal.Catalog do
 
     build =
       build
+      |> put_known("otp_compiler", Map.get(tb, :otp_compiler))
       |> put_variant(tb.variant)
       |> put_config_variant(tb.config_variant)
       |> put_declared(tb.declared)
@@ -4598,6 +4609,7 @@ defmodule Portal.Catalog do
       :revoked_at,
       :elixir,
       :otp,
+      :otp_compiler,
       :image_digest,
       :run_id,
       :deps_lock,
@@ -4723,6 +4735,7 @@ defmodule Portal.Catalog do
       "compile_env" => result.compile_env,
       "package_checksum" => run.package_checksum
     }
+    |> put_known("otp_compiler", Ingestion.otp_compiler(%{"toolchain" => toolchain}))
   end
 
   # A system result a partial run carried forward was built by an earlier run

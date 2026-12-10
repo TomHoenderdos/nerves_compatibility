@@ -49,7 +49,8 @@ defmodule Portal.PrecompiledFixtures do
   and the job's value), `:portability_rule`, `:rule1_reason`, `:declared`,
   `:manager`, `:judge_revision`, `:app_file` (an app name: the ebin also
   lists `ebin/<app>.app`), `:compile_inputs`, `:defined_modules` and
-  `:compile_observations` (each absent from the result unless given), and `:variant` (the job's optional-deps variant and
+  `:compile_observations` (each absent from the result unless given), `:otp_full` (the run's `toolchain.otp_full`,
+  absent unless given), and `:variant` (the job's optional-deps variant and
   the result's echo of it; absent, a `with` build that echoes nothing).
   """
   def ingest_toolchain_build(name, version, opts \\ []) do
@@ -165,7 +166,24 @@ defmodule Portal.PrecompiledFixtures do
       )
     end)
     |> put_requested_optional_deps(Keyword.get(opts, :variant))
+    |> put_otp_full(opts)
     |> relocated_shape(name)
+  end
+
+  # `:otp_full`: the run's `toolchain` map, with the worker VM's full OTP
+  # release (`toolchain.otp_full`), as a worker writes it; absent otherwise.
+  defp put_otp_full(result, opts) do
+    case Keyword.fetch(opts, :otp_full) do
+      {:ok, full} ->
+        Map.put(result, "toolchain", %{
+          "elixir" => Keyword.get(opts, :elixir, "1.19.1"),
+          "erlang" => Keyword.get(opts, :otp, "28"),
+          "otp_full" => full
+        })
+
+      :error ->
+        result
+    end
   end
 
   # A relocated pass lists its files under `relocated_file_manifest` (S4),
