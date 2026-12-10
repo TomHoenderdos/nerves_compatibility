@@ -704,6 +704,9 @@ defmodule Portal.Workers.BuildIntegrationTest do
 
     assert x86_build, "expected a nerves_system_x86_64 build in the manifest"
     assert Map.has_key?(x86_build["build"]["deps"], "jason")
+
+    # The worker VM's own full OTP release compiled it (`toolchain.otp_full`).
+    assert x86_build["build"]["otp_compiler"] =~ ~r/\A29(\.\d+)+\z/
   end
 
   # Every path under the cache root with what a write would change: type,

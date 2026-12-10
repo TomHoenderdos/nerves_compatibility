@@ -6,7 +6,9 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   manifest that the client reads.
 
   jason 1.4.5 is built on `ncc-worker:elixir-1.19-otp-28` (1.19/28) and on
-  `ncc-worker:local` (1.20/29). Excluded from `mix test` by default; run with:
+  `ncc-worker:elixir-1.20-otp-29` (1.20/29), both on the OTP of the
+  2026-12-09 security release, and each build publishes the release that
+  compiled it (`build.otp_compiler`). Excluded from `mix test` by default; run with:
 
       mix test --include integration apps/portal/test/portal/workers/toolchain_integration_test.exs
 
@@ -33,8 +35,8 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   @version "1.4.5"
 
   @toolchains [
-    %{image: "ncc-worker:elixir-1.19-otp-28", elixir: "1.19", otp: "28"},
-    %{image: "ncc-worker:local", elixir: "1.20", otp: "29"}
+    %{image: "ncc-worker:elixir-1.19-otp-28", elixir: "1.19", otp: "28", compiler: "28.5.0.10"},
+    %{image: "ncc-worker:elixir-1.20-otp-29", elixir: "1.20", otp: "29", compiler: "29.2"}
   ]
 
   setup do
@@ -66,6 +68,10 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
         if String.starts_with?(build["build"]["elixir"], "1.19."), do: "28", else: "29"
 
       assert build["build"]["otp"] == expected_otp
+      # The image's own OTP release, the one the floor needs.
+      assert build["build"]["otp_compiler"] ==
+               Enum.find(@toolchains, &(&1.otp == expected_otp)).compiler
+
       assert build["build"]["dep_env"] == "prod"
       assert is_list(build["ebin"]) and build["ebin"] != []
     end

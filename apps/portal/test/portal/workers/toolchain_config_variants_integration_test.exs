@@ -8,7 +8,7 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
   `Portal.Catalog.precompiled_manifest/1` beside the default.
 
   Built on `ncc-worker:elixir-1.19-otp-28` (1.19/28) and on
-  `ncc-worker:local` (1.20/29). Excluded from `mix test` by default; run with:
+  `ncc-worker:elixir-1.20-otp-29` (1.20/29). Excluded from `mix test` by default; run with:
 
       mix test --include integration apps/portal/test/portal/workers/toolchain_config_variants_integration_test.exs
 
@@ -38,7 +38,7 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
 
   @toolchains [
     %{image: "ncc-worker:elixir-1.19-otp-28", elixir: "1.19", otp: "28"},
-    %{image: "ncc-worker:local", elixir: "1.20", otp: "29"}
+    %{image: "ncc-worker:elixir-1.20-otp-29", elixir: "1.20", otp: "29"}
   ]
 
   setup do

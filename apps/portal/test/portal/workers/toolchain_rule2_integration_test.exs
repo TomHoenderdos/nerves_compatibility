@@ -30,7 +30,7 @@ defmodule Portal.Workers.ToolchainRule2IntegrationTest do
 
   @toolchains [
     %{image: "ncc-worker:elixir-1.19-otp-28", elixir: "1.19", otp: "28"},
-    %{image: "ncc-worker:local", elixir: "1.20", otp: "29"}
+    %{image: "ncc-worker:elixir-1.20-otp-29", elixir: "1.20", otp: "29"}
   ]
 
   @cases [
