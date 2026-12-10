@@ -28,6 +28,9 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   alias Portal.Catalog
   alias Portal.Catalog.{ArtifactMembership, Ingestion, ToolchainBuild}
 
+  # `make test-integration TOOLCHAIN_SUFFIX=-it` builds on images of its own.
+  @suffix System.get_env("NCC_IT_TOOLCHAIN_SUFFIX", "")
+
   @moduletag :integration
   @moduletag timeout: 600_000
 
@@ -35,8 +38,18 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   @version "1.4.5"
 
   @toolchains [
-    %{image: "ncc-worker:elixir-1.19-otp-28", elixir: "1.19", otp: "28", compiler: "28.5.0.10"},
-    %{image: "ncc-worker:elixir-1.20-otp-29", elixir: "1.20", otp: "29", compiler: "29.2"}
+    %{
+      image: "ncc-worker:elixir-1.19-otp-28" <> @suffix,
+      elixir: "1.19",
+      otp: "28",
+      compiler: "28.5.0.10"
+    },
+    %{
+      image: "ncc-worker:elixir-1.20-otp-29" <> @suffix,
+      elixir: "1.20",
+      otp: "29",
+      compiler: "29.2"
+    }
   ]
 
   setup do

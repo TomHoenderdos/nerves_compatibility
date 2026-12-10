@@ -232,6 +232,20 @@ class OtpFloorTest(unittest.TestCase):
         self.assertIn('bash ops/release-stamp.sh check "$ELIXIR_HOME" _build/prod', script)
         self.assertIn('bash ops/release-stamp.sh record "$ELIXIR_HOME" _build/prod', script)
 
+    # The integration run can use images of its own, so a run on a build
+    # host never retags the images that host's production builds use.
+    def test_the_integration_run_takes_its_own_image_names(self):
+        out = subprocess.run(
+            ["make", "-n", "test-integration", "WORKER_IMAGE=ncc-worker:it", "TOOLCHAIN_SUFFIX=-it"],
+            cwd=ROOT, check=True, capture_output=True, text=True, timeout=10).stdout
+        self.assertIn("NCC_DOCKER_IMAGE=ncc-worker:it NCC_IT_TOOLCHAIN_SUFFIX=-it mix test", out)
+        self.assertIn("check_images.sh ncc-worker:it ncc-worker:elixir-1.20-otp-29-it "
+                      "ncc-worker:elixir-1.19-otp-28-it", out)
+        tests = ROOT / "apps" / "portal" / "test" / "portal" / "workers"
+        for name in ("toolchain_integration_test.exs", "toolchain_rule2_integration_test.exs",
+                     "toolchain_config_variants_integration_test.exs"):
+            self.assertIn('System.get_env("NCC_IT_TOOLCHAIN_SUFFIX", "")', (tests / name).read_text(), name)
+
     def test_both_releases_keep_the_compiler_record(self):
         mix = (ROOT / "mix.exs").read_text()
         self.assertEqual(mix.count('strip_beams: [keep: ["CInf"]]'), 2)

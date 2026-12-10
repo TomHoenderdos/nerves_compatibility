@@ -25,6 +25,9 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
   alias Portal.Catalog
   alias Portal.Catalog.{Ingestion, ToolchainBuild}
 
+  # `make test-integration TOOLCHAIN_SUFFIX=-it` builds on images of its own.
+  @suffix System.get_env("NCC_IT_TOOLCHAIN_SUFFIX", "")
+
   @moduletag :integration
   @moduletag timeout: 5_400_000
 
@@ -37,8 +40,8 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
   @config_beam "ebin/Elixir.Heroicons.beam"
 
   @toolchains [
-    %{image: "ncc-worker:elixir-1.19-otp-28", elixir: "1.19", otp: "28"},
-    %{image: "ncc-worker:elixir-1.20-otp-29", elixir: "1.20", otp: "29"}
+    %{image: "ncc-worker:elixir-1.19-otp-28" <> @suffix, elixir: "1.19", otp: "28"},
+    %{image: "ncc-worker:elixir-1.20-otp-29" <> @suffix, elixir: "1.20", otp: "29"}
   ]
 
   setup do

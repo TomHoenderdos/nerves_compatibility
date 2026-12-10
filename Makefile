@@ -110,8 +110,12 @@ test:
 check-code-loading-shapes:
 	apps/ncc_worker/test/fixtures/code_loading/check_images.sh $(WORKER_IMAGE) $(foreach pair,$(TOOLCHAIN_IMAGES),$(firstword $(subst =, ,$(pair)))$(TOOLCHAIN_SUFFIX))
 
+# WORKER_IMAGE and TOOLCHAIN_SUFFIX name the images under test, so a run on a
+# build host can build its own (`make build WORKER_IMAGE=ncc-worker:it`,
+# `make build-toolchains TOOLCHAIN_SUFFIX=-it`) and never retag the ones the
+# host's production builds use.
 test-integration:
-	mix test apps/portal/test/portal/workers/build_integration_test.exs apps/portal/test/portal/workers/toolchain_integration_test.exs apps/portal/test/portal/workers/toolchain_rule2_integration_test.exs apps/portal/test/portal/workers/system_abi_integration_test.exs --only integration
+	NCC_DOCKER_IMAGE=$(WORKER_IMAGE) NCC_IT_TOOLCHAIN_SUFFIX=$(TOOLCHAIN_SUFFIX) mix test apps/portal/test/portal/workers/build_integration_test.exs apps/portal/test/portal/workers/toolchain_integration_test.exs apps/portal/test/portal/workers/toolchain_rule2_integration_test.exs apps/portal/test/portal/workers/system_abi_integration_test.exs --only integration
 	$(MAKE) test-portability-goldens
 	$(MAKE) check-code-loading-shapes
 
