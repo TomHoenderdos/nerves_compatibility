@@ -454,6 +454,33 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
       for tb <- a, do: assert(row("catalog_toolchain_builds", tb.id) == {nil, false})
     end
 
+    # CI run 48789596358: with a nested-loop plan the LIMIT subquery is
+    # scanned again per row, and one batch wrote every row of the digest.
+    test "a batch never writes more rows than batch:, whatever plan Postgres picks" do
+      a = for _ <- 1..3, do: toolchain(name(), @old)
+
+      for setting <-
+            ~w(enable_hashjoin enable_mergejoin enable_material enable_indexscan enable_bitmapscan enable_sort enable_hashagg),
+          do: Repo.query!("SET LOCAL #{setting} = off")
+
+      rollback = rb_path()
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert {:ok, %{toolchain_builds: 3}} =
+                 Backfill.run(history!(%{@old => "28.5.0.2"}),
+                   apply: true,
+                   rollback: rollback,
+                   batch: 1
+                 )
+      end)
+
+      lines = Enum.filter(record_lines(rollback), &(&1["kind"] == "toolchain_builds"))
+      assert Enum.map(lines, &length(&1["rows"])) == [1, 1, 1]
+
+      assert Enum.sort(for l <- lines, [id, _] <- l["rows"], do: id) ==
+               Enum.sort(Enum.map(a, & &1.id))
+    end
+
     test "a rollback path that cannot be written refuses before any write" do
       tb = toolchain(name(), @old)
 

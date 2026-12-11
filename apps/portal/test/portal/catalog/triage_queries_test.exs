@@ -83,7 +83,10 @@ defmodule Portal.Catalog.TriageQueriesTest do
     Repo.query!("SET LOCAL enable_seqscan = off")
     plan = Repo.query!("EXPLAIN " <> sql, params).rows |> Enum.map_join("\n", &hd/1)
 
-    assert plan =~ ~r/Index (Only )?Scan using catalog_runs_argus_ok_index/
+    # A plain, index-only or bitmap index scan: each reads the partial index.
+    assert plan =~
+             ~r/(Index (Only )?Scan using|Bitmap Index Scan on) catalog_runs_argus_ok_index/
+
     refute plan =~ "argus ->>"
   end
 

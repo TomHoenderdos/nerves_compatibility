@@ -402,29 +402,32 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   defp tagged(kind, rows), do: for([d, major, n] <- rows, do: {d, kind, major, n})
 
   @fill_toolchain """
-  UPDATE catalog_toolchain_builds t SET otp_compiler = $2, otp_compiler_run_id = t.run_id
-  WHERE t.id IN (
+  WITH picked AS MATERIALIZED (
     SELECT id FROM catalog_toolchain_builds
     WHERE image_digest = $1 AND otp = $3 AND run_id IS NOT NULL
       AND otp_compiler_run_id IS DISTINCT FROM run_id
-    LIMIT $4 FOR UPDATE)
+    ORDER BY id LIMIT $4 FOR UPDATE)
+  UPDATE catalog_toolchain_builds t SET otp_compiler = $2, otp_compiler_run_id = t.run_id
+  FROM picked WHERE t.id = picked.id
   RETURNING t.id, t.run_id
   """
   @fill_pinned """
-  UPDATE catalog_pinned_builds t SET otp_compiler = $2, otp_compiler_run_id = t.run_id
-  WHERE t.id IN (
+  WITH picked AS MATERIALIZED (
     SELECT id FROM catalog_pinned_builds
     WHERE image_digest = $1 AND otp = $3 AND run_id IS NOT NULL
       AND otp_compiler_run_id IS DISTINCT FROM run_id
-    LIMIT $4 FOR UPDATE)
+    ORDER BY id LIMIT $4 FOR UPDATE)
+  UPDATE catalog_pinned_builds t SET otp_compiler = $2, otp_compiler_run_id = t.run_id
+  FROM picked WHERE t.id = picked.id
   RETURNING t.id, t.run_id
   """
   @fill_runs """
-  UPDATE catalog_runs t SET toolchain = jsonb_set(t.toolchain, '{otp_full}', to_jsonb($2::text))
-  WHERE t.id IN (
+  WITH picked AS MATERIALIZED (
     SELECT id FROM catalog_runs
     WHERE image_digest = $1 AND toolchain->>'erlang' = $3 AND NOT (toolchain ? 'otp_full')
-    LIMIT $4 FOR UPDATE)
+    ORDER BY id LIMIT $4 FOR UPDATE)
+  UPDATE catalog_runs t SET toolchain = jsonb_set(t.toolchain, '{otp_full}', to_jsonb($2::text))
+  FROM picked WHERE t.id = picked.id
   RETURNING t.id, t.run_id
   """
 
