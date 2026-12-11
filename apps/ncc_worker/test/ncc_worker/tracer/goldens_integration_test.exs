@@ -54,19 +54,20 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
   # first refusal (the golden lists them all). These record what the rules
   # do today; they are not loosened here.
   #
-  # The probe rules of fix/otp-app-probe refuse more of them: a closure
-  # dependency's probe of a module no dependency of its closure builds or
-  # declares (websock_adapter's `cowboy_websocket`: cowboy comes only
-  # through plug_cowboy; @probe_reasons). A probe of an absent declared
-  # optional dependency's module passes (round 2, ruling 1: jason's
-  # `Decimal`, mint's `CAStore`, swoosh's `Plug`; recorded for the portal's
-  # module index, round 3, R2-1), and so does a loaded-now probe right after
-  # a reviewed site's direct call (ruling 2: LiveView's tag engine asking
-  # about its tag handler).
+  # A probe of an absent declared optional dependency's module passes
+  # (round 2, ruling 1: jason's `Decimal`, mint's `CAStore`, swoosh's
+  # `Plug`; recorded for the portal's module index, round 3, R2-1), and so
+  # does a loaded-now probe right after a reviewed site's direct call
+  # (ruling 2: LiveView's tag engine asking about its tag handler, reviewed
+  # up to 1.2.16). websock_adapter's probe of `cowboy_websocket` (cowboy
+  # comes only through plug_cowboy) is a reviewed guarded-module site (F4,
+  # `NccWorker.Portability.Guarded`): a dependent that cannot see
+  # `WebSockAdapter.CowboyAdapter` passes, and the waiver is listed in
+  # `guarded_taint` (@guarded).
   @expected %{
-    {"phoenix", "exclude"} => "refused",
+    {"phoenix", "exclude"} => "pass",
     {"phoenix", "include"} => "pass",
-    {"phoenix_live_view", "exclude"} => "refused",
+    {"phoenix_live_view", "exclude"} => "pass",
     # fine (lazy_html's C++ headers dependency) bakes `deps/fine/c_include`
     # (R2 taint); lazy_html's elixir_make precompiled-NIF download reads the
     # host (open_port, system_info, its download cache).
@@ -75,8 +76,11 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
     # records a config_order input. The template directory LayoutView keeps
     # (`embed_templates "layouts/*"`) is held only by __mix_recompile__?/0,
     # which Mix never calls on a served build: observed, not an R2 refusal
-    # (c35aede2). The include variant refuses on exqlite's host reads.
-    {"phoenix_live_dashboard", "exclude"} => "refused",
+    # (c35aede2). Its components' own `function_exported?(_, :__global__?,
+    # 1)` probes are LiveView's reviewed warnings-only site (F2), so the
+    # exclude variant passes. The include variant refuses on exqlite's host
+    # reads.
+    {"phoenix_live_dashboard", "exclude"} => "pass",
     {"phoenix_live_dashboard", "include"} => "refused",
     {"swoosh", "exclude"} => "pass",
     # quic's reviewed build_nif.sh compile hook is let through (6cc2fd1e),
@@ -98,26 +102,37 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
   }
 
   @dep "compile-time probe of a dependency outside the closure: "
-  @taint "closure dependency observed the host: "
 
   # What each build the probe rules refuse refuses for first, on this
   # toolchain (Elixir 1.20, OTP 28 and 29: the closure's sources decide it).
   # LiveView's tag engine's `function_exported?` of its tag handler in a
   # dependent's window is a reviewed direct-call site (round 2, ruling 2)
-  # and passes; an own module's loaded-now probe refuses again (round 3,
-  # R2-2: phoenix_live_dashboard's NavBarComponent).
-  @probe_reasons %{
-    {"phoenix", "exclude"} =>
-      @taint <> "websock_adapter (#{@dep}cowboy_websocket via Code.ensure_loaded?/1)",
-    {"phoenix_live_view", "exclude"} =>
-      @taint <> "websock_adapter (#{@dep}cowboy_websocket via Code.ensure_loaded?/1)",
-    # Round 3, R2-2: an own module's loaded-now probe refuses again.
-    {"phoenix_live_dashboard", "exclude"} =>
-      "compile-time probe of whether a module is loaded: " <>
-        "Elixir.Phoenix.LiveDashboard.NavBarComponent via erlang:function_exported/3",
-    {"polymorphic_embed", "include"} =>
-      @taint <> "websock_adapter (#{@dep}cowboy_websocket via Code.ensure_loaded?/1)"
+  # and passes. None is left: phoenix_live_dashboard's own components'
+  # loaded-now probes (round 3, R2-2) are LiveView's reviewed warnings-only
+  # `__global__?/3` site (F2), and websock_adapter's is guarded (@guarded).
+  # The rows that keep a refusal assert it in `@expected`.
+  @probe_reasons %{}
+
+  # The builds websock_adapter's reviewed guarded-module probe (F4) does
+  # not taint: the waiver is listed, with the entry and the refusal it
+  # waived. Each resolves websock_adapter 0.5.0 to 0.7.2 without cowboy.
+  @guarded_websock %{
+    "app" => "websock_adapter",
+    "entries" => ["websock_adapter:cowboy_adapter"],
+    "reasons" => [@dep <> "cowboy_websocket via Code.ensure_loaded?/1"]
   }
+  @guarded MapSet.new([
+             {"phoenix", "exclude"},
+             {"phoenix_live_view", "exclude"},
+             {"phoenix_live_dashboard", "exclude"},
+             {"polymorphic_embed", "include"}
+           ])
+
+  # The LiveView release the builds that resolve one must lock: the tag
+  # engine and `__global__?/3` sites are reviewed up to it
+  # (`NccWorker.Portability.Probes`), so a newer one is a reason to review
+  # it, not a refusal to record here.
+  @live_view_reviewed "1.2.16"
 
   # Packages whose toolchain builds are published hits today (the
   # 2026-11-06 benchmark's Phoenix and library locks), built as published:
@@ -193,6 +208,7 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
 
       report(ctx, golden, stats)
       compare(ctx.tag, golden)
+      assert_reviewed_live_view(golden)
 
       assert golden["trace_verdict"] == Map.fetch!(@expected, {package, variant}),
              "#{package} #{version} (#{variant}): " <>
@@ -207,6 +223,8 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
       if reason = @probe_reasons[{package, variant}] do
         assert golden["reason"] == reason, inspect(golden["reason"])
       end
+
+      assert_guarded(golden, {package, variant})
 
       if package in ["phoenix", "phoenix_live_view", "swoosh"] do
         assert golden["rule1_reason"] in ["calls System.cmd/2", "calls erlang:open_port/2"],
@@ -228,6 +246,7 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
 
       report(ctx, golden, stats)
       compare(ctx.tag, golden)
+      assert_reviewed_live_view(golden)
 
       expected = if r = @probe_reasons[{package, "include"}], do: r, else: nil
       assert golden["reason"] == expected, inspect(golden["reason"])
@@ -239,6 +258,8 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
                  pretty: true,
                  limit: :infinity
                )
+
+      assert_guarded(golden, {package, "include"})
     end
   end
 
@@ -324,23 +345,20 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
     end
   end
 
-  # vega_lite's wx probe (below) refuses in its window, which taints every
-  # package with vega_lite in its closure (R3), as any refusal there does:
-  # kino_vega_lite's own beams are the same under Mix.install (the
-  # 2026-11-20 false-hit check), but the trace cannot show that a
-  # dependent's compile never ran or expanded the code the probe chose.
+  # vega_lite's wx probe (below) used to refuse in its window and taint
+  # every package with vega_lite in its closure (R3). Since S10 it is a
+  # `probe_inputs` compile input of the build that has vega_lite in its
+  # closure, which client 0.10 checks against the user's project before it
+  # installs (wx must be off every path there too), so kino_vega_lite
+  # passes and carries vega_lite's input.
   @tag package: "kino_vega_lite", version: "0.1.13", variant: "include"
-  test "foreign priv: kino_vega_lite 0.1.13 is tainted by vega_lite's wx probe", ctx do
+  test "foreign priv: kino_vega_lite 0.1.13 carries vega_lite's wx probe input", ctx do
     {golden, stats} = build(ctx, "kino_vega_lite", "0.1.13", "include", %{foreign_priv: true})
     report(ctx, golden, stats)
 
-    assert golden["status"] == "skipped", inspect(Map.take(golden, ["status", "reason"]))
+    assert golden["status"] == "pass", inspect(Map.take(golden, ["status", "reason"]))
 
-    # kino, compiled first, is tainted too (its probe of nx's Nx.Heatmap).
-    assert golden["observations"]["taint"]["vega_lite"] ==
-             "compile-time probe of an OTP application outside the closure: wx via " <>
-               "Code.ensure_loaded?/1",
-           inspect(golden["observations"]["taint"])
+    assert_probe_input(golden, "vega_lite", "otp_app", "wx", "Code.ensure_loaded?/1")
   end
 
   # A compile-time probe of an installed OTP application off the package's
@@ -349,13 +367,16 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
   # wx. Mix prunes the code path of a dependency's compile, Mix.install
   # does not, so a Mix project builds the stub that raises and Mix.install
   # the `:wx_object` viewer: the build was served to Mix.install users
-  # (a false hit, revoked 2026-11-20). The worker images carry wx; an OTP
-  # without it answers `false` either way, which this test cannot show.
+  # (a false hit, revoked 2026-11-20). Since S10 the builder's "absent" is
+  # a `probe_inputs` compile input (`"of" => "otp_app"`) that client 0.10
+  # checks against the user's project, so the build passes with it. The
+  # worker images carry wx; an OTP without it answers `false` either way,
+  # which this test cannot show.
   @otp_probe [{"vega_lite", "0.1.11", "wx", "Code.ensure_loaded?/1"}]
 
   for {package, version, app, via} <- @otp_probe do
     @tag package: package, version: version, variant: "include", app: app, via: via
-    test "OTP application probe: #{package} #{version} refuses", ctx do
+    test "OTP application probe: #{package} #{version} records it as a probe input", ctx do
       %{package: package, version: version, app: app, via: via} = ctx
       {golden, stats} = build(ctx, package, version, "include")
       report(ctx, golden, stats)
@@ -365,10 +386,8 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
                [],
              "#{app} is not installed in this OTP: the probe answers the same pruned or not"
 
-      assert golden["status"] == "skipped", inspect(Map.take(golden, ["status", "reason"]))
-
-      assert golden["reason"] ==
-               "compile-time probe of an OTP application outside the closure: #{app} via #{via}"
+      assert golden["status"] == "pass", inspect(Map.take(golden, ["status", "reason"]))
+      assert_probe_input(golden, package, "otp_app", app, via)
     end
   end
 
@@ -378,25 +397,24 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
   # poison prunes jose's code path and builds without it; Mix.install with
   # poison leaves poison's ebin on the path and builds `JOSE.Poison` (both
   # checked 2026-11-21 on Elixir 1.20.5). The build was served to Mix.install
-  # users with poison.
+  # users with poison. Since S10 the builder's "absent" is a `probe_inputs`
+  # compile input (`"of" => "module"`) that client 0.10 checks against the
+  # user's project, so the build passes with it and is never served where
+  # the project can supply Poison.
   @dependency_probe [
     {"jose", "1.11.12", "Elixir.Poison", "Code.ensure_loaded?/1"}
   ]
 
   for {package, version, module, via} <- @dependency_probe do
     @tag package: package, version: version, variant: "exclude", probed: module, via: via
-    test "dependency probe: #{package} #{version} refuses", ctx do
+    test "dependency probe: #{package} #{version} records it as a probe input", ctx do
       %{package: package, version: version, probed: module, via: via} = ctx
       {golden, stats} = build(ctx, package, version, "exclude")
       report(ctx, golden, stats)
 
-      reasons =
-        [golden["reason"] | Enum.map(golden["observations"]["refusals"] || [], & &1["reason"])]
-
-      assert golden["status"] == "skipped", inspect(Map.take(golden, ["status", "reason"]))
-
-      assert "compile-time probe of a dependency outside the closure: #{module} via #{via}" in reasons,
-             inspect(reasons)
+      assert golden["status"] == "pass", inspect(Map.take(golden, ["status", "reason"]))
+      refute Enum.any?(golden["observations"]["refusals"] || [], &(&1["reason"] =~ module))
+      assert_probe_input(golden, package, "module", module, via)
     end
   end
 
@@ -441,6 +459,54 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
     assert stats["report_over_budget"] == false
     assert stats["trace_bytes"] < div(64 * 1024 * 1024, 2), inspect(stats["trace_bytes"])
     assert is_integer(stats["dropped_probes"]) and stats["dropped_probes"] > 0
+  end
+
+  # --- evidence ----------------------------------------------------------------
+
+  # S10: the probe the builder answered "absent" is a `probe_inputs` entry
+  # of the build, owned by the probing package (the observation drops the
+  # refusal text it would otherwise have been), and nothing refuses or
+  # taints for it.
+  defp assert_probe_input(golden, owner, of, name, via) do
+    obs = golden["observations"]
+    inputs = obs["probe_inputs"] || []
+
+    assert Enum.any?(
+             inputs,
+             &(&1["owner"] == owner and &1["of"] == of and &1["name"] == name and
+                 &1["via"] == via)
+           ),
+           inspect(inputs, pretty: true, limit: :infinity)
+
+    refute Enum.any?(obs["refusals"] || [], &(&1["reason"] =~ "#{name} via #{via}")),
+           inspect(obs["refusals"])
+
+    refute Map.has_key?(obs["taint"] || %{}, owner), inspect(obs["taint"])
+  end
+
+  # F4: websock_adapter's guarded-module refusal is waived and listed, and
+  # it taints nothing.
+  defp assert_guarded(golden, key) do
+    guarded = golden["observations"]["guarded_taint"] || []
+
+    if MapSet.member?(@guarded, key) do
+      assert @guarded_websock in guarded, inspect(guarded, pretty: true, limit: :infinity)
+      refute Map.has_key?(golden["observations"]["taint"] || %{}, "websock_adapter")
+    end
+  end
+
+  # A build that resolves LiveView must lock a release its reviewed call
+  # sites cover; past it the verdict says nothing about these expectations.
+  defp assert_reviewed_live_view(golden) do
+    case golden["deps_lock"]["phoenix_live_view"] do
+      nil ->
+        :ok
+
+      locked ->
+        assert Version.compare(locked, @live_view_reviewed) != :gt,
+               "phoenix_live_view #{locked} is newer than the reviewed #{@live_view_reviewed}: " <>
+                 "review its tag engine and __global__?/3 sites (NccWorker.Portability.Probes)"
+    end
   end
 
   # --- the run -----------------------------------------------------------------
