@@ -188,8 +188,11 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   @doc """
   Fills every row `plan/1` counts; returns what it wrote, by kind. Each
   digest is written in transactions of at most `batch:` rows (default
-  #{@batch}), each row locked as it is read, so a concurrent ingest is
-  never lost and a stopped run goes on where it stopped when run again.
+  #{@batch}, an integer of at least 1), each row locked as it is read, so a
+  concurrent ingest is never lost and a stopped run goes on where it
+  stopped when run again. `record:`, a function, is called with each
+  committed batch (`%{"digest", "release", "kind", "rows"}`), before the
+  next one starts.
   """
   @spec apply(mapping(), keyword()) :: {:ok, counts()} | {:error, String.t()}
   def apply(mapping, opts \\ []) do
@@ -197,16 +200,24 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   end
 
   defp apply_recording(mapping, opts) do
-    batch = Keyword.get(opts, :batch, @batch)
+    record = Keyword.get(opts, :record, fn _batch -> :ok end)
 
-    with {:ok, mapping} <- mapping(mapping) do
+    with {:ok, batch} <- batch(opts),
+         {:ok, mapping} <- mapping(mapping) do
       touched =
         Map.new(mapping, fn {digest, release} ->
-          {digest, apply_digest(digest, release, batch)}
+          {digest, apply_digest(digest, release, batch, record)}
         end)
 
       written = Enum.reduce(touched, zero(), fn {_d, t}, acc -> add(acc, written_counts(t)) end)
       {:ok, written, touched}
+    end
+  end
+
+  defp batch(opts) do
+    case Keyword.get(opts, :batch, @batch) do
+      n when is_integer(n) and n >= 1 -> {:ok, n}
+      other -> {:error, "batch must be an integer of at least 1, got: #{inspect(other)}"}
     end
   end
 
@@ -228,9 +239,12 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   digest the recorded releases add beyond the files, the writes and the
   digests still unresolved.
 
-  An applied run needs `rollback:`, a path it writes every row it changed
-  to (by digest), which `rollback/1` undoes. `batch:` sets the rows per
-  transaction (`apply/2`).
+  An applied run needs `rollback:`, a path that does not exist yet. It is
+  created before the first write (so a path that cannot be written stops
+  the run before any) and gets one JSON line per committed batch, synced to
+  disk before the next batch: the rows it changed, which `rollback/1`
+  undoes, also after a run that stopped part-way. `batch:` sets the rows
+  per transaction (`apply/2`).
   """
   @spec run(Path.t() | [Path.t()], keyword()) :: {:ok, counts()} | {:error, String.t()}
   # sobelow_skip ["Traversal.FileModule"]
@@ -243,6 +257,7 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
              do: {:error, "an applied run needs rollback: PATH"},
              else: :ok
            ),
+         {:ok, _batch} <- batch(opts),
          {:ok, files} <- read_all(List.wrap(paths)) do
       {:ok, recorded, recorded_conflicts} = recorded()
       given = Enum.map(files, &elem(&1, 1))
@@ -266,10 +281,7 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
 
       result =
         if apply? do
-          {:ok, written, touched} = apply_recording(mapping, opts)
-          File.write!(rollback, JSON.encode!(touched))
-          IO.puts("written: #{inspect(written)}; rollback record: #{rollback}")
-          {:ok, written}
+          with_record(rollback, &apply_and_report(mapping, opts, rollback, &1))
         else
           planned = plan(mapping)
           IO.puts("dry run, would write: #{inspect(planned)}")
@@ -280,6 +292,34 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
       IO.puts("unresolved digests: #{length(left)}")
       for {d, c} <- Enum.take(left, 20), do: IO.puts("  #{d} #{inspect(c)}")
       result
+    end
+  end
+
+  defp apply_and_report(mapping, opts, rollback, record) do
+    {:ok, written, _touched} = apply_recording(mapping, Keyword.put(opts, :record, record))
+    IO.puts("written: #{inspect(written)}; rollback record: #{rollback}")
+    {:ok, written}
+  end
+
+  # Opens the rollback record, a new file (`:exclusive`), and hands `fun` a
+  # writer that appends one batch as a JSON line and syncs it to disk.
+  defp with_record(path, fun) do
+    case :file.open(path, [:write, :exclusive, :raw, :binary]) do
+      {:ok, fd} ->
+        try do
+          fun.(fn batch ->
+            :ok = :file.write(fd, [JSON.encode!(batch), "\n"])
+            :ok = :file.sync(fd)
+          end)
+        after
+          :file.close(fd)
+        end
+
+      {:error, :eexist} ->
+        {:error, "the rollback record #{path} exists; name a new one"}
+
+      {:error, reason} ->
+        {:error, "cannot create the rollback record #{path}: #{inspect(reason)}"}
     end
   end
 
@@ -390,23 +430,46 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
 
   # Every row of `digest` the release fills, by kind, as written (ids, with
   # the run each was stamped with): the rollback record.
-  defp apply_digest(digest, release, batch) do
+  defp apply_digest(digest, release, batch, record) do
     major = major(release)
+
+    committed = fn kind ->
+      fn rows ->
+        record.(%{"digest" => digest, "release" => release, "kind" => kind, "rows" => rows})
+      end
+    end
 
     %{
       "release" => release,
-      "toolchain_builds" => batches(fn -> fill(:toolchain, digest, release, major, batch) end),
-      "pinned_builds" => batches(fn -> fill(:pinned, digest, release, major, batch) end),
-      "runs" => batches(fn -> fill(:runs, digest, release, major, batch) end),
-      "earlier_builds" => batches(fn -> fill_earlier(digest, release, major, batch) end)
+      "toolchain_builds" =>
+        batches(
+          fn -> fill(:toolchain, digest, release, major, batch) end,
+          committed.("toolchain_builds")
+        ),
+      "pinned_builds" =>
+        batches(
+          fn -> fill(:pinned, digest, release, major, batch) end,
+          committed.("pinned_builds")
+        ),
+      "runs" => batches(fn -> fill(:runs, digest, release, major, batch) end, committed.("runs")),
+      "earlier_builds" =>
+        batches(
+          fn -> fill_earlier(digest, release, major, batch) end,
+          committed.("earlier_builds")
+        )
     }
   end
 
-  # Runs `step` (one transaction each) until it writes nothing more.
-  defp batches(step, acc \\ []) do
+  # Runs `step` (one transaction each) until it writes nothing more, handing
+  # each committed batch to `committed` before the next one starts.
+  defp batches(step, committed, acc \\ []) do
     case Repo.transaction(step, timeout: @query_timeout) do
-      {:ok, []} -> acc
-      {:ok, written} -> batches(step, acc ++ written)
+      {:ok, []} ->
+        acc
+
+      {:ok, written} ->
+        :ok = committed.(written)
+        batches(step, committed, acc ++ written)
     end
   end
 
@@ -484,14 +547,33 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   # sobelow_skip ["Traversal.FileModule"]
   def rollback(path) do
     with {:ok, text} <- File.read(path),
-         {:ok, record} <- JSON.decode(text) do
+         {:ok, batches} <- decode_lines(text) do
       {:ok,
-       Enum.reduce(record, zero(), fn {_digest, r}, acc ->
-         add(acc, undo_digest(r))
+       Enum.reduce(batches, zero(), fn %{"release" => release, "kind" => kind, "rows" => rows},
+                                       acc ->
+         add(acc, undo_digest(%{"release" => release, kind => rows}))
        end)}
     else
       {:error, reason} -> {:error, "cannot read #{path}: #{inspect(reason)}"}
     end
+  end
+
+  # One committed batch per line. Any line that is not one (a write a crash
+  # cut short) refuses the whole rollback, so nothing is undone on a guess.
+  defp decode_lines(text) do
+    text
+    |> String.split("\n", trim: true)
+    |> Enum.reduce_while({:ok, []}, fn line, {:ok, acc} ->
+      case JSON.decode(line) do
+        {:ok, %{"release" => r, "kind" => k, "rows" => rows} = b}
+        when is_binary(r) and k in ~w(toolchain_builds pinned_builds runs earlier_builds) and
+               is_list(rows) ->
+          {:cont, {:ok, acc ++ [b]}}
+
+        _ ->
+          {:halt, {:error, {:bad_line, line}}}
+      end
+    end)
   end
 
   @undo_toolchain """

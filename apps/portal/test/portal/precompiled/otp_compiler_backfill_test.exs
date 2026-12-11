@@ -368,9 +368,13 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
                  Backfill.run(json_file!(%{@old => "28.5.0.2"}), apply: true, rollback: rollback)
       end)
 
-      record = rollback |> File.read!() |> JSON.decode!()
-      assert %{"release" => "28.5.0.2", "toolchain_builds" => ids} = record[@old]
-      assert Enum.sort(Enum.map(ids, &hd/1)) == Enum.sort([tb.id, other.id])
+      ids =
+        for line <- record_lines(rollback),
+            line["digest"] == @old and line["kind"] == "toolchain_builds",
+            [id, _run] <- line["rows"],
+            do: id
+
+      assert Enum.sort(ids) == Enum.sort([tb.id, other.id])
 
       # A rebuild since records its own value under a new run: kept.
       Repo.query!(
@@ -389,6 +393,111 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
     test "an applied run without a rollback path refuses" do
       assert {:error, msg} = Backfill.run(json_file!(%{@old => "28.5.0.2"}), apply: true)
       assert msg =~ "rollback"
+    end
+  end
+
+  defp record_lines(path) do
+    path |> File.read!() |> String.split("\n", trim: true) |> Enum.map(&JSON.decode!/1)
+  end
+
+  describe "fix round 2 (Fable re-review)" do
+    defp rb_path do
+      path = Path.join(System.tmp_dir!(), "otpc-rb2-#{System.unique_integer([:positive])}.jsonl")
+      on_exit(fn -> File.rm(path) end)
+      path
+    end
+
+    defp history!(map) do
+      path = Path.join(System.tmp_dir!(), "otpc-h2-#{System.unique_integer([:positive])}.json")
+      File.write!(path, JSON.encode!(map))
+      on_exit(fn -> File.rm(path) end)
+      path
+    end
+
+    # R1: every committed batch is in the record before the next one runs,
+    # so a run that stops part-way leaves a record of what it wrote.
+    test "the record holds every committed batch, also of a run that stops part-way" do
+      a = for _ <- 1..2, do: toolchain(name(), @old)
+      b = toolchain(name(), @other)
+
+      # The second digest's write fails.
+      Repo.query!("""
+      CREATE FUNCTION otpc_fail() RETURNS trigger LANGUAGE plpgsql AS $$
+      BEGIN
+        IF NEW.image_digest = '#{@other}' AND NEW.otp_compiler IS NOT NULL THEN
+          RAISE EXCEPTION 'otpc test failure';
+        END IF;
+        RETURN NEW;
+      END $$
+      """)
+
+      Repo.query!(
+        "CREATE TRIGGER otpc_fail BEFORE UPDATE ON catalog_toolchain_builds FOR EACH ROW EXECUTE FUNCTION otpc_fail()"
+      )
+
+      rollback = rb_path()
+      file = history!(%{@old => "28.5.0.2", @other => "28.5.0.2"})
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert_raise Postgrex.Error, fn ->
+          Backfill.run(file, apply: true, rollback: rollback, batch: 1)
+        end
+      end)
+
+      lines = record_lines(rollback)
+      written = for l <- lines, l["kind"] == "toolchain_builds", [id, _] <- l["rows"], do: id
+      assert Enum.sort(written) == Enum.sort(Enum.map(a, & &1.id))
+      assert Enum.count(lines, &(&1["kind"] == "toolchain_builds")) == 2
+      assert row("catalog_toolchain_builds", b.id) == {nil, false}
+
+      assert {:ok, %{toolchain_builds: 2}} = Backfill.rollback(rollback)
+      for tb <- a, do: assert(row("catalog_toolchain_builds", tb.id) == {nil, false})
+    end
+
+    test "a rollback path that cannot be written refuses before any write" do
+      tb = toolchain(name(), @old)
+
+      path =
+        Path.join([
+          System.tmp_dir!(),
+          "otpc-missing-#{System.unique_integer([:positive])}",
+          "r.jsonl"
+        ])
+
+      assert {:error, msg} =
+               Backfill.run(history!(%{@old => "28.5.0.2"}), apply: true, rollback: path)
+
+      assert msg =~ "rollback"
+      assert row("catalog_toolchain_builds", tb.id) == {nil, false}
+    end
+
+    # R3: a second apply never replaces the record of the first.
+    test "a rollback path that already exists is refused" do
+      tb = toolchain(name(), @old)
+      path = rb_path()
+      File.write!(path, "earlier record\n")
+
+      assert {:error, msg} =
+               Backfill.run(history!(%{@old => "28.5.0.2"}), apply: true, rollback: path)
+
+      assert msg =~ "exists"
+      assert File.read!(path) == "earlier record\n"
+      assert row("catalog_toolchain_builds", tb.id) == {nil, false}
+    end
+
+    # R6
+    test "a batch below 1 is refused" do
+      for batch <- [0, -1, 1.5, "10"] do
+        assert {:error, msg} = Backfill.apply(%{@old => "28.5.0.2"}, batch: batch)
+        assert msg =~ "batch"
+
+        assert {:error, _} =
+                 Backfill.run(history!(%{@old => "28.5.0.2"}),
+                   apply: true,
+                   rollback: rb_path(),
+                   batch: batch
+                 )
+      end
     end
   end
 
