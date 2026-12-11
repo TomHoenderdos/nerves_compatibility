@@ -290,6 +290,7 @@
     "config_unreviewed": [],
     "config_writes": [],
     "declared_absent": [],
+    "deferred_calls": [],
     "elixir_version": [
       {
         "arg": {
@@ -320,8 +321,10 @@
     "endian_reads": [],
     "env_reads": [],
     "env_writes": [],
+    "guarded_taint": [],
     "mix_exs_allowed": [],
     "mix_project_paths": [],
+    "mix_state_writes": [],
     "native_beam_reads": [],
     "native_build": [],
     "native_calls": [],
@@ -332,7 +335,10 @@
     "own_tree_copies": [],
     "priv_probes": [],
     "priv_writes": [],
+    "probe_inputs": [],
     "problems": [],
+    "rebar": {},
+    "rebar3_plugins": [],
     "refusals": [],
     "taint": {},
     "target_reads": [],

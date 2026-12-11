@@ -1,11 +1,21 @@
 {
-  "compile_env": [],
-  "compile_env_rule": null,
+  "compile_env": [
+    "logger [\"always_evaluate_messages\"] = {:ok, false}",
+    "logger [\"compile_time_application\"] = {:ok, nil}",
+    "logger [\"compile_time_purge_level\"] = :error",
+    "logger [\"compile_time_purge_matching\"] = {:ok, []}",
+    "mime [\"extensions\"] = :error",
+    "mime [\"suffixes\"] = :error",
+    "mime [\"types\"] = :error",
+    "plug [\"mimes\"] = :error",
+    "plug [\"statuses\"] = :error"
+  ],
+  "compile_env_rule": 1,
   "deps_lock": {
     "mime": "2.0.7",
     "phoenix_pubsub": "2.4.1",
     "phoenix_template": "1.1.0",
-    "plug": "1.20.4",
+    "plug": "1.20.5",
     "plug_crypto": "2.2.1",
     "telemetry": "1.4.3",
     "websock": "0.5.3",
@@ -2587,6 +2597,7 @@
     "config_unreviewed": [],
     "config_writes": [],
     "declared_absent": [],
+    "deferred_calls": [],
     "elixir_version": [
       {
         "arg": {
@@ -2657,8 +2668,31 @@
       }
     ],
     "env_writes": [],
+    "guarded_taint": [
+      {
+        "app": "websock_adapter",
+        "entries": [
+          "websock_adapter:cowboy_adapter"
+        ],
+        "reasons": [
+          "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
+        ]
+      }
+    ],
     "mix_exs_allowed": [],
-    "mix_project_paths": [],
+    "mix_project_paths": [
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/mix/tasks/phx.ex",
+        "line": 17,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
+      }
+    ],
+    "mix_state_writes": [],
     "native_beam_reads": [],
     "native_build": [],
     "native_calls": [],
@@ -2713,16 +2747,12 @@
     ],
     "priv_probes": [],
     "priv_writes": [],
+    "probe_inputs": [],
     "problems": [],
-    "refusals": [
-      {
-        "owner": "websock_adapter",
-        "reason": "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
-      }
-    ],
-    "taint": {
-      "websock_adapter": "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
-    },
+    "rebar": {},
+    "rebar3_plugins": [],
+    "refusals": [],
+    "taint": {},
     "target_reads": [],
     "tree_check": {
       "mime": "ok",
@@ -2744,9 +2774,9 @@
   "optional_deps_variant": "exclude",
   "package": "phoenix",
   "platform": "linux-elixir-1.20.3-otp-29",
-  "reason": "closure dependency observed the host: websock_adapter (compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1)",
+  "reason": null,
   "rule1_reason": "calls System.cmd/2",
-  "status": "skipped",
-  "trace_verdict": "refused",
+  "status": "pass",
+  "trace_verdict": "pass",
   "version": "1.8.16"
 }

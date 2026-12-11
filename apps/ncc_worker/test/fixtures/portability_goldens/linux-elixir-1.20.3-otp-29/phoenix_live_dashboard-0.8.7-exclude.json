@@ -1,14 +1,32 @@
 {
-  "compile_env": [],
-  "compile_env_rule": null,
+  "compile_env": [
+    "logger [\"always_evaluate_messages\"] = {:ok, false}",
+    "logger [\"compile_time_application\"] = {:ok, nil}",
+    "logger [\"compile_time_purge_level\"] = :error",
+    "logger [\"compile_time_purge_matching\"] = {:ok, []}",
+    "mime [\"extensions\"] = :error",
+    "mime [\"suffixes\"] = :error",
+    "mime [\"types\"] = :error",
+    "phoenix [\"template_engines\"] = :error",
+    "phoenix [\"trim_on_html_eex_engine\"] = :error",
+    "phoenix_live_view [\"debug_attributes\"] = :error",
+    "phoenix_live_view [\"debug_heex_annotations\"] = :error",
+    "phoenix_live_view [\"enable_expensive_runtime_checks\"] = :error",
+    "phoenix_live_view [\"root_tag_attribute\"] = :error",
+    "phoenix_template [\"compiled_template_engines\"] = :error",
+    "phoenix_template [\"template_engines\"] = :error",
+    "plug [\"mimes\"] = :error",
+    "plug [\"statuses\"] = :error"
+  ],
+  "compile_env_rule": 1,
   "deps_lock": {
     "mime": "2.0.7",
-    "phoenix": "1.8.17",
+    "phoenix": "1.8.18",
     "phoenix_html": "4.4.0",
-    "phoenix_live_view": "1.2.15",
+    "phoenix_live_view": "1.2.16",
     "phoenix_pubsub": "2.4.1",
     "phoenix_template": "1.1.0",
-    "plug": "1.20.4",
+    "plug": "1.20.5",
     "plug_crypto": "2.2.1",
     "telemetry": "1.4.3",
     "telemetry_metrics": "1.2.0",
@@ -326,7 +344,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 240,
+        "line": 244,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -343,7 +361,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 254,
+        "line": 258,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -360,7 +378,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 276,
+        "line": 280,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -377,7 +395,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 306,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -394,7 +412,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 343,
+        "line": 347,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -411,7 +429,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 374,
+        "line": 378,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -428,7 +446,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 437,
+        "line": 441,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -445,7 +463,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 611,
+        "line": 585,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -462,7 +480,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 635,
+        "line": 706,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -479,7 +497,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 640,
+        "line": 730,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -496,7 +514,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 714,
+        "line": 735,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -513,7 +531,24 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 769,
+        "line": 810,
+        "mfa": "application:get_env/3",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
+      },
+      {
+        "arg": {
+          "app": "logger",
+          "app_name": "logger",
+          "atoms": true,
+          "key": "always_evaluate_messages",
+          "key_name": "always_evaluate_messages"
+        },
+        "extent": "frame",
+        "file": "lib/phoenix/socket.ex",
+        "first": "Elixir.Logger",
+        "first_kind": "toolchain",
+        "line": 865,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -735,23 +770,6 @@
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
         "line": 93,
-        "mfa": "application:get_env/3",
-        "module": "elixir_compiler_N",
-        "owner": "phoenix_live_view"
-      },
-      {
-        "arg": {
-          "app": "logger",
-          "app_name": "logger",
-          "atoms": true,
-          "key": "always_evaluate_messages",
-          "key_name": "always_evaluate_messages"
-        },
-        "extent": "frame",
-        "file": "lib/phoenix_live_view/test/upload_client.ex",
-        "first": "Elixir.Logger",
-        "first_kind": "toolchain",
-        "line": 184,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix_live_view"
@@ -1210,7 +1228,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 240,
+        "line": 244,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1227,7 +1245,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 254,
+        "line": 258,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1244,7 +1262,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 276,
+        "line": 280,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1261,7 +1279,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 306,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1278,7 +1296,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 343,
+        "line": 347,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1295,7 +1313,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 374,
+        "line": 378,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1312,7 +1330,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 437,
+        "line": 441,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1329,7 +1347,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 611,
+        "line": 585,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1346,7 +1364,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 635,
+        "line": 706,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1363,7 +1381,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 640,
+        "line": 730,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1380,7 +1398,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 714,
+        "line": 735,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1397,7 +1415,24 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 769,
+        "line": 810,
+        "mfa": "application:get_env/3",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
+      },
+      {
+        "arg": {
+          "app": "logger",
+          "app_name": "logger",
+          "atoms": true,
+          "key": "compile_time_application",
+          "key_name": "compile_time_application"
+        },
+        "extent": "frame",
+        "file": "lib/phoenix/socket.ex",
+        "first": "Elixir.Logger",
+        "first_kind": "toolchain",
+        "line": 865,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -1636,23 +1671,6 @@
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
         "line": 93,
-        "mfa": "application:get_env/3",
-        "module": "elixir_compiler_N",
-        "owner": "phoenix_live_view"
-      },
-      {
-        "arg": {
-          "app": "logger",
-          "app_name": "logger",
-          "atoms": true,
-          "key": "compile_time_application",
-          "key_name": "compile_time_application"
-        },
-        "extent": "frame",
-        "file": "lib/phoenix_live_view/test/upload_client.ex",
-        "first": "Elixir.Logger",
-        "first_kind": "toolchain",
-        "line": 184,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix_live_view"
@@ -2111,7 +2129,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 611,
+        "line": 585,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2128,7 +2146,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 635,
+        "line": 706,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2145,7 +2163,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 640,
+        "line": 730,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2162,7 +2180,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 714,
+        "line": 735,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2179,7 +2197,24 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 769,
+        "line": 810,
+        "mfa": "application:get_env/3",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
+      },
+      {
+        "arg": {
+          "app": "logger",
+          "app_name": "logger",
+          "atoms": true,
+          "key": "compile_time_purge_level",
+          "key_name": "compile_time_purge_level"
+        },
+        "extent": "frame",
+        "file": "lib/phoenix/socket.ex",
+        "first": "Elixir.Logger",
+        "first_kind": "toolchain",
+        "line": 865,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2350,23 +2385,6 @@
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
         "line": 297,
-        "mfa": "application:get_env/3",
-        "module": "elixir_compiler_N",
-        "owner": "phoenix_live_view"
-      },
-      {
-        "arg": {
-          "app": "logger",
-          "app_name": "logger",
-          "atoms": true,
-          "key": "compile_time_purge_level",
-          "key_name": "compile_time_purge_level"
-        },
-        "extent": "frame",
-        "file": "lib/phoenix_live_view/test/upload_client.ex",
-        "first": "Elixir.Logger",
-        "first_kind": "toolchain",
-        "line": 184,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix_live_view"
@@ -2723,7 +2741,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 240,
+        "line": 244,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2740,7 +2758,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 254,
+        "line": 258,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2757,7 +2775,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 276,
+        "line": 280,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2774,7 +2792,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 306,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2791,7 +2809,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 343,
+        "line": 347,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2808,7 +2826,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 374,
+        "line": 378,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2825,7 +2843,7 @@
         "file": "lib/phoenix/logger.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 437,
+        "line": 441,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2842,7 +2860,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 611,
+        "line": 585,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2859,7 +2877,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 635,
+        "line": 706,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2876,7 +2894,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 640,
+        "line": 730,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2893,7 +2911,7 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 714,
+        "line": 735,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -2910,7 +2928,24 @@
         "file": "lib/phoenix/socket.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 769,
+        "line": 810,
+        "mfa": "application:get_env/3",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
+      },
+      {
+        "arg": {
+          "app": "logger",
+          "app_name": "logger",
+          "atoms": true,
+          "key": "compile_time_purge_matching",
+          "key_name": "compile_time_purge_matching"
+        },
+        "extent": "frame",
+        "file": "lib/phoenix/socket.ex",
+        "first": "Elixir.Logger",
+        "first_kind": "toolchain",
+        "line": 865,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix"
@@ -3149,23 +3184,6 @@
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
         "line": 93,
-        "mfa": "application:get_env/3",
-        "module": "elixir_compiler_N",
-        "owner": "phoenix_live_view"
-      },
-      {
-        "arg": {
-          "app": "logger",
-          "app_name": "logger",
-          "atoms": true,
-          "key": "compile_time_purge_matching",
-          "key_name": "compile_time_purge_matching"
-        },
-        "extent": "frame",
-        "file": "lib/phoenix_live_view/test/upload_client.ex",
-        "first": "Elixir.Logger",
-        "first_kind": "toolchain",
-        "line": 184,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "phoenix_live_view"
@@ -3466,6 +3484,7 @@
         "via": "Code.ensure_loaded?/1"
       }
     ],
+    "deferred_calls": [],
     "elixir_version": [
       {
         "arg": {
@@ -3550,8 +3569,31 @@
       }
     ],
     "env_writes": [],
+    "guarded_taint": [
+      {
+        "app": "websock_adapter",
+        "entries": [
+          "websock_adapter:cowboy_adapter"
+        ],
+        "reasons": [
+          "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
+        ]
+      }
+    ],
     "mix_exs_allowed": [],
-    "mix_project_paths": [],
+    "mix_project_paths": [
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/mix/tasks/phx.ex",
+        "line": 17,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
+      }
+    ],
+    "mix_state_writes": [],
     "native_beam_reads": [],
     "native_build": [],
     "native_calls": [],
@@ -3606,28 +3648,12 @@
     ],
     "priv_probes": [],
     "priv_writes": [],
+    "probe_inputs": [],
     "problems": [],
-    "refusals": [
-      {
-        "owner": "phoenix_live_dashboard",
-        "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.ModalComponent via erlang:function_exported/3"
-      },
-      {
-        "owner": "phoenix_live_dashboard",
-        "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.NavBarComponent via erlang:function_exported/3"
-      },
-      {
-        "owner": "phoenix_live_dashboard",
-        "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.PageLive via erlang:function_exported/3"
-      },
-      {
-        "owner": "websock_adapter",
-        "reason": "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
-      }
-    ],
-    "taint": {
-      "websock_adapter": "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
-    },
+    "rebar": {},
+    "rebar3_plugins": [],
+    "refusals": [],
+    "taint": {},
     "target_reads": [],
     "tree_check": {
       "mime": "ok",
@@ -3653,9 +3679,9 @@
   "optional_deps_variant": "exclude",
   "package": "phoenix_live_dashboard",
   "platform": "linux-elixir-1.20.3-otp-29",
-  "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.NavBarComponent via erlang:function_exported/3",
+  "reason": null,
   "rule1_reason": "OS-specific (lib/phoenix/live_dashboard/pages/home_page.ex: system_architecture)",
-  "status": "skipped",
-  "trace_verdict": "refused",
+  "status": "pass",
+  "trace_verdict": "pass",
   "version": "0.8.7"
 }

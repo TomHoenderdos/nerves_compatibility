@@ -3,25 +3,25 @@
   "compile_env_rule": null,
   "deps_lock": {
     "cc_precompiler": "0.1.11",
-    "db_connection": "2.10.2",
+    "db_connection": "2.10.3",
     "decimal": "3.2.0",
-    "ecto": "3.14.3",
+    "ecto": "3.15.0",
     "ecto_mysql_extras": "0.6.3",
     "ecto_psql_extras": "0.8.8",
-    "ecto_sql": "3.14.0",
+    "ecto_sql": "3.15.0",
     "ecto_sqlite3_extras": "1.2.2",
     "elixir_make": "0.10.1",
-    "exqlite": "0.43.0",
+    "exqlite": "0.44.0",
     "mime": "2.0.7",
     "myxql": "0.9.0",
-    "phoenix": "1.8.17",
+    "phoenix": "1.8.18",
     "phoenix_html": "4.4.0",
-    "phoenix_live_view": "1.2.15",
+    "phoenix_live_view": "1.2.16",
     "phoenix_pubsub": "2.4.1",
     "phoenix_template": "1.1.0",
-    "plug": "1.20.4",
+    "plug": "1.20.5",
     "plug_crypto": "2.2.1",
-    "postgrex": "0.22.4",
+    "postgrex": "0.23.0",
     "table_rex": "4.1.0",
     "telemetry": "1.4.3",
     "telemetry_metrics": "1.2.0",
@@ -43,10 +43,6 @@
       },
       {
         "owner": "ecto",
-        "path": "<root>/deps/ecto/lib/ecto/changeset.ex"
-      },
-      {
-        "owner": "ecto",
         "path": "<root>/deps/ecto/lib/ecto/query.ex"
       },
       {
@@ -60,34 +56,9 @@
       {
         "owner": "ecto",
         "path": "<root>/deps/ecto/lib/ecto/repo/queryable.ex"
-      },
-      {
-        "owner": "ecto",
-        "path": "<root>/deps/ecto/lib/ecto/repo/schema.ex"
-      },
-      {
-        "owner": "ecto_sql",
-        "path": "<root>/deps/ecto_sql/lib/ecto/migration/schema_migration.ex"
       }
     ],
     "config_reads": [
-      {
-        "arg": {
-          "app": "elixir",
-          "app_name": "elixir",
-          "atoms": true,
-          "key": "ansi_enabled",
-          "key_name": "ansi_enabled"
-        },
-        "extent": "frame",
-        "file": "lib/mix/tasks/compile.elixir_make.ex",
-        "first": "Elixir.Mix.Shell.IO",
-        "first_kind": "toolchain",
-        "line": 236,
-        "mfa": "application:get_env/3",
-        "module": "Elixir.Mix.Tasks.Compile.ElixirMake",
-        "owner": "exqlite"
-      },
       {
         "arg": {
           "app": "elixir_make",
@@ -219,7 +190,7 @@
         "file": "lib/db_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1738,
+        "line": 1765,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -236,7 +207,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 143,
+        "line": 147,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -253,7 +224,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 354,
+        "line": 358,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -270,7 +241,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -389,7 +360,7 @@
         "file": "lib/ecto/adapters/sql.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1277,
+        "line": 1282,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -406,7 +377,7 @@
         "file": "lib/ecto/changeset.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 3643,
+        "line": 3647,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -491,7 +462,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 776,
+        "line": 804,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -508,7 +479,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 809,
+        "line": 837,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -525,7 +496,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 810,
+        "line": 838,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -559,7 +530,7 @@
         "file": "lib/ecto/repo/schema.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 665,
+        "line": 711,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -610,7 +581,7 @@
         "file": "lib/exqlite/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 582,
+        "line": 238,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "exqlite"
@@ -831,7 +802,7 @@
         "file": "lib/postgrex/notifications.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 308,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -848,7 +819,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 176,
+        "line": 2009,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -865,7 +836,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1899,
+        "line": 202,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -882,7 +853,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -899,7 +870,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 796,
+        "line": 827,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -916,7 +887,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 518,
+        "line": 550,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -933,7 +904,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 637,
+        "line": 747,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -950,7 +921,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 653,
+        "line": 763,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1086,7 +1057,7 @@
         "file": "lib/db_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1738,
+        "line": 1765,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -1103,7 +1074,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 143,
+        "line": 147,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -1120,7 +1091,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 354,
+        "line": 358,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -1137,7 +1108,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -1256,7 +1227,7 @@
         "file": "lib/ecto/adapters/sql.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1277,
+        "line": 1282,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -1273,7 +1244,7 @@
         "file": "lib/ecto/changeset.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 3643,
+        "line": 3647,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -1358,7 +1329,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 776,
+        "line": 804,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -1375,7 +1346,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 809,
+        "line": 837,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -1392,7 +1363,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 810,
+        "line": 838,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -1426,7 +1397,7 @@
         "file": "lib/ecto/repo/schema.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 665,
+        "line": 711,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -1477,7 +1448,24 @@
         "file": "lib/exqlite/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 582,
+        "line": 238,
+        "mfa": "application:get_env/3",
+        "module": "elixir_compiler_N",
+        "owner": "exqlite"
+      },
+      {
+        "arg": {
+          "app": "logger",
+          "app_name": "logger",
+          "atoms": true,
+          "key": "compile_time_application",
+          "key_name": "compile_time_application"
+        },
+        "extent": "frame",
+        "file": "lib/exqlite/connection.ex",
+        "first": "Elixir.Logger",
+        "first_kind": "toolchain",
+        "line": 595,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "exqlite"
@@ -1698,7 +1686,7 @@
         "file": "lib/postgrex/notifications.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 308,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1715,7 +1703,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 176,
+        "line": 2009,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1732,7 +1720,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1899,
+        "line": 202,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1749,7 +1737,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1766,7 +1754,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 796,
+        "line": 827,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1783,7 +1771,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 518,
+        "line": 550,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1800,7 +1788,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 637,
+        "line": 747,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1817,7 +1805,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 653,
+        "line": 763,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -1953,7 +1941,7 @@
         "file": "lib/db_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1738,
+        "line": 1765,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -1970,7 +1958,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 354,
+        "line": 358,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -1987,7 +1975,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -2021,7 +2009,7 @@
         "file": "lib/ecto/changeset.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 3643,
+        "line": 3647,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -2072,7 +2060,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 776,
+        "line": 804,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -2089,7 +2077,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 809,
+        "line": 837,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -2123,7 +2111,7 @@
         "file": "lib/ecto/repo/schema.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 665,
+        "line": 711,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -2174,7 +2162,24 @@
         "file": "lib/exqlite/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 582,
+        "line": 238,
+        "mfa": "application:get_env/3",
+        "module": "elixir_compiler_N",
+        "owner": "exqlite"
+      },
+      {
+        "arg": {
+          "app": "logger",
+          "app_name": "logger",
+          "atoms": true,
+          "key": "compile_time_purge_level",
+          "key_name": "compile_time_purge_level"
+        },
+        "extent": "frame",
+        "file": "lib/exqlite/connection.ex",
+        "first": "Elixir.Logger",
+        "first_kind": "toolchain",
+        "line": 595,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "exqlite"
@@ -2276,7 +2281,7 @@
         "file": "lib/postgrex/notifications.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 308,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2293,7 +2298,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 176,
+        "line": 2009,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2310,7 +2315,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1899,
+        "line": 202,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2327,7 +2332,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2344,7 +2349,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 796,
+        "line": 827,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2361,7 +2366,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 518,
+        "line": 550,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2378,7 +2383,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 637,
+        "line": 747,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2395,7 +2400,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 653,
+        "line": 763,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -2531,7 +2536,7 @@
         "file": "lib/db_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1738,
+        "line": 1765,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -2548,7 +2553,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 143,
+        "line": 147,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -2565,7 +2570,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 354,
+        "line": 358,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -2582,7 +2587,7 @@
         "file": "lib/db_connection/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "db_connection"
@@ -2701,7 +2706,7 @@
         "file": "lib/ecto/adapters/sql.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1277,
+        "line": 1282,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -2718,7 +2723,7 @@
         "file": "lib/ecto/changeset.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 3643,
+        "line": 3647,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -2803,7 +2808,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 776,
+        "line": 804,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -2820,7 +2825,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 809,
+        "line": 837,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -2837,7 +2842,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 810,
+        "line": 838,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -2871,7 +2876,7 @@
         "file": "lib/ecto/repo/schema.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 665,
+        "line": 711,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "ecto"
@@ -2922,7 +2927,7 @@
         "file": "lib/exqlite/connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 582,
+        "line": 238,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "exqlite"
@@ -3143,7 +3148,7 @@
         "file": "lib/postgrex/notifications.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 302,
+        "line": 308,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3160,7 +3165,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 176,
+        "line": 2009,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3177,7 +3182,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 1899,
+        "line": 202,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3194,7 +3199,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 77,
+        "line": 78,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3211,7 +3216,7 @@
         "file": "lib/postgrex/protocol.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 796,
+        "line": 827,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3228,7 +3233,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 518,
+        "line": 550,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3245,7 +3250,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 637,
+        "line": 747,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3262,7 +3267,7 @@
         "file": "lib/postgrex/replication_connection.ex",
         "first": "Elixir.Logger",
         "first_kind": "toolchain",
-        "line": 653,
+        "line": 763,
         "mfa": "application:get_env/3",
         "module": "elixir_compiler_N",
         "owner": "postgrex"
@@ -3453,23 +3458,6 @@
         "mfa": "application:get_env/3",
         "module": "Elixir.Postgrex.Extensions.JSONB",
         "owner": "postgrex"
-      },
-      {
-        "arg": {
-          "app": "public_key",
-          "app_name": "public_key",
-          "atoms": true,
-          "key": "cacerts_path",
-          "key_name": "cacerts_path"
-        },
-        "extent": "frame",
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "first": "pubkey_os_cacerts",
-        "first_kind": "toolchain",
-        "line": 72,
-        "mfa": "application:get_env/2",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "owner": "exqlite"
       }
     ],
     "config_unreviewed": [],
@@ -3545,6 +3533,7 @@
         "via": "Code.ensure_loaded?/1"
       }
     ],
+    "deferred_calls": [],
     "elixir_version": [
       {
         "arg": {
@@ -3569,7 +3558,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "elixir_compiler_N",
         "first_kind": "user",
-        "line": 702,
+        "line": 730,
         "mfa": "Version.match?/2",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -3647,7 +3636,7 @@
         "file": "lib/ecto/migrator.ex",
         "first": "elixir_compiler_N",
         "first_kind": "user",
-        "line": 702,
+        "line": 730,
         "mfa": "System.version/0",
         "module": "elixir_compiler_N",
         "owner": "ecto_sql"
@@ -3772,20 +3761,6 @@
       {
         "all": false,
         "arg": {
-          "name": "ELIXIR_MAKE_CACERT"
-        },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 56,
-        "mfa": "os:getenv/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "name": "ELIXIR_MAKE_CACERT",
-        "owner": "exqlite",
-        "slice_allowed": false,
-        "vm": "main"
-      },
-      {
-        "all": false,
-        "arg": {
           "name": "ELIXIR_MAKE_CACHE_DIR"
         },
         "file": "lib/elixir_make/artefact.ex",
@@ -3828,20 +3803,6 @@
       {
         "all": false,
         "arg": {
-          "name": "HEX_CACERTS_PATH"
-        },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 53,
-        "mfa": "os:getenv/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "name": "HEX_CACERTS_PATH",
-        "owner": "exqlite",
-        "slice_allowed": false,
-        "vm": "main"
-      },
-      {
-        "all": false,
-        "arg": {
           "name": "HOME"
         },
         "file": "lib/elixir_make/artefact.ex",
@@ -3849,34 +3810,6 @@
         "mfa": "os:getenv/1",
         "module": "Elixir.ElixirMake.Artefact",
         "name": "HOME",
-        "owner": "exqlite",
-        "slice_allowed": false,
-        "vm": "main"
-      },
-      {
-        "all": false,
-        "arg": {
-          "name": "HTTPS_PROXY"
-        },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 82,
-        "mfa": "os:getenv/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "name": "HTTPS_PROXY",
-        "owner": "exqlite",
-        "slice_allowed": false,
-        "vm": "main"
-      },
-      {
-        "all": false,
-        "arg": {
-          "name": "HTTP_PROXY"
-        },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 82,
-        "mfa": "os:getenv/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "name": "HTTP_PROXY",
         "owner": "exqlite",
         "slice_allowed": false,
         "vm": "main"
@@ -4020,37 +3953,20 @@
         "owner": "exqlite",
         "slice_allowed": false,
         "vm": "main"
-      },
-      {
-        "all": false,
-        "arg": {
-          "name": "http_proxy"
-        },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 82,
-        "mfa": "os:getenv/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "name": "http_proxy",
-        "owner": "exqlite",
-        "slice_allowed": false,
-        "vm": "main"
-      },
-      {
-        "all": false,
-        "arg": {
-          "name": "https_proxy"
-        },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 82,
-        "mfa": "os:getenv/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "name": "https_proxy",
-        "owner": "exqlite",
-        "slice_allowed": false,
-        "vm": "main"
       }
     ],
     "env_writes": [],
+    "guarded_taint": [
+      {
+        "app": "websock_adapter",
+        "entries": [
+          "websock_adapter:cowboy_adapter"
+        ],
+        "reasons": [
+          "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
+        ]
+      }
+    ],
     "mix_exs_allowed": [],
     "mix_project_paths": [
       {
@@ -4062,8 +3978,39 @@
         "mfa": "Mix.Project.app_path/1",
         "module": "Elixir.Mix.Tasks.Compile.ElixirMake",
         "owner": "exqlite"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/cc_precompiler.ex",
+        "line": 57,
+        "mfa": "Mix.Project.config/0",
+        "module": "Elixir.CCPrecompiler",
+        "owner": "exqlite"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/mix/tasks/compile.elixir_make.ex",
+        "line": 142,
+        "mfa": "Mix.Project.config/0",
+        "module": "Elixir.Mix.Tasks.Compile.ElixirMake",
+        "owner": "exqlite"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/mix/tasks/phx.ex",
+        "line": 17,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "phoenix"
       }
     ],
+    "mix_state_writes": [],
     "native_beam_reads": [],
     "native_build": [],
     "native_calls": [
@@ -4119,26 +4066,6 @@
       },
       {
         "arg": {
-          "module": "Elixir.ElixirMake.Artefact"
-        },
-        "file": "lib/mix/tasks/compile.elixir_make.ex",
-        "line": 238,
-        "mfa": "ElixirMake.Artefact.download/2",
-        "module": "Elixir.Mix.Tasks.Compile.ElixirMake",
-        "owner": "exqlite"
-      },
-      {
-        "arg": {
-          "module": "Elixir.ElixirMake.Downloader.Httpc"
-        },
-        "file": "lib/mix/tasks/compile.elixir_make.ex",
-        "line": 238,
-        "mfa": "ElixirMake.Downloader.Httpc.download/1",
-        "module": "Elixir.Mix.Tasks.Compile.ElixirMake",
-        "owner": "exqlite"
-      },
-      {
-        "arg": {
           "module": "Elixir.Mix.Tasks.Compile.ElixirMake"
         },
         "file": null,
@@ -4179,17 +4106,6 @@
         "arg": {
           "key": "os_type"
         },
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 72,
-        "mfa": "erlang:system_info/1",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "owner": "exqlite",
-        "scope": "covered"
-      },
-      {
-        "arg": {
-          "key": "os_type"
-        },
         "file": "lib/mix/tasks/compile.elixir_make.ex",
         "line": 163,
         "mfa": "erlang:system_info/1",
@@ -4217,28 +4133,10 @@
       },
       {
         "arg": {},
-        "file": "lib/elixir_make/downloader/httpc.ex",
-        "line": 72,
-        "mfa": "os:type/0",
-        "module": "Elixir.ElixirMake.Downloader.Httpc",
-        "owner": "exqlite",
-        "scope": "full"
-      },
-      {
-        "arg": {},
         "file": "lib/mix/tasks/compile.elixir_make.ex",
         "line": 163,
         "mfa": "os:type/0",
         "module": "Elixir.Mix.Tasks.Compile.ElixirMake",
-        "owner": "exqlite",
-        "scope": "full"
-      },
-      {
-        "arg": {},
-        "file": "pubkey_os_cacerts.erl",
-        "line": 266,
-        "mfa": "os:type/0",
-        "module": "pubkey_os_cacerts",
         "owner": "exqlite",
         "scope": "full"
       }
@@ -4291,12 +4189,24 @@
     ],
     "priv_probes": [],
     "priv_writes": [],
-    "problems": [],
-    "refusals": [
+    "probe_inputs": [
       {
+        "name": "inets",
+        "of": "otp_app",
         "owner": "exqlite",
-        "reason": "compile-time host read: application:get_env/2 (public_key) cacerts_path is read by OTP's certificate, TLS or socket code (pubkey_os_cacerts): the compile reached the host's CA store, crypto or network in ElixirMake.Downloader.Httpc (lib/elixir_make/downloader/httpc.ex:72)"
+        "via": "Application.spec/2"
       },
+      {
+        "name": "inets",
+        "of": "otp_app",
+        "owner": "exqlite",
+        "via": "application_controller:load_application/1"
+      }
+    ],
+    "problems": [],
+    "rebar": {},
+    "rebar3_plugins": [],
+    "refusals": [
       {
         "owner": "exqlite",
         "reason": "compile-time host read: erlang:open_port/2 via ram_file:ll_open/3 in ElixirMake.Artefact.verify_and_decompress/4 (lib/elixir_make/artefact.ex:131)"
@@ -4323,15 +4233,7 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file/1 /etc/ssl/certs/ca-certificates.crt via pubkey_os_cacerts:load_from_file/1 in ElixirMake.Downloader.Httpc.otp_cacerts/0 (lib/elixir_make/downloader/httpc.ex:72)"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file/2 <home>/.cache/elixir_make/exqlite-nif-2.17-aarch64-linux-gnu-0.43.0.tar.gz in ElixirMake.Artefact.verify_and_decompress/2 (lib/elixir_make/artefact.ex:111)"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file_info/1 /etc/ssl/certs/ca-certificates.crt via pubkey_os_cacerts:dir_or_file/1 in ElixirMake.Downloader.Httpc.otp_cacerts/0 (lib/elixir_make/downloader/httpc.ex:72)"
+        "reason": "compile-time host read: file:read_file/2 <home>/.cache/elixir_make/exqlite-nif-2.17-aarch64-linux-gnu-0.44.0.tar.gz in ElixirMake.Artefact.verify_and_decompress/2 (lib/elixir_make/artefact.ex:111)"
       },
       {
         "owner": "exqlite",
@@ -4347,15 +4249,7 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file_info/2 /home via elixir_utils:read_file_type/2 in Mix.Tasks.Compile.ElixirMake.download_or_reuse_nif/3 (lib/mix/tasks/compile.elixir_make.ex:239)"
-      },
-      {
-        "owner": "exqlite",
         "reason": "compile-time host read: file:read_file_info/2 <home> via elixir_utils:read_file_type/2 in ElixirMake.Artefact.cache_dir/0 (lib/elixir_make/artefact.ex:21)"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file_info/2 <home> via elixir_utils:read_file_type/2 in Mix.Tasks.Compile.ElixirMake.download_or_reuse_nif/3 (lib/mix/tasks/compile.elixir_make.ex:239)"
       },
       {
         "owner": "exqlite",
@@ -4363,19 +4257,11 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file_info/2 <home>/.cache via elixir_utils:read_file_type/2 in Mix.Tasks.Compile.ElixirMake.download_or_reuse_nif/3 (lib/mix/tasks/compile.elixir_make.ex:239)"
-      },
-      {
-        "owner": "exqlite",
         "reason": "compile-time host read: file:read_file_info/2 <home>/.cache/elixir_make via elixir_utils:read_file_type/2 in ElixirMake.Artefact.cache_dir/0 (lib/elixir_make/artefact.ex:21)"
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file_info/2 <home>/.cache/elixir_make via elixir_utils:read_file_type/2 in Mix.Tasks.Compile.ElixirMake.download_or_reuse_nif/3 (lib/mix/tasks/compile.elixir_make.ex:239)"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time host read: file:read_file_info/2 <home>/.cache/elixir_make/exqlite-nif-2.17-aarch64-linux-gnu-0.43.0.tar.gz in Mix.Tasks.Compile.ElixirMake.download_or_reuse_nif/3 (lib/mix/tasks/compile.elixir_make.ex:235)"
+        "reason": "compile-time host read: file:read_file_info/2 <home>/.cache/elixir_make/exqlite-nif-2.17-aarch64-linux-gnu-0.44.0.tar.gz in Mix.Tasks.Compile.ElixirMake.download_or_reuse_nif/3 (lib/mix/tasks/compile.elixir_make.ex:235)"
       },
       {
         "owner": "exqlite",
@@ -4387,10 +4273,6 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time host read: httpc:request/4 in ElixirMake.Downloader.Httpc.download/1 (lib/elixir_make/downloader/httpc.ex:42)"
-      },
-      {
-        "owner": "exqlite",
         "reason": "compile-time probe of an OTP application outside the closure: asn1 via Application.spec/2"
       },
       {
@@ -4399,31 +4281,7 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: inets via Application.spec/2"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: inets via application_controller:is_running/1"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: inets via application_controller:load_application/1"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: inets via code:ensure_loaded/1"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: inets via erlang:function_exported/3"
-      },
-      {
-        "owner": "exqlite",
         "reason": "compile-time probe of an OTP application outside the closure: public_key via Application.spec/2"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: public_key via application_controller:is_running/1"
       },
       {
         "owner": "exqlite",
@@ -4431,19 +4289,7 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: public_key via code:ensure_loaded/1"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: public_key via erlang:function_exported/3"
-      },
-      {
-        "owner": "exqlite",
         "reason": "compile-time probe of an OTP application outside the closure: ssl via Application.spec/2"
-      },
-      {
-        "owner": "exqlite",
-        "reason": "compile-time probe of an OTP application outside the closure: ssl via application_controller:is_running/1"
       },
       {
         "owner": "exqlite",
@@ -4475,36 +4321,15 @@
       },
       {
         "owner": "exqlite",
-        "reason": "compile-time write outside ebin: file:write_file/3 <home>/.cache/elixir_make/exqlite-nif-2.17-aarch64-linux-gnu-0.43.0.tar.gz"
-      },
-      {
-        "owner": "exqlite",
         "reason": "compile-time write outside ebin: file:write_file_info/3 <work>/work/proj/_build/host/lib/exqlite/priv/sqlite3_nif.so"
       },
       {
         "owner": "exqlite",
         "reason": "compile-time write outside ebin: prim_file:open/2 <work>/work/proj/_build/host/lib/exqlite/priv/sqlite3_nif.so"
-      },
-      {
-        "owner": "phoenix_live_dashboard",
-        "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.ModalComponent via erlang:function_exported/3"
-      },
-      {
-        "owner": "phoenix_live_dashboard",
-        "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.NavBarComponent via erlang:function_exported/3"
-      },
-      {
-        "owner": "phoenix_live_dashboard",
-        "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.PageLive via erlang:function_exported/3"
-      },
-      {
-        "owner": "websock_adapter",
-        "reason": "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
       }
     ],
     "taint": {
-      "exqlite": "compile-time probe of an OTP application outside the closure: inets via application_controller:load_application/1",
-      "websock_adapter": "compile-time probe of a dependency outside the closure: cowboy_websocket via Code.ensure_loaded?/1"
+      "exqlite": "compile-time probe of an OTP application outside the closure: ssl via application_controller:load_application/1"
     },
     "target_reads": [],
     "tree_check": {
@@ -4549,7 +4374,7 @@
   "optional_deps_variant": "include",
   "package": "phoenix_live_dashboard",
   "platform": "linux-elixir-1.20.3-otp-29",
-  "reason": "compile-time probe of whether a module is loaded: Elixir.Phoenix.LiveDashboard.NavBarComponent via erlang:function_exported/3",
+  "reason": "closure dependency observed the host: exqlite (compile-time probe of an OTP application outside the closure: ssl via application_controller:load_application/1)",
   "rule1_reason": "OS-specific (lib/phoenix/live_dashboard/pages/home_page.ex: system_architecture)",
   "status": "skipped",
   "trace_verdict": "refused",

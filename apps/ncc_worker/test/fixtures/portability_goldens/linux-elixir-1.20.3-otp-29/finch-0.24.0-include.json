@@ -939,12 +939,36 @@
         "via": "Code.ensure_loaded?/1"
       }
     ],
+    "deferred_calls": [],
     "elixir_version": [],
     "endian_reads": [],
     "env_reads": [],
     "env_writes": [],
+    "guarded_taint": [],
     "mix_exs_allowed": [],
-    "mix_project_paths": [],
+    "mix_project_paths": [
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/mint/http1.ex",
+        "line": 32,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "mint"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/mint/http2.ex",
+        "line": 174,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "mint"
+      }
+    ],
+    "mix_state_writes": [],
     "native_beam_reads": [],
     "native_build": [],
     "native_calls": [],
@@ -955,7 +979,10 @@
     "own_tree_copies": [],
     "priv_probes": [],
     "priv_writes": [],
+    "probe_inputs": [],
     "problems": [],
+    "rebar": {},
+    "rebar3_plugins": [],
     "refusals": [],
     "taint": {},
     "target_reads": [],

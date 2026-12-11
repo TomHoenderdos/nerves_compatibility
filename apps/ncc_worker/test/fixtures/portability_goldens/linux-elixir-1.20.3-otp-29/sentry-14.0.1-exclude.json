@@ -3,7 +3,7 @@
   "compile_env_rule": null,
   "deps_lock": {
     "nimble_options": "1.2.0",
-    "nimble_ownership": "1.0.2"
+    "nimble_ownership": "1.0.3"
   },
   "judge_compile": "finished",
   "observations": {
@@ -88,6 +88,7 @@
         "via": "Code.ensure_loaded?/1"
       }
     ],
+    "deferred_calls": [],
     "elixir_version": [
       {
         "arg": {
@@ -162,8 +163,61 @@
       }
     ],
     "env_writes": [],
+    "guarded_taint": [],
     "mix_exs_allowed": [],
-    "mix_project_paths": [],
+    "mix_project_paths": [
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/sentry/event.ex",
+        "line": 15,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "sentry"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/sentry/log_event.ex",
+        "line": 43,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "sentry"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/sentry/metric.ex",
+        "line": 42,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "sentry"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/sentry/transaction.ex",
+        "line": 14,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "sentry"
+      },
+      {
+        "arg": {
+          "fun": "config"
+        },
+        "file": "lib/sentry/transport.ex",
+        "line": 24,
+        "mfa": "Mix.Project.config/0",
+        "module": "elixir_compiler_N",
+        "owner": "sentry"
+      }
+    ],
+    "mix_state_writes": [],
     "native_beam_reads": [],
     "native_build": [],
     "native_calls": [],
@@ -174,7 +228,23 @@
     "own_tree_copies": [],
     "priv_probes": [],
     "priv_writes": [],
+    "probe_inputs": [
+      {
+        "declared_of": [
+          "igniter"
+        ],
+        "definers": [
+          "igniter"
+        ],
+        "name": "Elixir.Igniter",
+        "of": "module",
+        "owner": "sentry",
+        "via": "Code.ensure_loaded?/1"
+      }
+    ],
     "problems": [],
+    "rebar": {},
+    "rebar3_plugins": [],
     "refusals": [
       {
         "owner": "sentry",
@@ -183,10 +253,6 @@
       {
         "owner": "sentry",
         "reason": "compile-time host read: application:loaded_applications/0 in Sentry.OpenTelemetry.VersionChecker.get_loaded_version/1 (lib/sentry/opentelemetry/version_checker.ex:55)"
-      },
-      {
-        "owner": "sentry",
-        "reason": "compile-time probe of a dependency outside the closure: Elixir.Igniter via Code.ensure_loaded?/1"
       }
     ],
     "taint": {},
