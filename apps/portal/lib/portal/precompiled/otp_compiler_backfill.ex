@@ -41,7 +41,8 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   Run over rpc on the web host, dry run first:
 
       Portal.Precompiled.OtpCompilerBackfill.run(["/path/digests.json", "/path/history.json"])
-      Portal.Precompiled.OtpCompilerBackfill.run([...], apply: true)
+      Portal.Precompiled.OtpCompilerBackfill.run([...], apply: true, rollback: "/path/rollback.json")
+      Portal.Precompiled.OtpCompilerBackfill.rollback("/path/rollback.json")   # to undo it
 
   or `mix portal.otp_compiler_backfill FILE [--apply]` in development.
   """
@@ -52,6 +53,9 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   @zero "sha256:" <> String.duplicate("0", 64)
   @release ~r/\A\d{1,4}(\.\d{1,6}){1,5}\z/
   @batch 500
+  # Every statement's own limit: well above the slowest batch, and above
+  # the default 15 s that a full scan of `earlier_builds` can pass.
+  @query_timeout :timer.minutes(5)
 
   @type mapping :: %{String.t() => String.t()}
   @type counts :: %{
@@ -107,36 +111,52 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   defp release?(v), do: is_binary(v) and Regex.match?(@release, v)
 
   @doc """
-  The digests whose release a run or a toolchain build recorded itself,
-  each with that release; a digest recorded with two releases is left out.
+  The digests whose release a run or a build recorded itself, each with that
+  release; a digest recorded with two releases is left out (`recorded/0`
+  names those).
   """
   @spec from_runs() :: mapping()
   def from_runs do
-    %{rows: rows} =
-      Repo.query!("""
-      SELECT image_digest, toolchain->>'otp_full' FROM catalog_runs
-      WHERE toolchain ? 'otp_full' AND image_digest IS NOT NULL
-      UNION
-      SELECT image_digest, otp_compiler FROM catalog_toolchain_builds
-      WHERE otp_compiler IS NOT NULL AND otp_compiler_run_id = run_id
-        AND image_digest IS NOT NULL
-      UNION
-      SELECT image_digest, otp_compiler FROM catalog_pinned_builds
-      WHERE otp_compiler IS NOT NULL AND otp_compiler_run_id = run_id
-        AND image_digest IS NOT NULL
-      UNION
-      SELECT image_digest, otp_full FROM catalog_host_native_builds
-      WHERE otp_full IS NOT NULL AND image_digest IS NOT NULL
-      """)
+    {:ok, mapping, _conflicts} = recorded()
+    mapping
+  end
+
+  @recorded """
+  SELECT image_digest, toolchain->>'otp_full' FROM catalog_runs
+  WHERE toolchain ? 'otp_full' AND image_digest IS NOT NULL
+  UNION
+  SELECT image_digest, otp_compiler FROM catalog_toolchain_builds
+  WHERE otp_compiler IS NOT NULL AND otp_compiler_run_id = run_id
+    AND image_digest IS NOT NULL
+  UNION
+  SELECT image_digest, otp_compiler FROM catalog_pinned_builds
+  WHERE otp_compiler IS NOT NULL AND otp_compiler_run_id = run_id
+    AND image_digest IS NOT NULL
+  UNION
+  SELECT image_digest, otp_full FROM catalog_host_native_builds
+  WHERE otp_full IS NOT NULL AND image_digest IS NOT NULL
+    AND status IN ('pass', 'skipped')
+  """
+
+  @doc """
+  The releases builds recorded themselves, by image digest, as
+  `{:ok, mapping, conflicts}`: `conflicts` are the digests recorded with
+  two releases, left out of `mapping`.
+
+  A host-native row counts only as a pass or a skip: only
+  `Portal.HostNative.Ingest` writes those, with every field of one run.
+  The worker's own row write (`Portal.Workers.HostNativeBuild`, a `fail` or
+  an `error`) names the new run and digest but not `otp_full`, so such a row
+  can keep the release of the image it replaced.
+  """
+  @spec recorded() :: {:ok, mapping(), [String.t()]}
+  def recorded do
+    %{rows: rows} = Repo.query!(@recorded, [], timeout: @query_timeout)
 
     rows
     |> Enum.filter(fn [d, v] -> digest?(d) and release?(v) end)
-    |> Enum.group_by(&hd/1, &List.last/1)
-    |> Enum.flat_map(fn
-      {d, [v]} -> [{d, v}]
-      _ -> []
-    end)
-    |> Map.new()
+    |> Enum.map(fn [d, v] -> %{d => v} end)
+    |> merge()
   end
 
   @doc """
@@ -165,28 +185,71 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     end)
   end
 
-  @doc "Fills every row `plan/1` counts; returns what it wrote, by kind."
-  @spec apply(mapping()) :: {:ok, counts()} | {:error, String.t()}
-  def apply(mapping) do
+  @doc """
+  Fills every row `plan/1` counts; returns what it wrote, by kind. Each
+  digest is written in transactions of at most `batch:` rows (default
+  #{@batch}), each row locked as it is read, so a concurrent ingest is
+  never lost and a stopped run goes on where it stopped when run again.
+  """
+  @spec apply(mapping(), keyword()) :: {:ok, counts()} | {:error, String.t()}
+  def apply(mapping, opts \\ []) do
+    with {:ok, written, _touched} <- apply_recording(mapping, opts), do: {:ok, written}
+  end
+
+  defp apply_recording(mapping, opts) do
+    batch = Keyword.get(opts, :batch, @batch)
+
     with {:ok, mapping} <- mapping(mapping) do
-      {:ok,
-       Enum.reduce(mapping, zero(), fn {digest, release}, acc ->
-         add(acc, apply_digest(digest, release))
-       end)}
+      touched =
+        Map.new(mapping, fn {digest, release} ->
+          {digest, apply_digest(digest, release, batch)}
+        end)
+
+      written = Enum.reduce(touched, zero(), fn {_d, t}, acc -> add(acc, written_counts(t)) end)
+      {:ok, written, touched}
     end
+  end
+
+  defp written_counts(touched) do
+    %{
+      toolchain_builds: length(touched["toolchain_builds"]),
+      pinned_builds: length(touched["pinned_builds"]),
+      runs: length(touched["runs"]),
+      earlier_builds: length(touched["earlier_builds"])
+    }
   end
 
   @doc """
   The operator's entry point: the mappings in the JSON files `paths` (one
-  path or a list; digest to release, `mapping/1`) and `from_runs/0`, merged
-  (`merge/1`: a digest two sources disagree on is left out), planned or,
-  with `apply: true`, written. Prints the plan, the conflicts, the writes
-  and the digests still unresolved.
+  path or a list; digest to release, `mapping/1`) and the releases builds
+  recorded (`recorded/0`), merged (`merge/1`: a digest two sources disagree
+  on, or that builds recorded with two releases, is left out), planned or,
+  with `apply: true`, written. Prints the plan, every conflict, every
+  digest the recorded releases add beyond the files, the writes and the
+  digests still unresolved.
+
+  An applied run needs `rollback:`, a path it writes every row it changed
+  to (by digest), which `rollback/1` undoes. `batch:` sets the rows per
+  transaction (`apply/2`).
   """
   @spec run(Path.t() | [Path.t()], keyword()) :: {:ok, counts()} | {:error, String.t()}
+  # sobelow_skip ["Traversal.FileModule"]
   def run(paths, opts \\ []) do
-    with {:ok, files} <- read_all(List.wrap(paths)) do
-      {:ok, mapping, conflicts} = merge([from_runs() | Enum.map(files, &elem(&1, 1))])
+    apply? = Keyword.get(opts, :apply, false)
+    rollback = Keyword.get(opts, :rollback)
+
+    with :ok <-
+           if(apply? and not is_binary(rollback),
+             do: {:error, "an applied run needs rollback: PATH"},
+             else: :ok
+           ),
+         {:ok, files} <- read_all(List.wrap(paths)) do
+      {:ok, recorded, recorded_conflicts} = recorded()
+      given = Enum.map(files, &elem(&1, 1))
+      {:ok, merged, conflicts} = merge([recorded | given])
+      conflicts = Enum.sort(Enum.uniq(conflicts ++ recorded_conflicts))
+      mapping = Map.drop(merged, conflicts)
+      in_files = given |> Enum.flat_map(&Map.keys/1) |> MapSet.new()
 
       for {path, m} <- files, do: IO.puts("#{path}: #{map_size(m)} digests")
 
@@ -196,10 +259,16 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
 
       for d <- conflicts, do: IO.puts("  conflict #{d}")
 
+      for {d, v} <- Enum.sort(recorded),
+          not MapSet.member?(in_files, d),
+          Map.has_key?(mapping, d),
+          do: IO.puts("  recorded, not in the files: #{d} #{v}")
+
       result =
-        if Keyword.get(opts, :apply, false) do
-          {:ok, written} = __MODULE__.apply(mapping)
-          IO.puts("written: #{inspect(written)}")
+        if apply? do
+          {:ok, written, touched} = apply_recording(mapping, opts)
+          File.write!(rollback, JSON.encode!(touched))
+          IO.puts("written: #{inspect(written)}; rollback record: #{rollback}")
           {:ok, written}
         else
           planned = plan(mapping)
@@ -232,13 +301,13 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   # `[digest, major, n]` rows; `$1`, when not NULL, the digests to count.
   @count_toolchain """
   SELECT image_digest, otp, count(*) FROM catalog_toolchain_builds
-  WHERE otp_compiler_run_id IS DISTINCT FROM run_id
+  WHERE otp_compiler_run_id IS DISTINCT FROM run_id AND run_id IS NOT NULL
     AND ($1::text[] IS NULL OR image_digest = ANY($1))
   GROUP BY 1, 2
   """
   @count_pinned """
   SELECT image_digest, otp, count(*) FROM catalog_pinned_builds
-  WHERE otp_compiler_run_id IS DISTINCT FROM run_id
+  WHERE otp_compiler_run_id IS DISTINCT FROM run_id AND run_id IS NOT NULL
     AND ($1::text[] IS NULL OR image_digest = ANY($1))
   GROUP BY 1, 2
   """
@@ -252,6 +321,7 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   SELECT e->>'image_digest', e->>'otp', count(*)
   FROM catalog_toolchain_builds t, unnest(t.earlier_builds) AS e
   WHERE (e->>'otp_compiler_run_id') IS DISTINCT FROM (e->>'run_id')
+    AND jsonb_typeof(e->'run_id') = 'string'
     AND ($1::text[] IS NULL OR e->>'image_digest' = ANY($1))
   GROUP BY 1, 2
   """
@@ -260,10 +330,19 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   # every digest's totals as `%{kind => n}`.
   defp counts_by_digest(digests) do
     rows =
-      tagged(:toolchain_builds, Repo.query!(@count_toolchain, [digests]).rows) ++
-        tagged(:pinned_builds, Repo.query!(@count_pinned, [digests]).rows) ++
-        tagged(:runs, Repo.query!(@count_runs, [digests]).rows) ++
-        tagged(:earlier_builds, Repo.query!(@count_earlier, [digests]).rows)
+      tagged(
+        :toolchain_builds,
+        Repo.query!(@count_toolchain, [digests], timeout: @query_timeout).rows
+      ) ++
+        tagged(
+          :pinned_builds,
+          Repo.query!(@count_pinned, [digests], timeout: @query_timeout).rows
+        ) ++
+        tagged(:runs, Repo.query!(@count_runs, [digests], timeout: @query_timeout).rows) ++
+        tagged(
+          :earlier_builds,
+          Repo.query!(@count_earlier, [digests], timeout: @query_timeout).rows
+        )
 
     nested =
       Enum.reduce(rows, %{}, fn {d, kind, major, n}, acc ->
@@ -282,99 +361,220 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
 
   defp tagged(kind, rows), do: for([d, major, n] <- rows, do: {d, kind, major, n})
 
-  defp apply_digest(digest, release) do
-    major = major(release)
-
-    {:ok, counts} =
-      Repo.transaction(
-        fn ->
-          %{
-            toolchain_builds: fill(:toolchain, digest, release, major),
-            pinned_builds: fill(:pinned, digest, release, major),
-            runs: fill_runs(digest, release, major),
-            earlier_builds: fill_earlier(digest, release, major)
-          }
-        end,
-        timeout: :timer.minutes(10)
-      )
-
-    counts
-  end
-
   @fill_toolchain """
-  UPDATE catalog_toolchain_builds SET otp_compiler = $2, otp_compiler_run_id = run_id
-  WHERE image_digest = $1 AND otp = $3 AND run_id IS NOT NULL
-    AND otp_compiler_run_id IS DISTINCT FROM run_id
+  UPDATE catalog_toolchain_builds t SET otp_compiler = $2, otp_compiler_run_id = t.run_id
+  WHERE t.id IN (
+    SELECT id FROM catalog_toolchain_builds
+    WHERE image_digest = $1 AND otp = $3 AND run_id IS NOT NULL
+      AND otp_compiler_run_id IS DISTINCT FROM run_id
+    LIMIT $4 FOR UPDATE)
+  RETURNING t.id, t.run_id
   """
   @fill_pinned """
-  UPDATE catalog_pinned_builds SET otp_compiler = $2, otp_compiler_run_id = run_id
-  WHERE image_digest = $1 AND otp = $3 AND run_id IS NOT NULL
-    AND otp_compiler_run_id IS DISTINCT FROM run_id
+  UPDATE catalog_pinned_builds t SET otp_compiler = $2, otp_compiler_run_id = t.run_id
+  WHERE t.id IN (
+    SELECT id FROM catalog_pinned_builds
+    WHERE image_digest = $1 AND otp = $3 AND run_id IS NOT NULL
+      AND otp_compiler_run_id IS DISTINCT FROM run_id
+    LIMIT $4 FOR UPDATE)
+  RETURNING t.id, t.run_id
+  """
+  @fill_runs """
+  UPDATE catalog_runs t SET toolchain = jsonb_set(t.toolchain, '{otp_full}', to_jsonb($2::text))
+  WHERE t.id IN (
+    SELECT id FROM catalog_runs
+    WHERE image_digest = $1 AND toolchain->>'erlang' = $3 AND NOT (toolchain ? 'otp_full')
+    LIMIT $4 FOR UPDATE)
+  RETURNING t.id, t.run_id
   """
 
-  defp fill(:toolchain, digest, release, major),
-    do: Repo.query!(@fill_toolchain, [digest, release, major]).num_rows
+  # Every row of `digest` the release fills, by kind, as written (ids, with
+  # the run each was stamped with): the rollback record.
+  defp apply_digest(digest, release, batch) do
+    major = major(release)
 
-  defp fill(:pinned, digest, release, major),
-    do: Repo.query!(@fill_pinned, [digest, release, major]).num_rows
-
-  defp fill_runs(digest, release, major) do
-    %{num_rows: n} =
-      Repo.query!(
-        "UPDATE catalog_runs SET toolchain = jsonb_set(toolchain, '{otp_full}', to_jsonb($2::text)) " <>
-          "WHERE image_digest = $1 AND toolchain->>'erlang' = $3 AND NOT (toolchain ? 'otp_full')",
-        [digest, release, major]
-      )
-
-    n
+    %{
+      "release" => release,
+      "toolchain_builds" => batches(fn -> fill(:toolchain, digest, release, major, batch) end),
+      "pinned_builds" => batches(fn -> fill(:pinned, digest, release, major, batch) end),
+      "runs" => batches(fn -> fill(:runs, digest, release, major, batch) end),
+      "earlier_builds" => batches(fn -> fill_earlier(digest, release, major, batch) end)
+    }
   end
 
-  @earlier_rows """
-  SELECT id, earlier_builds FROM catalog_toolchain_builds t
-  WHERE cardinality(t.earlier_builds) > 0 AND ($2::uuid IS NULL OR t.id > $2)
-    AND EXISTS (SELECT 1 FROM unnest(t.earlier_builds) AS e WHERE e->>'image_digest' = $1)
-  ORDER BY t.id LIMIT $3
-  """
-
-  # Rows whose earlier builds include one of the digest without a release
-  # of its own run, in batches; each such entry takes the release.
-  defp fill_earlier(digest, release, major, after_id \\ nil, total \\ 0) do
-    %{rows: rows} =
-      Repo.query!(
-        @earlier_rows,
-        [digest, after_id, @batch]
-      )
-
-    written =
-      Enum.reduce(rows, 0, fn [id, entries], acc ->
-        {entries, n} = fill_entries(entries, digest, release, major)
-
-        if n > 0,
-          do:
-            Repo.query!("UPDATE catalog_toolchain_builds SET earlier_builds = $2 WHERE id = $1", [
-              id,
-              entries
-            ])
-
-        acc + n
-      end)
-
-    case rows do
-      [] -> total + written
-      _ -> fill_earlier(digest, release, major, rows |> List.last() |> hd(), total + written)
+  # Runs `step` (one transaction each) until it writes nothing more.
+  defp batches(step, acc \\ []) do
+    case Repo.transaction(step, timeout: @query_timeout) do
+      {:ok, []} -> acc
+      {:ok, written} -> batches(step, acc ++ written)
     end
   end
 
+  defp fill(kind, digest, release, major, batch) do
+    params = [digest, release, major, batch]
+
+    %{rows: rows} =
+      case kind do
+        :toolchain -> Repo.query!(@fill_toolchain, params, timeout: @query_timeout)
+        :pinned -> Repo.query!(@fill_pinned, params, timeout: @query_timeout)
+        :runs -> Repo.query!(@fill_runs, params, timeout: @query_timeout)
+      end
+
+    for [id, run] <- rows, do: [Ecto.UUID.load!(id), run]
+  end
+
+  # An earlier build the release fills: of the digest and the release's
+  # major, with a run id (a JSON string) its stamp is not.
+  @earlier_entry """
+  e->>'image_digest' = $1 AND e->>'otp' = $3 AND jsonb_typeof(e->'run_id') = 'string'
+    AND (e->>'otp_compiler_run_id') IS DISTINCT FROM (e->>'run_id')
+  """
+
+  @earlier_rows """
+  SELECT id, earlier_builds FROM catalog_toolchain_builds t
+  WHERE cardinality(t.earlier_builds) > 0
+    AND EXISTS (SELECT 1 FROM unnest(t.earlier_builds) AS e WHERE #{@earlier_entry})
+  ORDER BY t.id LIMIT $2 FOR UPDATE OF t
+  """
+
+  @doc false
+  # The statement that reads the rows whose earlier builds a batch fills
+  # (review M2: under the row lock the write needs).
+  @spec earlier_rows_sql() :: String.t()
+  def earlier_rows_sql, do: @earlier_rows
+
+  # One batch: the rows (locked) whose earlier builds include one the
+  # release fills; each such entry takes it.
+  defp fill_earlier(digest, release, major, batch) do
+    %{rows: rows} =
+      Repo.query!(@earlier_rows, [digest, batch, major], timeout: @query_timeout)
+
+    Enum.flat_map(rows, fn [id, entries] ->
+      {entries, filled} = fill_entries(entries, digest, release, major)
+
+      Repo.query!(
+        "UPDATE catalog_toolchain_builds SET earlier_builds = $2 WHERE id = $1",
+        [id, entries],
+        timeout: @query_timeout
+      )
+
+      for run <- filled, do: [Ecto.UUID.load!(id), run]
+    end)
+  end
+
   defp fill_entries(entries, digest, release, major) do
-    Enum.map_reduce(entries, 0, fn entry, n ->
+    Enum.map_reduce(entries, [], fn entry, filled ->
       if entry["image_digest"] == digest and entry["otp"] == major and
            is_binary(entry["run_id"]) and entry["otp_compiler_run_id"] != entry["run_id"],
          do:
            {entry
             |> Map.put("otp_compiler", release)
-            |> Map.put("otp_compiler_run_id", entry["run_id"]), n + 1},
-         else: {entry, n}
+            |> Map.put("otp_compiler_run_id", entry["run_id"]), filled ++ [entry["run_id"]]},
+         else: {entry, filled}
     end)
+  end
+
+  @doc """
+  Undoes the writes of an applied run, read from its rollback record
+  (`run/2`'s `rollback:`): each row only while it still holds the release
+  the run wrote under the run it stamped, so a value a build recorded since
+  is kept. Returns what it undid, by kind.
+  """
+  @spec rollback(Path.t()) :: {:ok, counts()} | {:error, String.t()}
+  # sobelow_skip ["Traversal.FileModule"]
+  def rollback(path) do
+    with {:ok, text} <- File.read(path),
+         {:ok, record} <- JSON.decode(text) do
+      {:ok,
+       Enum.reduce(record, zero(), fn {_digest, r}, acc ->
+         add(acc, undo_digest(r))
+       end)}
+    else
+      {:error, reason} -> {:error, "cannot read #{path}: #{inspect(reason)}"}
+    end
+  end
+
+  @undo_toolchain """
+  UPDATE catalog_toolchain_builds SET otp_compiler = NULL, otp_compiler_run_id = NULL
+  WHERE id = $1 AND run_id = $2 AND otp_compiler_run_id = $2 AND otp_compiler = $3
+  """
+  @undo_pinned """
+  UPDATE catalog_pinned_builds SET otp_compiler = NULL, otp_compiler_run_id = NULL
+  WHERE id = $1 AND run_id = $2 AND otp_compiler_run_id = $2 AND otp_compiler = $3
+  """
+  @undo_runs """
+  UPDATE catalog_runs SET toolchain = toolchain - 'otp_full'
+  WHERE id = $1 AND run_id = $2 AND toolchain->>'otp_full' = $3
+  """
+  @lock_row "SELECT earlier_builds FROM catalog_toolchain_builds WHERE id = $1 FOR UPDATE"
+
+  defp undo_digest(%{"release" => release} = r) do
+    undo = fn kind ->
+      r |> Map.get(kind, []) |> Enum.map(&undo_one(kind, &1, release)) |> Enum.sum()
+    end
+
+    {:ok, counts} =
+      Repo.transaction(
+        fn ->
+          %{
+            toolchain_builds: undo.("toolchain_builds"),
+            pinned_builds: undo.("pinned_builds"),
+            runs: undo.("runs"),
+            earlier_builds: undo.("earlier_builds")
+          }
+        end,
+        timeout: :infinity
+      )
+
+    counts
+  end
+
+  defp undo_one("earlier_builds", row, release), do: undo_earlier(row, release)
+
+  defp undo_one(kind, [id, run], release) do
+    params = [Ecto.UUID.dump!(id), run, release]
+
+    %{num_rows: n} =
+      case kind do
+        "toolchain_builds" -> Repo.query!(@undo_toolchain, params, timeout: @query_timeout)
+        "pinned_builds" -> Repo.query!(@undo_pinned, params, timeout: @query_timeout)
+        "runs" -> Repo.query!(@undo_runs, params, timeout: @query_timeout)
+      end
+
+    n
+  end
+
+  # An earlier build the run stamped, while it still holds that release.
+  defp unstamp(
+         %{"run_id" => run, "otp_compiler_run_id" => run, "otp_compiler" => release} = e,
+         n,
+         run,
+         release
+       ),
+       do: {Map.drop(e, ["otp_compiler", "otp_compiler_run_id"]), n + 1}
+
+  defp unstamp(e, n, _run, _release), do: {e, n}
+
+  defp undo_earlier([id, run], release) do
+    uuid = Ecto.UUID.dump!(id)
+
+    case Repo.query!(@lock_row, [uuid], timeout: @query_timeout).rows do
+      [[entries]] when is_list(entries) ->
+        {entries, n} = Enum.map_reduce(entries, 0, &unstamp(&1, &2, run, release))
+
+        if n > 0,
+          do:
+            Repo.query!(
+              "UPDATE catalog_toolchain_builds SET earlier_builds = $2 WHERE id = $1",
+              [uuid, entries],
+              timeout: @query_timeout
+            )
+
+        n
+
+      _ ->
+        0
+    end
   end
 
   defp major(release), do: release |> String.split(".") |> hd()

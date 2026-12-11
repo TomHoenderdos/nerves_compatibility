@@ -153,6 +153,12 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
     assert Backfill.from_runs()[@other] == "26.2.5"
   end
 
+  defp rollback_path do
+    path = Path.join(System.tmp_dir!(), "otpc-rb-#{System.unique_integer([:positive])}.json")
+    on_exit(fn -> File.rm(path) end)
+    path
+  end
+
   describe "several sources (the image-history table, review of 2026-12-11)" do
     defp file!(map) do
       path = Path.join(System.tmp_dir!(), "otpc-#{System.unique_integer([:positive])}.json")
@@ -176,7 +182,8 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
       assert {:ok, %{toolchain_builds: 2}} =
                Backfill.run(
                  [file!(%{@old => "28.5.0.2"}), file!(%{@other => %{"release" => "28.5.0.3"}})],
-                 apply: true
+                 apply: true,
+                 rollback: rollback_path()
                )
 
       assert row("catalog_toolchain_builds", a.id) == {"28.5.0.2", true}
@@ -189,7 +196,10 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
       name = name()
       tb = toolchain(name, @old)
       files = [file!(%{@old => "28.5.0.2"}), file!(%{@old => "28.5.0.10"})]
-      assert {:ok, %{toolchain_builds: 0}} = Backfill.run(files, apply: true)
+
+      assert {:ok, %{toolchain_builds: 0}} =
+               Backfill.run(files, apply: true, rollback: rollback_path())
+
       assert row("catalog_toolchain_builds", tb.id) == {nil, false}
       assert {:ok, %{}, [@old]} = Backfill.merge([%{@old => "28.5.0.2"}, %{@old => "28.5.0.10"}])
 
@@ -204,7 +214,7 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
       tb = toolchain(name, @old)
 
       assert {:ok, %{toolchain_builds: 0}} =
-               Backfill.run(file!(%{@old => "28.5.0.10"}), apply: true)
+               Backfill.run(file!(%{@old => "28.5.0.10"}), apply: true, rollback: rollback_path())
 
       assert row("catalog_toolchain_builds", tb.id) == {nil, false}
     end
@@ -226,6 +236,159 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
       )
 
       assert Backfill.from_runs()[@other] == "29.1.2"
+    end
+  end
+
+  describe "fix round 1 (Fable review)" do
+    defp hn!(package_id, digest, status, otp_full, run) do
+      Repo.query!(
+        """
+        INSERT INTO catalog_host_native_builds
+          (package_id, version, toolchain, triple, builder_version, status, otp, otp_full,
+           image_digest, run_id, inserted_at, updated_at)
+        VALUES ($1, $5, '1.20/29', 'x86_64-linux-gnu', 2, $3, '29', $4, $2, $5, now(), now())
+        """,
+        [Ecto.UUID.dump!(package_id), digest, status, otp_full, run]
+      )
+    end
+
+    defp tmp_path(ext) do
+      path = Path.join(System.tmp_dir!(), "otpc-#{System.unique_integer([:positive])}#{ext}")
+      on_exit(fn -> File.rm(path) end)
+      path
+    end
+
+    defp json_file!(map) do
+      path = tmp_path(".json")
+      File.write!(path, JSON.encode!(map))
+      path
+    end
+
+    # M1: a failed or errored host-native row keeps the otp_full of the
+    # build it replaced (the worker's own row write names neither), so it
+    # does not say which image's release that is. Only the ingest writes a
+    # pass or a skip, with every field of one run.
+    test "host-native rows count only when the ingest wrote them: a pass or a skip" do
+      tb = ingest_toolchain_build(name(), "0.1.0")
+      hn!(tb.package_id, @old, "pass", "29.1.2", "1.0.1")
+      hn!(tb.package_id, @other, "skipped", "29.1.3", "1.0.2")
+      third = "sha256:" <> String.duplicate("c", 64)
+      fourth = "sha256:" <> String.duplicate("d", 64)
+      hn!(tb.package_id, third, "error", "29.1.2", "1.0.3")
+      hn!(tb.package_id, fourth, "fail", "29.1.2", "1.0.4")
+
+      recorded = Backfill.from_runs()
+      assert recorded[@old] == "29.1.2" and recorded[@other] == "29.1.3"
+      refute Map.has_key?(recorded, third)
+      refute Map.has_key?(recorded, fourth)
+    end
+
+    # M1, L2: what the recorded rows add beyond the files, and every digest
+    # they name with two releases, are printed; such a digest is a conflict,
+    # so a file's value for it is not applied either.
+    test "recorded digests beyond the files and recorded conflicts are printed and block" do
+      tb = ingest_toolchain_build(name(), "0.1.0")
+      hn!(tb.package_id, @other, "pass", "29.1.2", "1.0.1")
+      hn!(tb.package_id, @other, "pass", "29.1.3", "1.0.2")
+      extra = "sha256:" <> String.duplicate("e", 64)
+      hn!(tb.package_id, extra, "pass", "29.1.2", "1.0.3")
+
+      assert {:ok, %{^extra => "29.1.2"}, [@other]} = Backfill.recorded()
+
+      row = toolchain(name(), @other)
+
+      output =
+        ExUnit.CaptureIO.capture_io(fn ->
+          assert {:ok, %{toolchain_builds: 0}} =
+                   Backfill.run(json_file!(%{@other => "28.5.0.2"}),
+                     apply: true,
+                     rollback: tmp_path(".json")
+                   )
+        end)
+
+      assert output =~ "conflict #{@other}"
+      assert output =~ "recorded, not in the files: #{extra} 29.1.2"
+      assert row("catalog_toolchain_builds", row.id) == {nil, false}
+    end
+
+    # L6: the plan counts exactly the rows the fill writes.
+    test "a row without a run id is neither planned nor filled" do
+      tb = toolchain(name(), @old)
+
+      Repo.query!("UPDATE catalog_toolchain_builds SET run_id = NULL WHERE id = $1", [
+        Ecto.UUID.dump!(tb.id)
+      ])
+
+      assert %{toolchain_builds: 0} = Backfill.plan(%{@old => "28.5.0.2"})
+      assert {:ok, %{toolchain_builds: 0}} = Backfill.apply(%{@old => "28.5.0.2"})
+
+      # An earlier build without a run id, stamped by another: neither.
+      entry = %{
+        "image_digest" => @old,
+        "otp" => "28",
+        "run_id" => nil,
+        "otp_compiler_run_id" => "elsewhere",
+        "deps_lock" => %{}
+      }
+
+      Repo.query!("UPDATE catalog_toolchain_builds SET earlier_builds = $2 WHERE id = $1", [
+        Ecto.UUID.dump!(tb.id),
+        [entry]
+      ])
+
+      assert %{earlier_builds: 0} = Backfill.plan(%{@old => "28.5.0.2"})
+      assert {:ok, %{earlier_builds: 0}} = Backfill.apply(%{@old => "28.5.0.2"})
+    end
+
+    # L5: small batches, each its own transaction; a rerun goes on.
+    test "fills in batches of the given size" do
+      rows = for _ <- 1..3, do: toolchain(name(), @old)
+      assert {:ok, %{toolchain_builds: 3}} = Backfill.apply(%{@old => "28.5.0.2"}, batch: 1)
+      for tb <- rows, do: assert(row("catalog_toolchain_builds", tb.id) == {"28.5.0.2", true})
+    end
+
+    # M2: the earlier builds are read under the row lock the write needs.
+    test "earlier builds are read FOR UPDATE" do
+      assert Backfill.earlier_rows_sql() =~ ~r/FOR UPDATE OF t/
+    end
+
+    # L3: every write is recorded, and the record undoes exactly those.
+    test "an applied run writes a rollback file that undoes only its own writes" do
+      lock = fn v -> %{"certifi" => %{"version" => v, "checksum" => "c-#{v}"}} end
+      n = name()
+      old = ingest_toolchain_build(n, "0.4.0", deps_lock: lock.("2.18.0"))
+      set_digest!("catalog_toolchain_builds", old.id, @old)
+      tb = ingest_toolchain_build(n, "0.4.0", deps_lock: lock.("2.19.0"))
+      set_digest!("catalog_toolchain_builds", tb.id, @old)
+      other = toolchain(name(), @old)
+      rollback = tmp_path(".json")
+
+      ExUnit.CaptureIO.capture_io(fn ->
+        assert {:ok, %{toolchain_builds: 2, earlier_builds: 1}} =
+                 Backfill.run(json_file!(%{@old => "28.5.0.2"}), apply: true, rollback: rollback)
+      end)
+
+      record = rollback |> File.read!() |> JSON.decode!()
+      assert %{"release" => "28.5.0.2", "toolchain_builds" => ids} = record[@old]
+      assert Enum.sort(Enum.map(ids, &hd/1)) == Enum.sort([tb.id, other.id])
+
+      # A rebuild since records its own value under a new run: kept.
+      Repo.query!(
+        "UPDATE catalog_toolchain_builds SET run_id = 'rebuilt', otp_compiler_run_id = 'rebuilt' WHERE id = $1",
+        [Ecto.UUID.dump!(other.id)]
+      )
+
+      assert {:ok, %{toolchain_builds: 1, earlier_builds: 1}} = Backfill.rollback(rollback)
+      assert row("catalog_toolchain_builds", tb.id) == {nil, false}
+      assert row("catalog_toolchain_builds", other.id) == {"28.5.0.2", true}
+
+      [entry] = Ash.get!(Portal.Catalog.ToolchainBuild, tb.id, domain: Catalog).earlier_builds
+      assert entry["otp_compiler"] == nil and entry["otp_compiler_run_id"] == nil
+    end
+
+    test "an applied run without a rollback path refuses" do
+      assert {:error, msg} = Backfill.run(json_file!(%{@old => "28.5.0.2"}), apply: true)
+      assert msg =~ "rollback"
     end
   end
 
