@@ -87,7 +87,12 @@ defmodule Portal.Catalog.TriageQueriesTest do
     assert plan =~
              ~r/(Index (Only )?Scan using|Bitmap Index Scan on) catalog_runs_argus_ok_index/
 
-    refute plan =~ "argus ->>"
+    # A bitmap heap scan repeats the index predicate as its Recheck Cond
+    # (read only for lossy pages); no other step may read argus.
+    refute plan
+           |> String.split("\n")
+           |> Enum.reject(&(&1 =~ "Recheck Cond:"))
+           |> Enum.any?(&(&1 =~ "argus ->>"))
   end
 
   test "triage! records status, note and the admin" do
