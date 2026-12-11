@@ -1092,10 +1092,13 @@ defmodule NccWorker.Portability.ProbesTest do
         )
 
       assert Probes.decide(probe, c, "pkg") == :ignore
+      # 1.2.16 (2026-12-09, a dynamic_tag fix in phoenix_component.ex only)
+      # was read again on 2026-12-11: the same body and the same probes.
+      assert Probes.decide(probe, %{c | hex: release.("1.2.16")}, "pkg") == :ignore
       # 1.1 has no such probe; a release older than the reviewed one refuses,
       # and so does one newer than the newest reviewed (round 3, R2-4).
       assert {:refuse, _} = Probes.decide(probe, %{c | hex: release.("1.1.34")}, "pkg")
-      assert {:refuse, _} = Probes.decide(probe, %{c | hex: release.("1.2.16")}, "pkg")
+      assert {:refuse, _} = Probes.decide(probe, %{c | hex: release.("1.2.17")}, "pkg")
       assert {:refuse, _} = Probes.decide(probe, %{c | hex: release.("1.3.0")}, "pkg")
     end
 
@@ -1136,6 +1139,8 @@ defmodule NccWorker.Portability.ProbesTest do
       older = put_in(probe["bottom"]["function"], "-inner_spawn/6-fun-0-")
       assert Probes.decide(older, c, owner) == :ignore
       assert Probes.decide(probe, %{c | hex: release.("0.20.0")}, owner) == :ignore
+      # Read again for 1.2.16 on 2026-12-11: declarative.ex is unchanged.
+      assert Probes.decide(probe, %{c | hex: release.("1.2.16")}, owner) == :ignore
 
       # Not in the checker's process (a module body calling the public
       # function), no bottom frame, another function or arity, a release
@@ -1150,7 +1155,7 @@ defmodule NccWorker.Portability.ProbesTest do
             {put_in(probe["caller"]["function"], "__global__"), c},
             {put_in(probe["caller"]["arity"], 1), c},
             {probe, %{c | hex: release.("0.19.5")}},
-            {probe, %{c | hex: release.("1.2.16")}},
+            {probe, %{c | hex: release.("1.2.17")}},
             {probe, %{c | hex: release.("1.3.0")}},
             {probe, %{c | modules: Map.put(c.modules, declarative, owner)}},
             {%{probe | "mfa" => "erlang:module_loaded/1"}, c}

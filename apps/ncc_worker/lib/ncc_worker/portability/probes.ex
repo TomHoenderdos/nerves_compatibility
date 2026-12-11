@@ -286,15 +286,17 @@ defmodule NccWorker.Portability.Probes do
   # on every tag, and the compiler's `maybe_anno_caller/5`, which only a
   # component or slot call reaches, then asks
   # `function_exported?(state.tag_handler, :annotate_caller, 3)` (the same
-  # body in 1.2.0 to 1.2.15, read 2026-11-21; 1.1 calls annotate_caller/2
-  # without asking). So every dependent's ~H components.
+  # body in 1.2.0 to 1.2.15, read 2026-11-21, and in 1.2.16, read
+  # 2026-12-11: a `dynamic_tag/1` fix in phoenix_component.ex is its only
+  # code change; 1.1 calls annotate_caller/2 without asking). So every
+  # dependent's ~H components.
   # Each with the oldest and the newest release reviewed (round 3, R2-4): a
   # newer release refuses until someone reads its body again and raises the
   # ceiling.
   @reviewed_direct_calls [
     {"Elixir.Plug.Builder", "init_module_plug", 4, "plug", {"1.5.0", "1.20.4"}},
     {"Elixir.Phoenix.LiveView.TagEngine.Compiler", "maybe_anno_caller", 5, "phoenix_live_view",
-     {"1.2.0", "1.2.15"}}
+     {"1.2.0", "1.2.16"}}
   ]
   # Call sites whose loaded-now probe's answer reaches only a warning, in
   # the type checker's verification process (the probe's bottom frame is
@@ -308,7 +310,8 @@ defmodule NccWorker.Portability.Probes do
   # filters which attributes get an "undefined attribute" warning; `verify/3`'s
   # result is dropped, and dependencies compile with
   # `--no-warnings-as-errors`. The body and the call site are the same in
-  # every release 0.20.0 to 1.2.15 (read 2026-11-22). The process check
+  # every release 0.20.0 to 1.2.15 (read 2026-11-22) and in 1.2.16 (read
+  # 2026-12-11, declarative.ex unchanged). The process check
   # keeps out a module body that calls the public function itself, nothing
   # more (S9 review N1): the pin sees only the caller frame and the bottom
   # one, so it trusts every caller of the public `@doc false`
@@ -318,7 +321,7 @@ defmodule NccWorker.Portability.Probes do
   # module's beam is written; no route from it into a beam was found.
   @reviewed_warning_sites [
     {"Elixir.Phoenix.Component.Declarative", "__global__?", 3, "phoenix_live_view",
-     {"0.20.0", "1.2.15"}}
+     {"0.20.0", "1.2.16"}}
   ]
   @checker_process "Elixir.Module.ParallelChecker"
   # S19: the module Mix's Erlang compiler loads on its way to a return with
