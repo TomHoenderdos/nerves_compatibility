@@ -17,6 +17,10 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
 
   @key Portal.Precompiled.Manifests
   @fixed "28.5.0.10"
+  @unset :error |> :erlang.term_to_binary([:deterministic]) |> Base.url_encode64(padding: false)
+  @host_input [
+    %{"kind" => "env", "name" => "GITHUB_ACTIONS", "value" => @unset, "set_by" => "host"}
+  ]
 
   setup %{tmp_dir: dir} do
     Portal.PrecompiledTrust.signing_key!(dir)
@@ -112,8 +116,9 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
   end
 
   # Client 0.10.6 knows no compiler floor and takes a build by OTP major
-  # alone, so format 2 lists only builds compiled at or above the floor.
-  test "format 2 lists only a version's builds on the fixed side of the compiler floor" do
+  # alone. Format 2 still lists every build: below the floor, of unknown
+  # side, and with no `otp_compiler` at all, as format 3 does.
+  test "format 2 lists every build, whatever its compiler's side of the floor" do
     name = "tc_floor_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(name, "0.1.0", otp_full: @fixed)
     ingest_toolchain_build(name, "0.2.0", otp_full: "28.4.1")
@@ -123,16 +128,40 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
     format!(3)
     doc3 = Catalog.precompiled_manifest(name)
 
-    for version <- ~w(0.1.0 0.2.0 0.3.0 0.4.0),
-        do: assert([_] = doc3["versions"][version]["builds"], version)
-
     format!(2)
     doc2 = Catalog.precompiled_manifest(name)
+    assert doc2["format"] == 2
 
-    assert [%{"build" => %{"otp_compiler" => @fixed}}] = doc2["versions"]["0.1.0"]["builds"]
+    compilers =
+      for version <- ~w(0.1.0 0.2.0 0.3.0 0.4.0) do
+        assert [entry] = doc2["versions"][version]["builds"], version
+        assert doc3["versions"][version]["builds"] == [entry], version
+        Map.get(entry["build"], "otp_compiler", :absent)
+      end
 
-    for version <- ~w(0.2.0 0.3.0 0.4.0),
-        do: assert(doc2["versions"][version] == %{"builds" => []}, version)
+    assert compilers == [@fixed, "28.4.1", :absent, "28.5.1"]
+  end
+
+  # The OpenAPI Manifest schema documents both formats: a format-2
+  # response conforms to it, every list and object of a version included.
+  test "a format-2 manifest response conforms to the documented schema", %{conn: conn} do
+    name = "tc_schema_#{System.unique_integer([:positive])}"
+    ingest_toolchain_build(name, "0.1.0", otp_full: @fixed)
+
+    ingest_toolchain_build(name, "0.1.0",
+      otp_full: @fixed,
+      deps_lock: %{"jason" => %{"version" => "1.4.4", "checksum" => "j"}},
+      variant: :world_phx
+    )
+
+    ingest_toolchain_build(name, "0.2.0", otp_full: @fixed, compile_inputs: @host_input)
+
+    format!(2)
+    conn = get(conn, "/api/precompiled/manifests/#{name}.json")
+    body = PortalWeb.ApiSpecAssertions.assert_documented_response(conn, "getManifest")
+    assert body["format"] == 2
+    assert Map.keys(body["versions"]["0.1.0"]) |> Enum.sort() == ~w(builds builds_closure)
+    assert Map.keys(body["versions"]["0.2.0"]) |> Enum.sort() == ~w(builds builds_with_inputs)
   end
 
   describe "an offline bundle" do

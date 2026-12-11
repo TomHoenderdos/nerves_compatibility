@@ -25,13 +25,12 @@ defmodule Portal.Precompiled.ManifestDocument do
   possibly empty), `builds_with_inputs`, `builds_closure`,
   `builds_host_native`, objects `foreign_priv` and `relocated` of the same
   three lists, and a `deterministic` object of the siblings' lists; a list
-  or object without a build is left out. Its entries are format 3's without
-  `closure_only`, which the list says. Client 0.10.6 knows no OTP compiler
-  floor (`Portal.Precompiled.OtpFloors`) and takes a build by OTP major
-  alone, so format 2 lists only builds whose compiler is on the fixed side
-  of its major's floor, or of a major without one (`OtpFloors.side/2` of
-  `build.otp_compiler`, or of a host-native build's `build.otp_full`): never
-  one below the floor or of unknown side.
+  or object without a build is left out. Its entries are exactly format 3's
+  without `closure_only`, which the list says, so format 2 lists every build
+  format 3 does. Client 0.10.6 knows no OTP compiler floor
+  (`Portal.Precompiled.OtpFloors`) and matches a build by OTP major alone, so
+  until client 1.0 ships a user on a fixed OTP can still install a build
+  whose compiler is below the floor.
 
   In both formats every entry goes through
   `Portal.Precompiled.ManifestEntry.render/2`; one that breaks an invariant
@@ -40,7 +39,7 @@ defmodule Portal.Precompiled.ManifestDocument do
 
   require Logger
 
-  alias Portal.Precompiled.{ManifestEntry, Manifests, OtpFloors}
+  alias Portal.Precompiled.{ManifestEntry, Manifests}
 
   @typedoc """
   A build as `Portal.Catalog` tags it: `{version, finished_at, build}`, the
@@ -89,7 +88,6 @@ defmodule Portal.Precompiled.ManifestDocument do
       for {place, listed} <- items,
           entry = entry(plan.package, place, listed),
           entry != nil,
-          listed?(format, place, entry),
           do: {place, listed, entry}
 
     %{
@@ -110,20 +108,8 @@ defmodule Portal.Precompiled.ManifestDocument do
       Enum.map(plan.deterministic, fn {tag, build} -> {{:deterministic, tag}, build} end)
   end
 
-  # Format 2 only: a build whose compiler is on the fixed side of its OTP
-  # major's floor, or of a major without one. Client 0.10.6 takes a build
-  # by OTP major alone, so one below the floor, or of unknown side, would
-  # reach users on the fixed OTP. A host-native build's compiler is its own
-  # `otp_full`, as the plan keys it (`Portal.Catalog`).
-  defp listed?(3, _place, _entry), do: true
-
-  defp listed?(2, place, %{"build" => build}) do
-    release = if place == :host_native, do: build["otp_full"], else: build["otp_compiler"]
-    OtpFloors.side(release, build["otp"]) in [:with, :none]
-  end
-
   # Every version the plan lists keeps its `builds` key, even when an
-  # invariant (or, in format 2, the floor) left all of its entries out.
+  # invariant left all of its entries out.
   defp versions(format, plan, kept) do
     by_version = Enum.group_by(kept, fn {_place, {version, _at, _build}, _entry} -> version end)
 

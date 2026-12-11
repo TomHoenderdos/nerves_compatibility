@@ -2,9 +2,8 @@ defmodule Portal.Precompiled.ManifestDocumentFormat2Test do
   # The format-2 writer (`config :portal, Portal.Precompiled.Manifests,
   # format: 2`), which production runs until client 1.0 is published: the
   # same plan and the same entry invariants as format 3, laid out as the
-  # lists the portal wrote before format 3, with no `closure_only` marker,
-  # and only builds whose compiler is on the fixed side of its major's
-  # floor (or of a major without one), since client 0.10.6 knows no floor.
+  # lists the portal wrote before format 3, with no `closure_only` marker.
+  # It lists every build format 3 lists, whatever the compiler floor.
   #
   # The test env writes format 3, so every test here sets format 2 and
   # restores the config on exit: async: false.
@@ -234,59 +233,54 @@ defmodule Portal.Precompiled.ManifestDocumentFormat2Test do
     end
   end
 
-  # Client 0.10.6 knows no compiler floor (CVE-2026-133560): it takes a build
-  # by OTP major alone. So format 2 lists only builds known to be compiled at
-  # or above their major's floor, or of a major without one.
+  # Client 0.10.6 knows no compiler floor (CVE-2026-133560) and matches a
+  # build by OTP major alone. Format 2 still lists every build format 3
+  # lists, whatever its compiler's side of the floor: a filter would empty
+  # the manifests whose builds all predate `otp_compiler` or the fix. The
+  # residual ends when client 1.0 ships.
   describe "the OTP compiler floor" do
-    test "only builds on the fixed side of the floor, or of a major without one, are listed" do
-      cases = [
-        {"with", [otp_compiler: "28.5.0.10"], true},
-        {"descendant", [otp_compiler: "28.5.0.11"], true},
-        {"otp29", [otp: "29", otp_compiler: "29.2"], true},
-        {"otp27", [otp: "27", otp_compiler: "27.3.4.21"], true},
-        {"before", [otp_compiler: "28.5.0.9"], false},
-        {"before29", [otp: "29", otp_compiler: "29.1"], false},
-        {"branch", [otp_compiler: "28.5.1"], false},
-        {"bare", [otp_compiler: "28"], false},
-        {"nil", [otp_compiler: nil], false},
-        {"other_major", [otp_compiler: "27.3.4.21"], false},
-        {"nofloor", [otp: "26", otp_compiler: nil], true}
-      ]
+    @sides [
+      {"with", [otp_compiler: "28.5.0.10"]},
+      {"descendant", [otp_compiler: "28.5.0.11"]},
+      {"otp29", [otp: "29", otp_compiler: "29.2"]},
+      {"before", [otp_compiler: "28.5.0.9"]},
+      {"before29", [otp: "29", otp_compiler: "29.1.2"]},
+      {"branch", [otp_compiler: "28.5.1"]},
+      {"bare", [otp_compiler: "28"]},
+      {"nil", [otp_compiler: nil]},
+      {"other_major", [otp_compiler: "27.3.4.21"]},
+      {"nofloor", [otp: "26", otp_compiler: nil]}
+    ]
 
+    test "builds below the floor and of unknown side are listed, in every place" do
       for {source, wrap} <- [
             {:builds, & &1},
             {:deterministic, &put_build(&1, "erl_compiler_options", ["deterministic"])}
           ],
-          tag <- [:plain, :checked, :closure, {:foreign, :plain}] do
+          tag <- [:plain, :checked, :closure, {:foreign, :plain}, {:relocated, :plain}],
+          not (source == :deterministic and match?({:relocated, _}, tag)) do
         items =
-          for {id, opts, _kept?} <- cases do
-            b = build(id, opts) |> wrap.()
-            b = if match?({:foreign, _}, tag), do: put(b, "foreign_priv", @foreign), else: b
-            b = if tag == :closure, do: put(b, :closure_only, true), else: b
+          for {id, opts} <- @sides do
+            b = build(id, opts) |> wrap.() |> kind_tag(tag) |> closure_tag(tag)
             {tag, b}
           end
 
         {manifest, log} = render(plan([{source, items}]))
-        assert log == ""
-
-        assert ids(manifest) ==
-                 cases |> Enum.filter(&elem(&1, 2)) |> Enum.map(&elem(&1, 0)) |> Enum.sort(),
-               inspect({source, tag})
+        assert log == "", inspect({source, tag})
+        assert ids(manifest) == @sides |> Enum.map(&elem(&1, 0)) |> Enum.sort(), inspect(tag)
       end
     end
 
-    test "a build with no otp_compiler key at all is of unknown side and left out" do
+    test "a build with no otp_compiler key at all is listed" do
       {manifest, ""} =
         render(
-          plan(
-            builds: [{:plain, build("kept")}, {:plain, drop_build(build("gone"), "otp_compiler")}]
-          )
+          plan(builds: [{:plain, build("a")}, {:plain, drop_build(build("b"), "otp_compiler")}])
         )
 
-      assert ids(manifest) == ["kept"]
+      assert ids(manifest) == ["a", "b"]
     end
 
-    test "a host-native build's compiler is its own otp_full" do
+    test "host-native builds are listed whatever their otp_full" do
       host_native =
         for {id, full} <- [
               {"with", "28.5.0.10"},
@@ -299,34 +293,38 @@ defmodule Portal.Precompiled.ManifestDocumentFormat2Test do
         end
 
       {manifest, ""} = render(plan(host_native: host_native))
-      assert ids(manifest) == ["with"]
+      assert ids(manifest) == ~w(before branch nil with)
     end
 
-    test "a version whose every build is below the floor keeps an empty builds list" do
-      {manifest, ""} =
-        render(
-          plan(
-            builds: [{:plain, build("old", otp_compiler: "28.4")}],
-            host_native: [build("hn", target: "host_native", version: "2.0.0", otp_full: "28.4")]
-          )
-        )
-
-      assert manifest["versions"] == %{"1.0.0" => %{"builds" => []}, "2.0.0" => %{"builds" => []}}
-      assert manifest["updated_at"] == nil
-    end
-
-    test "updated_at is the newest listed build's, not a left-out one's" do
-      {manifest, ""} =
-        render(
-          plan(
-            builds: [
-              {:plain, build("listed", at: ~U[2026-12-02 10:00:00Z])},
-              {:checked, build("left", otp_compiler: "28.4", at: ~U[2026-12-09 10:00:00Z])}
+    test "format 2 lists exactly format 3's entries, only without closure_only" do
+      plan =
+        Map.update!(full_plan(), :builds, fn builds ->
+          builds ++
+            [
+              {:plain, build("old", otp_compiler: "28.4", at: ~U[2026-12-09 10:00:00Z])},
+              {:checked, drop_build(build("unknown"), "otp_compiler")}
             ]
-          )
-        )
+        end)
 
-      assert manifest["updated_at"] == "2026-12-02T10:00:00Z"
+      {format_2, ""} = render(plan)
+
+      Application.put_env(:portal, Portal.Precompiled.Manifests, format: 3)
+      {format_3, ""} = render(plan)
+
+      entries_3 =
+        for {_v, version} <- format_3["versions"],
+            e <- version["builds"],
+            do: Map.delete(e, "closure_only")
+
+      entries_2 =
+        for {v, version} <- format_2["versions"],
+            {_path, entries} <- lists(version, [v]),
+            e <- entries,
+            do: e
+
+      assert Enum.sort(entries_2) == Enum.sort(entries_3)
+      assert format_2["updated_at"] == "2026-12-09T10:00:00Z"
+      assert format_2["updated_at"] == format_3["updated_at"]
     end
   end
 
@@ -366,6 +364,10 @@ defmodule Portal.Precompiled.ManifestDocumentFormat2Test do
   defp closure_tag(build, :closure), do: put(build, :closure_only, true)
   defp closure_tag(build, _tag), do: build
 
+  defp kind_tag(build, {:foreign, _}), do: put(build, "foreign_priv", @foreign)
+  defp kind_tag(build, {:relocated, _}), do: put(build, "relocation", @relocation)
+  defp kind_tag(build, _tag), do: build
+
   defp sibling_tag(build, true), do: put_build(build, "erl_compiler_options", ["deterministic"])
   defp sibling_tag(build, false), do: build
 
@@ -374,8 +376,8 @@ defmodule Portal.Precompiled.ManifestDocumentFormat2Test do
   # The writer of `Portal.Catalog` before format 3 (`git show
   # 687601fd^:apps/portal/lib/portal/catalog.ex`, `render_manifest/1` and
   # the `put_*` functions it calls), copied verbatim: the golden of the
-  # shape. It knew no entry invariants and no floor, so it is only compared
-  # on plans whose every build keeps them.
+  # shape. It knew no entry invariants, so it is only compared on plans
+  # whose every build keeps them.
   defp golden(%{builds: [], host_native: [], deterministic: []}), do: nil
 
   defp golden(%{builds: builds, host_native: host_native, deterministic: deterministic}) do

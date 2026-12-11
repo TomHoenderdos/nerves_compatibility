@@ -440,10 +440,11 @@ without `closure_only`, in a list per kind: per version `builds` (always
 there), `builds_with_inputs`, `builds_closure` (the `closure_only` builds),
 `builds_host_native`, objects `foreign_priv` and `relocated` with the same
 three lists, and a `deterministic` object with the siblings' lists; a list
-without a build is left out. Format 2 lists only builds compiled at or
-above their OTP major's compiler floor (`build.otp_compiler`, a host-native
-build's `build.otp_full`), or of a major without one, because client 0.10.6
-does not know the floors. To switch to format 3, set
+without a build is left out. Format 2 lists every build format 3 lists.
+Client 0.10.6 does not know the OTP compiler floors (`otp_compiler_floors`)
+and matches a build by OTP major alone, so until client 1.0 ships a user on
+a fixed OTP can still install a build compiled below the floor. To switch to
+format 3, set
 `config :portal, Portal.Precompiled.Manifests, format: 3`; the next batch
 renders every manifest again.
 
