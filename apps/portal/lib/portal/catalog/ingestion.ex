@@ -70,7 +70,16 @@ defmodule Portal.Catalog.Ingestion do
 
   alias Portal.Catalog.ToolchainBuild.EarlierBuilds
 
-  alias Portal.Precompiled.{ElfFacts, FirmwareRefusal, Holds, PluginWatch, RefusalScope, Withheld}
+  alias Portal.Precompiled.{
+    ElfFacts,
+    FirmwareRefusal,
+    Holds,
+    OtpFloors,
+    PluginWatch,
+    RefusalScope,
+    Withheld
+  }
+
   alias Portal.Repo
 
   @domain Portal.Catalog
@@ -421,9 +430,21 @@ defmodule Portal.Catalog.Ingestion do
   `opts.hex_tarball` feed). A refused build is stored as a `fail` with the
   reason and no files at all; a check Hex could not answer returns
   `{:error, reason}` before anything is written, for the job to retry.
+
+  A result of an older `opts.builder_version` than the current one
+  (`Portal.Toolchains.stale?/1`) writes nothing at all and returns
+  `{:ok, :stale}`: a bump freezes every row of an older version, so its
+  builds keep serving what they served. From
+  `Portal.Toolchains.fixed_compiler_from/0` on, a build whose compiler
+  (`otp_compiler/1`) is not known to be on the fixed side of its major's
+  OTP compiler floor (`Portal.Precompiled.OtpFloors.side/2`) is stored as an
+  `:error` "compiled before the OTP compiler fix (<release or unknown>)",
+  whatever it reported, with no files: no gate, blob or sibling of it is
+  read. As any `:error`, it never replaces a pass or skipped row of the
+  identity, and the backlog retries it after a day.
   """
   @spec ingest_toolchain(map(), toolchain_opts()) ::
-          {:ok, ToolchainBuild.t()}
+          {:ok, ToolchainBuild.t() | :stale}
           | {:error,
              {:identity_mismatch, identity(), identity()}
              | {:identity_missing, [atom()]}
@@ -431,7 +452,8 @@ defmodule Portal.Catalog.Ingestion do
   def ingest_toolchain(result, opts) when is_map(result) do
     keys = [:package, :version, :toolchain]
 
-    with :ok <- check_identity(result, opts, keys),
+    with :ok <- current_builder_version(opts, "toolchain"),
+         :ok <- check_identity(result, opts, keys),
          :ok <- check_variant(result, opts, keys),
          :ok <- check_config_variant(result, opts, keys) do
       stage_toolchain_build(result, opts)
@@ -445,8 +467,9 @@ defmodule Portal.Catalog.Ingestion do
   the identity check, the config variant, the misplaced-entry and priv
   checks on the host (`Portal.Catalog.ToolchainPriv`), the verdict mapping
   (a failed compile is a `fail`, a transient could-not-judge an `error`),
-  every file staged or none, and the deterministic sibling
-  (`Portal.Deterministic`, owned by the pinned build). Only the row it
+  every file staged or none, the deterministic sibling
+  (`Portal.Deterministic`, owned by the pinned build), the freeze of an
+  older `builder_version` and the compiler-floor guard. Only the row it
   writes differs. The row records whether the run tried for that sibling,
   held or not (`sibling_attempted`).
 
@@ -466,7 +489,9 @@ defmodule Portal.Catalog.Ingestion do
   lock first.
 
   A firmware target (`:target` a `nerves_system_*`, with `:system_version`,
-  phase 2) is a full run's result.json of that one target
+  phase 2) is frozen at an older `builder_version` the same way, but takes
+  no compiler-floor guard: the firmware image keeps its Nerves base's OTP.
+  It is a full run's result.json of that one target
   (`Portal.Pins.FirmwareBuild`), and only `systems[target]` is read: no Run
   and no other target. The result must echo `"pinned"`, or it is refused as
   an identity mismatch. One whose own toolchain (`toolchain.elixir`,
@@ -481,11 +506,12 @@ defmodule Portal.Catalog.Ingestion do
   and library table are stored with it; its `compile_env` records no
   config reads, as any firmware target's.
   """
-  @spec ingest_pinned(map(), map()) :: {:ok, PinnedBuild.t()} | {:error, term()}
+  @spec ingest_pinned(map(), map()) :: {:ok, PinnedBuild.t() | :stale} | {:error, term()}
   def ingest_pinned(result, %{target: "nerves_system_" <> _} = opts) when is_map(result) do
     keys = [:package, :version]
 
-    with :ok <- check_identity(result, opts, keys),
+    with :ok <- current_builder_version(opts, "pinned"),
+         :ok <- check_identity(result, opts, keys),
          :ok <- check_pinned(result, opts, keys) do
       case firmware_toolchain(result) do
         toolchain when toolchain == opts.toolchain -> stage_pinned_target(result, opts)
@@ -497,10 +523,31 @@ defmodule Portal.Catalog.Ingestion do
   def ingest_pinned(result, opts) when is_map(result) do
     keys = [:package, :version, :toolchain]
 
-    with :ok <- check_identity(result, opts, keys),
+    with :ok <- current_builder_version(opts, "pinned"),
+         :ok <- check_identity(result, opts, keys),
          :ok <- check_pinned(result, opts, keys),
          :ok <- check_config_variant(result, opts, keys) do
       stage_toolchain_build(result, opts)
+    end
+  end
+
+  # The freeze: a result of an older `builder_version` than the current one
+  # (`Portal.Toolchains.stale?/1`) writes nothing at all, no row, membership,
+  # blob, earlier build or sibling, so the rows of a frozen version keep
+  # serving what they served. `{:ok, :stale}` lets the ingest job finish and
+  # clean up as a kept row's ingest does.
+  defp current_builder_version(opts, kind) do
+    version = Map.get(opts, :builder_version)
+
+    if Portal.Toolchains.stale?(version) do
+      Logger.warning(
+        "#{kind} result of #{opts[:package]} #{opts[:version]} on #{opts[:toolchain]} " <>
+          "not ingested: " <> Portal.Toolchains.stale_message(version)
+      )
+
+      {:ok, :stale}
+    else
+      :ok
     end
   end
 
@@ -827,6 +874,7 @@ defmodule Portal.Catalog.Ingestion do
     build =
       result
       |> toolchain_build_map()
+      |> gate_compiler(result, opts)
       |> relocated_files()
       |> gate_declared_absent()
       |> gate_manifest()
@@ -840,6 +888,45 @@ defmodule Portal.Catalog.Ingestion do
       {:refused, reason} -> stage_toolchain_build(result, refused(build, reason), opts)
       {:error, reason} -> {:error, reason}
     end
+  end
+
+  # The compiler-floor guard: from `Toolchains.fixed_compiler_from/0` on, a
+  # build whose compiler (`otp_compiler/1`, the run's own release of its
+  # major) is not known to be on the fixed side of its major's floor
+  # (`OtpFloors.side/2` `:with`, or `:none` for a major without one) gave no
+  # build of this version: a node still on an old image, or a toolchain
+  # config naming one. It is stored as an `:error` with no files, whatever
+  # it reported, before any gate, blob or sibling is read, so nothing of it
+  # is staged or served and the backlog retries it after a day. The atom key
+  # marks it for `toolchain_verdict/1`: no `result.json` can carry one. Its
+  # trace is dropped, so the reason is the guard's alone and a failed
+  # declared fetch cannot withdraw a kept row (`kept_toolchain_build/4`).
+  # Firmware-path pinned builds never come here (`stage_pinned_target/2`).
+  @compiler_floor :compiler_floor
+
+  defp gate_compiler(build, result, opts) do
+    release = otp_compiler(result)
+
+    if floored?(opts) and OtpFloors.side(release, build["otp"]) not in [:with, :none] do
+      build
+      |> Map.drop(["relocation", "relocated_file_manifest", "compile_observations"])
+      |> Map.merge(%{
+        "status" => "error",
+        "reason" => "compiled before the OTP compiler fix (#{release || "unknown"})",
+        "file_manifest" => nil,
+        "foreign_priv" => nil,
+        "foreign_priv_rule" => nil
+      })
+      |> Map.put(@compiler_floor, true)
+    else
+      build
+    end
+  end
+
+  # Only a version below the floor's first is unguarded.
+  defp floored?(opts) do
+    version = Map.get(opts, :builder_version)
+    not (is_integer(version) and version < Portal.Toolchains.fixed_compiler_from())
   end
 
   # S4 (`NccWorker.Portability.Relocate`): a pass whose own beams bake the
@@ -2015,6 +2102,9 @@ defmodule Portal.Catalog.Ingestion do
     do: {:fail, "compile failed: " <> (reason || "unknown")}
 
   defp toolchain_verdict(status, reason), do: {Compatibility.Types.parse_status(status), reason}
+
+  # A build the compiler-floor guard stopped (`gate_compiler/3`) gave none.
+  defp toolchain_verdict(%{@compiler_floor => true} = build), do: {:error, build["reason"]}
 
   # A could-not-judge the worker marks transient is no verdict on the
   # package: an `:error`, retried after a day (see `ingest_toolchain/2`).

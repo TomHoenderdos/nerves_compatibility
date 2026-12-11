@@ -8,8 +8,11 @@ defmodule Portal.Workers.HostNativeBuild do
   checks the result against (`Portal.HostNative.Ingest`).
 
   Args: `package`, `version`, `toolchain` (`"1.20/29"`), `triple` and
-  `builder_version`. Enqueued by `Portal.HostNative.enqueue/3`, only while
-  the `host_native_enabled` setting is on; a job that runs once it is off is
+  `builder_version`. A job of an older builder version than
+  `Portal.HostNative.builder_version/0` is cancelled before anything runs
+  (`Portal.HostNative.stale?/1`). Enqueued by `Portal.HostNative.enqueue/3`,
+  only while the `host_native_enabled` setting is on; a job that runs once
+  it is off is
   cancelled before anything is built, and so is one whose triple is not
   this node's own (a node of another architecture took it from a queue it
   should not run).
@@ -48,6 +51,13 @@ defmodule Portal.Workers.HostNativeBuild do
   @impl Oban.Worker
   def perform(%Oban.Job{args: args} = job) do
     cond do
+      Portal.HostNative.stale?(args["builder_version"]) ->
+        {:cancel,
+         Portal.Toolchains.stale_message(
+           args["builder_version"],
+           Portal.HostNative.builder_version()
+         )}
+
       not Portal.HostNative.enabled?() ->
         {:cancel, "host-native builds are off"}
 

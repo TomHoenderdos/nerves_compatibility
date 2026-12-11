@@ -42,9 +42,33 @@ defmodule Portal.HostNative do
   @spec enabled?() :: boolean()
   def enabled?, do: Portal.Settings.get().host_native_enabled == true
 
+  # The first builder version whose builds must have been compiled on the
+  # fixed side of the OTP compiler floor (`fixed_compiler_from/0`).
+  @fixed_compiler_from 3
+
   @doc "The builder version a new host-native build is queued under."
   @spec builder_version() :: pos_integer()
   def builder_version, do: @builder_version
+
+  @doc """
+  Whether a host-native job or result of `version` is stale: an integer
+  below `builder_version/0`. A stale job is cancelled before anything runs
+  and a stale result is not ingested, so no row of an older version is
+  written again (as `Portal.Toolchains.stale?/1` for toolchain builds).
+  """
+  @spec stale?(term()) :: boolean()
+  def stale?(version), do: is_integer(version) and version < @builder_version
+
+  @doc """
+  The first builder version whose host-native results must have been
+  compiled on the fixed side of the OTP compiler floor
+  (`Portal.Precompiled.OtpFloors.side/2` of the build's own `otp_full`,
+  `:with`, or a major without a floor): any other is stored as an `error`
+  with no files (`Portal.HostNative.Ingest`). Above `builder_version/0` until
+  the host-native bump, so the guard is off until then.
+  """
+  @spec fixed_compiler_from() :: pos_integer()
+  def fixed_compiler_from, do: @fixed_compiler_from
 
   @doc "The queue a triple's builds run on: one per architecture."
   @spec queue(term()) :: {:ok, String.t()} | :error

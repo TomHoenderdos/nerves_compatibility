@@ -106,3 +106,10 @@ config :portal, Portal.Builders.Images, path: Path.join(test_tmp, "images.json")
 config :portal, Portal.Builders.CA, key_path: nil
 
 config :portal, Portal.Builders.Upload, root: Path.join(test_tmp, "uploads")
+
+# The compiler-floor guard (`fixed_compiler_from`) is off in the suite, far
+# above every version a test ingests: a few tests ingest a later version as
+# a newer build of the same identity, with no recorded compiler. The guard
+# and the freeze are tested with their values set explicitly
+# (`builder_version_freeze_test.exs`, `compiler_floor_guard_test.exs`).
+config :portal, Portal.Toolchains, fixed_compiler_from: 1_000

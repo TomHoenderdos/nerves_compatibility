@@ -11,8 +11,17 @@ defmodule Portal.Toolchains do
   Configured under `config :portal, Portal.Toolchains`; `config/runtime.exs`
   replaces `images` from `NCC_TOOLCHAINS` (see `parse/1`).
 
-  `builder_version/0` names the build recipe. Bumping it makes every
-  toolchain build stale, so the sweep rebuilds them.
+  `builder_version/0` names the build recipe. Bumping it freezes every
+  toolchain and pinned build of an older version: a job or a result of an
+  older version is cancelled or not ingested (`stale?/1`), so no
+  row of it is written again, and its builds stay served as they are. The
+  sweep's backlog leaves out an identity that has an older row and no
+  verdict at the current version (`Portal.Catalog.toolchain_backlog/3`), so
+  a bump does not queue every old build again ahead of new releases: those
+  are left to a separate, low-priority rebuild. From
+  `fixed_compiler_from/0` on, a result whose compiler is not on the fixed
+  side of the OTP compiler floor is stored as an `error`
+  (`Portal.Catalog.Ingestion`).
   """
 
   alias Compatibility.ConfigVariants
@@ -29,6 +38,33 @@ defmodule Portal.Toolchains do
   @doc "The current toolchain build recipe version."
   @spec builder_version() :: pos_integer()
   def builder_version, do: Keyword.fetch!(config(), :builder_version)
+
+  @doc """
+  Whether a job or result of `builder_version` is stale: an integer below
+  the current `builder_version/0`. A stale job is cancelled before anything
+  runs and a stale result is not ingested, so no row of an older version is
+  written again.
+  """
+  @spec stale?(term()) :: boolean()
+  def stale?(version), do: is_integer(version) and version < builder_version()
+
+  @doc "The cancel reason and log line for a stale `version` against `current`."
+  @spec stale_message(integer(), integer()) :: String.t()
+  def stale_message(version, current \\ builder_version()),
+    do: "builder_version #{version} is older than #{current}"
+
+  @doc """
+  The first `builder_version` whose toolchain and pinned `pure_elixir`
+  results must have been compiled on the fixed side of the OTP compiler
+  floor (`Portal.Precompiled.OtpFloors.side/2` `:with`, or a major without a
+  floor); any other is stored as an `error` with no files
+  (`Portal.Catalog.Ingestion`). Read from `config :portal,
+  Portal.Toolchains` as `fixed_compiler_from`; without it, the version after
+  the current one, so the guard is off.
+  """
+  @spec fixed_compiler_from() :: pos_integer()
+  def fixed_compiler_from,
+    do: Keyword.get_lazy(config(), :fixed_compiler_from, fn -> builder_version() + 1 end)
 
   @doc "How many toolchain builds one `Portal.Workers.ToolchainSweep` enqueues, at most."
   @spec max_per_run() :: pos_integer()

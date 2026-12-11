@@ -50,7 +50,7 @@ defmodule Portal.HostNative.Ingest do
   alias Portal.ArtifactStore
   alias Portal.Catalog.{Artifact, ArtifactMembership, HostNativeBuild, Ingestion}
   alias Portal.Catalog.ToolchainPriv
-  alias Portal.Precompiled.ElfFacts
+  alias Portal.Precompiled.{ElfFacts, OtpFloors}
 
   @max_priv_bytes 128 * 1024 * 1024
   @max_elf 64 * 1024 * 1024
@@ -60,13 +60,84 @@ defmodule Portal.HostNative.Ingest do
   Ingests `result` (a run's `result.json`) for the job in `opts`: `run_id`,
   `image_digest`, `files_dir`, `package`, `version`, `toolchain`, `triple`,
   `builder_version`, and the Hex reads `ToolchainPriv` takes for tests.
+
+  A result of an older builder version than `Portal.HostNative.builder_version/0`
+  (`Portal.HostNative.stale?/1`) writes nothing and returns `{:ok, :stale}`:
+  the rows of a frozen version keep serving what they served.
   """
-  @spec ingest(map(), map()) :: {:ok, HostNativeBuild.t()} | {:error, term()}
+  @spec ingest(map(), map()) :: {:ok, HostNativeBuild.t() | :stale} | {:error, term()}
   def ingest(result, opts) do
-    with {:ok, build} <- identity(result, opts),
+    with :ok <- current(opts),
+         {:ok, build} <- identity(result, opts),
          {:ok, package_id} <- package_id(opts.package),
-         {:ok, attrs, shas} <- judged(build, result, opts) do
-      write(Map.merge(attrs, %{package_id: package_id}), shas, opts)
+         {:ok, attrs, shas} <- judged(floored(build, opts), result, opts) do
+      case kept(attrs, package_id) do
+        nil ->
+          attrs
+          |> Map.delete(:compiler_floor)
+          |> Map.put(:package_id, package_id)
+          |> write(shas, opts)
+
+        row ->
+          {:ok, row}
+      end
+    end
+  end
+
+  # The compiler-floor guard (as `Portal.Catalog.Ingestion`'s for toolchain
+  # builds): from `Portal.HostNative.fixed_compiler_from/0` on, a build whose
+  # own `otp_full` is not known to be on the fixed side of its major's floor
+  # (`OtpFloors.side/2` `:with`, or `:none` for a major without one) gave no
+  # build of this version, whatever it reported: it is stored as an `error`
+  # with no files, and nothing of it is verified or staged. The atom key
+  # marks it for `judged/3`: no `result.json` can carry one.
+  defp floored(build, opts) do
+    if opts.builder_version >= Portal.HostNative.fixed_compiler_from() and
+         OtpFloors.side(build["otp_full"], build["otp"]) not in [:with, :none] do
+      shown =
+        Ingestion.otp_compiler(%{
+          "toolchain" => %{"otp_full" => build["otp_full"], "erlang" => build["otp"]}
+        })
+
+      Map.put(
+        build,
+        :compiler_floor,
+        "compiled before the OTP compiler fix (#{shown || "unknown"})"
+      )
+    else
+      build
+    end
+  end
+
+  # A guarded `error` never replaces a pass or skipped row of the identity,
+  # as an `error` the worker writes never does (`Portal.Workers.HostNativeBuild`).
+  defp kept(%{compiler_floor: true} = attrs, package_id) do
+    require Ash.Query
+
+    HostNativeBuild
+    |> Ash.Query.filter(
+      package_id == ^package_id and version == ^attrs.version and
+        toolchain == ^attrs.toolchain and triple == ^attrs.triple and
+        builder_version == ^attrs.builder_version and status in [:pass, :skipped]
+    )
+    |> Ash.read_one!(domain: Portal.Catalog)
+  end
+
+  defp kept(_attrs, _package_id), do: nil
+
+  defp current(opts) do
+    if Portal.HostNative.stale?(opts.builder_version) do
+      Logger.warning(
+        "host-native result of #{opts.package} #{opts.version} #{opts.triple} not ingested: " <>
+          Portal.Toolchains.stale_message(
+            opts.builder_version,
+            Portal.HostNative.builder_version()
+          )
+      )
+
+      {:ok, :stale}
+    else
+      :ok
     end
   end
 
@@ -110,6 +181,11 @@ defmodule Portal.HostNative.Ingest do
   end
 
   # `{:ok, row attributes, shas to stage}`; a refusal is a `fail` row.
+  defp judged(%{compiler_floor: reason} = build, result, opts) do
+    attrs = build |> attrs(result, opts, :error, reason, nil) |> without_files()
+    {:ok, Map.put(attrs, :compiler_floor, true), []}
+  end
+
   defp judged(%{"status" => "pass"} = build, result, opts) do
     # S10 review U2: the probe inputs are settled exactly as a toolchain
     # build's (`Portal.Catalog.ModuleIndex.settle_inputs/1`), stored settled,

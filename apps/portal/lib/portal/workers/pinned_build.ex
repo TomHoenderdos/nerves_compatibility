@@ -30,6 +30,10 @@ defmodule Portal.Workers.PinnedBuild do
   set `Portal.Pins.from_lock/2` queued only for its missing deterministic
   sibling. Enqueued by `Portal.Pins.from_lock/2`.
 
+  A job of an older `builder_version` than the current one
+  (`Portal.Toolchains.stale?/1`) is cancelled before the path is picked,
+  and `write_row/5` writes no row for one, on either path.
+
   A set that does not validate, whose hash is not the job's, of a target
   this release does not build, or of a firmware target without one exact
   release, is cancelled before anything runs.
@@ -82,8 +86,17 @@ defmodule Portal.Workers.PinnedBuild do
   @spec firmware_targets() :: [String.t()]
   def firmware_targets, do: Portal.BulkRebuild.targets()
 
+  # A job of an older `builder_version` is cancelled before the path is
+  # picked, so neither path builds or writes a row of a frozen version
+  # (`Portal.Toolchains.stale?/1`).
   @impl Oban.Worker
   def perform(%Oban.Job{args: args} = job) do
+    if Portal.Toolchains.stale?(args["builder_version"]),
+      do: {:cancel, Portal.Toolchains.stale_message(args["builder_version"])},
+      else: perform_current(job)
+  end
+
+  defp perform_current(%Oban.Job{args: args} = job) do
     with {:ok, path} <- check_target(args["target"], args["system_version"]),
          {:ok, pins} <-
            Compatibility.Pins.validate(args["package"], args["version"], args["pins"]),
@@ -140,6 +153,17 @@ defmodule Portal.Workers.PinnedBuild do
   # the attempt instead.
   @spec write_row(map(), atom(), String.t(), String.t(), String.t() | nil) :: :ok
   def write_row(args, status, reason, run_id, image_digest) do
+    if Portal.Toolchains.stale?(args["builder_version"]) do
+      Logger.warning(
+        "Pinned row for #{describe(args)} not written: " <>
+          Portal.Toolchains.stale_message(args["builder_version"])
+      )
+    else
+      write_current_row(args, status, reason, run_id, image_digest)
+    end
+  end
+
+  defp write_current_row(args, status, reason, run_id, image_digest) do
     identity = identity(args)
 
     Portal.Repo.transaction(fn ->

@@ -31,7 +31,7 @@ defmodule Portal.Workers.HostNativeBuildTest do
     "version" => "1.0.0",
     "toolchain" => "1.20/29",
     "triple" => "x86_64-linux-gnu",
-    "builder_version" => 1
+    "builder_version" => Portal.HostNative.builder_version()
   }
 
   setup do

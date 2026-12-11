@@ -27,6 +27,10 @@ defmodule Portal.Workers.ToolchainBuild do
   in this node's own `Portal.Toolchains.images/0`, and the job's `image` only
   when this node does not configure the toolchain at all.
 
+  A job whose `builder_version` is older than the current one
+  (`Portal.Toolchains.stale?/1`) is cancelled before any image or docker
+  call, and writes no row: a bump freezes every row of an older version.
+
   Exit-code contract, as `Portal.Workers.Build`'s:
 
       worker   0  -> a written result (pass, skipped, or a failed host
@@ -92,6 +96,9 @@ defmodule Portal.Workers.ToolchainBuild do
     name = config_variant(args)
 
     cond do
+      Portal.Toolchains.stale?(args["builder_version"]) ->
+        {:cancel, Portal.Toolchains.stale_message(args["builder_version"])}
+
       not known_variant?(args) ->
         {:cancel, "unknown variant #{inspect(args["variant"])}"}
 
@@ -404,10 +411,23 @@ defmodule Portal.Workers.ToolchainBuild do
   # (`Ingestion.lock_toolchain_identity/1`). An `:error` is no verdict, so it
   # keeps the transient count of the `:error` row it replaces; a `:fail`
   # (exit 11) is one and resets it.
-  defp write_row(%Oban.Job{args: %{"pins" => %{}} = args}, status, reason, run_id, digest),
-    do: Portal.Workers.PinnedBuild.write_row(args, status, reason, run_id, digest)
+  # A job of an older `builder_version` writes no row: its version is
+  # frozen (`Portal.Toolchains.stale?/1`).
+  defp write_row(%Oban.Job{args: args} = job, status, reason, run_id, digest) do
+    if Portal.Toolchains.stale?(args["builder_version"]) do
+      Logger.warning(
+        "Toolchain build #{describe(job)}: no #{status} row, " <>
+          Portal.Toolchains.stale_message(args["builder_version"])
+      )
+    else
+      write_current_row(job, status, reason, run_id, digest)
+    end
+  end
 
-  defp write_row(%Oban.Job{args: args} = job, status, reason, run_id, image_digest) do
+  defp write_current_row(%Oban.Job{args: %{"pins" => %{}} = args}, status, reason, run_id, dg),
+    do: Portal.Workers.PinnedBuild.write_row(args, status, reason, run_id, dg)
+
+  defp write_current_row(%Oban.Job{args: args} = job, status, reason, run_id, image_digest) do
     identity = %{
       package: args["package"],
       version: args["version"],

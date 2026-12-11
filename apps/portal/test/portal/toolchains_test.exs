@@ -71,6 +71,22 @@ defmodule Portal.ToolchainsTest do
       assert Toolchains.max_per_run() == 1000
     end
 
+    # The compiler-floor guard (`Portal.Catalog.Ingestion`) is off unless the
+    # key is configured: without it, the first version it applies to is the
+    # one after the current.
+    test "fixed_compiler_from/0 defaults to the version after the current one" do
+      Application.put_env(:portal, Toolchains, images: [], builder_version: 3)
+      assert Toolchains.fixed_compiler_from() == 4
+
+      Application.put_env(:portal, Toolchains,
+        images: [],
+        builder_version: 3,
+        fixed_compiler_from: 2
+      )
+
+      assert Toolchains.fixed_compiler_from() == 2
+    end
+
     test "images/0 and builder_version/0 read the application environment" do
       Application.put_env(:portal, Toolchains,
         images: [%{toolchain: "1.18/27", image: "x:y"}],

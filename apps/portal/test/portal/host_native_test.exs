@@ -490,6 +490,66 @@ defmodule Portal.HostNativeTest do
     assert builds |> Enum.map(& &1["build"]["otp_full"]) |> Enum.sort() == ["29.0.1", "29.2"]
   end
 
+  # The compiler-floor guard (OTP slow-rebuild design, T3): from
+  # `HostNative.fixed_compiler_from/0` on, a build whose own `otp_full` is
+  # not known to be on the fixed side of its major's floor is an `error`
+  # with no files, and an existing pass of the identity stays as it is.
+  describe "the compiler-floor guard" do
+    test "is off below its builder version" do
+      assert HostNative.fixed_compiler_from() > HostNative.builder_version()
+    end
+
+    for otp_full <- ["29.0.1", "29.1.3", nil] do
+      test "a build compiled by #{inspect(otp_full)} at its version is an error with no files" do
+        on!()
+        name = unique()
+        {tarball, origins, blobs} = downloader()
+
+        result =
+          put_in(
+            result(name, tarball, origins),
+            ["host_native_build", "otp_full"],
+            unquote(otp_full)
+          )
+
+        opts =
+          opts(name, files_dir(blobs), tarball, %{
+            builder_version: HostNative.fixed_compiler_from()
+          })
+
+        assert {:ok, row} = Ingest.ingest(result, opts)
+
+        assert {row.status, row.reason, row.file_manifest, row.native_files} ==
+                 {:error,
+                  "compiled before the OTP compiler fix (#{unquote(otp_full) || "unknown"})", nil,
+                  nil}
+
+        assert Catalog.precompiled_manifest(name) == nil
+        refute Catalog.published_sha256?(sha(nif()))
+      end
+    end
+
+    test "a later guard error leaves an existing pass as it is" do
+      on!()
+      name = unique()
+      {tarball, origins, blobs} = downloader()
+      version = %{builder_version: HostNative.fixed_compiler_from()}
+      fixed = put_in(result(name, tarball, origins), ["host_native_build", "otp_full"], "29.2")
+
+      {:ok, %{status: :pass} = served} =
+        Ingest.ingest(fixed, opts(name, files_dir(blobs), tarball, version))
+
+      {:ok, kept} =
+        Ingest.ingest(
+          result(name, tarball, origins),
+          opts(name, files_dir(blobs), tarball, version)
+        )
+
+      assert {kept.id, kept.status, kept.run_id} == {served.id, :pass, served.run_id}
+      assert Catalog.published_sha256?(sha(nif()))
+    end
+  end
+
   describe "publication" do
     setup do
       name = unique()
