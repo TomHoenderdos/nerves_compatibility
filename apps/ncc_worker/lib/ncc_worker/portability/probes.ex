@@ -280,8 +280,9 @@ defmodule NccWorker.Portability.Probes do
   # exports a function, reviewed in every release from the given one on:
   # plug's `init_module_plug/4` runs `plug.init(opts)`, then
   # `function_exported?(plug, :call, 2)` (plug 1.5.0 to 1.20.4, read
-  # 2026-11-21; Plug.Builder, so Plug.Router and Phoenix's router and
-  # endpoint pipelines). phoenix_live_view's tag engine compiles a template
+  # 2026-11-21, and 1.20.5, read 2026-12-11: builder.ex unchanged, its
+  # parsers' `init/1` adds only option checks; Plug.Builder, so Plug.Router
+  # and Phoenix's router and endpoint pipelines). phoenix_live_view's tag engine compiles a template
   # in one process: its tokenizer calls `state.tag_handler.classify_type/1`
   # on every tag, and the compiler's `maybe_anno_caller/5`, which only a
   # component or slot call reaches, then asks
@@ -294,7 +295,7 @@ defmodule NccWorker.Portability.Probes do
   # newer release refuses until someone reads its body again and raises the
   # ceiling.
   @reviewed_direct_calls [
-    {"Elixir.Plug.Builder", "init_module_plug", 4, "plug", {"1.5.0", "1.20.4"}},
+    {"Elixir.Plug.Builder", "init_module_plug", 4, "plug", {"1.5.0", "1.20.5"}},
     {"Elixir.Phoenix.LiveView.TagEngine.Compiler", "maybe_anno_caller", 5, "phoenix_live_view",
      {"1.2.0", "1.2.16"}}
   ]
@@ -331,6 +332,18 @@ defmodule NccWorker.Portability.Probes do
   @loaded_by_erlang_compile ~w(erlang:function_exported/3 erlang:module_loaded/1)
   # The stacks the tracer judged (`NccWorker.Portability.Events`).
   @extents ~w(frame dispatcher truncated lineage)
+
+  @doc """
+  The application and the reviewed release range (oldest, newest) of every
+  reviewed call site (`@reviewed_direct_calls`, `@reviewed_warning_sites`):
+  a build that locks a newer release of the application refuses at the
+  site until someone reads that release and raises the ceiling.
+  """
+  @spec reviewed_releases() :: [{String.t(), {String.t(), String.t()}}]
+  def reviewed_releases do
+    for {_m, _f, _a, app, range} <- @reviewed_direct_calls ++ @reviewed_warning_sites,
+        do: {app, range}
+  end
 
   @doc """
   `:ignore`, `{:unjudged, why}` for a probe whose answer may differ

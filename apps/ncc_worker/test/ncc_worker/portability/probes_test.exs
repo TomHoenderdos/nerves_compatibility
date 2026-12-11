@@ -1046,6 +1046,10 @@ defmodule NccWorker.Portability.ProbesTest do
       site = frame("Elixir.Plug.Builder", "init_module_plug", 4)
       probe = hex("Elixir.Plug.Parsers", mfa: "erlang:function_exported/3", caller: site)
       assert Probes.decide(probe, c, "pkg") == :ignore
+      # 1.20.5 (2026-12-10, parser limits; builder.ex unchanged) was read
+      # again on 2026-12-11.
+      plug_release = &%{c | hex: {nil, %{"plug" => %{name: "plug", version: &1, checksum: "x"}}}}
+      assert Probes.decide(probe, plug_release.("1.20.5"), "pkg") == :ignore
 
       # Another function, another arity, an older plug, a Plug.Builder of
       # another application, the module_loaded/1 probe.
@@ -1055,10 +1059,8 @@ defmodule NccWorker.Portability.ProbesTest do
             {probe,
              %{c | hex: {nil, %{"plug" => %{name: "plug", version: "1.4.5", checksum: "x"}}}}},
             # Newer than the newest reviewed release (round 3, R2-4).
-            {probe,
-             %{c | hex: {nil, %{"plug" => %{name: "plug", version: "1.20.5", checksum: "x"}}}}},
-            {probe,
-             %{c | hex: {nil, %{"plug" => %{name: "plug", version: "1.21.0", checksum: "x"}}}}},
+            {probe, plug_release.("1.20.6")},
+            {probe, plug_release.("1.21.0")},
             {probe, %{c | modules: Map.put(c.modules, "Elixir.Plug.Builder", "pkg")}},
             {%{probe | "mfa" => "erlang:module_loaded/1"}, c}
           ] do
