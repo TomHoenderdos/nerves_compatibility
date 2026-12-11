@@ -785,7 +785,7 @@ of whether a module of its path is loaded now (`function_exported?/3`, `:code.is
 application's module included (`function_exported?(URI, :new, 1)` is `false` alone and `true` after an earlier
 dependency used URI), refuses as `compile-time probe of whether a module is loaded: ` unless the same process
 ensure-loaded it first (the package's own modules included: whether one is loaded is the parallel compiler's schedule), or the probe follows a reviewed call site's own direct call
-of the module (plug's `Plug.Builder.init_module_plug/4` in 1.5.0 to 1.20.4, phoenix_live_view's tag engine in 1.2.0 to 1.2.16; a newer release refuses until it is reviewed). A module
+of the module (plug's `Plug.Builder.init_module_plug/4` in 1.5.0 to 1.20.5, phoenix_live_view's tag engine in 1.2.0 to 1.2.16; a newer release refuses until it is reviewed). A module
 loaded before the tracer started is taken as loaded for the user, and never traced, only when a bare `elixir -e` VM
 of the toolchain has it loaded too, or every way a user compiles a dependency has loaded it by the time the first
 dependency's `mix.exs` is evaluated (`mix compile`, `mix deps.compile`, `Mix.install`: every module, not only Mix's),
@@ -982,6 +982,13 @@ handler attached, no `foreign_loads` and Mix's state table the one patterned, so
 `os_type` item (`NccWorker.Portability.ReviewedHostReads`). oban's revision-31 drop now holds only under the same rule
 and for reads whose stack starts in `Oban.Testing`'s own module body. Rows judged without `native_side` are told
 apart by revision: 39, 40 and below 39 with `trace_stats.native_side` absent or `"off"`.
+
+Revision 43 (46 with both flags): the newest reviewed release of the reviewed probe sites is raised, phoenix_live_view
+1.2.16 (tag engine and `__global__?/3`) and plug 1.20.5 (`Plug.Builder.init_module_plug/4`); nothing else changes. It
+is a scoped revision (`Compatibility.Portability.scoped_judge_revisions/0`): the portal reopens only the skipped rows
+those sites can change (a loaded-now `function_exported/3` refusal or taint of a build that locked one of those
+releases), not the whole skipped backlog, and `ToolchainRevocation.revoke(judge_revision: 43)` takes back every
+pass judged at it or later.
 
 Revision 21, with item 1 on: a target read in a doc file of the package under
 test (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`; fledex's README naming `MIX_TARGET`) no longer makes the package

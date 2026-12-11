@@ -61,7 +61,7 @@ defmodule Portal.Catalog.ToolchainBacklogJudgeRevisionTest do
       # A pass lists its files: one with none is rebuilt (`@pass_without_files`).
       file_manifest: if(status == :pass, do: %{"ebin" => [], "priv" => []}),
       reason: Keyword.get(opts, :reason),
-      deps_lock: %{},
+      deps_lock: Keyword.get(opts, :deps_lock, %{}),
       compile_env_rule: if(marked?, do: 1),
       compile_env: if(marked?, do: @env),
       portability_rule: Keyword.get(opts, :rule),
@@ -301,6 +301,104 @@ defmodule Portal.Catalog.ToolchainBacklogJudgeRevisionTest do
 
     assert Enum.map(Catalog.toolchain_backlog("1.19/28", 1, 100), &{&1.package, &1.reopen}) ==
              [{"cold", false}, {"hot", true}]
+  end
+
+  # A scoped revision (`Compatibility.Portability.scoped_judge_revisions/0`):
+  # 43 to 46 reopen only the skips the reviewed sites' raised releases can
+  # change, never the rest of the skipped backlog.
+  @loaded "compile-time probe of whether a module is loaded: "
+  @html_engine @loaded <> "Elixir.Phoenix.LiveView.HTMLEngine via erlang:function_exported/3"
+  @lv1216 %{"phoenix_live_view" => %{"version" => "1.2.16", "checksum" => "x"}}
+
+  defp skipped!(name, version, reason, opts) do
+    run!(name, version)
+    row!(name, version, :skipped, opts ++ [reason: reason, rule: 2, judge_revision: 42])
+  end
+
+  test "a scoped revision reopens only the skips its reviewed releases concern" do
+    # The fleet's full revision, built before the scoped one landed.
+    revised!(42, 9 * @day)
+    skipped!("dashboard", "0.8.7", @html_engine, deps_lock: @lv1216)
+
+    skipped!(
+      "embed",
+      "5.0.6",
+      "closure dependency observed the host: phoenix_live_view " <>
+        "(#{@html_engine})",
+      deps_lock: @lv1216
+    )
+
+    skipped!("navbar", "0.9.1", @loaded <> "Elixir.Nav via erlang:function_exported/3",
+      deps_lock: @lv1216
+    )
+
+    skipped!("router", "1.0.0", @loaded <> "Elixir.MyPlug via erlang:function_exported/3",
+      deps_lock: %{"plug" => %{"version" => "1.20.5", "checksum" => "x"}}
+    )
+
+    skipped!("phoenix_live_view", "1.2.16", @html_engine, [])
+    # Another reason, another LiveView or plug release, another probe, and
+    # (below) a row at the scoped revision already: closed.
+    skipped!("nerves", "1.0.0", "nerves-specific source", deps_lock: @lv1216)
+
+    skipped!("older", "1.0.0", @html_engine,
+      deps_lock: %{"phoenix_live_view" => %{"version" => "1.2.17", "checksum" => "x"}}
+    )
+
+    skipped!("plug_old", "1.0.0", @loaded <> "Elixir.P via erlang:function_exported/3",
+      deps_lock: %{"plug" => %{"version" => "1.20.6", "checksum" => "x"}}
+    )
+
+    skipped!("module_loaded", "1.0.0", @loaded <> "Elixir.M via erlang:module_loaded/1",
+      deps_lock: @lv1216
+    )
+
+    # Nothing reopens before a build at a scoped revision exists.
+    assert names() == []
+
+    revised!(46)
+    skipped!("done", "1.0.0", @html_engine, deps_lock: @lv1216, judge_revision: 46)
+
+    assert Enum.sort(names()) ==
+             ~w(dashboard embed navbar phoenix_live_view router)
+
+    assert Enum.all?(Catalog.toolchain_backlog("1.19/28", 1, 100), & &1.reopen)
+  end
+
+  test "a full revision after a scoped one reopens every skip below it" do
+    revised!(46, 2 * 3600)
+    skipped!("nerves", "1.0.0", "nerves-specific source", judge_revision: 46)
+    skipped!("older", "1.0.0", "nerves-specific source", [])
+    assert names() == []
+
+    revised!(47)
+    assert Enum.sort(names()) == ~w(nerves older)
+  end
+
+  test "a scoped revision rebuilds no backfill error row" do
+    revised!(42, 9 * @day)
+    revised!(46)
+    run!("cold", "2.0.0")
+    row!("cold", "2.0.0", :pass, rule: 2, marked: true, judge_revision: 42)
+
+    row!("cold", "1.0.0", :error,
+      judge_revision: 42,
+      finished_at: ago(3 * @day),
+      reason: "deps_get_failed"
+    )
+
+    Process.put({Portal.Test.FakeHexDeps, :releases}, %{
+      "cold" =>
+        Enum.map(
+          ["1.0.0", "2.0.0"],
+          &%{version: &1, retired?: false, deps: [], outer_checksum: nil}
+        )
+    })
+
+    refute {"cold", "1.0.0"} in Enum.map(
+             Catalog.toolchain_backlog("1.19/28", 1, 100),
+             &{&1.package, &1.version}
+           )
   end
 
   test "a row another rule reopens too is not marked as a reopen" do

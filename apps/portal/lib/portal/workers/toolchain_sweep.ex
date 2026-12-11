@@ -67,9 +67,11 @@ defmodule Portal.Workers.ToolchainSweep do
   defaults leave free go to the backfill. The registry is read for it once
   per run, not per toolchain.
 
-  Reopens come after every new build: a judge revision reopens the whole
-  skipped backlog of a toolchain at once, and it must not hold back a new
-  version of a package, however few downloads it has.
+  Reopens come after every new build: a full judge revision reopens the
+  whole skipped backlog of a toolchain at once (a scoped one only the rows
+  it concerns, `Compatibility.Portability.scoped_judge_revisions/0`), and it
+  must not hold back a new version of a package, however few downloads it
+  has.
 
   Named variants go first because a long default backlog (a
   `builder_version` bump makes every version new again) would otherwise take

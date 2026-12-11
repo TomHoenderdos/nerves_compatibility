@@ -4478,13 +4478,13 @@ defmodule NccWorker.Portability.JudgeTest do
                judge(proj, traced(proj, [config_event(35, "fx", "k")], snap))
     end
 
-    test "the judge revision is 39, 40 with item 1 on, two more with native_side on" do
-      assert NccWorker.Portability.judge_revision() == 39
-      assert NccWorker.Portability.judge_revision(makefile_rule2: true) == 40
-      assert NccWorker.Portability.judge_revision(native_side: true) == 41
-      assert NccWorker.Portability.judge_revision(makefile_rule2: true, native_side: true) == 42
+    test "the judge revision is 43, 44 with item 1 on, two more with native_side on" do
+      assert NccWorker.Portability.judge_revision() == 43
+      assert NccWorker.Portability.judge_revision(makefile_rule2: true) == 44
+      assert NccWorker.Portability.judge_revision(native_side: true) == 45
+      assert NccWorker.Portability.judge_revision(makefile_rule2: true, native_side: true) == 46
       # Only exactly `true` counts, as the trace reads the flags.
-      assert NccWorker.Portability.judge_revision(native_side: "true") == 39
+      assert NccWorker.Portability.judge_revision(native_side: "true") == 43
 
       # A target trace (firmware, host-native) never sets the native side
       # apart (`native_side?/1`), so it never records it either.
@@ -4492,7 +4492,25 @@ defmodule NccWorker.Portability.JudgeTest do
                makefile_rule2: true,
                native_side: true,
                target: "rpi4"
-             ) == 40
+             ) == 44
+
+      # A scoped revision covers all four of one base and no other
+      # revision: the portal reopens by these ranges.
+      revisions =
+        for rule2 <- [false, true],
+            side <- [false, true],
+            do: NccWorker.Portability.judge_revision(makefile_rule2: rule2, native_side: side)
+
+      for {first, last, _scope} <- Compatibility.Portability.scoped_judge_revisions() do
+        assert last - first == 3
+        inside = Enum.filter(revisions, &(&1 in first..last))
+        assert inside in [[], revisions], inspect({first, last, revisions})
+      end
+
+      assert Enum.any?(
+               Compatibility.Portability.scoped_judge_revisions(),
+               fn {first, last, _} -> Enum.all?(revisions, &(&1 in first..last)) end
+             )
 
       # The portal withdraws only on refusals of a judge at least this new.
       # Revision 5 only loosens what revision 3 refused, so a revision 3 or 4

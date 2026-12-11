@@ -1846,18 +1846,27 @@ defmodule Portal.Catalog do
 
   # A skipped row judged under an older judge revision (precompiled judge
   # refinements spec, "Rollout"): its `judge_revision` is NULL (before
-  # revisions) or below the newest revision any row of the toolchain and
-  # builder version carries. Reopened once per revision, whatever its reason
-  # or rule: at once while its last activity is older than the first build at
-  # that newest revision (a revision reopens the whole skipped backlog, most
-  # of it built days ago), afterwards only when due (`@reopen_due`, as an
-  # error rebuild keeps the old revision); and only while its last activity is
-  # older than the newest build at that newest revision: before any build
-  # host writes a revision nothing reopens, and a row an older image wrote
-  # after the last newest-revision build (a rollback) is not rebuilt again.
-  # Revoked rows stay closed by the branch this sits in, transient-capped
-  # ones by `@reopen_due`. Every NULL reads as "not reopened", as in
-  # `@rule1_reopen`. Keyed on the revision only, never on reason text.
+  # revisions) or below the newest full revision any row of the toolchain
+  # and builder version carries. Reopened once per revision, whatever its
+  # reason or rule: at once while its last activity is older than the first
+  # build at that newest full revision (a revision reopens the whole skipped
+  # backlog, most of it built days ago), afterwards only when due
+  # (`@reopen_due`, as an error rebuild keeps the old revision); and only
+  # while its last activity is older than the newest build at that newest
+  # full revision: before any build host writes a revision nothing reopens,
+  # and a row an older image wrote after the last newest-revision build (a
+  # rollback) is not rebuilt again. Revoked rows stay closed by the branch
+  # this sits in, transient-capped ones by `@reopen_due`. Every NULL reads
+  # as "not reopened", as in `@rule1_reopen`. Keyed on the revision only,
+  # never on reason text.
+  #
+  # A scoped revision (`Compatibility.Portability.scoped_judge_revisions/0`)
+  # is no full revision: it reopens only the skipped rows its predicate
+  # (`@scoped_reopens`) names, with the same timing against the builds at
+  # one of its own revisions, and the full rule above keeps reading the
+  # newest revision outside every scoped range (`@full_revision`). A later
+  # full revision reopens every row below it, the scoped revisions' rows
+  # too.
   #
   # A reopened row whose rebuild errors or fails keeps its old revision and
   # recurs on the existing weekly rules (`@reopen_due`), as `@rule1_reopen`'s
@@ -1869,31 +1878,93 @@ defmodule Portal.Catalog do
   # again, a loop of one rebuild per row a week for as long as the fleet is
   # mixed. A reopen ranks after every new build (`reopen` in
   # `toolchain_backlog/3`).
+  scoped_revisions = Compatibility.Portability.scoped_judge_revisions()
+
+  # The SQL boolean for a revision `column` outside every scoped range.
+  full_revision? = fn column ->
+    Enum.map_join(scoped_revisions, " AND ", fn {first, last, _scope} ->
+      "NOT (coalesce(#{column}, 0) BETWEEN #{first} AND #{last})"
+    end)
+    |> case do
+      "" -> "true"
+      clause -> clause
+    end
+  end
+
+  # The newest full revision of the toolchain and builder version, for alias
+  # `a`.
+  full_revision = fn a ->
+    "(SELECT max(#{a}.judge_revision) FROM catalog_toolchain_builds #{a} " <>
+      "WHERE #{a}.toolchain = $1 AND #{a}.builder_version = $2 " <>
+      "AND #{full_revision?.("#{a}.judge_revision")})"
+  end
+
+  # The skipped rows each scoped revision reopens (moduledoc of
+  # `Compatibility.Portability`'s `@scoped_judge_revisions`), on `t`.
+  # Revision 43: a loaded-now `function_exported?/3` probe refusal, the
+  # row's own or a closure dependency's taint, of a build that locked a
+  # release the revision first reviewed (phoenix_live_view 1.2.16, plug
+  # 1.20.5, as a dependency or as the package itself). That is every
+  # refusal the raised ceilings can turn into a pass, and a few the build
+  # repeats (another loaded-now probe of the same build).
+  @scoped_reopens %{
+    reviewed_site_releases_2026_12: """
+    (strpos(t.reason, 'compile-time probe of whether a module is loaded: ') > 0
+     AND strpos(t.reason, ' via erlang:function_exported/3') > 0
+     AND (t.deps_lock -> 'phoenix_live_view' ->> 'version' = '1.2.16'
+          OR t.deps_lock -> 'plug' ->> 'version' = '1.20.5'
+          OR EXISTS (
+            SELECT 1 FROM catalog_packages sp
+            WHERE sp.id = t.package_id
+              AND ((sp.name = 'phoenix_live_view' AND t.version = '1.2.16')
+                   OR (sp.name = 'plug' AND t.version = '1.20.5')))))
+    """
+  }
+
+  for {_first, _last, scope} <- scoped_revisions,
+      not Map.has_key?(@scoped_reopens, scope),
+      do: raise(CompileError, description: "no @scoped_reopens predicate for #{scope}")
+
+  # One scoped revision's reopen: below its first revision, named by its
+  # predicate, timed against the builds at one of its revisions.
+  scoped_reopen = fn {first, last, scope} ->
+    at = fn a -> "#{a}.judge_revision BETWEEN #{first} AND #{last}" end
+
+    """
+    (coalesce(t.judge_revision, 0) < #{first}
+     AND #{Map.fetch!(@scoped_reopens, scope)}
+     AND t.transient_attempts < $8::integer
+     AND (#{@reopen_due}
+          OR coalesce(t.attempted_at, t.finished_at, t.updated_at) <
+            (SELECT min(ss.finished_at) FROM catalog_toolchain_builds ss
+             WHERE ss.toolchain = $1 AND ss.builder_version = $2 AND #{at.("ss")}))
+     AND coalesce(t.attempted_at, t.finished_at, t.updated_at) <
+       (SELECT max(sf.finished_at) FROM catalog_toolchain_builds sf
+        WHERE sf.toolchain = $1 AND sf.builder_version = $2 AND #{at.("sf")}))
+    """
+  end
+
   @judge_reopen """
-  coalesce(coalesce(t.judge_revision, 0) <
-     (SELECT max(jr.judge_revision) FROM catalog_toolchain_builds jr
-      WHERE jr.toolchain = $1 AND jr.builder_version = $2)
+  coalesce((coalesce(t.judge_revision, 0) < #{full_revision.("jr")}
    AND t.transient_attempts < $8::integer
    AND (#{@reopen_due}
         OR coalesce(t.attempted_at, t.finished_at, t.updated_at) <
           (SELECT min(js.finished_at) FROM catalog_toolchain_builds js
            WHERE js.toolchain = $1 AND js.builder_version = $2
-             AND js.judge_revision =
-               (SELECT max(jn.judge_revision) FROM catalog_toolchain_builds jn
-                WHERE jn.toolchain = $1 AND jn.builder_version = $2)))
+             AND js.judge_revision = #{full_revision.("jn")}))
    AND coalesce(t.attempted_at, t.finished_at, t.updated_at) <
      (SELECT max(jf.finished_at) FROM catalog_toolchain_builds jf
       WHERE jf.toolchain = $1 AND jf.builder_version = $2
-        AND jf.judge_revision =
-          (SELECT max(jm.judge_revision) FROM catalog_toolchain_builds jm
-           WHERE jm.toolchain = $1 AND jm.builder_version = $2)),
+        AND jf.judge_revision = #{full_revision.("jm")}))
+   #{Enum.map_join(scoped_revisions, "", &("OR " <> scoped_reopen.(&1)))},
    false)
   """
 
   # An `error` row of a version only the version backfill nominates
   # (`Portal.Catalog.VersionBackfill`) is built again only under a newer judge
   # revision: its last activity is older than the first build at the newest
-  # revision any row of the toolchain and builder version carries. An old
+  # full revision any row of the toolchain and builder version carries (a
+  # scoped revision reopens no error row, `@judge_reopen`). An old
   # release whose deps do not resolve, or that does not compile, errors the
   # same way every day, and the row records nothing that tells that from a
   # transient error (a deterministic `deps_get_failed` included), so the
@@ -1904,9 +1975,7 @@ defmodule Portal.Catalog do
   coalesce(coalesce(t.attempted_at, t.finished_at, t.updated_at) <
      (SELECT min(bf.finished_at) FROM catalog_toolchain_builds bf
       WHERE bf.toolchain = $1 AND bf.builder_version = $2
-        AND bf.judge_revision =
-          (SELECT max(bm.judge_revision) FROM catalog_toolchain_builds bm
-           WHERE bm.toolchain = $1 AND bm.builder_version = $2)),
+        AND bf.judge_revision = #{full_revision.("bm")}),
    false)
   """
 

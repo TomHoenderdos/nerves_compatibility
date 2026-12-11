@@ -66,6 +66,15 @@ defmodule Compatibility.Portability do
   # may be one the current judge publishes, so it waits for its rebuild.
   @withdrawal_judge_revision 3
 
+  # Judge revisions that reopen only the skipped rows they concern, not the
+  # whole skipped backlog (`Portal.Catalog`'s `@judge_reopen`): each is the
+  # four revisions one base gives with the two judge flags
+  # (`NccWorker.Portability.judge_revision/1`), first and last, and the
+  # name of the portal's predicate for the rows it reopens. 43 to 46 raised
+  # the newest reviewed release of the reviewed probe sites (LiveView
+  # 1.2.16, plug 1.20.5): only the rows those sites refused change.
+  @scoped_judge_revisions [{43, 46, :reviewed_site_releases_2026_12}]
+
   @could_not_judge "portability could not be judged"
 
   # The texts of a compile-time probe the judge could not judge
@@ -171,6 +180,13 @@ defmodule Compatibility.Portability do
   """
   @spec withdrawal_judge_revision() :: pos_integer()
   def withdrawal_judge_revision, do: @withdrawal_judge_revision
+
+  @doc """
+  The judge revisions that reopen only the skipped rows they concern:
+  `{first, last, scope}`, each the four revisions of one base.
+  """
+  @spec scoped_judge_revisions() :: [{pos_integer(), pos_integer(), atom()}]
+  def scoped_judge_revisions, do: @scoped_judge_revisions
 
   @doc "Whether `reason` is an R1 or R2 refusal, one that withdraws an earlier publication."
   @spec withdraws?(term()) :: boolean()

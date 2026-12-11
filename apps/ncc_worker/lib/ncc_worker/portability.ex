@@ -472,8 +472,16 @@ defmodule NccWorker.Portability do
   # records no `os_type` item; and oban's revision-31 drop holds only under
   # the same rule and for reads whose stack starts in `Oban.Testing`'s own
   # module body (a dependency's global compiler tracer, armed from a timer,
-  # can run `Config.new([])` in oban's window and stash the node name).
-  @judge_revision 39
+  # can run `Config.new([])` in oban's window and stash the node name). 43
+  # (bumped by four while both flags exist, base of 43 to 46): the newest
+  # reviewed release of the reviewed probe sites is raised
+  # (`NccWorker.Portability.Probes`: phoenix_live_view 1.2.16's tag engine
+  # and `__global__?/3`, plug 1.20.5's `Plug.Builder`), so a build that
+  # locks one of them passes those sites; nothing else changes. A scoped
+  # revision (`Compatibility.Portability.scoped_judge_revisions/0`): the
+  # portal reopens only the skipped rows those sites refused, and the passes
+  # it makes can be revoked by revision alone.
+  @judge_revision 43
 
   @doc "The judge revision a toolchain build made with `opts` records."
   # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on
