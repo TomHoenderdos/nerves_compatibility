@@ -8,20 +8,20 @@ defmodule Portal.Precompiled.ToolchainRevocation do
 
   ## What is revoked
 
-    * **Toolchain builds**: a passing build at the current `builder_version`
-      with `portability_rule` 2 and a `rule1_reason` (rule 1's refusal,
-      recorded beside the verdict). A build rule 1 also passed has no
+    * **Toolchain builds**: a passing build at any `builder_version` (see
+      `builder_version:` below) with `portability_rule` 2 and a
+      `rule1_reason` (rule 1's refusal, recorded beside the verdict). A build rule 1 also passed has no
       `rule1_reason` and is never touched. It gets `revoked_at` and
       `revoked_reason` `"rule 2 revoked"`: it is not served (manifests, the
       package list and `files/{sha256}`), the next signed batch drops it, and
-      the backlog never rebuilds it at this `builder_version`.
+      the backlog never rebuilds it at its `builder_version`.
     * **Full runs' `pure_elixir` results** with `portability_rule` 2 that
       still have files. The portal does not store what rule 1 said about a
       full run, so the result's own toolchain build stands in for it: the
       build of the same package and version on the full run's toolchain
-      (`"1.20/29"`), at the current `builder_version`, in the `:with`
-      variant (the one a full run's optional-dependency pass matches) and
-      the default config, judged by rule 2 with a `rule1_reason`. Its
+      (`"1.20/29"`), at any of the call's builder versions (the newest
+      that has one), in the `:with` variant (the one a full run's
+      optional-dependency pass matches) and the default config, judged by rule 2 with a `rule1_reason`. Its
       status does not matter (rule 1 ran either way), and the row's
       `rule1_reason` is that build's. A result whose build rule 1 passed, or
       that has no such build yet, is not revoked; a later call reaches it
@@ -79,7 +79,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
 
   Takes every rule-2 publication, whatever rule 1 said or whether anything
   recorded it: every passing toolchain build with `portability_rule` 2 at
-  the current `builder_version` and every `pure_elixir` result with
+  any `builder_version` and every `pure_elixir` result with
   `portability_rule` 2 that still has files. It still only lists unless
   given `dry_run: false`, combines with `package:`, `version:` and
   `rule1_prefix:`, and is not capped unless given `limit:`. Rule 1's
@@ -87,7 +87,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
 
   ## By judge revision: `judge_revision: n`
 
-  Takes every passing toolchain build at the current `builder_version`
+  Takes every passing toolchain build at any `builder_version`
   with `portability_rule` 2 judged at revision `n` or later
   (`judge_revision >= n`), whatever rule 1 said: the one-call rollback of
   a judge refinement that shipped at revision `n` (precompiled judge
@@ -105,6 +105,17 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   back, and a `builder_version` bump does not either (the backlog leaves an
   identity with an older row alone, `Portal.Catalog.toolchain_backlog/3`). Narrow it with `package:` or
   `rule1_prefix:` where the refinement's reach is known, or use `undo/1`.
+
+  ## Builder versions: `builder_version:`
+
+  A call reaches every `builder_version` by default (`:all`). A bump
+  freezes the rows of the older versions, and they stay served to the
+  clients they match, so an emergency call must still reach them. Give a
+  positive integer or a list of them to take only those versions' toolchain
+  and pinned builds, and to judge full runs' results only by builds of
+  those versions: `builder_version: 2` leaves every frozen version-1 row
+  alone. Each listed row carries its `builder_version` (nil for a system
+  result). It is not a filter for acting.
 
   ## Safety
 
@@ -132,6 +143,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
       Portal.Precompiled.ToolchainRevocation.revoke(dry_run: false, rule1_prefix: "calls erlang:open_port/", limit: 50)
       Portal.Precompiled.ToolchainRevocation.revoke(everything: true)
       Portal.Precompiled.ToolchainRevocation.revoke(dry_run: false, everything: true)
+      Portal.Precompiled.ToolchainRevocation.revoke(everything: true, builder_version: 2)
       Portal.Precompiled.ToolchainRevocation.revoke(dry_run: false, judge_revision: 1)
       Portal.Precompiled.ToolchainRevocation.revocations()
       Portal.Precompiled.ToolchainRevocation.undo(~U[2026-11-09 12:00:00.000000Z])
@@ -161,10 +173,11 @@ defmodule Portal.Precompiled.ToolchainRevocation do
           config_variant: String.t() | nil,
           rule1_reason: String.t() | nil,
           id: Ecto.UUID.t(),
-          restamp: boolean()
+          restamp: boolean(),
+          builder_version: pos_integer() | nil
         }
 
-  # $1 builder_version, $2 package (null: any), $3 version (null: any),
+  # $1 the builder versions (null: every one), $2 package (null: any), $3 version (null: any),
   # $4 rule1_reason prefix (null: any), $5 limit (null: none), $6 the full
   # run's toolchain, $7 everything (true: no rule-1 verdict needed), $8 the
   # lowest judge revision (null: any; given, no rule-1 verdict is needed and
@@ -177,7 +190,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   WITH tc AS (
     SELECT 'toolchain_build'::text AS kind, t.id, p.name, t.version, t.toolchain,
            t.variant::text AS variant, t.config_variant, v.rule1_reason,
-           t.revoked_at IS NOT NULL AS restamp
+           t.revoked_at IS NOT NULL AS restamp, t.builder_version
     FROM catalog_toolchain_builds t
     JOIN catalog_packages p ON p.id = t.package_id
     CROSS JOIN LATERAL (
@@ -201,7 +214,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
       ORDER BY b.n
       LIMIT 1
     ) v
-    WHERE t.builder_version = $1
+    WHERE ($1::int[] IS NULL OR t.builder_version = ANY($1::int[]))
       AND (t.revoked_at IS NULL
            OR (t.revoked_reason = $9::text AND t.revoked_at <= $10::timestamp))
       AND t.status = 'pass'
@@ -213,7 +226,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   ), sr AS (
     SELECT 'system_result'::text AS kind, s.id, p.name, r.version_tested AS version,
            NULL::text AS toolchain, NULL::text AS variant, NULL::text AS config_variant,
-           e.rule1_reason, false AS restamp
+           e.rule1_reason, false AS restamp, NULL::integer AS builder_version
     FROM catalog_system_results s
     JOIN catalog_runs r ON r.id = s.run_id
     JOIN catalog_packages p ON p.id = r.package_id
@@ -223,11 +236,12 @@ defmodule Portal.Precompiled.ToolchainRevocation do
       WHERE t.package_id = r.package_id
         AND t.version = r.version_tested
         AND t.toolchain = $6
-        AND t.builder_version = $1
+        AND ($1::int[] IS NULL OR t.builder_version = ANY($1::int[]))
         AND t.variant = 'with'
         AND t.config_variant = 'default'
         AND t.portability_rule = 2
         AND t.rule1_reason IS NOT NULL
+      ORDER BY t.builder_version DESC
       LIMIT 1
     ) e ON true
     WHERE s.system_pkg = 'pure_elixir'
@@ -244,10 +258,11 @@ defmodule Portal.Precompiled.ToolchainRevocation do
     <lock_s>
   ), pb AS (
     SELECT 'pinned_build'::text AS kind, b.id, p.name, b.version, b.toolchain,
-           'pinned'::text AS variant, b.config_variant, b.rule1_reason, false AS restamp
+           'pinned'::text AS variant, b.config_variant, b.rule1_reason, false AS restamp,
+           b.builder_version
     FROM catalog_pinned_builds b
     JOIN catalog_packages p ON p.id = b.package_id
-    WHERE b.builder_version = $1
+    WHERE ($1::int[] IS NULL OR b.builder_version = ANY($1::int[]))
       AND b.revoked_at IS NULL
       AND b.status = 'pass'
       AND b.portability_rule = 2
@@ -266,7 +281,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   )
   """
 
-  @columns "c.kind, c.name, c.version, c.toolchain, c.variant, c.config_variant, c.rule1_reason, c.id, c.restamp"
+  @columns "c.kind, c.name, c.version, c.toolchain, c.variant, c.config_variant, c.rule1_reason, " <>
+             "c.id, c.restamp, c.builder_version"
   @order "ORDER BY c.name, c.version, c.kind, c.toolchain, c.variant, c.config_variant, c.id"
 
   @dry_run_sql (@candidates
@@ -363,7 +379,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   `"calls System.cmd/"`), `all: true` (acting without `package:` or
   `rule1_prefix:`), `everything: true` (every rule-2 publication, see the
   moduledoc), `judge_revision:` (a positive integer, see the moduledoc),
-  `limit:` (#{@default_limit}, none with `everything: true`:
+  `builder_version:` (`:all`, a positive integer or a list of them: the
+  builder versions it reaches, see the moduledoc), `limit:` (#{@default_limit}, none with `everything: true`:
   the most rows one call lists or revokes).
 
   Returns `{:dry_run, rows}`, `{:error, :filter_required}` for an act
@@ -430,7 +447,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   end
 
   defp rows(%{rows: rows}) do
-    for [kind, name, version, toolchain, variant, config_variant, reason, id, restamp] <- rows do
+    for [kind, name, version, toolchain, variant, config_variant, reason, id, restamp, bv] <-
+          rows do
       %{
         kind: kind(kind),
         package: name,
@@ -440,7 +458,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
         config_variant: config_variant,
         rule1_reason: reason,
         id: Ecto.UUID.load!(id),
-        restamp: restamp
+        restamp: restamp,
+        builder_version: bv
       }
     end
   end
@@ -468,7 +487,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
     revision = positive_or_nil!(Keyword.get(opts, :judge_revision), "judge_revision")
 
     [
-      Portal.Toolchains.builder_version(),
+      opts |> Keyword.get(:builder_version, :all) |> Portal.Toolchains.builder_versions!(),
       package,
       version,
       Keyword.get(opts, :rule1_prefix),

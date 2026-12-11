@@ -144,6 +144,32 @@ defmodule Portal.PinnedManifestTest do
     assert Catalog.published_sha256?(sha)
   end
 
+  # A bump freezes the older pinned rows, which stay served: the lever still
+  # reaches them unless the call names only the new version.
+  test "rule-2 revocation reaches a pinned build of an older builder version" do
+    %{name: name, row: row} = ingested()
+    previous = Application.fetch_env!(:portal, Portal.Toolchains)
+    on_exit(fn -> Application.put_env(:portal, Portal.Toolchains, previous) end)
+
+    Application.put_env(
+      :portal,
+      Portal.Toolchains,
+      Keyword.put(previous, :builder_version, row.builder_version + 1)
+    )
+
+    assert {:dry_run, []} =
+             ToolchainRevocation.revoke(
+               package: name,
+               everything: true,
+               builder_version: row.builder_version + 1
+             )
+
+    assert {:revoked, 1, [%{kind: :pinned_build, id: id}], _at} =
+             ToolchainRevocation.revoke(dry_run: false, package: name, everything: true)
+
+    assert id == row.id
+  end
+
   test "revoke_run/1 revokes a pinned build by its run id" do
     %{name: name, row: row, sha: sha} = ingested()
     before = Catalog.precompiled_fingerprints()[name]

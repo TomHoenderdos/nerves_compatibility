@@ -128,12 +128,18 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       assert ToolchainRevocation.revocations() == []
     end
 
-    test "only the current builder version, a pass and an unrevoked row are revoked" do
+    # Every builder version by default: a bump freezes the older rows, which
+    # stay served, so the lever must still reach them.
+    test "only a pass and an unrevoked row are revoked, at any builder version" do
       run!("phoenix", "1.8.16")
-      row!("phoenix", "1.8.16", :pass, rule: 2, rule1_reason: @cmd, builder_version: 0)
+      old = row!("phoenix", "1.8.16", :pass, rule: 2, rule1_reason: @cmd, builder_version: 0)
       row!("phoenix", "1.8.16", :skipped, rule: 2, rule1_reason: @cmd, variant: :without)
+      old_id = old.id
 
-      assert {:dry_run, []} = ToolchainRevocation.revoke(all: true)
+      assert {:dry_run, [%{id: ^old_id, builder_version: 0}]} =
+               ToolchainRevocation.revoke(all: true)
+
+      assert {:dry_run, []} = ToolchainRevocation.revoke(all: true, builder_version: 1)
     end
 
     test "acting needs a filter; it revokes, unserves and is undone by its timestamp" do
@@ -359,8 +365,7 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       for opts <- [
             [toolchain: "1.19/28"],
             [variant: :without],
-            [config_variant: "phx_dev"],
-            [builder_version: 0]
+            [config_variant: "phx_dev"]
           ] do
         Repo.query!("DELETE FROM catalog_toolchain_builds")
         # Skipped, so the build itself is not a candidate either.
@@ -521,6 +526,75 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
       assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort(changed)
 
       assert {:revoked, 53, _, _} = ToolchainRevocation.revoke(dry_run: false, everything: true)
+    end
+  end
+
+  describe "builder_version:" do
+    defp bump!(version) do
+      env = Application.fetch_env!(:portal, Portal.Toolchains)
+      Application.put_env(:portal, Portal.Toolchains, Keyword.put(env, :builder_version, version))
+    end
+
+    test "after a bump, everything: true takes a served older row; the new version alone does not" do
+      run!("phoenix", "1.8.16")
+      old = row!("phoenix", "1.8.16", :pass, rule: 2, rule1_reason: @cmd, marked: true)
+      old_id = old.id
+      bump!(2)
+
+      assert {:dry_run, [%{id: ^old_id, builder_version: 1}]} =
+               ToolchainRevocation.revoke(everything: true)
+
+      assert {:dry_run, []} = ToolchainRevocation.revoke(everything: true, builder_version: 2)
+
+      assert {:revoked, 0, [], _} =
+               ToolchainRevocation.revoke(dry_run: false, everything: true, builder_version: 2)
+
+      assert reload(old).revoked_at == nil
+
+      assert {:revoked, 1, [%{id: ^old_id}], at} =
+               ToolchainRevocation.revoke(dry_run: false, everything: true)
+
+      assert %{revoked_reason: "rule 2 revoked"} = reload(old)
+      assert {:ok, 1} = ToolchainRevocation.undo(at)
+      assert %{revoked_at: nil, revoked_reason: nil} = reload(old)
+    end
+
+    test "takes one version, a list or :all, and refuses anything else" do
+      run!("phoenix", "1.8.16")
+      v1 = row!("phoenix", "1.8.16", :pass, rule: 2, rule1_reason: @cmd)
+      v2 = row!("phoenix", "1.8.16", :pass, rule: 2, rule1_reason: @cmd, builder_version: 2)
+      bump!(3)
+
+      ids = fn opts ->
+        {:dry_run, rows} = ToolchainRevocation.revoke([all: true] ++ opts)
+        rows |> Enum.map(& &1.id) |> Enum.sort()
+      end
+
+      assert ids.([]) == Enum.sort([v1.id, v2.id])
+      assert ids.(builder_version: :all) == Enum.sort([v1.id, v2.id])
+      assert ids.(builder_version: 1) == [v1.id]
+      assert ids.(builder_version: [2]) == [v2.id]
+      assert ids.(builder_version: [1, 2]) == Enum.sort([v1.id, v2.id])
+      assert ids.(builder_version: 3) == []
+
+      for bad <- [0, -1, "1", [], [1, "x"], nil, 1.0] do
+        assert_raise ArgumentError, ~r/builder_version/, fn ->
+          ToolchainRevocation.revoke(all: true, builder_version: bad)
+        end
+      end
+    end
+
+    test "a full run's result is judged by its toolchain build at any builder version" do
+      pure_elixir_run!(2)
+      build = full_run_build!(@cmd)
+      [result] = results("pure_elixir")
+      bump!(2)
+
+      assert {:dry_run, rows} = ToolchainRevocation.revoke(all: true)
+      assert Enum.sort(Enum.map(rows, & &1.id)) == Enum.sort([build.id, result.id])
+      assert %{rule1_reason: @cmd} = Enum.find(rows, &(&1.kind == :system_result))
+
+      assert {:dry_run, []} = ToolchainRevocation.revoke(all: true, builder_version: 2)
     end
   end
 

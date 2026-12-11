@@ -244,7 +244,6 @@ defmodule Portal.Precompiled.PureElixirWithdrawalTest do
 
     toolchain_build!(@host_read, %{}, toolchain: "1.19/28", elixir: "1.19.1", otp: "28")
     toolchain_build!(@host_read, %{}, variant: :without)
-    toolchain_build!(@host_read, %{}, builder_version: 0)
     assert PureElixirWithdrawal.candidates() == []
 
     # The toolchain is a parameter: the count can look at another one.
@@ -252,6 +251,65 @@ defmodule Portal.Precompiled.PureElixirWithdrawalTest do
 
     assert {:withdrawn, 0, []} = PureElixirWithdrawal.withdraw(dry_run: false, before: @later)
     assert [%{unpublished_at: nil}] = results("pure_elixir")
+  end
+
+  # A bump freezes the older rows, which stay served: the refusal of an
+  # older builder version still withdraws, unless the call names versions.
+  describe "builder_version:" do
+    setup do
+      previous = Application.fetch_env!(:portal, Portal.Toolchains)
+      on_exit(fn -> Application.put_env(:portal, Portal.Toolchains, previous) end)
+
+      bump = fn version ->
+        Application.put_env(
+          :portal,
+          Portal.Toolchains,
+          Keyword.put(previous, :builder_version, version)
+        )
+      end
+
+      %{bump: bump}
+    end
+
+    test "a refusal at an older builder version withdraws by default", %{bump: bump} do
+      pure_elixir_run!()
+      toolchain_build!(@host_read, %{})
+      bump.(2)
+
+      assert [%{version: "1.4.1"}] = PureElixirWithdrawal.candidates()
+      assert PureElixirWithdrawal.candidates("1.20/29", builder_version: 2) == []
+      assert {:dry_run, []} = PureElixirWithdrawal.withdraw(before: @later, builder_version: 2)
+
+      assert {:withdrawn, 0, []} =
+               PureElixirWithdrawal.withdraw(dry_run: false, before: @later, builder_version: 2)
+
+      assert [%{unpublished_at: nil}] = results("pure_elixir")
+
+      assert {:withdrawn, 1, [%{version: "1.4.1"}]} =
+               PureElixirWithdrawal.withdraw(dry_run: false, before: @later, builder_version: [1])
+
+      assert [%{unpublished_at: %DateTime{}}] = results("pure_elixir")
+    end
+
+    test "a version refused at two builder versions is one candidate, the newer build's",
+         %{bump: bump} do
+      pure_elixir_run!()
+      toolchain_build!(@host_read, %{})
+      bump.(2)
+      newer = toolchain_build!(@host_read, %{}, builder_version: 2)
+
+      assert [%{version: "1.4.1", toolchain_build_id: id}] = PureElixirWithdrawal.candidates()
+      assert id == newer.id
+      assert {:dry_run, [_]} = PureElixirWithdrawal.withdraw(before: @later)
+    end
+
+    test "refuses a builder_version that is not :all, a positive integer or a list of them" do
+      for bad <- [0, "2", [], [2, nil]] do
+        assert_raise ArgumentError, ~r/builder_version/, fn ->
+          PureElixirWithdrawal.withdraw(builder_version: bad)
+        end
+      end
+    end
   end
 
   # A judge older than the one that records env reads refused them: such a

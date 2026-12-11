@@ -54,6 +54,33 @@ defmodule Portal.Toolchains do
     do: "builder_version #{version} is older than #{current}"
 
   @doc """
+  Reads the `builder_version:` option of an operator lever
+  (`Portal.Precompiled.ToolchainRevocation`,
+  `Portal.Precompiled.PureElixirWithdrawal`): `:all` (the default) is nil,
+  every version; a positive integer or a non-empty list of them is that
+  list. Raises `ArgumentError` for anything else.
+  """
+  @spec builder_versions!(:all | pos_integer() | [pos_integer()]) :: [pos_integer()] | nil
+  def builder_versions!(:all), do: nil
+  def builder_versions!(version) when is_integer(version) and version > 0, do: [version]
+
+  def builder_versions!([_ | _] = versions) do
+    if Enum.all?(versions, &(is_integer(&1) and &1 > 0)),
+      do: versions,
+      else: invalid_builder_versions!(versions)
+  end
+
+  def builder_versions!(other), do: invalid_builder_versions!(other)
+
+  defp invalid_builder_versions!(value),
+    do:
+      raise(
+        ArgumentError,
+        "builder_version must be :all, a positive integer or a list of them, got: " <>
+          inspect(value)
+      )
+
+  @doc """
   The first `builder_version` whose toolchain and pinned `pure_elixir`
   results must have been compiled on the fixed side of the OTP compiler
   floor (`Portal.Precompiled.OtpFloors.side/2` `:with`, or a major without a

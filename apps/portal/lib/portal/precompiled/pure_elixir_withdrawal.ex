@@ -9,9 +9,10 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   ## What is withdrawn
 
   A version of a package is a candidate when its toolchain build on the full
-  run's toolchain (`"1.20/29"`), at the current `Portal.Toolchains`
-  `builder_version` and in the `:with` variant (the one a full run's
-  optional-dependency pass matches), is unrevoked, traced
+  run's toolchain (`"1.20/29"`), at any `Portal.Toolchains`
+  `builder_version` (option `builder_version:`, below) and in the `:with`
+  variant (the one a full run's optional-dependency pass matches), is
+  unrevoked, traced
   (`compile_observations` set) and `skipped` for an R1 or R2 reason
   (`Compatibility.Portability.withdrawing_prefixes/0`): a host read, a host read in `mix.exs`, a write
   outside `ebin`, a tracing or system flag, an Elixir patch dependence, or a
@@ -52,6 +53,15 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   `image_digest` is queued or running and no `Portal.Workers.Build` job from
   before the deploy is left; a cutoff earlier than the last such run leaves
   those untraced publications in place.
+
+  ## Builder versions
+
+  Every call reaches every `builder_version` by default (`:all`): a bump
+  freezes the toolchain builds of the older versions, and the full runs they
+  speak for stay served, so their refusals must still withdraw. A version
+  refused at more than one builder version is one candidate, its newest
+  refusing build's. Give `builder_version:` a positive integer or a list of
+  them to count and withdraw by those versions' builds alone.
 
   ## Safety
 
@@ -106,7 +116,7 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   @toolchain "1.20/29"
   @default_limit 50
 
-  # `$1` toolchain, `$2` builder_version, `$3` the prefixes, `$4` the
+  # `$1` toolchain, `$2` the builder versions (null: every one), `$3` the prefixes, `$4` the
   # package name and `$5` the version (nulls: every version), `$6` the
   # cutoff (null: none). The judge revision is a literal, the same in every
   # statement. `t` is a default config variant build: a named
@@ -122,7 +132,7 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   JOIN catalog_system_results s ON s.run_id = r.id
   LEFT JOIN catalog_runs b ON b.id = s.carried_from_run_id
   WHERE t.toolchain = $1
-    AND t.builder_version = $2
+    AND ($2::int[] IS NULL OR t.builder_version = ANY($2::int[]))
     AND t.variant = 'with'
     AND t.config_variant = 'default'
     AND t.status = 'skipped'
@@ -144,8 +154,8 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
          array_agg(coalesce(b.inserted_at, r.inserted_at)
                    ORDER BY coalesce(b.inserted_at, r.inserted_at), s.id)
   #{@rows}
-  GROUP BY p.name, t.version, t.reason, t.id
-  ORDER BY p.name, t.version
+  GROUP BY p.name, t.version, t.reason, t.id, t.builder_version
+  ORDER BY p.name, t.version, t.builder_version DESC, t.id
   """
 
   @withdraw_sql """
@@ -184,27 +194,35 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   The versions `withdraw/1` would act on for `toolchain`, by package and
   version, each with every result it would withdraw and `built_at`, when
   the run that built that result was inserted (no cutoff applied).
-  Read-only.
+  Takes `builder_version:` as `withdraw/1` does. Read-only.
   """
-  @spec candidates(String.t()) :: [candidate()]
-  def candidates(toolchain \\ @toolchain),
-    do: select(toolchain, Portability.withdrawing_prefixes(), nil)
+  @spec candidates(String.t(), keyword()) :: [candidate()]
+  def candidates(toolchain \\ @toolchain, opts \\ []),
+    do: select(toolchain, versions(opts), Portability.withdrawing_prefixes(), nil)
 
   @doc """
   The published versions whose toolchain build the trace refused for a
   reason that does not withdraw (R3 taint, a native call, the rebar3
-  rules), for a hand check. Read-only; nothing ever acts on it.
+  rules), for a hand check. Takes `builder_version:` as `withdraw/1`
+  does. Read-only; nothing ever acts on it.
   """
-  @spec held(String.t()) :: [candidate()]
-  def held(toolchain \\ @toolchain),
+  @spec held(String.t(), keyword()) :: [candidate()]
+  def held(toolchain \\ @toolchain, opts \\ []),
     do:
-      select(toolchain, Portability.refusal_prefixes() -- Portability.withdrawing_prefixes(), nil)
+      select(
+        toolchain,
+        versions(opts),
+        Portability.refusal_prefixes() -- Portability.withdrawing_prefixes(),
+        nil
+      )
 
   @doc """
   Counts (the default) or withdraws the candidates.
 
   Options: `dry_run:` (`true`), `before:` (a `DateTime`, required to act:
-  only results built by runs inserted before it are withdrawn), `limit:`
+  only results built by runs inserted before it are withdrawn),
+  `builder_version:` (`:all`, a positive integer or a list of them, see the
+  moduledoc), `limit:`
   (#{@default_limit}, the most versions one call withdraws), `toolchain:`
   (`"#{@toolchain}"`).
 
@@ -220,6 +238,7 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
           | {:error, :before_required}
   def withdraw(opts \\ []) do
     toolchain = Keyword.get(opts, :toolchain, @toolchain)
+    versions = versions(opts)
     limit = Keyword.get(opts, :limit, @default_limit)
     before = opts |> Keyword.get(:before) |> cutoff()
 
@@ -228,16 +247,16 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
 
     cond do
       Keyword.get(opts, :dry_run, true) ->
-        {:dry_run, select(toolchain, Portability.withdrawing_prefixes(), before)}
+        {:dry_run, select(toolchain, versions, Portability.withdrawing_prefixes(), before)}
 
       is_nil(before) ->
         {:error, :before_required}
 
       true ->
         toolchain
-        |> select(Portability.withdrawing_prefixes(), before)
+        |> select(versions, Portability.withdrawing_prefixes(), before)
         |> Enum.take(limit)
-        |> act(toolchain, before)
+        |> act(toolchain, versions, before)
     end
   end
 
@@ -283,11 +302,15 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   defp cutoff(other),
     do: raise(ArgumentError, "before: must be a DateTime, got: #{inspect(other)}")
 
-  defp select(toolchain, prefixes, before) do
+  # A version refused at more than one builder version is one candidate,
+  # its newest refusing build's: each lists the same results.
+  defp select(toolchain, versions, prefixes, before) do
     %{rows: rows} =
-      Repo.query!(@candidates_sql, [toolchain, builder_version(), prefixes, nil, nil, before])
+      Repo.query!(@candidates_sql, [toolchain, versions, prefixes, nil, nil, before])
 
-    Enum.map(rows, fn [name, version, reason, tb_id, ids, built] ->
+    rows
+    |> Enum.uniq_by(fn [name, version | _] -> {name, version} end)
+    |> Enum.map(fn [name, version, reason, tb_id, ids, built] ->
       %{
         package: name,
         version: version,
@@ -301,9 +324,9 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   # One statement per version, so each is withdrawn whole or not at all and
   # the refusal and the cutoff are re-checked as it runs; one
   # `unpublished_at` per call.
-  defp act(found, toolchain, before) do
+  defp act(found, toolchain, versions, before) do
     at = NaiveDateTime.utc_now()
-    params = [toolchain, builder_version(), Portability.withdrawing_prefixes()]
+    params = [toolchain, versions, Portability.withdrawing_prefixes()]
 
     {rows, done} =
       Enum.reduce(found, {0, []}, fn candidate, {rows, done} ->
@@ -328,7 +351,8 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
     {:withdrawn, rows, Enum.reverse(done)}
   end
 
-  defp builder_version, do: Portal.Toolchains.builder_version()
+  defp versions(opts),
+    do: opts |> Keyword.get(:builder_version, :all) |> Portal.Toolchains.builder_versions!()
 
   defp naive_utc(%DateTime{} = at),
     do: at |> DateTime.shift_zone!("Etc/UTC") |> DateTime.to_naive()
