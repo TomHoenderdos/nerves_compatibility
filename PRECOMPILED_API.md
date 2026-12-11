@@ -1549,8 +1549,10 @@ the package's latest tested version is built as one forced target, the
 reported system only. A system tuple for Hex's newest release, when it has
 no run yet, gets a plain full build, the build the portal queues for a new
 release anyway; it becomes the package's latest result, as it would have. A host report gets a toolchain
-build of that package version. Every build a report queues runs at Oban priority 9,
-the lowest, so it never runs ahead of the regular builds.
+build of that package version. A firmware build a report queues runs at Oban
+priority 9, the lowest, and a toolchain build at 8, so neither runs ahead of the
+regular builds; a toolchain build still goes before the low-priority rebuilds of
+older builder versions on the same queue.
 
 Budgets, per UTC day: 50 report builds in total, 3 per package and 5 per
 reporter (a keyed digest of the client address). A report whose reporter

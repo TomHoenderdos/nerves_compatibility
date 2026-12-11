@@ -333,7 +333,7 @@ defmodule Portal.Reports.RequeueTest do
         "variant" => "with",
         "config_variant" => "default"
       },
-      priority: 9
+      priority: 8
     )
   end
 
@@ -1029,7 +1029,7 @@ defmodule Portal.Reports.RequeueTest do
           "config_variant" => "default"
         },
         meta: %{"report_id" => id},
-        priority: 9
+        priority: 8
       )
 
       rebuilt = closure_miss!("jason", "1.4.5", ["elixir_make", "0.10.1", "0.10.2"], @host)

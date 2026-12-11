@@ -117,10 +117,14 @@ defmodule Portal.Reports.Requeue do
   @max_hex_packages 20
   # Lines one sweep reads at most, in its order.
   @sweep_limit 500
-  # The lowest Oban priority, for system and toolchain builds alike: a
-  # report makes a build happen sooner than the sweeps would, never ahead of
-  # them (`catalog_seed` and `backfill` builds also run at 9).
+  # The lowest Oban priority, for system builds: a report makes a build
+  # happen sooner than the sweeps would, never ahead of them (`catalog_seed`
+  # and `backfill` builds also run at 9).
   @priority 9
+  # A toolchain build's is one above: a rebuild of an older builder
+  # version's build is queued at 9 on the toolchain queues, and a user's
+  # report goes before it.
+  @toolchain_priority 8
   @sweep_days 7
   # An undecided line is the sweep's only once its report's own job had time.
   @undecided_after 3_600
@@ -790,7 +794,7 @@ defmodule Portal.Reports.Requeue do
         variant: "with",
         config_variant: "default"
       },
-      priority: @priority,
+      priority: @toolchain_priority,
       queue: Portal.Toolchains.MemoryRouting.router([package]).(package),
       meta: %{report_id: report.id}
     )
