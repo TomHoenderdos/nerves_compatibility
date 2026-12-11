@@ -35,6 +35,7 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
   use ExUnit.Case, async: false
 
   alias Compatibility.Portability, as: Reasons
+  alias NccWorker.Portability.{Guarded, Probes}
 
   @moduletag :integration
   @moduletag timeout: :infinity
@@ -128,11 +129,17 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
              {"polymorphic_embed", "include"}
            ])
 
-  # The LiveView release the builds that resolve one must lock: the tag
-  # engine and `__global__?/3` sites are reviewed up to it
-  # (`NccWorker.Portability.Probes`), so a newer one is a reason to review
-  # it, not a refusal to record here.
-  @live_view_reviewed "1.2.16"
+  # The applications of every reviewed probe site, with the newest release
+  # reviewed (`Probes.reviewed_releases/0`: plug's pipeline, LiveView's tag
+  # engine and `__global__?/3`; `Guarded.entries/0`: websock_adapter and the
+  # others). A build that locks a newer release refuses at the site, so it
+  # is a reason to review that release, not a refusal to record here.
+  @reviewed_newest (Probes.reviewed_releases() ++
+                      Enum.map(Guarded.entries(), &{&1.app, &1.range}))
+                   |> Enum.group_by(&elem(&1, 0), fn {_app, {_oldest, newest}} -> newest end)
+                   |> Map.new(fn {app, newest} ->
+                     {app, Enum.min_by(newest, &Version.parse!/1)}
+                   end)
 
   # Packages whose toolchain builds are published hits today (the
   # 2026-11-06 benchmark's Phoenix and library locks), built as published:
@@ -208,7 +215,7 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
 
       report(ctx, golden, stats)
       compare(ctx.tag, golden)
-      assert_reviewed_live_view(golden)
+      assert_reviewed_releases(golden)
 
       assert golden["trace_verdict"] == Map.fetch!(@expected, {package, variant}),
              "#{package} #{version} (#{variant}): " <>
@@ -246,7 +253,7 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
 
       report(ctx, golden, stats)
       compare(ctx.tag, golden)
-      assert_reviewed_live_view(golden)
+      assert_reviewed_releases(golden)
 
       expected = if r = @probe_reasons[{package, "include"}], do: r, else: nil
       assert golden["reason"] == expected, inspect(golden["reason"])
@@ -463,20 +470,24 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
 
   # --- evidence ----------------------------------------------------------------
 
-  # S10: the probe the builder answered "absent" is a `probe_inputs` entry
-  # of the build, owned by the probing package (the observation drops the
-  # refusal text it would otherwise have been), and nothing refuses or
-  # taints for it.
+  # S10: the probe the builder answered "absent" is a `probe_inputs`
+  # observation of the build, owned by the probing package (the
+  # observation drops the refusal text it would otherwise have been), and a
+  # `probe` compile input of the passing build, which is what the client
+  # checks against the user's project; nothing refuses or taints for it.
   defp assert_probe_input(golden, owner, of, name, via) do
     obs = golden["observations"]
     inputs = obs["probe_inputs"] || []
 
-    assert Enum.any?(
-             inputs,
-             &(&1["owner"] == owner and &1["of"] == of and &1["name"] == name and
-                 &1["via"] == via)
-           ),
+    observed = %{"owner" => owner, "of" => of, "name" => name, "via" => via}
+
+    assert Enum.any?(inputs, &(Map.take(&1, Map.keys(observed)) == observed)),
            inspect(inputs, pretty: true, limit: :infinity)
+
+    input = %{"kind" => "probe", "of" => of, "name" => name, "answer" => "absent"}
+
+    assert Enum.any?(golden["compile_inputs"] || [], &(Map.take(&1, Map.keys(input)) == input)),
+           inspect(golden["compile_inputs"], pretty: true, limit: :infinity)
 
     refute Enum.any?(obs["refusals"] || [], &(&1["reason"] =~ "#{name} via #{via}")),
            inspect(obs["refusals"])
@@ -495,17 +506,17 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
     end
   end
 
-  # A build that resolves LiveView must lock a release its reviewed call
-  # sites cover; past it the verdict says nothing about these expectations.
-  defp assert_reviewed_live_view(golden) do
-    case golden["deps_lock"]["phoenix_live_view"] do
-      nil ->
-        :ok
+  # A build must lock, of every application a reviewed probe site belongs
+  # to, a release no newer than the newest reviewed (@reviewed_newest), the
+  # package under test included; past it the verdict says nothing about
+  # these expectations.
+  defp assert_reviewed_releases(golden) do
+    locked = Map.put(golden["deps_lock"], golden["package"], golden["version"])
 
-      locked ->
-        assert Version.compare(locked, @live_view_reviewed) != :gt,
-               "phoenix_live_view #{locked} is newer than the reviewed #{@live_view_reviewed}: " <>
-                 "review its tag engine and __global__?/3 sites (NccWorker.Portability.Probes)"
+    for {app, newest} <- @reviewed_newest, version = locked[app] do
+      assert Version.compare(version, newest) != :gt,
+             "#{app} #{version} is newer than the newest reviewed #{newest}: review its " <>
+               "probe sites (NccWorker.Portability.Probes, NccWorker.Portability.Guarded)"
     end
   end
 
@@ -571,6 +582,8 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
       "trace_verdict" => trace_verdict(tb),
       "judge_compile" => get_in(obs, ["trace_stats", "judge_compile"]),
       "deps_lock" => lock_versions(tb["deps_lock"]),
+      # What the client matches; asserted, never part of a golden (`compare/2`).
+      "compile_inputs" => tb["compile_inputs"],
       "optional_deps" => Map.take(result["optional_deps"] || %{}, ["added", "dropped", "reason"]),
       "observations" => Map.delete(obs, "trace_stats")
     }
@@ -687,6 +700,7 @@ defmodule NccWorker.Tracer.GoldensIntegrationTest do
   # --- goldens and the report ------------------------------------------------------
 
   defp compare(tag, golden) do
+    golden = Map.delete(golden, "compile_inputs")
     path = golden_path(tag, golden)
     body = canonical(golden) <> "\n"
     refute body =~ System.user_home!(), "an unnormalised path in #{path}"
