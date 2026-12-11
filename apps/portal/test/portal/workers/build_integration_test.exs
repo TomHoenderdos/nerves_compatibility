@@ -696,10 +696,13 @@ defmodule Portal.Workers.BuildIntegrationTest do
     assert is_binary(checksum)
 
     manifest = Portal.Catalog.precompiled_manifest("ecto")
-    assert manifest, "expected a manifest for ecto"
+    assert %{"format" => 3} = manifest, "expected a format-3 manifest for ecto"
 
+    # The target's own regular, plain build: a build without the optional
+    # dependencies is closure-only in the same list, a sibling has options.
     x86_build =
-      manifest["versions"]["3.14.2"]["builds"]
+      manifest
+      |> Portal.ManifestView.entries("3.14.2", [])
       |> Enum.find(&(&1["target"] == "nerves_system_x86_64"))
 
     assert x86_build, "expected a nerves_system_x86_64 build in the manifest"

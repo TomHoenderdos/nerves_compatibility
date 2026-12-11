@@ -93,11 +93,15 @@ defmodule Portal.Workers.ToolchainConfigVariantsIntegrationTest do
       )
     end
 
-    assert %{"versions" => %{@version => %{"builds" => builds}}} =
+    # Format 3: the default and the named config variants are regular,
+    # plain entries of the version's one `builds` list.
+    assert %{"format" => 3, "versions" => %{@version => version}} =
              Catalog.precompiled_manifest(@package)
 
     served =
-      Enum.filter(builds, &(&1["target"] == "pure_elixir" and &1["build"]["otp"] == otp))
+      version
+      |> Portal.ManifestView.entries()
+      |> Enum.filter(&(&1["target"] == "pure_elixir" and &1["build"]["otp"] == otp))
 
     assert length(served) == 4, inspect(served, pretty: true)
 

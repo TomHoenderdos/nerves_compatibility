@@ -121,7 +121,7 @@ defmodule Portal.Builders.AgentE2ETest do
     assert Catalog.precompiled_manifest("jason") == nil
     {:ok, _builder} = Builders.set_publishing(builder, true)
 
-    assert %{"versions" => %{"1.4.4" => %{"builds" => [_ | _]}}} =
+    assert %{"format" => 3, "versions" => %{"1.4.4" => %{"builds" => [_ | _]}}} =
              Catalog.precompiled_manifest("jason")
   end
 

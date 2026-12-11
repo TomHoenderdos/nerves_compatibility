@@ -27,6 +27,7 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   alias Portal.Builder
   alias Portal.Catalog
   alias Portal.Catalog.{ArtifactMembership, Ingestion, ToolchainBuild}
+  alias Portal.ManifestView
 
   # `make test-integration TOOLCHAIN_SUFFIX=-it` builds on images of its own.
   @suffix System.get_env("NCC_IT_TOOLCHAIN_SUFFIX", "")
@@ -65,10 +66,12 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
   test "builds jason on two toolchains and publishes both as pure_elixir builds" do
     rows = Enum.map(@toolchains, &build_and_ingest/1)
 
+    # Format 3: one `builds` list per version holds every kind; the regular,
+    # plain entries are the two toolchain builds.
     manifest = Catalog.precompiled_manifest(@package)
-    assert %{"format" => 2, "versions" => %{@version => %{"builds" => builds}}} = manifest
+    assert %{"format" => 3, "versions" => %{@version => version}} = manifest
 
-    pure = Enum.filter(builds, &(&1["target"] == "pure_elixir"))
+    pure = version |> ManifestView.entries() |> Enum.filter(&(&1["target"] == "pure_elixir"))
     assert length(pure) == 2
 
     elixirs = Enum.map(pure, & &1["build"]["elixir"])
@@ -142,11 +145,16 @@ defmodule Portal.Workers.ToolchainIntegrationTest do
                hex_tarball: &Portal.HexDeps.tarball/2
              })
 
-    assert %{"versions" => %{^version => %{"builds" => builds}}} =
+    assert %{"format" => 3, "versions" => %{^version => entries}} =
              Catalog.precompiled_manifest(package)
 
     assert [served] =
-             Enum.filter(builds, &(&1["target"] == "pure_elixir" and &1["build"]["otp"] == otp))
+             entries
+             |> ManifestView.entries()
+             |> Enum.filter(&(&1["target"] == "pure_elixir" and &1["build"]["otp"] == otp))
+
+    assert served["build"]["otp_compiler"] ==
+             Enum.find(@toolchains, &(&1.otp == otp)).compiler
 
     assert [js] = Enum.filter(served["priv"], &(&1["path"] == "priv/static/phoenix_html.js"))
     assert js["mode"] == 33_188

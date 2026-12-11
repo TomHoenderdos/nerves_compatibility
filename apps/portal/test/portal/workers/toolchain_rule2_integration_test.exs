@@ -157,11 +157,13 @@ defmodule Portal.Workers.ToolchainRule2IntegrationTest do
     row
   end
 
+  # The regular, plain entries of a format-3 version: what these tests
+  # served before as the version's `builds`.
   defp served(package, version) do
-    assert %{"versions" => %{^version => %{"builds" => builds}}} =
+    assert %{"format" => 3, "versions" => %{^version => entries}} =
              Catalog.precompiled_manifest(package)
 
-    Enum.filter(builds, &(&1["target"] == "pure_elixir"))
+    entries |> Portal.ManifestView.entries() |> Enum.filter(&(&1["target"] == "pure_elixir"))
   end
 
   defp docker_running? do
