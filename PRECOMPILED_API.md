@@ -48,9 +48,10 @@ The manifest bytes whose SHA256 a signed batch named in `manifests`.
 Content-addressed: the URL never changes meaning, so the response is
 `cache-control: public, max-age=31536000, immutable` with the quoted SHA256
 as `etag` (`304` on `If-None-Match`). Any sha a batch has named in
-`manifests` as a document of the current `format` (3) stays servable, so a
-client holding an older (still fresh) batch can fetch what it names; a sha
-that batches named only as a document of an earlier format answers `404`. A batch that lists `content` origins (see
+`manifests` as a document of the current `format` (see "Manifest") stays
+servable, so a client holding an older (still fresh) batch can fetch what it
+names; a sha that batches named only as a document of another format answers
+`404`. A batch that lists `content` origins (see
 `batch.json`) is the signal that this path exists, at the source and at each
 content origin; the reference client tries each content origin, then the
 source's by-sha path, then the per-name path, and keeps only bytes that hash
@@ -431,6 +432,20 @@ Status codes:
 - `404` — no batch with that sequence: never signed, or deleted after 7 days
 
 ## Manifest
+
+**The portal serves format 2 until client 1.0 is published.** Client
+0.10.6, the newest on Hex, reads format 2 only; client 1.0 reads format 3
+only. This section describes format 3. Format 2 has the same entries
+without `closure_only`, in a list per kind: per version `builds` (always
+there), `builds_with_inputs`, `builds_closure` (the `closure_only` builds),
+`builds_host_native`, objects `foreign_priv` and `relocated` with the same
+three lists, and a `deterministic` object with the siblings' lists; a list
+without a build is left out. Format 2 lists only builds compiled at or
+above their OTP major's compiler floor (`build.otp_compiler`, a host-native
+build's `build.otp_full`), or of a major without one, because client 0.10.6
+does not know the floors. To switch to format 3, set
+`config :portal, Portal.Precompiled.Manifests, format: 3`; the next batch
+renders every manifest again.
 
 A manifest is one build list per version. The list holds every build of the
 version, of every kind, and can hold one build per target *and* toolchain:

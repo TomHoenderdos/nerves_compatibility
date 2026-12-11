@@ -8,14 +8,34 @@ defmodule Portal.Precompiled.Manifests do
   """
   alias Portal.{ArtifactStore, Catalog}
 
+  @formats [2, 3]
+
   @doc """
   The `"format"` value of every manifest document
-  (`Portal.Catalog.precompiled_manifest/1`): a client reads a document only
-  when it carries exactly this value. It is also the `format` a
+  (`Portal.Catalog.precompiled_manifest/1`), and so its shape
+  (`Portal.Precompiled.ManifestDocument`): a client reads a document only
+  when it carries a value it knows. It is also the `format` a
   `Portal.Precompiled.ManifestRef` row records for the shas it names.
+
+  Config, `config :portal, Portal.Precompiled.Manifests, format:`, 2 or 3;
+  anything else raises (`Portal.Application` reads it at boot). The portal
+  writes format 2 until client 1.0, the first that reads format 3 (and only
+  that), is published: client 0.10.6, the newest on Hex, reads format 2
+  only. Setting it to 3 is the whole switch; the next batch renders every
+  package again (`Portal.Precompiled.Batches`). The test env writes 3.
   """
-  @spec format() :: pos_integer()
-  def format, do: 3
+  @spec format() :: 2 | 3
+  def format do
+    case Application.get_env(:portal, __MODULE__, [])[:format] do
+      format when format in @formats ->
+        format
+
+      other ->
+        raise ArgumentError,
+              "config :portal, Portal.Precompiled.Manifests, format: must be 2 or 3, " <>
+                "got #{inspect(other)}"
+    end
+  end
 
   @doc "The manifest (`Portal.Catalog.precompiled_manifest/1`) as bytes."
   @spec render(String.t()) :: {:ok, binary()} | :none

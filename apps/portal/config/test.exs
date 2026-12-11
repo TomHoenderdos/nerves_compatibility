@@ -49,6 +49,11 @@ config :portal, :artifact_store, path: Path.join(test_tmp, "artifacts")
 
 config :portal, :precompiled_signing, key_paths: []
 
+# The suite describes format 3, the format client 1.0 reads; production
+# writes 2 until that client is published (`config.exs`). The format-2
+# tests set it themselves (`Portal.Precompiled.ManifestDocumentFormat2Test`).
+config :portal, Portal.Precompiled.Manifests, format: 3
+
 # Controller tests drive the whole sign-in flow without hex.pm or github.com.
 config :portal, :identity_providers, %{
   hex: Portal.Test.FakeProvider,

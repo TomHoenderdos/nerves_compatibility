@@ -10,7 +10,9 @@ defmodule PortalWeb.ApiSchemas.Manifest do
       description:
         "One list of builds per version, every kind together; each entry's kind comes " <>
           "from its own fields (`ManifestBuild`). `format` is always `3`; a client " <>
-          "refuses a document with any other `format`, or none, rather than guess.",
+          "refuses a document with any other `format`, or none, rather than guess. " <>
+          "Until client 1.0 is published the portal serves format 2 instead " <>
+          "(PRECOMPILED_API.md, \"Manifest\").",
       type: :object,
       properties: %{
         format: %Schema{type: :integer, enum: [3]},

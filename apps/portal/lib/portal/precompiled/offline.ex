@@ -11,8 +11,8 @@ defmodule Portal.Precompiled.Offline do
   under that root's `batch` role and carry no `manifests_v2` (a portal
   before the single manifest format signed such a batch), and every
   manifest the bundle holds must hash to the batch's entry and be a document
-  of `"format": 3` (`Portal.Precompiled.Manifests.format/0`); only those
-  manifests are signed. The bundle's
+  of the format the portal writes (`Portal.Precompiled.Manifests.format/0`,
+  2 until client 1.0 is published); only those manifests are signed. The bundle's
   `root.json` must be that same root, byte for byte in its payload, and is
   never used to verify.
   """

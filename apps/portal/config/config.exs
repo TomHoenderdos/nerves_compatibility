@@ -409,6 +409,12 @@ config :portal, :artifact_store, path: Path.expand("~/.ncc-artifacts")
 # Precompiled batch signing: the online Ed25519 batch key(s). Root documents come from priv/precompiled/roots.
 config :portal, :precompiled_signing, key_paths: []
 
+# The precompiled manifest format, 2 or 3 (`Portal.Precompiled.Manifests.format/0`).
+# 2 until client 1.0 (format 3 only) is published: client 0.10.6, the newest
+# on Hex, reads format 2 only. Set 3 to switch; the next batch renders every
+# package again. `config/test.exs` sets 3.
+config :portal, Portal.Precompiled.Manifests, format: 2
+
 # Admin data tables render through Cinder; this makes PortalWeb.CinderTheme
 # their default, so every one renders as the admin kit's ledger table
 # without passing `theme:` at each call site.

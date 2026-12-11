@@ -64,7 +64,7 @@ defmodule Portal.Precompiled.ManifestRefs do
   @doc """
   Whether a signed batch named `sha` as a manifest of the current `format`
   (`Portal.Precompiled.Manifests.format/0`). A row of any other format names a
-  document no client reads, so it is never served.
+  document of a shape the portal does not write now, so it is not served.
   """
   @spec named?(String.t()) :: boolean()
   def named?(sha) do

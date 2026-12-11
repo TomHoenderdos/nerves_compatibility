@@ -1,7 +1,12 @@
 defmodule Portal.Precompiled.ManifestDocument do
   @moduledoc """
-  The format-3 manifest document of one package (`PRECOMPILED_API.md`,
-  "Manifest"), from the plan `Portal.Catalog.precompiled_manifest/1` builds:
+  The manifest document of one package (`PRECOMPILED_API.md`, "Manifest"),
+  from the plan `Portal.Catalog.precompiled_manifest/1` builds, in the format
+  `Portal.Precompiled.Manifests.format/0` names: 2 until client 1.0 is
+  published, then 3 (set `config :portal, Portal.Precompiled.Manifests,
+  format: 3`).
+
+  Format 3 has one list per version:
 
       %{"format" => 3, "versions" => %{v => %{"builds" => [entry, ...]}}, "updated_at" => ...}
 
@@ -15,14 +20,27 @@ defmodule Portal.Precompiled.ManifestDocument do
   and of foreign siblings), and within a place sorted by target, Elixir,
   OTP and run id (host-native ones by triple, Elixir, OTP and run id).
 
-  Every entry goes through `Portal.Precompiled.ManifestEntry.render/2`; one
-  that breaks an invariant is left out and logged with `Logger.error`, never
-  served in another place.
+  Format 2, which client 0.10.6 reads, puts each place in a list of its
+  own, as the portal wrote before format 3: per version `builds` (always,
+  possibly empty), `builds_with_inputs`, `builds_closure`,
+  `builds_host_native`, objects `foreign_priv` and `relocated` of the same
+  three lists, and a `deterministic` object of the siblings' lists; a list
+  or object without a build is left out. Its entries are format 3's without
+  `closure_only`, which the list says. Client 0.10.6 knows no OTP compiler
+  floor (`Portal.Precompiled.OtpFloors`) and takes a build by OTP major
+  alone, so format 2 lists only builds whose compiler is on the fixed side
+  of its major's floor, or of a major without one (`OtpFloors.side/2` of
+  `build.otp_compiler`, or of a host-native build's `build.otp_full`): never
+  one below the floor or of unknown side.
+
+  In both formats every entry goes through
+  `Portal.Precompiled.ManifestEntry.render/2`; one that breaks an invariant
+  is left out and logged with `Logger.error`, never served in another place.
   """
 
   require Logger
 
-  alias Portal.Precompiled.{ManifestEntry, Manifests}
+  alias Portal.Precompiled.{ManifestEntry, Manifests, OtpFloors}
 
   @typedoc """
   A build as `Portal.Catalog` tags it: `{version, finished_at, build}`, the
@@ -60,6 +78,7 @@ defmodule Portal.Precompiled.ManifestDocument do
   def render(%{builds: [], host_native: [], deterministic: []}), do: nil
 
   def render(plan) do
+    format = Manifests.format()
     items = items(plan)
     known = MapSet.new(@places)
 
@@ -70,11 +89,12 @@ defmodule Portal.Precompiled.ManifestDocument do
       for {place, listed} <- items,
           entry = entry(plan.package, place, listed),
           entry != nil,
+          listed?(format, place, entry),
           do: {place, listed, entry}
 
     %{
-      "format" => Manifests.format(),
-      "versions" => versions(plan, kept),
+      "format" => format,
+      "versions" => versions(format, plan, kept),
       "updated_at" =>
         kept
         |> Enum.map(fn {_place, {_version, at, _build}, _entry} -> at end)
@@ -90,18 +110,44 @@ defmodule Portal.Precompiled.ManifestDocument do
       Enum.map(plan.deterministic, fn {tag, build} -> {{:deterministic, tag}, build} end)
   end
 
+  # Format 2 only: a build whose compiler is on the fixed side of its OTP
+  # major's floor, or of a major without one. Client 0.10.6 takes a build
+  # by OTP major alone, so one below the floor, or of unknown side, would
+  # reach users on the fixed OTP. A host-native build's compiler is its own
+  # `otp_full`, as the plan keys it (`Portal.Catalog`).
+  defp listed?(3, _place, _entry), do: true
+
+  defp listed?(2, place, %{"build" => build}) do
+    release = if place == :host_native, do: build["otp_full"], else: build["otp_compiler"]
+    OtpFloors.side(release, build["otp"]) in [:with, :none]
+  end
+
   # Every version the plan lists keeps its `builds` key, even when an
-  # invariant left all of its entries out.
-  defp versions(plan, kept) do
+  # invariant (or, in format 2, the floor) left all of its entries out.
+  defp versions(format, plan, kept) do
     by_version = Enum.group_by(kept, fn {_place, {version, _at, _build}, _entry} -> version end)
 
     plan
     |> items()
     |> Enum.map(fn {_place, {version, _at, _build}} -> version end)
     |> Enum.uniq()
-    |> Map.new(fn version ->
-      {version, %{"builds" => version_entries(Map.get(by_version, version, []))}}
-    end)
+    |> Map.new(fn version -> {version, version(format, Map.get(by_version, version, []))} end)
+  end
+
+  defp version(3, kept), do: %{"builds" => version_entries(kept)}
+
+  defp version(2, kept) do
+    by_place =
+      Enum.group_by(kept, &elem(&1, 0), fn {_place, _listed, entry} ->
+        Map.delete(entry, "closure_only")
+      end)
+
+    pick = fn place -> by_place |> Map.get(place, []) |> Enum.sort_by(&order(place, &1)) end
+
+    pick
+    |> lists_object(:builds)
+    |> put_list("builds_host_native", pick.(:host_native))
+    |> put_object("deterministic", lists_object(pick, :deterministic))
   end
 
   defp version_entries(kept) do
@@ -111,6 +157,29 @@ defmodule Portal.Precompiled.ManifestDocument do
       by_place |> Map.get(place, []) |> Enum.sort_by(&order(place, &1))
     end)
   end
+
+  # Format 2: the lists of `source` (a version's own builds, or its
+  # siblings), with the `foreign_priv` and `relocated` objects of the same
+  # lists. `builds` is always there; any other list or object only with a
+  # build in it.
+  defp lists_object(pick, source) do
+    pick
+    |> lists(source, & &1)
+    |> put_object("foreign_priv", lists(pick, source, &{:foreign, &1}))
+    |> put_object("relocated", lists(pick, source, &{:relocated, &1}))
+  end
+
+  defp lists(pick, source, tag) do
+    %{"builds" => pick.({source, tag.(:plain)})}
+    |> put_list("builds_with_inputs", pick.({source, tag.(:checked)}))
+    |> put_list("builds_closure", pick.({source, tag.(:closure)}))
+  end
+
+  defp put_list(object, _key, []), do: object
+  defp put_list(object, key, entries), do: Map.put(object, key, entries)
+
+  defp put_object(object, _key, %{"builds" => []} = lists) when map_size(lists) == 1, do: object
+  defp put_object(object, key, lists), do: Map.put(object, key, lists)
 
   defp entry(package, place, {_version, _at, build} = listed) do
     case ManifestEntry.render(place_of(place), build) do

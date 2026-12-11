@@ -24,7 +24,9 @@ defmodule Portal.Precompiled.Batches do
   A deploy is such a restart: blue/green starts the new release on the other
   colour with an empty memo.
 
-  The fingerprint covers every database input of a manifest, the four
+  The fingerprint covers every database input of a manifest, the manifest
+  format (`Portal.Precompiled.Manifests.format/0`, so a switch renders every
+  package again at the next batch, even without a restart), the four
   settings that decide one included (`host_native_enabled`,
   `deterministic_builds_enabled`, `foreign_priv_enabled` and
   `relocated_enabled`, through a count of their changes, so one turned on
@@ -194,18 +196,18 @@ defmodule Portal.Precompiled.Batches do
     # memo entry vouching for bytes its fingerprint does not describe. The
     # package list is read beside the first read, also before any manifest.
     names_task = Task.async(&Catalog.packages_with_precompiled_files/0)
-    fingerprints = Catalog.precompiled_fingerprints()
+    fingerprints = fingerprints()
     names = Task.await(names_task, :infinity)
 
     {reused, stale} =
-      names |> Enum.map(&{&1, Map.get(fingerprints, &1)}) |> split_remembered(lanes)
+      names |> Enum.map(&{&1, fingerprint(fingerprints, &1)}) |> split_remembered(lanes)
 
     rendered = render_packages(stale, lanes)
 
     manifests = Enum.reduce(reused ++ rendered, %{}, &put_package/2)
 
     # Nothing rendered, nothing to remember: skip the second full read.
-    if rendered != [], do: remember(rendered, Catalog.precompiled_fingerprints())
+    if rendered != [], do: remember(rendered, fingerprints())
     forget_all_but(names)
 
     # Rendered once per batch; no manifest depends on it, so a new system
@@ -472,13 +474,26 @@ defmodule Portal.Precompiled.Batches do
   defp store_release_index(nil), do: :ok
   defp store_release_index({_object, docs}), do: Portal.Catalog.ReleaseIndex.store_docs(docs)
 
+  # The package fingerprints (`Catalog.precompiled_fingerprints/0`) with the
+  # manifest format (`Manifests.format/0`): a manifest is rendered in the
+  # format of its batch, so a remembered one is reused only in that format,
+  # and a switch renders every package again at the next batch.
+  defp fingerprints, do: {Manifests.format(), Catalog.precompiled_fingerprints()}
+
+  defp fingerprint({format, fingerprints}, name) do
+    case Map.get(fingerprints, name) do
+      nil -> nil
+      fingerprint -> {format, fingerprint}
+    end
+  end
+
   # Packages whose fingerprint changed during the batch are left for the next
   # one to render again, and so is a package whose manifest failed to store.
   defp remember(rendered, fingerprints_after) do
     for %{name: name, fingerprint: fingerprint, sha: sha, absent: absent} <- rendered,
         fingerprint != nil,
         sha != :error,
-        Map.get(fingerprints_after, name) == fingerprint do
+        fingerprint(fingerprints_after, name) == fingerprint do
       true = :ets.insert(@memo, {name, fingerprint, sha, absent})
     end
 
