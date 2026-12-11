@@ -153,6 +153,82 @@ defmodule Portal.Precompiled.OtpCompilerBackfillTest do
     assert Backfill.from_runs()[@other] == "26.2.5"
   end
 
+  describe "several sources (the image-history table, review of 2026-12-11)" do
+    defp file!(map) do
+      path = Path.join(System.tmp_dir!(), "otpc-#{System.unique_integer([:positive])}.json")
+      File.write!(path, JSON.encode!(map))
+      on_exit(fn -> File.rm(path) end)
+      path
+    end
+
+    test "a history entry carries its evidence beside the release" do
+      entry = %{"release" => "28.5.0.2", "evidence" => %{"base" => "hexpm/elixir:x"}}
+      assert {:ok, %{@old => "28.5.0.2"}} = Backfill.mapping(%{@old => entry})
+      assert {:error, _} = Backfill.mapping(%{@old => %{"evidence" => %{}}})
+      assert {:error, _} = Backfill.mapping(%{@old => %{"release" => "28"}})
+    end
+
+    test "every file is read, and each fills its own digests" do
+      name = name()
+      a = toolchain(name, @old)
+      b = toolchain(name(), @other)
+
+      assert {:ok, %{toolchain_builds: 2}} =
+               Backfill.run(
+                 [file!(%{@old => "28.5.0.2"}), file!(%{@other => %{"release" => "28.5.0.3"}})],
+                 apply: true
+               )
+
+      assert row("catalog_toolchain_builds", a.id) == {"28.5.0.2", true}
+      assert row("catalog_toolchain_builds", b.id) == {"28.5.0.3", true}
+    end
+
+    # Two sources that name one digest with two releases prove neither: the
+    # digest stays unknown, never the last file's.
+    test "a digest two sources disagree on is left unknown" do
+      name = name()
+      tb = toolchain(name, @old)
+      files = [file!(%{@old => "28.5.0.2"}), file!(%{@old => "28.5.0.10"})]
+      assert {:ok, %{toolchain_builds: 0}} = Backfill.run(files, apply: true)
+      assert row("catalog_toolchain_builds", tb.id) == {nil, false}
+      assert {:ok, %{}, [@old]} = Backfill.merge([%{@old => "28.5.0.2"}, %{@old => "28.5.0.10"}])
+
+      assert {:ok, %{@old => "28.5.0.2"}, []} =
+               Backfill.merge([%{@old => "28.5.0.2"}, %{@old => "28.5.0.2"}])
+    end
+
+    test "a file that disagrees with what a build recorded loses to neither: unknown" do
+      recorded = keyed_run("bfrun_#{System.unique_integer([:positive])}", "28.5.0.2")
+      Repo.query!("UPDATE catalog_runs SET image_digest = $2 WHERE run_id = $1", [recorded, @old])
+      name = name()
+      tb = toolchain(name, @old)
+
+      assert {:ok, %{toolchain_builds: 0}} =
+               Backfill.run(file!(%{@old => "28.5.0.10"}), apply: true)
+
+      assert row("catalog_toolchain_builds", tb.id) == {nil, false}
+    end
+
+    # A host-native build records its own VM's release (`otp_full`): the
+    # image its digest names.
+    test "a host-native build's otp_full names its digest's release" do
+      tb = ingest_toolchain_build(name(), "0.1.0")
+
+      Repo.query!(
+        """
+        INSERT INTO catalog_host_native_builds
+          (package_id, version, toolchain, triple, builder_version, status, otp, otp_full,
+           image_digest, run_id, inserted_at, updated_at)
+        VALUES ($1, '1.0.0', '1.20/29', 'x86_64-linux-gnu', 2, 'pass', '29', '29.1.2', $2,
+                'hn-run', now(), now())
+        """,
+        [Ecto.UUID.dump!(tb.package_id), @other]
+      )
+
+      assert Backfill.from_runs()[@other] == "29.1.2"
+    end
+  end
+
   defp keyed_run(name, otp_full \\ nil) do
     "../../support/fixtures/result.json"
     |> Path.expand(__DIR__)

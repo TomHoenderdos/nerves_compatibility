@@ -9,13 +9,23 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   so without this every build made before the fix stops serving anyone on
   27, 28 or 29 the moment the client ships its floor.
 
-  The mapping, digest to full OTP release, comes from two places:
+  The mapping, digest to full OTP release, comes from these sources:
 
-    * `from_runs/0`: the digests whose runs or toolchain builds already
-      recorded their release (`toolchain.otp_full`, `otp_compiler`);
+    * `from_runs/0`: the digests whose runs, toolchain, pinned or host-native
+      builds already recorded their release (`toolchain.otp_full`,
+      `otp_compiler`, a host-native build's `otp_full`, its own VM's);
     * the operator: `ops/otp-compiler-digests.sh` reads the release of each
       digest `unresolved/0` lists that a build host still has, and prints
-      the mapping as JSON.
+      the mapping as JSON;
+    * an image-history table: per digest an image of the published worker
+      or toolchain repositories, the base it is built on (its layers are a
+      prefix of the image's), and that base's own `OTP_VERSION`. Each entry
+      may carry its evidence beside the release
+      (`%{"release" => ..., "evidence" => ...}`); only the release is read.
+
+  No source overrides another: a digest two sources name with two releases
+  is left out (`merge/1`), so it stays unknown rather than take the last
+  file's word.
 
   `apply/1` writes a release only into a row of its digest that has none of
   its own run (`otp_compiler_run_id` is not its `run_id`), whose OTP major
@@ -30,8 +40,8 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
 
   Run over rpc on the web host, dry run first:
 
-      Portal.Precompiled.OtpCompilerBackfill.run("/path/digests.json")
-      Portal.Precompiled.OtpCompilerBackfill.run("/path/digests.json", apply: true)
+      Portal.Precompiled.OtpCompilerBackfill.run(["/path/digests.json", "/path/history.json"])
+      Portal.Precompiled.OtpCompilerBackfill.run([...], apply: true)
 
   or `mix portal.otp_compiler_backfill FILE [--apply]` in development.
   """
@@ -51,16 +61,47 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
           runs: non_neg_integer()
         }
 
-  @doc "Checks a mapping: digests (`sha256:<64 hex>`) to releases of two to six parts."
+  @doc """
+  Checks a mapping: digests (`sha256:<64 hex>`) to releases of two to six
+  parts, each a release or `%{"release" => release, ...}` with its evidence
+  beside it. Returns the digests to their releases.
+  """
   @spec mapping(term()) :: {:ok, mapping()} | {:error, String.t()}
   def mapping(map) when is_map(map) do
-    case Enum.reject(map, fn {d, v} -> digest?(d) and release?(v) end) do
-      [] -> {:ok, map}
-      [{d, v} | _] -> {:error, "not a digest and an OTP release: #{inspect(d)} => #{inspect(v)}"}
+    releases = Map.new(map, fn {d, v} -> {d, release_of(v)} end)
+
+    case Enum.reject(releases, fn {d, v} -> digest?(d) and release?(v) end) do
+      [] ->
+        {:ok, releases}
+
+      [{d, _} | _] ->
+        {:error, "not a digest and an OTP release: #{inspect(d)} => #{inspect(map[d])}"}
     end
   end
 
   def mapping(other), do: {:error, "not a map: #{inspect(other)}"}
+
+  defp release_of(%{"release" => release}), do: release
+  defp release_of(release), do: release
+
+  @doc """
+  Merges mappings: every digest one names, and none two name with two
+  releases (`{:ok, mapping, conflicts}`, the conflicting digests sorted).
+  """
+  @spec merge([mapping()]) :: {:ok, mapping(), [String.t()]}
+  def merge(mappings) do
+    by_digest =
+      Enum.reduce(mappings, %{}, fn m, acc ->
+        Enum.reduce(m, acc, fn {d, v}, acc ->
+          Map.update(acc, d, MapSet.new([v]), &MapSet.put(&1, v))
+        end)
+      end)
+
+    {single, conflicts} = Enum.split_with(by_digest, fn {_d, vs} -> MapSet.size(vs) == 1 end)
+
+    {:ok, Map.new(single, fn {d, vs} -> {d, vs |> MapSet.to_list() |> hd()} end),
+     conflicts |> Enum.map(&elem(&1, 0)) |> Enum.sort()}
+  end
 
   defp digest?(d), do: is_binary(d) and d != @zero and Regex.match?(@digest, d)
   defp release?(v), do: is_binary(v) and Regex.match?(@release, v)
@@ -83,6 +124,9 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
       SELECT image_digest, otp_compiler FROM catalog_pinned_builds
       WHERE otp_compiler IS NOT NULL AND otp_compiler_run_id = run_id
         AND image_digest IS NOT NULL
+      UNION
+      SELECT image_digest, otp_full FROM catalog_host_native_builds
+      WHERE otp_full IS NOT NULL AND image_digest IS NOT NULL
       """)
 
     rows
@@ -133,18 +177,24 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   end
 
   @doc """
-  The operator's entry point: the mapping in the JSON file `path` (digest
-  to release), with `from_runs/0` under it, planned or, with `apply: true`,
-  written. Prints the plan, the writes and the digests still unresolved.
+  The operator's entry point: the mappings in the JSON files `paths` (one
+  path or a list; digest to release, `mapping/1`) and `from_runs/0`, merged
+  (`merge/1`: a digest two sources disagree on is left out), planned or,
+  with `apply: true`, written. Prints the plan, the conflicts, the writes
+  and the digests still unresolved.
   """
-  @spec run(Path.t(), keyword()) :: {:ok, counts()} | {:error, String.t()}
-  # sobelow_skip ["Traversal.FileModule"]
-  def run(path, opts \\ []) do
-    with {:ok, text} <- File.read(path),
-         {:ok, json} <- JSON.decode(text),
-         {:ok, given} <- mapping(json) do
-      mapping = Map.merge(from_runs(), given)
-      IO.puts("mapping: #{map_size(mapping)} digests (#{map_size(given)} from #{path})")
+  @spec run(Path.t() | [Path.t()], keyword()) :: {:ok, counts()} | {:error, String.t()}
+  def run(paths, opts \\ []) do
+    with {:ok, files} <- read_all(List.wrap(paths)) do
+      {:ok, mapping, conflicts} = merge([from_runs() | Enum.map(files, &elem(&1, 1))])
+
+      for {path, m} <- files, do: IO.puts("#{path}: #{map_size(m)} digests")
+
+      IO.puts(
+        "mapping: #{map_size(mapping)} digests; #{length(conflicts)} left out, two releases"
+      )
+
+      for d <- conflicts, do: IO.puts("  conflict #{d}")
 
       result =
         if Keyword.get(opts, :apply, false) do
@@ -161,10 +211,21 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
       IO.puts("unresolved digests: #{length(left)}")
       for {d, c} <- Enum.take(left, 20), do: IO.puts("  #{d} #{inspect(c)}")
       result
-    else
-      {:error, reason} when is_binary(reason) -> {:error, reason}
-      {:error, reason} -> {:error, "cannot read #{path}: #{inspect(reason)}"}
     end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_all(paths) do
+    Enum.reduce_while(paths, {:ok, []}, fn path, {:ok, acc} ->
+      with {:ok, text} <- File.read(path),
+           {:ok, json} <- JSON.decode(text),
+           {:ok, m} <- mapping(json) do
+        {:cont, {:ok, acc ++ [{path, m}]}}
+      else
+        {:error, reason} when is_binary(reason) -> {:halt, {:error, "#{path}: #{reason}"}}
+        {:error, reason} -> {:halt, {:error, "cannot read #{path}: #{inspect(reason)}"}}
+      end
+    end)
   end
 
   # Rows without a release of their own, per digest, kind and OTP major:
