@@ -73,12 +73,12 @@ defmodule Portal.Workers.ToolchainSweep do
   must not hold back a new version of a package, however few downloads it
   has.
 
-  Named variants go first because a long default backlog (a
-  `builder_version` bump makes every version new again) would otherwise take
+  Named variants go first because a long default backlog (a new toolchain
+  makes every version new on it) would otherwise take
   the whole cap on every run and never leave them a slot; they are bounded
   (at most a few per served default build), so new defaults slip by at most
-  that many. The reserve exists for the same reason: after a bump the new
-  defaults alone exceed the cap for days, and without it no refresh would be
+  that many. The reserve exists for the same reason: on a new toolchain the
+  new defaults alone exceed the cap for days, and without it no refresh would be
   queued until they ran out. A run with fewer refreshes than the reserve
   gives the rest back to the defaults.
 
@@ -115,8 +115,8 @@ defmodule Portal.Workers.ToolchainSweep do
   leaves a run short of its cap, it fetches the backlog again, deeper by as
   many rows as it took out, up to four times the cap. A held-back build stays
   in the backlog for a later run. The bound starts the hold; it does not cap
-  the depth: a run below it sends there every big build it picks, which
-  after a `builder_version` bump can be hundreds.
+  the depth: a run below it sends there every big build it picks, which on
+  a new toolchain can be hundreds.
 
   This worker's own `unique` (24 h, `states: :incomplete`) only blocks a new
   cron insert while an earlier one is still `available`, `scheduled`,

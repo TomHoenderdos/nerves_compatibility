@@ -300,9 +300,10 @@ defmodule Portal.ToolchainVariantsTest do
       assert backlog() == []
     end
 
-    # A new recipe is a new build: nothing about the old attempt carries over,
-    # however recent it was.
-    test "is built again at once by a new builder version" do
+    # A new recipe freezes the old row: the backlog leaves an identity with a
+    # row of an older builder version and none of the new one alone, however
+    # recent the old attempt was (the OTP slow-rebuild design's sweep filter).
+    test "is not in the backlog of a new builder version" do
       run!("jason", "1.4.5")
 
       row!("jason", "1.4.5", :pass,
@@ -311,17 +312,7 @@ defmodule Portal.ToolchainVariantsTest do
         finished_at: ago(3600)
       )
 
-      assert Catalog.toolchain_backlog("1.19/28", 2, 100) == [
-               %{
-                 package: "jason",
-                 version: "1.4.5",
-                 variant: :with,
-                 config_variant: "default",
-                 refresh: false,
-                 reopen: false,
-                 backfill: false
-               }
-             ]
+      assert Catalog.toolchain_backlog("1.19/28", 2, 100) == []
     end
 
     # A compile failure with decimal loadable is a verdict: within the week it

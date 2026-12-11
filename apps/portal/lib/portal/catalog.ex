@@ -1968,8 +1968,9 @@ defmodule Portal.Catalog do
   # release whose deps do not resolve, or that does not compile, errors the
   # same way every day, and the row records nothing that tells that from a
   # transient error (a deterministic `deps_get_failed` included), so the
-  # day-old-error rule does not apply to it. A `builder_version` bump is a new
-  # identity and builds it anyway. NULL (no revision yet) reads as "not
+  # day-old-error rule does not apply to it. A `builder_version` bump does not
+  # build it either: the older row freezes the identity
+  # (`@older_identity_clause`). NULL (no revision yet) reads as "not
   # reopened".
   @backfill_error_reopen """
   coalesce(coalesce(t.attempted_at, t.finished_at, t.updated_at) <
@@ -2073,6 +2074,45 @@ defmodule Portal.Catalog do
       )
   )
   """
+
+  # The identity has a row of an older `builder_version` than $2 and no
+  # verdict at $2: no row there whose status is other than `error` (OTP
+  # slow-rebuild design, T4). The freeze: a bump leaves every older row as it
+  # is, and the backlog leaves such an identity out, so a bump does not queue
+  # every old build again at the new-build priorities, ranked by downloads
+  # ahead of new releases of smaller packages. A day-old `error` at $2 is no
+  # verdict, so it does not bring the identity back either. An identity with
+  # a verdict at $2 follows `@live_row_clause` as any other; one with no row
+  # at any version is a new build. Filled in as `@live_row_clause` is.
+  @older_identity_clause """
+  (EXISTS (
+     SELECT 1 FROM catalog_toolchain_builds ob
+     WHERE ob.package_id = $PKG
+       AND ob.version = $VERSION
+       AND ob.toolchain = $1
+       AND ob.builder_version < $2
+       AND ob.variant = $VARIANT
+       AND ob.config_variant = $CONFIG
+   )
+   AND NOT EXISTS (
+     SELECT 1 FROM catalog_toolchain_builds nb
+     WHERE nb.package_id = $PKG
+       AND nb.version = $VERSION
+       AND nb.toolchain = $1
+       AND nb.builder_version = $2
+       AND nb.variant = $VARIANT
+       AND nb.config_variant = $CONFIG
+       AND nb.status <> 'error'
+   ))
+  """
+
+  older_identity = fn package_id, version, variant, config_variant ->
+    @older_identity_clause
+    |> String.replace("$PKG", package_id)
+    |> String.replace("$VERSION", version)
+    |> String.replace("$VARIANT", variant)
+    |> String.replace("$CONFIG", config_variant)
+  end
 
   # `@live_row_clause` for one query's candidate columns, `backfill` the SQL
   # boolean for a version only the version backfill nominates. `judge_reopen?`
@@ -2206,8 +2246,10 @@ defmodule Portal.Catalog do
   # window re-queued some 10,900 such rows every week as new builds, ahead of
   # every other build, and they failed again). Only a compile a signal killed
   # (`@killed_compile`) is no verdict and is built again 7 days after its
-  # build ($4). A revoke is a human decision, and only a `builder_version`
-  # bump makes a new identity to build again. Some rows are verdicts no
+  # build ($4). A revoke is a human decision: the backlog never builds the
+  # identity again, and a `builder_version` bump does not either (an
+  # identity with an older row and no verdict at $2 is left out,
+  # `@older_identity_clause`). Some rows are verdicts no
   # longer once they are due (`@reopen_due`:
   # 7 days after their build or last attempt, a day after a transient
   # "could not be judged", never once they have had
@@ -2314,6 +2356,7 @@ defmodule Portal.Catalog do
       )
     )
     AND NOT #{live_row.("e.package_id", "e.version", "v.variant", "'default'", true, "e.backfill")}
+    AND NOT #{older_identity.("e.package_id", "e.version", "v.variant", "'default'")}
   """
 
   # A candidate's `major.minor.patch` as a numeric array, for ordering
@@ -2400,6 +2443,7 @@ defmodule Portal.Catalog do
     AND #{records_config_reads.("d")}
     AND #{default_not_withheld}
     AND NOT #{live_row.("d.package_id", "d.version", "d.variant", "cv.name", true, "false")}
+    AND NOT #{older_identity.("d.package_id", "d.version", "d.variant", "cv.name")}
   """
   @config_variant_candidates_sql String.replace(@config_variant_candidates_template, "$WV", "$18")
   @config_variant_candidates_count_sql String.replace(
@@ -2445,6 +2489,7 @@ defmodule Portal.Catalog do
       LIMIT $WTOP::integer
     ))
     AND NOT #{live_row.("w.package_id", "w.version", "wv.variant", "'default'", true, "false")}
+    AND NOT #{older_identity.("w.package_id", "w.version", "wv.variant", "'default'")}
   """
 
   # `@world_candidates_template` with its two parameters at `variants` and
@@ -2531,6 +2576,16 @@ defmodule Portal.Catalog do
   (`Portal.Catalog.Ingestion`), so it is not wanted again. They rank after
   every new build and every reopen, and the limit applies to them on their
   own, so `Portal.Workers.ToolchainSweep` can give them their share.
+
+  A `builder_version` bump makes nothing new: an identity (variant and
+  config variant included) that has a row of an older builder version and
+  no verdict at `builder_version`, no row there whose status is other than
+  `error`, is left out of every tier, so the bump does not queue every old
+  build again ahead of new releases. Those rows stay as they are (the
+  freeze, `Portal.Toolchains.stale?/1`) and are left to a separate
+  low-priority rebuild. An identity with a verdict at `builder_version`
+  follows the rules above; a version with no row at any version is a new
+  build.
 
   Most wanted first, so a capped sweep builds what projects resolve before
   what nobody asks for: by the package's hex.pm recent downloads, then, within

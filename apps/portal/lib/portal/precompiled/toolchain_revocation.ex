@@ -100,9 +100,10 @@ defmodule Portal.Precompiled.ToolchainRevocation do
 
   It is coarse: it takes every rule-2 pass at revision `n` or later, not
   only those the refinement shipped at `n` made pass, so it also revokes
-  packages every earlier revision passed. And a revoked row is rebuilt only
-  on a `builder_version` bump, like any revocation: a fixed judge at a
-  higher revision does not bring it back. Narrow it with `package:` or
+  packages every earlier revision passed. And a revoked row is not rebuilt,
+  like any revocation: a fixed judge at a higher revision does not bring it
+  back, and a `builder_version` bump does not either (the backlog leaves an
+  identity with an older row alone, `Portal.Catalog.toolchain_backlog/3`). Narrow it with `package:` or
   `rule1_prefix:` where the refinement's reach is known, or use `undo/1`.
 
   ## Safety

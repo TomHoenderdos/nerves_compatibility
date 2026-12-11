@@ -823,11 +823,12 @@ defmodule Portal.Workers.ToolchainSweepTest do
       run!("c", "1.0.0")
       toolchain_row!("c", "1.0.0", :error, finished_at: ago(2 * @day))
       run!("d", "1.0.0")
-      # An older recipe's row is not this builder version's.
+      # An older recipe's row is not this builder version's, and its
+      # identity is frozen: no backlog either.
       toolchain_row!("d", "1.0.0", :pass, builder_version: 0)
 
       assert %{
-               "1.19/28" => %{pass: 1, skipped: 0, error: 1, fail: 1, backlog: 2},
+               "1.19/28" => %{pass: 1, skipped: 0, error: 1, fail: 1, backlog: 1},
                "1.20/29" => %{pass: 0, skipped: 0, error: 0, fail: 0, backlog: 4}
              } = Catalog.toolchain_counts()
     end
