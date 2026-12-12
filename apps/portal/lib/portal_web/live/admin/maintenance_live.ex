@@ -118,6 +118,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
       foreign_priv_enabled: Portal.Settings.get().foreign_priv_enabled,
       relocated_enabled: Portal.Settings.get().relocated_enabled,
       relocate_builds_enabled: Portal.Settings.get().relocate_builds_enabled,
+      rebuild_per_sweep: Portal.Settings.get().rebuild_per_sweep,
       worlds: Portal.Toolchains.worlds(),
       world_top_packages: Portal.Toolchains.world_top_packages(),
       rows: nil
@@ -198,6 +199,21 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           {:noreply,
            socket
            |> put_flash(:info, "World builds turned #{if enabled, do: "on", else: "off"}.")
+           |> load_panels()}
+
+        {:error, reason} ->
+          {:noreply, socket |> put_flash(:error, AdminMessages.error(reason)) |> load_panels()}
+      end
+    end)
+  end
+
+  def handle_event("set_rebuild_per_sweep", params, socket) do
+    as_admin(socket, fn socket, user ->
+      case Portal.Admin.set_rebuild_per_sweep(params["rebuild_per_sweep"], user) do
+        {:ok, setting} ->
+          {:noreply,
+           socket
+           |> put_flash(:info, "Rebuilds per sweep set to #{setting.rebuild_per_sweep}.")
            |> load_panels()}
 
         {:error, reason} ->
@@ -871,6 +887,41 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           Turn on only once every node, toolchain builders included, runs this release.
           Candidates count what the backlog wants, on or off.
         </.setting>
+
+        <div id="rebuild-per-sweep" class="n-mnt-setting">
+          <div class="n-mnt-setting__text">
+            <h3 class="n-mnt-h3">Rebuild of frozen builds</h3>
+            <p class="n-panel__hint">
+              <span id="rebuild-per-sweep-state">
+                <%= if @toolchains.rebuild_per_sweep == 0 do %>
+                  Rebuilds are off.
+                <% else %>
+                  Each sweep queues up to {@toolchains.rebuild_per_sweep} rebuilds.
+                <% end %>
+              </span>
+              Builds of an older builder version (now {@toolchains.builder_version}) with no
+              verdict at this one are built again at priority 9, after all other toolchain work,
+              served builds and the most downloaded first. At most this many wait at once.
+            </p>
+          </div>
+          <.form
+            for={%{}}
+            id="rebuild-per-sweep-form"
+            phx-submit="set_rebuild_per_sweep"
+            class="n-mnt-actions"
+          >
+            <input
+              type="number"
+              name="rebuild_per_sweep"
+              value={@toolchains.rebuild_per_sweep}
+              min="0"
+              max="1000"
+              aria-label="Rebuilds per sweep"
+              class="n-input n-mnt-w-sm"
+            />
+            <button type="submit" class="n-btn n-btn--xs">Save</button>
+          </.form>
+        </div>
 
         <.setting
           id="firmware-world-builds"

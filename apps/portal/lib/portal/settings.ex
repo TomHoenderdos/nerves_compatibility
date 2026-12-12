@@ -27,7 +27,8 @@ defmodule Portal.Settings do
     deterministic_builds_enabled: false,
     foreign_priv_enabled: false,
     relocated_enabled: false,
-    relocate_builds_enabled: false
+    relocate_builds_enabled: false,
+    rebuild_per_sweep: 0
   }
 
   resources do

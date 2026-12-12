@@ -66,7 +66,8 @@ defmodule Portal.Settings.Setting do
         :deterministic_builds_enabled,
         :foreign_priv_enabled,
         :relocated_enabled,
-        :relocate_builds_enabled
+        :relocate_builds_enabled,
+        :rebuild_per_sweep
       ])
 
       upsert?(true)
@@ -155,6 +156,16 @@ defmodule Portal.Settings.Setting do
       allow_nil?(false)
       default(false)
       public?(true)
+    end
+
+    # How many builds a `builder_version` bump froze each toolchain sweep
+    # queues for a rebuild at priority 9 (`Portal.Workers.ToolchainSweep`).
+    # 0 is off.
+    attribute :rebuild_per_sweep, :integer do
+      allow_nil?(false)
+      default(0)
+      public?(true)
+      constraints(min: 0, max: 1000)
     end
 
     # Whether a firmware build asks the worker for the firmware world build

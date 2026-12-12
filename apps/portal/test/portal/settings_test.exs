@@ -51,6 +51,34 @@ defmodule Portal.SettingsTest do
     assert {:error, _} = Settings.save(%{argus_min_severity: "fatal"})
   end
 
+  test "rebuild_per_sweep is 0 until saved, and round-trips" do
+    assert Settings.get().rebuild_per_sweep == 0
+    {:ok, _} = Settings.save(%{rebuild_per_sweep: 50})
+    assert Settings.get().rebuild_per_sweep == 50
+    {:ok, _} = Settings.save(%{argus_timeout_seconds: 120})
+    assert Settings.get().rebuild_per_sweep == 50
+    {:ok, _} = Settings.save(%{rebuild_per_sweep: 0})
+    assert Settings.get().rebuild_per_sweep == 0
+  end
+
+  test "rebuild_per_sweep is refused outside 0..1000" do
+    assert {:error, _} = Settings.save(%{rebuild_per_sweep: -1})
+    assert {:error, _} = Settings.save(%{rebuild_per_sweep: 1001})
+    assert {:ok, _} = Settings.save(%{rebuild_per_sweep: 1000})
+  end
+
+  # An older release upserts the row without the column: the stored pace stays.
+  test "an upsert without rebuild_per_sweep keeps the stored value" do
+    {:ok, _} = Settings.save(%{rebuild_per_sweep: 20})
+
+    {:ok, _} =
+      Portal.Settings.Setting
+      |> Ash.Changeset.for_create(:upsert, %{key: "global", argus_timeout_seconds: 120})
+      |> Ash.create(domain: Settings)
+
+    assert Settings.get().rebuild_per_sweep == 20
+  end
+
   test "host-native builds are off until saved on" do
     refute Settings.get().host_native_enabled
     {:ok, _} = Settings.save(%{host_native_enabled: true})

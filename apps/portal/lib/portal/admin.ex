@@ -710,6 +710,33 @@ defmodule Portal.Admin do
     end
   end
 
+  @doc """
+  Sets `rebuild_per_sweep`: how many builds a `builder_version` bump froze
+  each toolchain sweep queues for a rebuild, at priority 9
+  (`Portal.Workers.ToolchainSweep`). A whole number from 0 (off) to 1000,
+  as an integer or the form's text.
+  """
+  @spec set_rebuild_per_sweep(integer() | String.t(), %{username: String.t()}) ::
+          {:ok, Portal.Settings.Setting.t()} | {:error, :invalid_rebuild_per_sweep | term()}
+  def set_rebuild_per_sweep(value, actor) do
+    with {:ok, n} <- rebuild_per_sweep(value),
+         {:ok, setting} <- Portal.Settings.save(%{rebuild_per_sweep: n}) do
+      Logger.warning("Rebuilds per toolchain sweep set to #{n} by #{actor.username}")
+      {:ok, setting}
+    end
+  end
+
+  defp rebuild_per_sweep(n) when is_integer(n) and n in 0..1000, do: {:ok, n}
+
+  defp rebuild_per_sweep(value) when is_binary(value) do
+    case Integer.parse(String.trim(value)) do
+      {n, ""} -> rebuild_per_sweep(n)
+      _ -> {:error, :invalid_rebuild_per_sweep}
+    end
+  end
+
+  defp rebuild_per_sweep(_value), do: {:error, :invalid_rebuild_per_sweep}
+
   defp remote_mode(mode) when mode in ~w(auto on off), do: {:ok, String.to_existing_atom(mode)}
   defp remote_mode(_mode), do: :error
 

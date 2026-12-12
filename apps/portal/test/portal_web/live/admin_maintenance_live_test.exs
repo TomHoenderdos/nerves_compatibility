@@ -493,6 +493,43 @@ defmodule PortalWeb.AdminMaintenanceLiveTest do
     end
   end
 
+  describe "rebuild pace" do
+    test "the form sets how many frozen builds each sweep queues for a rebuild",
+         %{conn: conn} do
+      {view, _html} = live_maintenance(conn)
+
+      assert Portal.Settings.get().rebuild_per_sweep == 0
+      assert view |> element("#rebuild-per-sweep-state") |> render() =~ "off"
+
+      view |> form("#rebuild-per-sweep-form", %{rebuild_per_sweep: "25"}) |> render_submit()
+      assert Portal.Settings.get().rebuild_per_sweep == 25
+      assert view |> element("#rebuild-per-sweep-state") |> render() =~ "25"
+
+      view |> form("#rebuild-per-sweep-form", %{rebuild_per_sweep: "0"}) |> render_submit()
+      assert Portal.Settings.get().rebuild_per_sweep == 0
+    end
+
+    test "a value outside 0..1000 is refused", %{conn: conn} do
+      {view, _html} = live_maintenance(conn)
+
+      for bad <- ["-1", "1001", "many", ""] do
+        html =
+          view |> form("#rebuild-per-sweep-form", %{rebuild_per_sweep: bad}) |> render_submit()
+
+        assert html =~ "0 to 1000"
+        assert Portal.Settings.get().rebuild_per_sweep == 0
+      end
+    end
+
+    test "a demoted admin cannot set it", %{conn: conn, admin: admin} do
+      {view, _html} = live_maintenance(conn)
+      demote!(admin)
+
+      view |> form("#rebuild-per-sweep-form", %{rebuild_per_sweep: "25"}) |> render_submit()
+      assert Portal.Settings.get().rebuild_per_sweep == 0
+    end
+  end
+
   describe "relocated builds" do
     test "the toggle turns relocated builds on and off", %{conn: conn} do
       {view, _html} = live_maintenance(conn)

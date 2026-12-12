@@ -22,6 +22,9 @@ defmodule PortalWeb.AdminMessages do
   def error(:unknown_package_version),
     do: "hex.pm has no released version of that."
 
+  def error(:invalid_rebuild_per_sweep),
+    do: "Rebuilds per sweep must be a whole number from 0 to 1000."
+
   def error(:no_job), do: "No build job for that request -- nothing to reorder."
 
   def error({:not_adjustable, state}),
