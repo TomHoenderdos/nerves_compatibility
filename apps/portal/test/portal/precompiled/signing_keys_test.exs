@@ -110,7 +110,7 @@ defmodule Portal.Precompiled.SigningKeysTest do
     body = list_envelope(spec(c), [c.i1])
     fake = Portal.Test.FakeHex.start(%{"/signing/latest.json" => {200, body}})
 
-    put_env!(Portal.Precompiled.SigningKeys,
+    merge_env!(Portal.Precompiled.SigningKeys,
       url: String.replace_suffix(fake.base_url, "/api", "") <> "/signing/latest.json"
     )
 
@@ -118,7 +118,7 @@ defmodule Portal.Precompiled.SigningKeysTest do
   end
 
   test "no URL configured: the worker cancels" do
-    put_env!(Portal.Precompiled.SigningKeys, url: nil)
+    merge_env!(Portal.Precompiled.SigningKeys, url: nil)
     assert {:cancel, :no_signing_keys_url} = Portal.Workers.SigningKeysFetch.perform(%Oban.Job{})
   end
 
@@ -252,7 +252,7 @@ defmodule Portal.Precompiled.SigningKeysTest do
     test "nothing when the tiered served root's intermediate keys do not sign the newest", c do
       store_list!(list_envelope(spec(c), [p256_key()]))
       assert {:error, msg} = SigningKeys.served(c.root, c.now)
-      assert msg =~ "signature"
+      assert msg =~ "no stored signing key list verifies"
     end
 
     test "nothing once the newest has expired", c do
@@ -284,7 +284,7 @@ defmodule Portal.Precompiled.SigningKeysTest do
     defp serve(answers, path \\ "/signing/latest.json") do
       fake = Portal.Test.FakeHex.start(answers)
       url = String.replace_suffix(fake.base_url, "/api", "") <> path
-      put_env!(Portal.Precompiled.SigningKeys, url: url)
+      merge_env!(Portal.Precompiled.SigningKeys, url: url)
     end
 
     test "checks under the served root: an older list is refused", c do
@@ -313,6 +313,261 @@ defmodule Portal.Precompiled.SigningKeysTest do
 
       serve(%{"/signing/latest.json" => {200, list_envelope(spec(c, %{version: 2}), [c.i1])}})
       assert {:error, _} = Portal.Workers.SigningKeysFetch.perform(%Oban.Job{})
+    end
+  end
+
+  describe "under a tiered root, a stored list counts only when its intermediate keys sign it" do
+    @max_version 9_223_372_036_854_775_807
+
+    defp refused_versions do
+      for row <- Ash.read!(SigningKeyList, domain: Portal.Precompiled),
+          row.refused_at != nil,
+          do: row.version
+    end
+
+    test "a list pinned at 2^63 - 1 in migration mode gives way to the first honest list", c do
+      bogus = list_envelope(spec(c, %{version: @max_version}), [p256_key()])
+      assert {:ok, :stored} = SigningKeys.store(bogus, legacy_root(c), c.now)
+
+      honest = list_envelope(spec(c), [c.i1])
+      assert {:ok, :stored} = SigningKeys.store(honest, c.root, c.now)
+      assert {:ok, %SigningKeyList{body: ^honest}} = SigningKeys.served(c.root, c.now)
+      assert {:ok, %{version: 3}} = SigningKeys.newest_verified(c.root)
+      assert refused_versions() == [@max_version]
+    end
+
+    test "an unsigned row at the same version gives way; a lower one stays, counting for nothing",
+         c do
+      legacy = legacy_root(c)
+      low = list_envelope(spec(c, %{version: 2}), [p256_key()])
+      same = list_envelope(spec(c, %{keys: [{p256_key(), "active"}]}), [p256_key()])
+      {:ok, :stored} = SigningKeys.store(low, legacy, c.now)
+      {:ok, :stored} = SigningKeys.store(same, legacy, c.now)
+
+      honest = list_envelope(spec(c), [c.i1])
+      assert {:ok, :stored} = SigningKeys.store(honest, c.root, c.now)
+      assert refused_versions() == [3]
+      assert {:ok, %SigningKeyList{body: ^honest}} = SigningKeys.served(c.root, c.now)
+    end
+
+    test "a list that does not verify refuses nothing", c do
+      store_list!(list_envelope(spec(c, %{version: 9}), [p256_key()]))
+      bad = list_envelope(spec(c, %{version: 10}), [c.s1])
+      assert {:error, msg} = SigningKeys.store(bad, c.root, c.now)
+      assert msg =~ "signature"
+      assert refused_versions() == []
+    end
+
+    test "rollback is checked against the newest list that verifies, never a refused row", c do
+      {:ok, :stored} = SigningKeys.store(list_envelope(spec(c), [c.i1]), c.root, c.now)
+      store_list!(list_envelope(spec(c, %{version: 9}), [p256_key()]))
+
+      assert {:error, msg} =
+               SigningKeys.store(list_envelope(spec(c, %{version: 2}), [c.i1]), c.root, c.now)
+
+      assert msg =~ "older than 3"
+      assert refused_versions() == [9]
+
+      assert {:ok, :stored} =
+               SigningKeys.store(list_envelope(spec(c, %{version: 4}), [c.i1]), c.root, c.now)
+
+      assert refused_versions() == [9]
+      assert {:ok, %{version: 4}} = SigningKeys.newest_verified(c.root)
+    end
+
+    test "rows that verify are never refused", c do
+      {:ok, :stored} = SigningKeys.store(list_envelope(spec(c), [c.i1]), c.root, c.now)
+
+      {:ok, :stored} =
+        SigningKeys.store(list_envelope(spec(c, %{version: 4}), [c.i1]), c.root, c.now)
+
+      assert refused_versions() == []
+    end
+
+    test "the same version and payload signed again by the served intermediate key replaces an unsigned body",
+         c do
+      store_list!(list_envelope(spec(c), [p256_key()]))
+      resigned = list_envelope(spec(c), [c.i1])
+      assert {:ok, :stored} = SigningKeys.store(resigned, c.root, c.now)
+      assert {:ok, %SigningKeyList{body: ^resigned}} = SigningKeys.served(c.root, c.now)
+      assert {:ok, :unchanged} = SigningKeys.store(resigned, c.root, c.now)
+    end
+
+    test "served/2 skips an unsigned newer row and serves the newest that verifies", c do
+      honest = list_envelope(spec(c), [c.i1])
+      {:ok, :stored} = SigningKeys.store(honest, c.root, c.now)
+      store_list!(list_envelope(spec(c, %{version: 9}), [p256_key()]))
+      assert {:ok, %SigningKeyList{body: ^honest}} = SigningKeys.served(c.root, c.now)
+      assert {:ok, %{version: 3}} = SigningKeys.newest_verified(c.root)
+    end
+
+    test "under a legacy root nothing changes: the newest row counts", c do
+      legacy = legacy_root(c)
+
+      {:ok, :stored} =
+        SigningKeys.store(list_envelope(spec(c, %{version: 9}), [p256_key()]), legacy, c.now)
+
+      assert {:error, msg} =
+               SigningKeys.store(list_envelope(spec(c), [c.i1]), legacy, c.now)
+
+      assert msg =~ "older than 9"
+      assert refused_versions() == []
+    end
+
+    test "Health warns while a refused or an unverifiable row exists", c do
+      warnings = fn ->
+        for {:warning, w} <- Portal.Precompiled.Health.status(c.now).problems, do: w
+      end
+
+      assert Enum.filter(warnings.(), &(&1 =~ "signing key list")) == []
+
+      store_list!(list_envelope(spec(c, %{version: 9}), [p256_key()]))
+      assert Enum.any?(warnings.(), &(&1 =~ "version 9 does not verify"))
+
+      {:ok, :stored} =
+        SigningKeys.store(list_envelope(spec(c, %{version: 9}), [c.i1]), c.root, c.now)
+
+      assert Enum.any?(warnings.(), &(&1 =~ "refused signing key list version 9"))
+      refute Enum.any?(warnings.(), &(&1 =~ "does not verify"))
+    end
+  end
+
+  describe "bounds" do
+    test "parse refuses a version of 2^63 or more; 2^63 - 1 parses", c do
+      too_big = list_envelope(spec(c, %{version: 9_223_372_036_854_775_808}), [c.i1])
+      assert {:error, "signing key list version too large"} = SigningKeys.parse(too_big)
+
+      max = list_envelope(spec(c, %{version: 9_223_372_036_854_775_807}), [c.i1])
+      assert {:ok, %{version: 9_223_372_036_854_775_807}} = SigningKeys.parse(max)
+    end
+
+    test "an insert error is one line, with no stack trace" do
+      {:error, error} =
+        SigningKeyList
+        |> Ash.Changeset.for_create(:create, %{version: nil})
+        |> Ash.create(domain: Portal.Precompiled)
+
+      line = SigningKeys.one_line(error)
+      refute line =~ "\n"
+      refute line =~ "Bread Crumbs"
+      assert line =~ "version"
+    end
+
+    test "the worker gives up after 60 seconds" do
+      assert Portal.Workers.SigningKeysFetch.timeout(%Oban.Job{}) == 60_000
+    end
+  end
+
+  describe "fetch limits" do
+    defmodule Server do
+      @moduledoc false
+      @behaviour Plug
+      import Plug.Conn
+
+      @impl Plug
+      def init(opts), do: opts
+
+      @impl Plug
+      def call(conn, %{mode: :chunks, test: test, chunk: chunk, count: count}) do
+        conn = send_chunked(conn, 200)
+
+        result =
+          Enum.reduce_while(1..count, 0, fn _, sent ->
+            case chunk(conn, chunk) do
+              {:ok, _} -> {:cont, sent + 1}
+              {:error, _} -> {:halt, {:closed, sent}}
+            end
+          end)
+
+        send(test, {:server, result})
+        conn
+      end
+
+      def call(conn, %{mode: :trickle}) do
+        conn = send_chunked(conn, 200)
+
+        Enum.reduce_while(1..1_000, conn, fn _, conn ->
+          Process.sleep(100)
+
+          case chunk(conn, " ") do
+            {:ok, conn} -> {:cont, conn}
+            {:error, _} -> {:halt, conn}
+          end
+        end)
+      end
+
+      def call(conn, %{mode: :redirect, test: test}) do
+        send(test, {:server, conn.request_path})
+
+        conn
+        |> put_resp_header("location", "/signing/elsewhere.json")
+        |> send_resp(302, "")
+      end
+
+      def call(conn, %{mode: :gzip, body: body}) do
+        conn
+        |> put_resp_content_type("application/json")
+        |> put_resp_header("content-encoding", "gzip")
+        |> send_resp(200, :zlib.gzip(body))
+      end
+    end
+
+    defp server!(opts) do
+      {:ok, pid} =
+        start_supervised(
+          {Bandit,
+           plug: {Server, Map.put(opts, :test, self())},
+           scheme: :http,
+           ip: {127, 0, 0, 1},
+           port: 0,
+           startup_log: false}
+        )
+
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+
+      merge_env!(Portal.Precompiled.SigningKeys,
+        url: "http://127.0.0.1:#{port}/signing/latest.json"
+      )
+    end
+
+    test "a plain http URL is refused unless the test config allows it", c do
+      body = list_envelope(spec(c), [c.i1])
+      fake = Portal.Test.FakeHex.start(%{"/signing/latest.json" => {200, body}})
+      url = String.replace_suffix(fake.base_url, "/api", "") <> "/signing/latest.json"
+      merge_env!(Portal.Precompiled.SigningKeys, url: url, allow_http: false)
+      assert {:error, "signing key list URL must be https"} = SigningKeys.fetch_and_store()
+      assert Portal.Test.FakeHex.requests(fake) == []
+      assert {:error, _} = Portal.Workers.SigningKeysFetch.perform(%Oban.Job{})
+    end
+
+    test "a body past the size cap stops the transfer early" do
+      server!(%{mode: :chunks, chunk: String.duplicate(" ", 16_384), count: 4_096})
+      assert {:error, "signing key list too large"} = SigningKeys.fetch_and_store()
+      assert_receive {:server, {:closed, sent}}, 5_000
+      assert sent < 4_096
+    end
+
+    test "a 302 is refused, never followed" do
+      server!(%{mode: :redirect})
+      assert {:error, "signing key list fetch: HTTP 302"} = SigningKeys.fetch_and_store()
+      assert_receive {:server, "/signing/latest.json"}
+      refute_receive {:server, _}, 200
+      assert SigningKeys.newest_row() == nil
+    end
+
+    test "a gzip body is never inflated: it is malformed", c do
+      server!(%{mode: :gzip, body: list_envelope(spec(c), [c.i1])})
+      assert {:error, "signing key list malformed"} = SigningKeys.fetch_and_store()
+      assert SigningKeys.newest_row() == nil
+    end
+
+    test "a body that trickles in past the deadline is refused" do
+      server!(%{mode: :trickle})
+      merge_env!(Portal.Precompiled.SigningKeys, deadline_ms: 500)
+      started = System.monotonic_time(:millisecond)
+      assert {:error, msg} = SigningKeys.fetch_and_store()
+      assert msg =~ "deadline"
+      assert System.monotonic_time(:millisecond) - started < 3_000
     end
   end
 end

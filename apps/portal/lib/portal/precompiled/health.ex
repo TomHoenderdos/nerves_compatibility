@@ -4,14 +4,17 @@ defmodule Portal.Precompiled.Health do
   expiry (a warning below 90 days, an error below 30), and whether the
   loaded batch keys meet its batch role (an error below the threshold, a
   warning for a loaded key the role does not name, which is expected only
-  while a new batch key is introduced). The admin Overview shows it.
+  while a new batch key is introduced). Under a tiered root, a warning per
+  stored signing key list that is refused or that its intermediate keys do
+  not sign (`Portal.Precompiled.SigningKeys.health/2`). The admin Overview
+  shows it.
 
   `candidate/2` runs the same checks on a root not yet committed, the next
   version: it must follow the served root, carry `issued`, live at most 400
   days, not lower `min_signing_keys_version`, and accept the loaded keys. Run it over rpc on the web host before
   a new root is published.
   """
-  alias Portal.Precompiled.{Keys, Root, Roots}
+  alias Portal.Precompiled.{Keys, Root, Roots, SigningKeys}
 
   @warn_days 90
   @error_days 30
@@ -30,7 +33,11 @@ defmodule Portal.Precompiled.Health do
   def status(now \\ DateTime.utc_now()) do
     case Roots.latest() do
       {:ok, version, _bytes, root} ->
-        report(version, root, expiry(version, root, now) ++ keys(version, root))
+        report(
+          version,
+          root,
+          expiry(version, root, now) ++ keys(version, root) ++ SigningKeys.health(root, version)
+        )
 
       {:error, why} ->
         report(nil, nil, [{:error, "no served root: " <> why}])
@@ -64,7 +71,8 @@ defmodule Portal.Precompiled.Health do
         root,
         follows ++
           min_version(served, root) ++
-          dates(root, now) ++ expiry(version, root, now) ++ keys(version, root)
+          dates(root, now) ++
+          expiry(version, root, now) ++ keys(version, root) ++ SigningKeys.health(root, version)
       )
     else
       {:error, why} when is_binary(why) -> report(nil, nil, [{:error, "no served root: " <> why}])

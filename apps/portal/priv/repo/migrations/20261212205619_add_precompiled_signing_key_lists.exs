@@ -2,8 +2,8 @@ defmodule Portal.Repo.Migrations.AddPrecompiledSigningKeyLists do
   @moduledoc """
   `precompiled_signing_key_lists`: each signing key list version this portal
   fetched and checked (`Portal.Precompiled.SigningKeyList`). Add-only: a new
-  table and its unique index on `version`; the release before this one never
-  reads it.
+  table and a unique index on `version` among the rows not refused; the
+  release before this one never reads it.
   """
 
   use Ecto.Migration
@@ -16,6 +16,7 @@ defmodule Portal.Repo.Migrations.AddPrecompiledSigningKeyLists do
       add(:expires_at, :utc_datetime_usec, null: false)
       add(:body, :binary, null: false)
       add(:payload, :binary, null: false)
+      add(:refused_at, :utc_datetime_usec)
 
       add(:inserted_at, :utc_datetime_usec,
         null: false,
@@ -25,7 +26,8 @@ defmodule Portal.Repo.Migrations.AddPrecompiledSigningKeyLists do
 
     create(
       unique_index(:precompiled_signing_key_lists, [:version],
-        name: "precompiled_signing_key_lists_unique_version_index"
+        name: "precompiled_signing_key_lists_unique_version_index",
+        where: "refused_at IS NULL"
       )
     )
   end
@@ -33,7 +35,8 @@ defmodule Portal.Repo.Migrations.AddPrecompiledSigningKeyLists do
   def down do
     drop_if_exists(
       unique_index(:precompiled_signing_key_lists, [:version],
-        name: "precompiled_signing_key_lists_unique_version_index"
+        name: "precompiled_signing_key_lists_unique_version_index",
+        where: "refused_at IS NULL"
       )
     )
 

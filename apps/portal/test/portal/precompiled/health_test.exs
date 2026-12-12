@@ -1,5 +1,5 @@
 defmodule Portal.Precompiled.HealthTest do
-  use ExUnit.Case, async: false
+  use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledTrust
   alias Portal.Precompiled.{Health, Keys}

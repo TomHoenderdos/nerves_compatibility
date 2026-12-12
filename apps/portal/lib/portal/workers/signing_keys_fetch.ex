@@ -14,6 +14,10 @@ defmodule Portal.Workers.SigningKeysFetch do
   require Logger
   alias Portal.Precompiled.SigningKeys
 
+  # Above the fetch's own deadline; the next cron run tries again.
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.seconds(60)
+
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
     case SigningKeys.fetch_and_store() do

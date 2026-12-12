@@ -73,6 +73,18 @@
       "type": "binary"
     },
     {
+      "allow_nil?": true,
+      "default": "nil",
+      "generated?": false,
+      "precision": null,
+      "primary_key?": false,
+      "references": null,
+      "scale": null,
+      "size": null,
+      "source": "refused_at",
+      "type": "utc_datetime_usec"
+    },
+    {
       "allow_nil?": false,
       "default": "fragment(\"(now() AT TIME ZONE 'utc')\")",
       "generated?": false,
@@ -91,7 +103,7 @@
   "custom_indexes": [],
   "custom_statements": [],
   "has_create_action": true,
-  "hash": "C98F6E74F72B5E3DA6B63790C839E212BD5881D79A41E1D2F4657E61FE2314E0",
+  "hash": "78D00F772D01625AD5724F130FF87A9C61E1D40BA04D6F3E1A9BD55C9D4E1C57",
   "identities": [
     {
       "all_tenants?": false,
@@ -105,7 +117,7 @@
       ],
       "name": "unique_version",
       "nils_distinct?": true,
-      "where": null
+      "where": "refused_at IS NULL"
     }
   ],
   "multitenancy": {

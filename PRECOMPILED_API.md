@@ -213,9 +213,10 @@ does not exist (`cache-control: no-store`).
 ### GET /api/precompiled/keys/signing.json
 
 Returns the signing key list: which keys may sign batches. The portal
-fetches it every 15 minutes from where the list is published, checks it and
-stores each new version exactly as fetched; this route serves the newest, the
-same bytes. See Trust.
+fetches it every 15 minutes over https from where the list is published,
+checks it and stores each new version exactly as fetched; this route serves
+the newest that the served root's intermediate keys sign, the same bytes.
+See Trust.
 
 Response: a signed envelope, signed by the root's `intermediate` role over
 `precompiled-signing-keys\n` followed by the payload bytes, wrapping:
@@ -250,9 +251,9 @@ Status codes:
 
 - `200` — the newest list
 - `304` — `If-None-Match` names the current bytes
-- `503` — no list a client would accept: none fetched yet, or the newest has
-  expired, is below the root's `min_signing_keys_version`, or is not signed
-  by the served root's intermediate keys (`cache-control: no-store`)
+- `503` — no list a client would accept: none fetched yet, none signed by
+  the served root's intermediate keys, or the newest they sign has expired or
+  is below the root's `min_signing_keys_version` (`cache-control: no-store`)
 
 Cache headers as for `root.json`: an `etag` of the SHA256 of the envelope
 bytes and `cache-control: public, max-age=60, must-revalidate`. Like the
