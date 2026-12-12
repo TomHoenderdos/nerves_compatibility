@@ -201,7 +201,7 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
         roles: %{"root" => {ids, 1}, "batch" => {ids, 1}}
       })
 
-    JSON.encode!(Envelope.sign(payload, Enum.map(keys, &{&1.keyid, &1.private})))
+    JSON.encode!(Envelope.sign_legacy(payload, Enum.map(keys, &{&1.keyid, &1.private})))
   end
 
   defp write_batch!(dir, key, manifests) do
@@ -216,7 +216,7 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
 
     File.write!(
       Path.join(dir, "batch.json"),
-      JSON.encode!(Envelope.sign(batch, [{key.keyid, key.private}]))
+      JSON.encode!(Envelope.sign_legacy(batch, [{key.keyid, key.private}]))
     )
   end
 

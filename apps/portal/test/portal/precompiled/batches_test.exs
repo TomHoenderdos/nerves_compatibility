@@ -49,8 +49,8 @@ defmodule Portal.Precompiled.BatchesTest do
       assert {:ok, batch} = Batches.build_and_sign()
       env = batch |> Batches.envelope() |> JSON.decode!()
       assert Enum.map(env["signatures"], & &1["keyid"]) == [key.keyid, next.keyid]
-      assert {:ok, _} = Envelope.verify(env, %{key.keyid => key.public}, 1)
-      assert {:ok, _} = Envelope.verify(env, %{next.keyid => next.public}, 1)
+      assert {:ok, _} = Envelope.verify_legacy(env, %{key.keyid => key.public}, 1)
+      assert {:ok, _} = Envelope.verify_legacy(env, %{next.keyid => next.public}, 1)
     end
 
     # A key the served root does not name signs nothing.
@@ -107,7 +107,7 @@ defmodule Portal.Precompiled.BatchesTest do
     assert batch.manifest_count == 1
 
     assert {:ok, payload} =
-             Envelope.verify(Batches.envelope(batch), %{key.keyid => key.public}, 1)
+             Envelope.verify_legacy(Batches.envelope(batch), %{key.keyid => key.public}, 1)
 
     doc = JSON.decode!(payload)
     assert doc["version"] == 1 and doc["sequence"] == 1
@@ -728,7 +728,10 @@ defmodule Portal.Precompiled.BatchesTest do
 
       ingest_with_artifact()
       {:ok, batch} = Batches.build_and_sign()
-      {:ok, payload} = Envelope.verify(Batches.envelope(batch), %{key.keyid => key.public}, 1)
+
+      {:ok, payload} =
+        Envelope.verify_legacy(Batches.envelope(batch), %{key.keyid => key.public}, 1)
+
       doc = JSON.decode!(payload)
       assert doc["content"] == ["https://cdn.example", "https://mirror.example/p"]
       assert doc["version"] == 1

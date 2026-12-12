@@ -57,7 +57,7 @@ defmodule Portal.Precompiled.Root do
     with {:ok, bytes} <- Base.url_decode64(p, padding: false),
          {:ok, %{} = root} <- JSON.decode(bytes),
          {:ok, {keys, t}} <- role_keys(root, "root"),
-         {:ok, ^bytes} <- Envelope.verify(env, keys, t) do
+         {:ok, ^bytes} <- Envelope.verify_legacy(env, keys, t) do
       {:ok, root, bytes}
     else
       _ -> :error
@@ -76,7 +76,7 @@ defmodule Portal.Precompiled.Root do
   def follows(env, %{"version" => cv} = current) when is_integer(cv) do
     with {:ok, %{"version" => v} = root, bytes} when is_integer(v) and v > cv <- verify_self(env),
          {:ok, {keys, t}} <- role_keys(current, "root"),
-         {:ok, ^bytes} <- Envelope.verify(env, keys, t) do
+         {:ok, ^bytes} <- Envelope.verify_legacy(env, keys, t) do
       {:ok, root, bytes}
     else
       _ -> :error

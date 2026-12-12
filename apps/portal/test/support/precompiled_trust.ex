@@ -11,6 +11,51 @@ defmodule Portal.PrecompiledTrust do
   @doc "A new Ed25519 key, `%{keyid, public, private}`."
   def key, do: Keys.generate()
 
+  @doc "A new P-256 key: `%{type, keyid, public (91-byte DER), point, private}`."
+  def p256_key do
+    {point, private} = :crypto.generate_key(:ecdh, :secp256r1)
+    der = Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200") <> point
+
+    %{
+      type: "ecdsa-p256-sha256",
+      keyid: Keys.keyid_of(der),
+      public: der,
+      point: point,
+      private: private
+    }
+  end
+
+  @doc "A key's entry in a document's `keys` map, for either key type."
+  def entry(%{type: "ecdsa-p256-sha256", public: der}),
+    do: %{"type" => "ecdsa-p256-sha256", "public" => Base.url_encode64(der, padding: false)}
+
+  def entry(%{public: pub}),
+    do: %{"type" => "ed25519", "public" => Base.url_encode64(pub, padding: false)}
+
+  @doc "A document's `keys` map for `keys`."
+  def entries(keys), do: Map.new(keys, &{&1.keyid, entry(&1)})
+
+  @doc "An envelope map: each key signs `prefix(kind) <> payload` (`kind` :none: no prefix)."
+  def sign_kind(payload, keys, kind) do
+    prefix = if kind == :none, do: "", else: Envelope.prefix(kind)
+
+    Envelope.wrap(
+      payload,
+      for k <- keys do
+        sig =
+          case k do
+            %{type: "ecdsa-p256-sha256", private: p} ->
+              :crypto.sign(:ecdsa, :sha256, prefix <> payload, [p, :secp256r1])
+
+            %{private: p} ->
+              :crypto.sign(:eddsa, :none, prefix <> payload, [p, :ed25519])
+          end
+
+        %{"keyid" => k.keyid, "sig" => Base.url_encode64(sig, padding: false)}
+      end
+    )
+  end
+
   @roles [
     {"root", :root, :root_threshold},
     {"batch", :batch, :batch_threshold},
@@ -49,7 +94,10 @@ defmodule Portal.PrecompiledTrust do
 
   @doc "The JSON bytes of an envelope over `payload`, one signature per key in `signers`."
   def envelope(payload, signers),
-    do: payload |> Envelope.sign(Enum.map(signers, &{&1.keyid, &1.private})) |> JSON.encode!()
+    do:
+      payload
+      |> Envelope.sign_legacy(Enum.map(signers, &{&1.keyid, &1.private}))
+      |> JSON.encode!()
 
   @doc "`root_payload(spec)` signed by `signers`, as JSON bytes."
   def root_envelope(spec, signers), do: envelope(root_payload(spec), signers)

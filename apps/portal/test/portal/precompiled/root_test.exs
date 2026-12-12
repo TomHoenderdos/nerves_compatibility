@@ -16,8 +16,8 @@ defmodule Portal.Precompiled.RootTest do
 
     assert doc["roles"]["root"] == %{"keyids" => [key.keyid], "threshold" => 1}
     assert doc["roles"]["batch"] == %{"keyids" => [key.keyid], "threshold" => 1}
-    env = Envelope.sign(payload, [{key.keyid, key.private}])
-    assert {:ok, ^payload} = Envelope.verify(env, %{key.keyid => key.public}, 1)
+    env = Envelope.sign_legacy(payload, [{key.keyid, key.private}])
+    assert {:ok, ^payload} = Envelope.verify_legacy(env, %{key.keyid => key.public}, 1)
   end
 
   test "the test builder's one-key shape is the many-key shape with one key" do
@@ -88,9 +88,13 @@ defmodule Portal.Precompiled.RootTest do
       payload = Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
 
       assert {:ok, %{"version" => 1}, ^payload} =
-               Root.verify_self(JSON.encode!(Envelope.sign(payload, [{key.keyid, key.private}])))
+               Root.verify_self(
+                 JSON.encode!(Envelope.sign_legacy(payload, [{key.keyid, key.private}]))
+               )
 
-      assert :error = Root.verify_self(Envelope.sign(payload, [{other.keyid, other.private}]))
+      assert :error =
+               Root.verify_self(Envelope.sign_legacy(payload, [{other.keyid, other.private}]))
+
       assert :error = Root.verify_self("not json")
     end
 
@@ -111,8 +115,8 @@ defmodule Portal.Precompiled.RootTest do
           roles: %{"root" => {[next.keyid], 1}, "batch" => {[next.keyid], 1}}
         })
 
-      both = Envelope.sign(v2, [{key.keyid, key.private}, {next.keyid, next.private}])
-      only_new = Envelope.sign(v2, [{next.keyid, next.private}])
+      both = Envelope.sign_legacy(v2, [{key.keyid, key.private}, {next.keyid, next.private}])
+      only_new = Envelope.sign_legacy(v2, [{next.keyid, next.private}])
 
       # Expiry is not part of the chain: v2 expired in 2020 and still follows.
       assert {:ok, %{"version" => 2}, ^v2} = Root.follows(both, current)

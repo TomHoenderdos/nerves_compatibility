@@ -27,7 +27,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
 
     env2 = dir |> Path.join("root2.json") |> File.read!() |> JSON.decode!()
     # Chains from root 1: signed by the key root 1's root role names.
-    assert {:ok, payload2} = Envelope.verify(env2, %{online.keyid => online.public}, 1)
+    assert {:ok, payload2} = Envelope.verify_legacy(env2, %{online.keyid => online.public}, 1)
     root2 = JSON.decode!(payload2)
     assert root2["version"] == 2
     assert [offline_id] = root2["roles"]["offline"]["keyids"]
@@ -48,12 +48,12 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     assert_received {:mix_shell, :info, ["offline.json sequence " <> _]}
     {:ok, off_public} = Base.url_decode64(public, padding: false)
     off_env = bundle |> Path.join("offline.json") |> File.read!() |> JSON.decode!()
-    assert {:ok, off_payload} = Envelope.verify(off_env, %{offline_id => off_public}, 1)
+    assert {:ok, off_payload} = Envelope.verify_legacy(off_env, %{offline_id => off_public}, 1)
     assert %{"kind" => "offline"} = JSON.decode!(off_payload)
     assert {:ok, _} = Offline.verify(off_env, root2)
     # The online key alone does not make an offline document.
     assert {:error, :below_threshold} =
-             Envelope.verify(off_env, %{online.keyid => online.public}, 1)
+             Envelope.verify_legacy(off_env, %{online.keyid => online.public}, 1)
   end
 
   test "--root must be the current root: an older one is refused as stale",
@@ -473,7 +473,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
   defp write_env!(path, payload, signers) do
     File.write!(
       path,
-      JSON.encode!(Envelope.sign(payload, Enum.map(signers, &{&1.keyid, &1.private})))
+      JSON.encode!(Envelope.sign_legacy(payload, Enum.map(signers, &{&1.keyid, &1.private})))
     )
   end
 

@@ -930,7 +930,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       assert get_resp_header(resp, "etag") == [~s("#{expected_sha}")]
 
       assert {:ok, payload} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  JSON.decode!(raw),
                  %{key.keyid => key.public},
                  1
@@ -1011,7 +1011,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       resp = conn |> get("/api/precompiled/batch.json")
 
       assert {:ok, payload} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  json_response(resp, 200),
                  %{key.keyid => key.public},
                  1
@@ -1026,7 +1026,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
       hist_resp = get(conn, "/api/precompiled/batches/#{b1.sequence}.json")
       hist = json_response(hist_resp, 200)
       assert_documented_response(hist_resp, "getBatch")
-      assert {:ok, p1} = Portal.Precompiled.Envelope.verify(hist, %{key.keyid => key.public}, 1)
+
+      assert {:ok, p1} =
+               Portal.Precompiled.Envelope.verify_legacy(hist, %{key.keyid => key.public}, 1)
+
       assert JSON.decode!(p1)["sequence"] == b1.sequence
       missing = get(conn, "/api/precompiled/batches/999.json")
       assert response(missing, 404)
@@ -1044,7 +1047,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       resp = build_conn() |> get("/api/precompiled/batch.json")
 
       {:ok, payload} =
-        Portal.Precompiled.Envelope.verify(
+        Portal.Precompiled.Envelope.verify_legacy(
           json_response(resp, 200),
           %{key.keyid => key.public},
           1
@@ -1285,7 +1288,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       kept = build_conn() |> get("/api/precompiled/batches/#{b2.sequence}.json")
 
       assert {:ok, p2} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  json_response(kept, 200),
                  %{key.keyid => key.public},
                  1
@@ -1296,7 +1299,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       latest = build_conn() |> get("/api/precompiled/batch.json")
 
       assert {:ok, pl} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  json_response(latest, 200),
                  %{key.keyid => key.public},
                  1

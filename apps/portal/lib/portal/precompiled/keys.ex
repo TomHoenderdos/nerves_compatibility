@@ -20,6 +20,11 @@ defmodule Portal.Precompiled.Keys do
   def keyid(public) when byte_size(public) == 32,
     do: Base.encode16(:crypto.hash(:sha256, public), case: :lower)
 
+  @doc "Lowercase hex SHA-256 of key bytes of any length (a P-256 key's 91-byte DER)."
+  @spec keyid_of(binary()) :: String.t()
+  def keyid_of(bytes) when is_binary(bytes),
+    do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
   @spec write!(Path.t(), t()) :: :ok
   # sobelow_skip ["Traversal.FileModule"]
   # Path and directory come from PRECOMPILED_SIGNING_KEY config, not a request.

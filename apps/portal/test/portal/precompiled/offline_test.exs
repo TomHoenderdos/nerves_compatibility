@@ -196,7 +196,7 @@ defmodule Portal.Precompiled.OfflineTest do
     test "a trusted root that does not verify under itself is refused", %{tmp_dir: dir, key: key} do
       other = Keys.generate()
       payload = Portal.PrecompiledTrust.payload(key.keyid, key.public, ~U[2030-01-01 00:00:00Z])
-      bad = JSON.encode!(Envelope.sign(payload, [{other.keyid, other.private}]))
+      bad = JSON.encode!(Envelope.sign_legacy(payload, [{other.keyid, other.private}]))
 
       assert {:error, "the trusted root does not verify under itself"} =
                Offline.check_bundle(dir, bad)
@@ -315,14 +315,18 @@ defmodule Portal.Precompiled.OfflineTest do
     end
 
     test "a signed document of another kind is refused", %{offline: offline, root: root} do
-      env = Envelope.sign(JSON.encode!(%{"kind" => "batch"}), [{offline.keyid, offline.private}])
+      env =
+        Envelope.sign_legacy(JSON.encode!(%{"kind" => "batch"}), [
+          {offline.keyid, offline.private}
+        ])
+
       assert {:error, "offline.json is not an offline document"} = Offline.verify(env, root)
     end
   end
 
   defp offline_env(key, sha) do
     payload = Offline.payload(%{"manifests" => %{"recon" => sha}}, 1, ~U[2026-11-09 00:00:00Z])
-    Envelope.sign(payload, [{key.keyid, key.private}])
+    Envelope.sign_legacy(payload, [{key.keyid, key.private}])
   end
 
   defp root_map(version, expires, online, offline) do
@@ -353,7 +357,7 @@ defmodule Portal.Precompiled.OfflineTest do
         roles: %{"root" => {ids, 1}, "batch" => {ids, 1}}
       })
 
-    JSON.encode!(Envelope.sign(payload, Enum.map(signers, &{&1.keyid, &1.private})))
+    JSON.encode!(Envelope.sign_legacy(payload, Enum.map(signers, &{&1.keyid, &1.private})))
   end
 
   # A root envelope with a key set per role (`root`, `batch`, `offline` when
@@ -370,7 +374,7 @@ defmodule Portal.Precompiled.OfflineTest do
           Map.new(roles, fn {name, ks} -> {to_string(name), {Enum.map(ks, & &1.keyid), 1}} end)
       })
 
-    JSON.encode!(Envelope.sign(payload, Enum.map(signers, &{&1.keyid, &1.private})))
+    JSON.encode!(Envelope.sign_legacy(payload, Enum.map(signers, &{&1.keyid, &1.private})))
   end
 
   defp write_batch!(dir, key, maps, expires \\ "2026-11-16T00:00:00Z") do
@@ -390,7 +394,7 @@ defmodule Portal.Precompiled.OfflineTest do
 
     File.write!(
       Path.join(dir, "batch.json"),
-      JSON.encode!(Envelope.sign(batch, [{key.keyid, key.private}]))
+      JSON.encode!(Envelope.sign_legacy(batch, [{key.keyid, key.private}]))
     )
   end
 

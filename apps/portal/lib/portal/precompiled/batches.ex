@@ -246,7 +246,7 @@ defmodule Portal.Precompiled.Batches do
       |> put_release_index(release_index)
       |> JSON.encode!()
 
-    envelope = Envelope.sign(payload, Enum.map(keys, &{&1.keyid, &1.private}))
+    envelope = Envelope.sign_legacy(payload, Enum.map(keys, &{&1.keyid, &1.private}))
     %{"signatures" => signatures} = envelope
 
     changeset =
@@ -262,7 +262,7 @@ defmodule Portal.Precompiled.Batches do
     # One transaction: once a client can see the batch, every sha it names is
     # servable by sha, and a batch whose insert fails leaves no refs behind.
     result =
-      case Envelope.verify(envelope, named, threshold) do
+      case Envelope.verify_legacy(envelope, named, threshold) do
         {:ok, ^payload} ->
           Portal.Repo.transaction(fn ->
             store(sequence, manifests, systems, release_index, changeset)

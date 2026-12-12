@@ -50,7 +50,7 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
     sequence = System.os_time(:second)
     Mix.shell().info("signing offline.json sequence #{sequence}, batch issued #{batch["issued"]}")
     payload = Offline.payload(batch, sequence, DateTime.utc_now())
-    env = Envelope.sign(payload, [{key.keyid, key.private}])
+    env = Envelope.sign_legacy(payload, [{key.keyid, key.private}])
     ok!(Offline.verify(env, root), "; nothing written")
 
     File.write!(out, JSON.encode!(env))

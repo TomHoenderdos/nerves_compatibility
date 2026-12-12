@@ -84,12 +84,12 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       assert PrecompiledRoot.keyid(k.public) == Keys.keyid(k.public)
 
       assert PrecompiledRoot.envelope(payload, [k]) ==
-               Envelope.sign(payload, [{k.keyid, k.private}])
+               Envelope.sign_legacy(payload, [{k.keyid, k.private}])
 
-      env = Envelope.sign(payload, [{k.keyid, k.private}])
+      env = Envelope.sign_legacy(payload, [{k.keyid, k.private}])
 
       assert PrecompiledRoot.verify(env, %{k.keyid => k.public}, 1) ==
-               Envelope.verify(env, %{k.keyid => k.public}, 1)
+               Envelope.verify_legacy(env, %{k.keyid => k.public}, 1)
 
       root = v1(k)
       {:ok, portal_root, bytes} = Root.verify_self(root)
@@ -563,11 +563,17 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
         )
 
       assert {:ok, _} =
-               Portal.Precompiled.Offline.verify(Envelope.sign(doc, [{o.keyid, o.private}]), v2)
+               Portal.Precompiled.Offline.verify(
+                 Envelope.sign_legacy(doc, [{o.keyid, o.private}]),
+                 v2
+               )
 
       for k <- [ctx.ra, ctx.rb, ctx.b1, ctx.k1] do
         assert {:error, _} =
-                 Portal.Precompiled.Offline.verify(Envelope.sign(doc, [{k.keyid, k.private}]), v2)
+                 Portal.Precompiled.Offline.verify(
+                   Envelope.sign_legacy(doc, [{k.keyid, k.private}]),
+                   v2
+                 )
       end
     end
 

@@ -63,7 +63,7 @@ defmodule Portal.Precompiled.Offline do
   @spec verify(map() | binary(), map()) :: {:ok, map()} | {:error, String.t()}
   def verify(env, root) do
     with {:role, {:ok, {keys, t}}} <- {:role, Root.role_keys(root, "offline")},
-         {:sig, {:ok, bytes}} <- {:sig, Envelope.verify(env, keys, t)},
+         {:sig, {:ok, bytes}} <- {:sig, Envelope.verify_legacy(env, keys, t)},
          {:ok, %{"kind" => "offline"} = doc} <- JSON.decode(bytes) do
       {:ok, doc}
     else
@@ -125,7 +125,7 @@ defmodule Portal.Precompiled.Offline do
   defp verified_batch(dir, root) do
     with {:ok, env} <- read_json(dir, ["batch.json"]),
          {:ok, {keys, t}} <- Root.role_keys(root, "batch"),
-         {:ok, bytes} <- Envelope.verify(env, keys, t),
+         {:ok, bytes} <- Envelope.verify_legacy(env, keys, t),
          {:ok, %{} = batch} <- JSON.decode(bytes) do
       current_batch(batch)
     else
