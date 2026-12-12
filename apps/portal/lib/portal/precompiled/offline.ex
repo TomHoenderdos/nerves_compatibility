@@ -7,8 +7,12 @@ defmodule Portal.Precompiled.Offline do
   never on a portal host.
 
   `check_bundle/2` is the signer's check and never trusts the bundle on its
-  own: trust comes from the root the operator names. The batch must verify
-  under that root's `batch` role and carry no `manifests_v2` (a portal
+  own: trust comes from the root the operator names. Under a legacy root
+  the batch must verify, unprefixed, under its `batch` role; under a tiered
+  root the bundle's `keys/signing.json` must verify under the root's
+  intermediate role (at least its `min_signing_keys_version`), and the batch
+  over `Envelope.prefix(:batch)` by a key that list makes usable. The batch
+  must carry no `manifests_v2` (a portal
   before the single manifest format signed such a batch), and every
   manifest the bundle holds must hash to the batch's entry and be a document
   of the format the portal writes (`Portal.Precompiled.Manifests.format/0`,
@@ -16,7 +20,7 @@ defmodule Portal.Precompiled.Offline do
   `root.json` must be that same root, byte for byte in its payload, and is
   never used to verify.
   """
-  alias Portal.Precompiled.{Envelope, Manifests, Root}
+  alias Portal.Precompiled.{Envelope, Manifests, Root, SigningKeys}
 
   # A Hex package name; anything else in a batch is never turned into a path.
   @package ~r/\A[a-z][a-z0-9_]*\z/
@@ -37,33 +41,38 @@ defmodule Portal.Precompiled.Offline do
   @doc """
   Checks the bundle in `dir` against `trusted`, the bytes of a root envelope
   the operator trusts (the current production `root.json`). All trust comes
-  from `trusted`: the batch must verify under its `batch` role, and the
+  from `trusted`: the batch must verify under its `batch` role (legacy) or
+  through the bundle's signing key list (tiered), and the
   returned root, which the signer's key must be in the `offline` role of, is
   `trusted` itself. The bundle's `root.json` must be `trusted` (the same
   payload bytes); a newer one that follows it means `trusted` is stale.
-  Returns the batch payload narrowed to the manifests the bundle holds.
-  Expiry plays no part: neither the root's nor the batch's.
+  Returns the batch payload narrowed to the manifests the bundle holds, and
+  the list it verified under (`nil` under a legacy root).
+  Expiry plays no part: neither the root's, the list's nor the batch's.
   """
   @spec check_bundle(Path.t(), binary()) ::
-          {:ok, %{batch: map(), root: map()}} | {:error, String.t()}
+          {:ok, %{batch: map(), root: map(), signing_keys: SigningKeys.t() | nil}}
+          | {:error, String.t()}
   def check_bundle(dir, trusted) when is_binary(trusted) do
     with {:ok, root, trusted_bytes} <- trusted_root(trusted),
          :ok <- bundle_root(dir, root, trusted_bytes),
-         {:ok, batch} <- verified_batch(dir, root),
+         {:ok, batch, list} <- verified_batch(dir, root),
          {:ok, scoped} <- scope(dir, batch) do
-      {:ok, %{batch: scoped, root: root}}
+      {:ok, %{batch: scoped, root: root, signing_keys: list}}
     end
   end
 
   @doc """
   Verifies an `offline.json` envelope under `root`'s `offline` role and
-  returns its payload. No clock is read: the document has no expiry, and the
-  root's expiry does not bound it.
+  returns its payload: unprefixed under a legacy root; under a tiered root
+  over the payload after `Envelope.prefix(:offline)`, by keys no other role
+  names. No clock is read: the document has no expiry, and the root's expiry
+  does not bound it.
   """
   @spec verify(map() | binary(), map()) :: {:ok, map()} | {:error, String.t()}
   def verify(env, root) do
-    with {:role, {:ok, {keys, t}}} <- {:role, Root.role_keys(root, "offline")},
-         {:sig, {:ok, bytes}} <- {:sig, Envelope.verify_legacy(env, keys, t)},
+    with {:role, {:ok, {keys, t}}} <- {:role, offline_keys(root)},
+         {:sig, {:ok, bytes}} <- {:sig, verify_offline(Root.shape(root), env, keys, t)},
          {:ok, %{"kind" => "offline"} = doc} <- JSON.decode(bytes) do
       {:ok, doc}
     else
@@ -71,6 +80,21 @@ defmodule Portal.Precompiled.Offline do
       {:sig, _} -> {:error, "offline.json does not verify under the root's offline role"}
       _ -> {:error, "offline.json is not an offline document"}
     end
+  end
+
+  defp offline_keys(root) do
+    case Root.shape(root) do
+      :legacy -> Root.role_keys(root, "offline")
+      :tiered -> Root.own_keys(root, "offline")
+      :unknown -> :error
+    end
+  end
+
+  defp verify_offline(:legacy, env, keys, t), do: Envelope.verify_legacy(env, keys, t)
+
+  defp verify_offline(:tiered, env, keys, t) do
+    with {:ok, bytes, _signers} <- Envelope.verify(env, Envelope.prefix(:offline), keys, t),
+         do: {:ok, bytes}
   end
 
   defp trusted_root(bytes) do
@@ -122,16 +146,72 @@ defmodule Portal.Precompiled.Offline do
   defp mismatch(_env, _root, _trusted),
     do: {:error, "bundle root.json does not chain from the trusted root"}
 
+  # The era rule of the trusted root, never both: a legacy root's batch role
+  # signs unprefixed; under a tiered root the bundle's list names the keys.
   defp verified_batch(dir, root) do
-    with {:ok, env} <- read_json(dir, ["batch.json"]),
-         {:ok, {keys, t}} <- Root.role_keys(root, "batch"),
-         {:ok, bytes} <- Envelope.verify_legacy(env, keys, t),
-         {:ok, %{} = batch} <- JSON.decode(bytes) do
-      current_batch(batch)
-    else
-      _ -> {:error, "batch.json does not verify under the trusted root"}
+    case Root.shape(root) do
+      :legacy -> with {:ok, batch} <- legacy_batch(dir, root), do: {:ok, batch, nil}
+      :tiered -> tiered_batch(dir, root)
+      :unknown -> {:error, "the trusted root has neither a batch nor an intermediate role"}
     end
   end
+
+  defp legacy_batch(dir, root) do
+    with {:ok, env} <- read_json(dir, ["batch.json"]),
+         {:ok, {keys, t}} <- Root.role_keys(root, "batch"),
+         {:ok, bytes} <- Envelope.verify_legacy(env, keys, t) do
+      decoded_batch(bytes)
+    else
+      _ -> batch_refused()
+    end
+  end
+
+  defp tiered_batch(dir, root) do
+    with {:ok, list} <- bundle_list(dir, root),
+         {:ok, env} <- read_json(dir, ["batch.json"]) |> or_refused(),
+         keys = SigningKeys.usable_keys(list, root),
+         {:ok, bytes, _signers} <-
+           Envelope.verify(env, Envelope.prefix(:batch), keys, 1) |> or_refused(),
+         {:ok, batch} <- decoded_batch(bytes) do
+      {:ok, batch, list}
+    end
+  end
+
+  # Dates are the caller's to judge (the signer's clock); the floor needs none.
+  defp bundle_list(dir, root) do
+    with {:read, {:ok, body}} <- {:read, read(dir, ["keys", "signing.json"])},
+         {:verify, {:ok, list}} <- {:verify, SigningKeys.verify(body, root)} do
+      at_floor(list, Root.min_signing_keys_version(root))
+    else
+      {:read, _} ->
+        {:error, "bundle keys/signing.json is missing"}
+
+      {:verify, _} ->
+        {:error,
+         "bundle keys/signing.json does not verify under the trusted root's intermediate role"}
+    end
+  end
+
+  defp at_floor(%{version: v} = list, min) when v >= min, do: {:ok, list}
+
+  defp at_floor(%{version: v}, min),
+    do:
+      {:error,
+       "bundle keys/signing.json version #{v} is below the trusted root's " <>
+         "min_signing_keys_version #{min}"}
+
+  defp decoded_batch(bytes) do
+    case JSON.decode(bytes) do
+      {:ok, %{} = batch} -> current_batch(batch)
+      _ -> batch_refused()
+    end
+  end
+
+  defp or_refused({:ok, _} = ok), do: ok
+  defp or_refused({:ok, _, _} = ok), do: ok
+  defp or_refused(_), do: batch_refused()
+
+  defp batch_refused, do: {:error, "batch.json does not verify under the trusted root"}
 
   # A batch an older release signed carries `manifests_v2`, and its
   # `manifests` names documents of a retired shape: the client refuses both

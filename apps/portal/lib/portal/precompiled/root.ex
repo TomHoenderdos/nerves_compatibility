@@ -84,9 +84,16 @@ defmodule Portal.Precompiled.Root do
   also names: such a key never signs a signing key list.
   """
   @spec intermediate_keys(term()) :: {:ok, {keys(), pos_integer()}} | :error
-  def intermediate_keys(root) do
-    with {:ok, {keys, t}} <- role_public_keys(root, "intermediate") do
-      others = for {name, ids} <- role_lists(root), name != "intermediate", id <- ids, do: id
+  def intermediate_keys(root), do: own_keys(root, "intermediate")
+
+  @doc """
+  `role_public_keys/2` without any key another role also names, as the
+  client reads every role but `root`.
+  """
+  @spec own_keys(term(), String.t()) :: {:ok, {keys(), pos_integer()}} | :error
+  def own_keys(root, role) do
+    with {:ok, {keys, t}} <- role_public_keys(root, role) do
+      others = for {name, ids} <- role_lists(root), name != role, id <- ids, do: id
       {:ok, {Map.drop(keys, others), t}}
     end
   end

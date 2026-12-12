@@ -307,6 +307,110 @@ defmodule Portal.PrecompiledTrust do
     )
   end
 
+  @doc """
+  An offline bundle under a tiered root in a fresh dir under `c.tmp_dir`:
+  `root.json` (root key `ra`, intermediate key `i1`, offline key `o`),
+  `keys/signing.json` (signing key `s1` active, signed by `i1`), `batch.json`
+  signed by `s1` over the batch prefix, and one manifest `recon`. Returns
+  the keys, `dir` and `trusted` (the root envelope bytes). `opts`:
+  `offline` (the offline role's keys, default `[o]`), `min`, `list_version`
+  (default 1), `list_issued`, `list_expires`, `list_keys` (`[{key,
+  status}]`), `list_signers` (default `[i1]`), `batch_signers` (default
+  `[s1]`), `batch_kind` (default `:batch`), `issued` (the batch's).
+  """
+  def tiered_bundle!(c, opts \\ []) do
+    now = DateTime.utc_now()
+    [ra, o] = [key(), key()]
+    [i1, s1] = [p256_key(), p256_key()]
+    k = %{ra: ra, o: o, i1: i1, s1: s1}
+
+    trusted =
+      tiered_root_envelope(
+        %{
+          version: 1,
+          expires: DateTime.add(now, 365, :day),
+          root: [ra],
+          intermediate: [i1],
+          offline: Keyword.get(opts, :offline, [o]),
+          min: opts[:min]
+        },
+        [ra]
+      )
+
+    list =
+      list_envelope(
+        %{
+          version: Keyword.get(opts, :list_version, 1),
+          issued: Keyword.get(opts, :list_issued, DateTime.add(now, -60)),
+          expires: Keyword.get(opts, :list_expires, DateTime.add(now, 30, :day)),
+          keys: Keyword.get(opts, :list_keys, [{s1, "active"}])
+        },
+        Keyword.get(opts, :list_signers, [i1])
+      )
+
+    dir = Path.join(c.tmp_dir, "tiered-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(Path.join(dir, "keys"))
+    File.write!(Path.join(dir, "root.json"), trusted)
+    File.write!(Path.join(dir, "keys/signing.json"), list)
+    sha = write_manifest!(dir)
+
+    batch =
+      sign_kind(
+        bundle_batch(sha, Keyword.get(opts, :issued, now)),
+        Keyword.get(opts, :batch_signers, [s1]),
+        Keyword.get(opts, :batch_kind, :batch)
+      )
+
+    File.write!(Path.join(dir, "batch.json"), JSON.encode!(batch))
+    Map.merge(k, %{dir: dir, trusted: trusted, offline_key: o, sha: sha})
+  end
+
+  @doc """
+  An offline bundle under a legacy root in a fresh dir under `c.tmp_dir`:
+  root key `ra`, batch key `b1`, offline key `o`, `batch.json` signed by
+  `b1` unprefixed, one manifest `recon`, no signing key list.
+  """
+  def legacy_bundle!(c) do
+    now = DateTime.utc_now()
+    [ra, b1, o] = [key(), key(), key()]
+
+    trusted =
+      root_envelope(
+        %{
+          version: 1,
+          expires: DateTime.add(now, 365, :day),
+          root: [ra],
+          batch: [b1],
+          offline: [o]
+        },
+        [ra]
+      )
+
+    dir = Path.join(c.tmp_dir, "legacy-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(dir)
+    File.write!(Path.join(dir, "root.json"), trusted)
+    sha = write_manifest!(dir)
+    File.write!(Path.join(dir, "batch.json"), envelope(bundle_batch(sha, now), [b1]))
+    %{dir: dir, trusted: trusted, ra: ra, b1: b1, o: o, offline_key: o, sha: sha}
+  end
+
+  defp write_manifest!(dir) do
+    bytes = JSON.encode!(%{"format" => Portal.Precompiled.Manifests.format(), "versions" => %{}})
+    File.mkdir_p!(Path.join(dir, "manifests"))
+    File.write!(Path.join(dir, "manifests/recon.json"), bytes)
+    Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+  end
+
+  defp bundle_batch(sha, issued) do
+    JSON.encode!(%{
+      "version" => 1,
+      "sequence" => 1,
+      "issued" => DateTime.to_iso8601(issued),
+      "expires" => DateTime.to_iso8601(DateTime.add(issued, 24, :hour)),
+      "manifests" => %{"recon" => sha}
+    })
+  end
+
   @doc "Stores a batch row: `sequence`, `issued_at` (expires 24 h later), an empty payload."
   def insert_batch!(opts) do
     issued = Keyword.fetch!(opts, :issued_at)

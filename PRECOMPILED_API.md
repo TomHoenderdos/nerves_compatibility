@@ -1758,7 +1758,8 @@ as their root (`config :precompiled, root: ...`).
 
 A bundle is a static copy of this API's layout for a device without
 network: `root.json`, `batch.json`, `manifests/<package>.json` and
-`files/<sha256>` under one
+`files/<sha256>` (and, under a root with an `intermediate` role,
+`keys/signing.json`, the signing key list the batch verifies under) under one
 directory, read by a client through a `file://` source. Every byte is
 checked exactly as over https.
 
@@ -1799,7 +1800,13 @@ least the highest offline sequence it has seen.
   `--root` is the current production `root.json`, never the bundle's own
   and never an older one, and all trust comes from it: the signing key must
   be in its `offline` role and `batch.json` must verify under its `batch`
-  role. The bundle's `root.json` must have the same version and payload as
+  role. Under a `--root` with an `intermediate` role instead, the bundle's
+  `keys/signing.json` must verify under that role, be at least the root's
+  `min_signing_keys_version` and be unexpired by the signer's clock (issued
+  at most five minutes ahead of it), `batch.json` must be signed over
+  `precompiled-batch\n` by a key that list makes usable, and `offline.json`
+  is signed over `precompiled-offline\n`, keys another role names never
+  counting. The bundle's `root.json` must have the same version and payload as
   `--root`; a newer one means `--root` is stale and is refused (devices
   still adopt newer roots on their side). The task also refuses an expired
   `--root` unless `--allow-expired-root` is given, a held manifest that

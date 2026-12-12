@@ -260,6 +260,218 @@ defmodule Portal.Precompiled.OfflineTest do
     end
   end
 
+  describe "tiered trusted root" do
+    import Portal.PrecompiledTrust,
+      only: [tiered_bundle!: 1, tiered_bundle!: 2, sign_kind: 3, p256_key: 0, key: 0]
+
+    test "the bundle's batch verifies through keys/signing.json; offline.json is signed with the offline prefix",
+         c do
+      %{dir: bundle, trusted: trusted, offline_key: o, sha: sha} = tiered_bundle!(c)
+
+      assert {:ok, %{batch: batch, root: root, signing_keys: %{version: 1}}} =
+               Offline.check_bundle(bundle, trusted)
+
+      assert batch["manifests"] == %{"recon" => sha}
+      body = Offline.payload(batch, 1_800_000_000, DateTime.utc_now())
+      env = sign_kind(body, [o], :offline)
+      assert {:ok, %{"kind" => "offline"}} = Offline.verify(env, root)
+      assert {:error, _} = Offline.verify(sign_kind(body, [o], :none), root)
+      assert {:error, _} = Offline.verify(sign_kind(body, [o], :batch), root)
+    end
+
+    test "no keys/signing.json in the bundle: refused", c do
+      %{dir: bundle, trusted: trusted} = tiered_bundle!(c)
+      File.rm!(Path.join(bundle, "keys/signing.json"))
+
+      assert {:error, "bundle keys/signing.json is missing"} =
+               Offline.check_bundle(bundle, trusted)
+    end
+
+    test "a list the intermediate key does not sign is refused", c do
+      for opts <- [[list_signers: [p256_key()]], [list_signers: []]] do
+        %{dir: bundle, trusted: trusted} = tiered_bundle!(c, opts)
+
+        assert {:error,
+                "bundle keys/signing.json does not verify under the trusted root's intermediate role"} =
+                 Offline.check_bundle(bundle, trusted)
+      end
+
+      %{dir: bundle, trusted: trusted} = tiered_bundle!(c)
+      File.write!(Path.join(bundle, "keys/signing.json"), "not json")
+
+      assert {:error,
+              "bundle keys/signing.json does not verify under the trusted root's intermediate role"} =
+               Offline.check_bundle(bundle, trusted)
+    end
+
+    test "a list signed over another prefix is refused", c do
+      %{dir: bundle, trusted: trusted, i1: i1} = tiered_bundle!(c)
+      list = bundle |> Path.join("keys/signing.json") |> File.read!() |> JSON.decode!()
+      {:ok, payload} = Base.url_decode64(list["payload"], padding: false)
+
+      for kind <- [:none, :root, :batch] do
+        File.write!(
+          Path.join(bundle, "keys/signing.json"),
+          JSON.encode!(sign_kind(payload, [i1], kind))
+        )
+
+        assert {:error, "bundle keys/signing.json does not verify" <> _} =
+                 Offline.check_bundle(bundle, trusted)
+      end
+    end
+
+    test "a list below the trusted root's min_signing_keys_version is refused", c do
+      %{dir: bundle, trusted: trusted} = tiered_bundle!(c, min: 2, list_version: 1)
+
+      assert {:error,
+              "bundle keys/signing.json version 1 is below the trusted root's " <>
+                "min_signing_keys_version 2"} = Offline.check_bundle(bundle, trusted)
+
+      %{dir: bundle, trusted: trusted} = tiered_bundle!(c, min: 2, list_version: 2)
+      assert {:ok, _} = Offline.check_bundle(bundle, trusted)
+    end
+
+    test "a batch not signed over the batch prefix by a usable list key is refused", c do
+      other = p256_key()
+
+      cases = [
+        # unprefixed, as a legacy batch key signs
+        [batch_kind: :none],
+        [batch_kind: :signing_keys],
+        [batch_kind: :offline],
+        # a key the list does not name
+        [batch_signers: [other]],
+        # revoked, or of no known status
+        [list_keys: [{other, "revoked"}], batch_signers: [other]],
+        [list_keys: [{other, nil}], batch_signers: [other]],
+        [list_keys: [{other, "retiring"}], batch_signers: [other]],
+        [batch_signers: []]
+      ]
+
+      for opts <- cases do
+        %{dir: bundle, trusted: trusted} = tiered_bundle!(c, opts)
+
+        assert {:error, "batch.json does not verify under the trusted root"} =
+                 Offline.check_bundle(bundle, trusted),
+               inspect(opts)
+      end
+    end
+
+    test "a key the root names in a role never signs a batch, even listed active", c do
+      %{dir: bundle, trusted: trusted, i1: i1, s1: s1} = tiered_bundle!(c)
+      # Re-sign the bundle with a list naming the intermediate key active.
+      list =
+        Portal.PrecompiledTrust.list_envelope(
+          %{
+            version: 1,
+            issued: DateTime.add(DateTime.utc_now(), -60),
+            expires: DateTime.add(DateTime.utc_now(), 30, :day),
+            keys: [{s1, "active"}, {i1, "active"}]
+          },
+          [i1]
+        )
+
+      File.write!(Path.join(bundle, "keys/signing.json"), list)
+      batch = bundle |> Path.join("batch.json") |> File.read!() |> JSON.decode!()
+      {:ok, payload} = Base.url_decode64(batch["payload"], padding: false)
+      File.write!(Path.join(bundle, "batch.json"), JSON.encode!(sign_kind(payload, [i1], :batch)))
+
+      assert {:error, "batch.json does not verify under the trusted root"} =
+               Offline.check_bundle(bundle, trusted)
+    end
+
+    test "list and batch expiry play no part in check_bundle", c do
+      past = DateTime.add(DateTime.utc_now(), -40, :day)
+
+      %{dir: bundle, trusted: trusted} =
+        tiered_bundle!(c,
+          list_issued: past,
+          list_expires: DateTime.add(past, 30, :day),
+          issued: past
+        )
+
+      assert {:ok, %{signing_keys: %{version: 1}}} = Offline.check_bundle(bundle, trusted)
+    end
+
+    test "an offline key another role names verifies no offline document" do
+      [ra, o] = [key(), key()]
+      i1 = p256_key()
+      now = DateTime.utc_now()
+
+      trusted =
+        Portal.PrecompiledTrust.tiered_root_envelope(
+          %{
+            version: 1,
+            expires: DateTime.add(now, 365, :day),
+            root: [ra],
+            intermediate: [i1],
+            offline: [o, ra, i1]
+          },
+          [ra]
+        )
+
+      {:ok, root, _} = Portal.Precompiled.Root.verify_self(trusted)
+      body = Offline.payload(%{"manifests" => %{}}, 1, now)
+      assert {:ok, _} = Offline.verify(sign_kind(body, [o], :offline), root)
+
+      for k <- [ra, i1] do
+        assert {:error, "offline.json does not verify under the root's offline role"} =
+                 Offline.verify(sign_kind(body, [k], :offline), root)
+      end
+    end
+
+    test "a batch with manifests_v2 is refused as under a legacy root", c do
+      %{dir: bundle, trusted: trusted, s1: s1, sha: sha} = tiered_bundle!(c)
+
+      payload =
+        JSON.encode!(%{
+          "version" => 1,
+          "sequence" => 1,
+          "issued" => DateTime.to_iso8601(DateTime.utc_now()),
+          "expires" => DateTime.to_iso8601(DateTime.add(DateTime.utc_now(), 1, :day)),
+          "manifests" => %{"recon" => sha},
+          "manifests_v2" => %{}
+        })
+
+      File.write!(Path.join(bundle, "batch.json"), JSON.encode!(sign_kind(payload, [s1], :batch)))
+
+      assert {:error, "batch.json is from a portal before the single manifest format"} =
+               Offline.check_bundle(bundle, trusted)
+    end
+  end
+
+  test "legacy trusted root: unchanged (unprefixed, batch role)", c do
+    %{dir: bundle, trusted: trusted, b1: b1, sha: sha} = Portal.PrecompiledTrust.legacy_bundle!(c)
+
+    assert {:ok, %{batch: %{"manifests" => %{"recon" => ^sha}}} = result} =
+             Offline.check_bundle(bundle, trusted)
+
+    refute Map.get(result, :signing_keys)
+
+    # A batch signed over the batch prefix does not count under a legacy root.
+    batch = bundle |> Path.join("batch.json") |> File.read!() |> JSON.decode!()
+    {:ok, payload} = Base.url_decode64(batch["payload"], padding: false)
+
+    File.write!(
+      Path.join(bundle, "batch.json"),
+      JSON.encode!(Portal.PrecompiledTrust.sign_kind(payload, [b1], :batch))
+    )
+
+    assert {:error, "batch.json does not verify under the trusted root"} =
+             Offline.check_bundle(bundle, trusted)
+  end
+
+  test "legacy root: an offline document signed with the offline prefix is refused", c do
+    %{trusted: trusted, o: o, sha: sha} = Portal.PrecompiledTrust.legacy_bundle!(c)
+    {:ok, root, _} = Portal.Precompiled.Root.verify_self(trusted)
+    body = Offline.payload(%{"manifests" => %{"recon" => sha}}, 1, DateTime.utc_now())
+
+    assert {:ok, _} = Offline.verify(Portal.PrecompiledTrust.sign_kind(body, [o], :none), root)
+
+    assert {:error, "offline.json does not verify under the root's offline role"} =
+             Offline.verify(Portal.PrecompiledTrust.sign_kind(body, [o], :offline), root)
+  end
+
   describe "payload/3" do
     test "the offline payload has no expiry and names the batch's manifests", %{sha: sha} do
       doc =
