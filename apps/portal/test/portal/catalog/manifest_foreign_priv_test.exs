@@ -198,11 +198,11 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
 
     {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: false})
     assert manifest("kino") == nil
-    {:ok, batch} = Batches.build_and_sign()
+    {:ok, batch} = Portal.BatchHooks.build_and_sign()
     refute Map.has_key?(Batches.manifests(batch), "kino")
 
     {:ok, _} = Portal.Settings.save(%{foreign_priv_enabled: true})
-    {:ok, batch} = Batches.build_and_sign()
+    {:ok, batch} = Portal.BatchHooks.build_and_sign()
     assert Map.has_key?(Batches.manifests(batch), "kino")
     assert_contract!(manifest("kino"))
 
@@ -356,10 +356,10 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
         off!()
 
         hook = BatchHooks.flip_during_render(&on!/0, &off!/0, reads)
-        {:ok, _b1} = Batches.build_and_sign()
+        {:ok, _b1} = Portal.BatchHooks.build_and_sign()
         assert BatchHooks.flipped?(hook), name
 
-        {:ok, b2} = Batches.build_and_sign()
+        {:ok, b2} = Portal.BatchHooks.build_and_sign()
 
         case {Batches.manifests(b2)[name], Manifests.render(name)} do
           {nil, :none} ->

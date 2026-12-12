@@ -11,7 +11,7 @@ defmodule Portal.Precompiled.Root do
 
     * a legacy root counts unprefixed Ed25519 entries only
       (`Envelope.verify_legacy/3`);
-    * a tiered root counts entries over `Envelope.prefix(:root) <> payload`
+    * a tiered root counts entries over the payload after `Envelope.prefix(:root)`
       only (`Envelope.verify/4`), by keys of either type;
     * the first tiered root after a legacy one must in addition carry
       unprefixed entries to its own root role's threshold and to the previous

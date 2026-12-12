@@ -18,7 +18,7 @@ defmodule Portal.Precompiled.BatchesTest do
 
   test "without a key, no batch", %{} do
     Portal.PrecompiledTrust.key_paths!([])
-    assert {:error, :no_signing_key} = Batches.build_and_sign()
+    assert {:error, :no_signer} = Portal.BatchHooks.build_and_sign()
     assert Batches.latest() == nil
   end
 
@@ -30,10 +30,10 @@ defmodule Portal.Precompiled.BatchesTest do
 
     {result, log} =
       with_log(fn ->
-        Batches.build_and_sign()
+        Portal.BatchHooks.build_and_sign()
       end)
 
-    assert {:error, :signing_key_unreadable} = result
+    assert {:error, {:refused, _}} = result
     assert Batches.latest() == nil
     assert log =~ "[error]"
     assert log =~ missing
@@ -46,7 +46,7 @@ defmodule Portal.Precompiled.BatchesTest do
       Keys.write!(next_path, next)
       Portal.PrecompiledTrust.key_paths!([Path.join(dir, "signing.key"), next_path])
       ingest_with_artifact()
-      assert {:ok, batch} = Batches.build_and_sign()
+      assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
       env = batch |> Batches.envelope() |> JSON.decode!()
       assert Enum.map(env["signatures"], & &1["keyid"]) == [key.keyid, next.keyid]
       assert {:ok, _} = Envelope.verify_legacy(env, %{key.keyid => key.public}, 1)
@@ -62,8 +62,8 @@ defmodule Portal.Precompiled.BatchesTest do
       Portal.PrecompiledTrust.key_paths!([path])
       ingest_with_artifact()
 
-      {result, log} = with_log(fn -> Batches.build_and_sign() end)
-      assert {:error, :batch_keys_below_threshold} = result
+      {result, log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
+      assert {:error, {:refused, _}} = result
       assert Batches.latest() == nil
       assert log =~ "[error]"
       assert log =~ "batch role"
@@ -85,24 +85,158 @@ defmodule Portal.Precompiled.BatchesTest do
       Portal.PrecompiledTrust.write_roots!(Path.join(dir, "t2"), [root])
       ingest_with_artifact()
       Portal.PrecompiledTrust.key_paths!([Path.join(dir, "a.key")])
-      assert {:error, :batch_keys_below_threshold} = Batches.build_and_sign()
+      assert {:error, {:refused, _}} = Portal.BatchHooks.build_and_sign()
       Portal.PrecompiledTrust.key_paths!([Path.join(dir, "a.key"), Path.join(dir, "b.key")])
-      assert {:ok, _} = Batches.build_and_sign()
+      assert {:ok, _} = Portal.BatchHooks.build_and_sign()
     end
 
     test "no served root, no batch", %{tmp_dir: dir} do
       Portal.PrecompiledTrust.roots_dir!(Path.join(dir, "nothing"))
       ingest_with_artifact()
-      {result, log} = with_log(fn -> Batches.build_and_sign() end)
+      {result, log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
       assert {:error, :no_served_root} = result
       assert log =~ "no served root"
     end
   end
 
+  describe "signed through the signer" do
+    @kms_s1 "projects/p/locations/l/keyRings/r/cryptoKeys/batch/cryptoKeyVersions/1"
+    @kms_s2 "projects/p/locations/l/keyRings/r/cryptoKeys/batch/cryptoKeyVersions/2"
+
+    setup %{tmp_dir: dir} do
+      alias Portal.PrecompiledTrust, as: T
+      alias Portal.Test.FakeGcp
+
+      Portal.Precompiled.Signer.Kms.reset()
+      on_exit(&Portal.Precompiled.Signer.Kms.reset/0)
+      fake = FakeGcp.start()
+      s1 = FakeGcp.add_kms_key(fake, @kms_s1, :p256)
+      s2 = FakeGcp.add_kms_key(fake, @kms_s2, :p256)
+
+      T.put_env!(Portal.Precompiled.Signer,
+        kms_url: fake.base_url,
+        credential_path: FakeGcp.credential!(dir, fake),
+        backoff_ms: [0, 0, 0],
+        kms_keys: "#{@kms_s1}=#{s1.keyid}",
+        local_key_path: nil,
+        env: :test
+      )
+
+      now = DateTime.utc_now()
+      [ra, rb] = [T.key(), T.key()]
+      i1 = T.p256_key()
+
+      root =
+        T.tiered_root_envelope(
+          %{
+            version: 1,
+            expires: DateTime.add(now, 300, :day),
+            root: [ra, rb],
+            root_threshold: 2,
+            intermediate: [i1]
+          },
+          [ra, rb]
+        )
+
+      T.write_roots!(Path.join(dir, "tiered"), [root])
+
+      T.store_list!(
+        T.list_envelope(
+          %{
+            version: 1,
+            issued: DateTime.add(now, -60),
+            expires: DateTime.add(now, 30, :day),
+            keys: [{s1, "active"}, {s2, "active"}]
+          },
+          [i1]
+        )
+      )
+
+      %{fake: fake, s1: s1, s2: s2}
+    end
+
+    test "a tiered root: the KMS signature, its digest and the key version name are stored",
+         %{s1: s1} do
+      ingest_with_artifact()
+      assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
+      assert batch.signer_refs == [@kms_s1]
+
+      assert batch.signed_digest ==
+               Base.encode16(
+                 :crypto.hash(:sha256, Envelope.prefix(:batch) <> batch.payload),
+                 case: :lower
+               )
+
+      {:ok, pk} =
+        Portal.Precompiled.PublicKey.from_entry(Portal.PrecompiledTrust.entry(s1), s1.keyid)
+
+      assert {:ok, payload, [_]} =
+               Envelope.verify(
+                 Batches.envelope(batch),
+                 Envelope.prefix(:batch),
+                 %{
+                   s1.keyid => pk
+                 },
+                 1
+               )
+
+      assert payload == batch.payload
+      assert [stored] = Ash.read!(Portal.Precompiled.Batch, domain: Portal.Precompiled)
+      assert stored.signer_refs == [@kms_s1] and stored.signed_digest == batch.signed_digest
+    end
+
+    test "a signature by the wrong key for its keyid stores nothing", %{s1: s1} do
+      ingest_with_artifact()
+
+      Portal.PrecompiledTrust.merge_env!(Portal.Precompiled.Signer,
+        kms_keys: "#{@kms_s2}=#{s1.keyid}"
+      )
+
+      {result, log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
+      assert {:error, {:refused, msg}} = result
+      assert msg =~ "does not verify"
+      assert log =~ "does not verify"
+      assert Batches.latest() == nil
+    end
+
+    test "KMS unavailable stores nothing", %{fake: fake} do
+      ingest_with_artifact()
+      Portal.Test.FakeGcp.fail(fake, ":asymmetricSign", List.duplicate({:status, 503}, 4))
+      {result, _log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
+      assert {:error, :kms_unavailable} = result
+      assert Batches.latest() == nil
+    end
+
+    test "a key the list does not name refuses before any render", %{fake: fake} do
+      ingest_with_artifact()
+      other = Portal.PrecompiledTrust.p256_key()
+
+      Portal.PrecompiledTrust.merge_env!(Portal.Precompiled.Signer,
+        kms_keys: "#{@kms_s1}=#{other.keyid}"
+      )
+
+      {result, _log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
+      assert {:error, {:refused, "signing key " <> _}} = result
+      assert Batches.latest() == nil
+      assert Portal.Test.FakeGcp.sign_calls(fake) == []
+    end
+  end
+
+  test "dark: the legacy batch records its digest and no signer name" do
+    ingest_with_artifact()
+    assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
+    assert batch.signer_refs == []
+
+    assert batch.signed_digest ==
+             Base.encode16(:crypto.hash(:sha256, Envelope.prefix(:batch) <> batch.payload),
+               case: :lower
+             )
+  end
+
   test "signs a batch naming every package's manifest hash", %{key: key} do
     result = ingest_with_artifact()
     name = result["package"]["name"]
-    assert {:ok, batch} = Batches.build_and_sign()
+    assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
     assert batch.sequence == 1
     assert batch.manifest_count == 1
 
@@ -145,7 +279,7 @@ defmodule Portal.Precompiled.BatchesTest do
 
     # The package with files and no manifest is left out quietly: legacy
     # runs like it would otherwise log a line each in every batch.
-    {{:ok, batch}, log} = with_log(fn -> Batches.build_and_sign() end)
+    {{:ok, batch}, log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
     refute log =~ raw
     refute log =~ "Dropping"
     assert raw in Portal.Catalog.packages_with_precompiled_files()
@@ -173,8 +307,8 @@ defmodule Portal.Precompiled.BatchesTest do
 
   test "sequence increments and latest is the newest" do
     ingest_with_artifact()
-    {:ok, b1} = Batches.build_and_sign()
-    {:ok, b2} = Batches.build_and_sign()
+    {:ok, b1} = Portal.BatchHooks.build_and_sign()
+    {:ok, b2} = Portal.BatchHooks.build_and_sign()
     assert b2.sequence == b1.sequence + 1
     assert Batches.latest().sequence == b2.sequence
     assert Batches.get(b1.sequence).id == b1.id
@@ -182,7 +316,7 @@ defmodule Portal.Precompiled.BatchesTest do
 
   test "sequence is unique" do
     ingest_with_artifact()
-    {:ok, b1} = Batches.build_and_sign()
+    {:ok, b1} = Portal.BatchHooks.build_and_sign()
 
     attrs = %{
       sequence: b1.sequence,
@@ -206,8 +340,8 @@ defmodule Portal.Precompiled.BatchesTest do
       ingest_toolchain_build("tc_memo_a_#{System.unique_integer([:positive])}", "0.1.0")
       ingest_toolchain_build("tc_memo_b_#{System.unique_integer([:positive])}", "0.1.0")
 
-      {first, {:ok, b1}} = count_queries(fn -> Batches.build_and_sign() end)
-      {second, {:ok, b2}} = count_queries(fn -> Batches.build_and_sign() end)
+      {first, {:ok, b1}} = count_queries(fn -> Portal.BatchHooks.build_and_sign() end)
+      {second, {:ok, b2}} = count_queries(fn -> Portal.BatchHooks.build_and_sign() end)
 
       assert Batches.manifests(b2) == Batches.manifests(b1)
       assert map_size(Batches.manifests(b2)) == 3
@@ -226,19 +360,19 @@ defmodule Portal.Precompiled.BatchesTest do
     test "a revoked run drops out of the next batch" do
       run = ingest_with_artifact()
       name = run["package"]["name"]
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       assert Map.has_key?(Batches.manifests(b1), name)
 
       {:ok, _} = Portal.Catalog.revoke_run(run["run_id"])
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       refute Map.has_key?(Batches.manifests(b2), name)
     end
 
     test "a raw rewrite of a result's file manifest in another transaction is picked up" do
       run = ingest_with_artifact()
       name = run["package"]["name"]
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
 
       # What `Portal.Catalog.ManifestModeRepair` does: plain SQL, so
       # `updated_at` stays as it was.
@@ -256,7 +390,7 @@ defmodule Portal.Precompiled.BatchesTest do
           )
         end)
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert Batches.manifests(b2)[name] != Batches.manifests(b1)[name]
       assert_stored_bytes_are_fresh_renders(b2)
     end
@@ -267,12 +401,12 @@ defmodule Portal.Precompiled.BatchesTest do
       blob = ArtifactStore.blob_path(@artifact_sha)
       File.rm!(blob)
 
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       refute Map.has_key?(Batches.manifests(b1), name)
 
       File.write!(blob, "precompiled-beam")
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert Map.has_key?(Batches.manifests(b2), name)
       assert_stored_bytes_are_fresh_renders(b2)
     end
@@ -280,16 +414,16 @@ defmodule Portal.Precompiled.BatchesTest do
     test "a manifest whose stored bytes went missing or wrong is stored again" do
       run = ingest_with_artifact()
       name = run["package"]["name"]
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       sha = Batches.manifests(b1)[name]
       File.write!(ArtifactStore.blob_path(sha), "wrong bytes")
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert Batches.manifests(b2)[name] == sha
       assert_stored_bytes_are_fresh_renders(b2)
 
       File.rm!(ArtifactStore.blob_path(sha))
-      {:ok, b3} = Batches.build_and_sign()
+      {:ok, b3} = Portal.BatchHooks.build_and_sign()
       assert Batches.manifests(b3)[name] == sha
       assert_stored_bytes_are_fresh_renders(b3)
     end
@@ -318,10 +452,10 @@ defmodule Portal.Precompiled.BatchesTest do
 
     test "a full render in lanes signs the bytes one lane signs", %{names: names} do
       Application.put_env(:portal, Batches, lanes: 1)
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       forget_memo()
       Application.put_env(:portal, Batches, lanes: 4)
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
 
       assert Batches.manifests(b2) == Batches.manifests(b1)
       assert names -- Map.keys(Batches.manifests(b2)) == []
@@ -330,10 +464,10 @@ defmodule Portal.Precompiled.BatchesTest do
 
     test "packages the last batch named small render beside each other" do
       Application.put_env(:portal, Batches, lanes: 3)
-      {:ok, _} = Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
       forget_memo()
 
-      {renders, {:ok, batch}} = render_spans(fn -> Batches.build_and_sign() end)
+      {renders, {:ok, batch}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
 
       assert most_at_once(renders) > 1
       assert_stored_bytes_are_fresh_renders(batch)
@@ -346,7 +480,7 @@ defmodule Portal.Precompiled.BatchesTest do
     # fingerprint travels with its own package, once per phase.
     test "a lane is handed its own packages' fingerprints, never the map", %{names: names} do
       Application.put_env(:portal, Batches, lanes: 4)
-      {:ok, _} = Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
       fingerprints = Portal.Catalog.precompiled_fingerprints()
       assert Enum.all?(names, &Map.has_key?(fingerprints, &1))
 
@@ -363,14 +497,14 @@ defmodule Portal.Precompiled.BatchesTest do
     # As `NCC_PRECOMPILED_BATCH_LANES` sets it; anything else is the default.
     test "lanes may be a string, and one lane renders one package at a time" do
       Application.put_env(:portal, Batches, lanes: "1")
-      {:ok, _} = Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
       forget_memo()
-      {one, {:ok, _}} = render_spans(fn -> Batches.build_and_sign() end)
+      {one, {:ok, _}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
       assert most_at_once(one) == 1
 
       forget_memo()
       Application.put_env(:portal, Batches, lanes: "none")
-      {default, {:ok, _}} = render_spans(fn -> Batches.build_and_sign() end)
+      {default, {:ok, _}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
       assert most_at_once(default) > 1
     end
 
@@ -379,20 +513,20 @@ defmodule Portal.Precompiled.BatchesTest do
     # budget; heavy ones within it render beside each other.
     test "packages of unknown size, or heavy past the budget, render one at a time" do
       Application.put_env(:portal, Batches, lanes: 3)
-      {first, {:ok, _}} = render_spans(fn -> Batches.build_and_sign() end)
+      {first, {:ok, _}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
       assert map_size(first) >= 6
       assert most_at_once(first) == 1
 
       forget_memo()
       Application.put_env(:portal, Batches, lanes: 3, heavy_bytes: 1, heavy_budget_bytes: 1)
-      {heavy, {:ok, batch}} = render_spans(fn -> Batches.build_and_sign() end)
+      {heavy, {:ok, batch}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
       assert map_size(heavy) >= 6
       assert most_at_once(heavy) == 1
       assert_stored_bytes_are_fresh_renders(batch)
 
       forget_memo()
       Application.put_env(:portal, Batches, lanes: 3, heavy_bytes: 1)
-      {within, {:ok, _}} = render_spans(fn -> Batches.build_and_sign() end)
+      {within, {:ok, _}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
       assert most_at_once(within) > 1
     end
 
@@ -421,7 +555,7 @@ defmodule Portal.Precompiled.BatchesTest do
       # The retired documents are far under `heavy_bytes`; every current one
       # is over it, and over the budget too.
       Application.put_env(:portal, Batches, lanes: 3, heavy_bytes: 200, heavy_budget_bytes: 200)
-      {spans, {:ok, batch}} = render_spans(fn -> Batches.build_and_sign() end)
+      {spans, {:ok, batch}} = render_spans(fn -> Portal.BatchHooks.build_and_sign() end)
 
       assert map_size(spans) >= 6
       assert most_at_once(spans) == 1
@@ -450,7 +584,7 @@ defmodule Portal.Precompiled.BatchesTest do
     |> Ash.create!(domain: Portal.Precompiled)
   end
 
-  defp build, do: Batches.build_and_sign()
+  defp build, do: Portal.BatchHooks.build_and_sign()
 
   # How many copies of `values` the processes that `fun` starts, and the
   # processes they start, were handed: in their start arguments, closures
@@ -602,7 +736,7 @@ defmodule Portal.Precompiled.BatchesTest do
     test "the batch signs the bytes the manifest route serves", %{name: name} do
       variant!(name, "phx_dev")
 
-      assert {:ok, batch} = Batches.build_and_sign()
+      assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = JSON.decode!(batch.payload)["manifests"][name]
       {:ok, bytes} = Manifests.read(sha)
       assert length(JSON.decode!(bytes)["versions"]["1.0.0"]["builds"]) == 2
@@ -611,12 +745,12 @@ defmodule Portal.Precompiled.BatchesTest do
     end
 
     test "adding a variant renders the package again", %{name: name} do
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       assert length(signed_builds(b1, name)) == 1
 
       variant!(name, "phx_prod")
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert Batches.manifests(b2)[name] != Batches.manifests(b1)[name]
       assert length(signed_builds(b2, name)) == 2
       assert_stored_bytes_are_fresh_renders(b2)
@@ -624,19 +758,19 @@ defmodule Portal.Precompiled.BatchesTest do
 
     test "revoking the default withdraws its variants in the same batch", ctx do
       variant!(ctx.name, "phx_prod")
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       assert length(signed_builds(b1, ctx.name)) == 2
 
       ctx.default |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update!(domain: Portal.Catalog)
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert signed_builds(b2, ctx.name) == []
       refute Map.has_key?(Batches.manifests(b2), ctx.name)
     end
 
     test "a default whose mark is lost in another transaction withdraws its variants", ctx do
       variant!(ctx.name, "phx_prod")
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       assert length(signed_builds(b1, ctx.name)) == 2
 
       # A raw upsert's leftover mark: `updated_at` stays as it was.
@@ -648,14 +782,14 @@ defmodule Portal.Precompiled.BatchesTest do
           )
         end)
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert signed_builds(b2, ctx.name) == []
       refute Map.has_key?(Batches.manifests(b2), ctx.name)
     end
 
     test "a variant whose own mark is lost is withdrawn alone", ctx do
       variant = variant!(ctx.name, "phx_prod")
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       assert length(signed_builds(b1, ctx.name)) == 2
 
       {:ok, _} =
@@ -666,7 +800,7 @@ defmodule Portal.Precompiled.BatchesTest do
           )
         end)
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       assert [build] = signed_builds(b2, ctx.name)
       refute Map.has_key?(build["build"], "config_variant")
       assert_stored_bytes_are_fresh_renders(b2)
@@ -696,7 +830,7 @@ defmodule Portal.Precompiled.BatchesTest do
 
     {result, log} =
       with_log(fn ->
-        Batches.build_and_sign()
+        Portal.BatchHooks.build_and_sign()
       end)
 
     assert {:ok, batch} = result
@@ -715,7 +849,7 @@ defmodule Portal.Precompiled.BatchesTest do
     test "unset: the payload has no content field" do
       Application.put_env(:portal, :precompiled_content_origins, nil)
       ingest_with_artifact()
-      {:ok, batch} = Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       refute Map.has_key?(JSON.decode!(batch.payload), "content")
     end
 
@@ -727,7 +861,7 @@ defmodule Portal.Precompiled.BatchesTest do
       )
 
       ingest_with_artifact()
-      {:ok, batch} = Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
 
       {:ok, payload} =
         Envelope.verify_legacy(Batches.envelope(batch), %{key.keyid => key.public}, 1)
@@ -740,7 +874,7 @@ defmodule Portal.Precompiled.BatchesTest do
     test "invalid: the batch still signs, without content" do
       Application.put_env(:portal, :precompiled_content_origins, "http://cdn.example")
       ingest_with_artifact()
-      {result, _log} = with_log(fn -> Batches.build_and_sign() end)
+      {result, _log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
       assert {:ok, batch} = result
       refute Map.has_key?(JSON.decode!(batch.payload), "content")
     end
@@ -750,9 +884,9 @@ defmodule Portal.Precompiled.BatchesTest do
     test "changing origins changes the next batch, and the memo still reuses manifests" do
       ingest_with_artifact()
       Application.put_env(:portal, :precompiled_content_origins, "https://cdn.example")
-      {_, {:ok, b1}} = count_queries(fn -> Batches.build_and_sign() end)
+      {_, {:ok, b1}} = count_queries(fn -> Portal.BatchHooks.build_and_sign() end)
       Application.put_env(:portal, :precompiled_content_origins, "https://mirror.example")
-      {second, {:ok, b2}} = count_queries(fn -> Batches.build_and_sign() end)
+      {second, {:ok, b2}} = count_queries(fn -> Portal.BatchHooks.build_and_sign() end)
 
       assert JSON.decode!(b2.payload)["content"] == ["https://mirror.example"]
       assert Batches.manifests(b2) == Batches.manifests(b1)
@@ -781,7 +915,7 @@ defmodule Portal.Precompiled.BatchesTest do
       ingest_toolchain_build("tc_sys_#{System.unique_integer([:positive])}", "0.1.0")
       abi_row!("nerves_system_rpi4", "2.2.2")
 
-      assert {:ok, batch} = Batches.build_and_sign()
+      assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
       doc = JSON.decode!(batch.payload)
 
       assert doc["version"] == 1
@@ -793,7 +927,7 @@ defmodule Portal.Precompiled.BatchesTest do
 
     test "without rows the payload has no systems key" do
       ingest_toolchain_build("tc_nosys_#{System.unique_integer([:positive])}", "0.1.0")
-      assert {:ok, batch} = Batches.build_and_sign()
+      assert {:ok, batch} = Portal.BatchHooks.build_and_sign()
       refute Map.has_key?(JSON.decode!(batch.payload), "systems")
     end
 
@@ -801,10 +935,10 @@ defmodule Portal.Precompiled.BatchesTest do
       ingest_with_artifact()
       ingest_toolchain_build("tc_stable_#{System.unique_integer([:positive])}", "0.1.0")
       abi_row!("nerves_system_rpi4", "2.2.2")
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
 
       abi_row!("nerves_system_rpi4", "2.3.0")
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
 
       systems = &JSON.decode!(&1.payload)["systems"]
       assert systems.(b2) != systems.(b1)

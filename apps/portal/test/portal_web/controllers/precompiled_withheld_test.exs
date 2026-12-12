@@ -52,7 +52,7 @@ defmodule PortalWeb.PrecompiledWithheldTest do
     } do
       signing_key!(dir)
       ingest_with_artifact(run(lock))
-      {:ok, batch} = Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
 
       refute Map.has_key?(Batches.manifests(batch), "jason")
       assert_withheld(conn, "jason", [@run_sha])

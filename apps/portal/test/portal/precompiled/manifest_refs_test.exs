@@ -15,7 +15,7 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     name = ingest_with_artifact()["package"]["name"]
     tc = "tc_refs_#{System.unique_integer([:positive])}"
     ingest_toolchain_build(tc, "0.1.0")
-    {:ok, batch} = Batches.build_and_sign()
+    {:ok, batch} = Portal.BatchHooks.build_and_sign()
 
     shas = batch |> Batches.manifests() |> Map.take([name, tc]) |> Map.values()
     assert length(shas) == 2
@@ -68,14 +68,14 @@ defmodule Portal.Precompiled.ManifestRefsTest do
 
   test "a file blob is never a named manifest" do
     ingest_with_artifact()
-    {:ok, _} = Batches.build_and_sign()
+    {:ok, _} = Portal.BatchHooks.build_and_sign()
     refute ManifestRefs.named?(@artifact_sha)
   end
 
   test "a sha stays named after a later batch stops naming it" do
     first = ingest_with_artifact()
     name = first["package"]["name"]
-    {:ok, b1} = Batches.build_and_sign()
+    {:ok, b1} = Portal.BatchHooks.build_and_sign()
     old = Batches.manifests(b1)[name]
 
     ingest_with_artifact(
@@ -84,7 +84,7 @@ defmodule Portal.Precompiled.ManifestRefsTest do
       |> Map.put("finished_at", "2026-10-21T12:00:00Z")
     )
 
-    {:ok, b2} = Batches.build_and_sign()
+    {:ok, b2} = Portal.BatchHooks.build_and_sign()
     refute Batches.manifests(b2)[name] == old
     assert ManifestRefs.named?(old)
     assert ManifestRefs.named?(Batches.manifests(b2)[name])
@@ -105,7 +105,7 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     FOR EACH ROW EXECUTE FUNCTION ncc_test_reject_batch()
     """)
 
-    assert {:error, _} = Batches.build_and_sign()
+    assert {:error, _} = Portal.BatchHooks.build_and_sign()
     assert %{rows: [[0]]} = Portal.Repo.query!("SELECT count(*) FROM precompiled_manifest_refs")
   end
 

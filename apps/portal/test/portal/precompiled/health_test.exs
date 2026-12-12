@@ -73,7 +73,7 @@ defmodule Portal.Precompiled.HealthTest do
     write_roots!(Path.join(dir, "bad"), [envelope(JSON.encode!(bad), [k])])
     assert %{level: :error, problems: problems} = Health.status(@now)
     assert Enum.any?(problems, fn {_, t} -> t =~ "has no batch role" end)
-    assert {:error, :batch_keys_below_threshold} = Portal.Precompiled.Batches.build_and_sign()
+    assert {:error, {:refused, _}} = Portal.BatchHooks.build_and_sign()
   end
 
   test "no served root is an error", %{tmp_dir: dir} do

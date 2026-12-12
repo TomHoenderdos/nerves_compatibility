@@ -242,17 +242,17 @@ defmodule Portal.Precompiled.ToolchainRevocationTest do
     test "a revocation drops the build from the next batch, an undo puts it back" do
       ingest_toolchain_build("phoenix", "1.8.16", portability_rule: 2, rule1_reason: @cmd)
       before = Catalog.precompiled_fingerprints()["phoenix"]
-      {:ok, b1} = Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       assert Map.has_key?(Batches.manifests(b1), "phoenix")
 
       {:revoked, 1, _, at} = ToolchainRevocation.revoke(dry_run: false, package: "phoenix")
 
       assert Catalog.precompiled_fingerprints()["phoenix"] != before
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       refute Map.has_key?(Batches.manifests(b2), "phoenix")
 
       {:ok, 1} = ToolchainRevocation.undo(at)
-      {:ok, b3} = Batches.build_and_sign()
+      {:ok, b3} = Portal.BatchHooks.build_and_sign()
       assert Map.has_key?(Batches.manifests(b3), "phoenix")
     end
   end

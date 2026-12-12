@@ -16,6 +16,8 @@ defmodule Portal.Application do
     :ok = Portal.NervesCache.create_warmed_table()
     # And the memo of unchanged precompiled manifests `Portal.Precompiled.Batches` reuses.
     :ok = Portal.Precompiled.Batches.create_memo_table()
+    # And the last batch sequence this node signed (`Portal.Precompiled.Signer`).
+    :ok = Portal.Precompiled.Signer.create_node_table()
     # Raises at boot when the manifest format config is not 2 or 3.
     _ = Portal.Precompiled.Manifests.format()
     # Logs once at boot when NCC_PRECOMPILED_CONTENT_ORIGINS is invalid.

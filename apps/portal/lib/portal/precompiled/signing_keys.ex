@@ -1,7 +1,7 @@
 defmodule Portal.Precompiled.SigningKeys do
   @moduledoc """
   The signing key list: which keys may sign batches, signed by the served
-  root's intermediate role over `Envelope.prefix(:signing_keys) <> payload`.
+  root's intermediate role over the payload after `Envelope.prefix(:signing_keys)`.
   A job outside this host signs it every week and writes it to a public
   bucket this portal can only read; this module fetches it
   (`fetch_and_store/0`, every 15 minutes, https only), checks it, stores each

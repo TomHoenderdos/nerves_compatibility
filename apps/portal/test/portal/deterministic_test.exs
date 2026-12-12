@@ -28,7 +28,7 @@ defmodule Portal.DeterministicTest do
 
   defp unique,
     do:
-      "dtpkg_#{System.unique_integer([:positive])}_#{Base.encode16(:crypto.strong_rand_bytes(3))}"
+      "dtpkg_#{System.unique_integer([:positive])}_#{Base.encode16(:crypto.strong_rand_bytes(3), case: :lower)}"
 
   defp tmp(name) do
     dir = Path.join(System.tmp_dir!(), "#{name}-#{System.unique_integer([:positive])}")
@@ -433,10 +433,10 @@ defmodule Portal.DeterministicTest do
       off!()
 
       hook = BatchHooks.flip_during_render(&on!/0, &off!/0, reads)
-      {:ok, _b1} = Batches.build_and_sign()
+      {:ok, _b1} = Portal.BatchHooks.build_and_sign()
       assert BatchHooks.flipped?(hook)
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       {:ok, bytes} = Manifests.read(Batches.manifests(b2)[name])
       assert {:ok, ^bytes} = Manifests.render(name)
       refute bytes =~ "erl_compiler_options"

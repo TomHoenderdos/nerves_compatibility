@@ -6,11 +6,21 @@ defmodule Portal.Workers.PrecompiledBatch do
   uniqueness below skips a cron insert while the previous job is still
   executing, which is how a ~15-minute render of every package made the
   cadence 30 minutes. Runs on `:maintenance`, which only the web host serves:
-  the signing key and the rsynced artifact files live there. Without a key
-  configured the job cancels; builders never sign. A key that is configured
-  but unreadable, no served root, or loaded keys the served root's batch role
-  does not accept (`Portal.Precompiled.Batches`) error instead, so Oban
-  retries and the failure is visible; the last good batch keeps serving.
+  the signers and the rsynced artifact files live there.
+
+  With no signer configured (no file key and no KMS or local key) the job
+  cancels; builders never sign. Every other failure errors, so Oban retries
+  and the failure is visible: a signer refusal (`Portal.Precompiled.Signer`:
+  no served root, a key the served root or the signing key list does not
+  accept, a signature that does not verify), KMS unavailable, or a storage
+  error. Nothing is stored then, and the last good batch keeps serving.
+
+  Timeout 2 hours: a full render took up to about 38 minutes on production
+  (`Batches`, "Renders run in lanes"), and one KMS signature takes at most
+  about 3.7 minutes (`Signer.Kms.worst_case_ms/0`: 4 attempts, each a token
+  and a sign request of at most 5 + 10 + 10 s, plus 1 + 4 + 16 s of backoff),
+  once per configured KMS key. Lifeline's `rescue_after` (3 hours) stays
+  above it; `Portal.ObanConfigTest` asserts both.
   """
   use Oban.Worker,
     queue: :maintenance,
@@ -19,6 +29,9 @@ defmodule Portal.Workers.PrecompiledBatch do
 
   require Logger
   alias Portal.Precompiled.Batches
+
+  @impl Oban.Worker
+  def timeout(_job), do: :timer.hours(2)
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
@@ -30,11 +43,8 @@ defmodule Portal.Workers.PrecompiledBatch do
 
         :ok
 
-      {:error, :no_signing_key} ->
-        {:cancel, :no_signing_key}
-
-      {:error, :signing_key_unreadable} ->
-        {:error, :signing_key_unreadable}
+      {:error, :no_signer} ->
+        {:cancel, :no_signer}
 
       {:error, reason} ->
         {:error, reason}

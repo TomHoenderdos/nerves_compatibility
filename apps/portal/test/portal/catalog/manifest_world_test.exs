@@ -103,7 +103,7 @@ defmodule Portal.Catalog.ManifestWorldTest do
     assert %{"versions" => %{"1.0.0" => %{"builds" => [%{"closure_only" => true}]}}} =
              Catalog.precompiled_manifest(name)
 
-    {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+    {:ok, batch} = Portal.BatchHooks.build_and_sign()
 
     refute batch.payload =~ "world_phx"
     refute batch.payload =~ "closure_only"

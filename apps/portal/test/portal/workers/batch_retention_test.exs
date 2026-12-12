@@ -121,7 +121,7 @@ defmodule Portal.Workers.BatchRetentionTest do
     run()
     assert sequences() == [3]
 
-    assert {:ok, %Batch{sequence: 4}} = Batches.build_and_sign()
+    assert {:ok, %Batch{sequence: 4}} = Portal.BatchHooks.build_and_sign()
     assert sequences() == [3, 4]
   end
 

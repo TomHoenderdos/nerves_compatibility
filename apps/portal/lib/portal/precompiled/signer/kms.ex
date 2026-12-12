@@ -38,6 +38,8 @@ defmodule Portal.Precompiled.Signer.Kms do
   @kms_url "https://cloudkms.googleapis.com"
   @timeout 10_000
   @backoff [1_000, 4_000, 16_000]
+  # Finch's default pool checkout bound, which Req does not override here.
+  @pool_timeout 5_000
   # A cached token is replaced this many seconds before it expires.
   @early 300
   @loopback ["127.0.0.1", "localhost", "::1"]
@@ -133,6 +135,14 @@ defmodule Portal.Precompiled.Signer.Kms do
   @doc "The last signing failure on this node and when it happened, or nil."
   @spec last_error() :: {DateTime.t(), String.t()} | nil
   def last_error, do: :persistent_term.get({__MODULE__, :last_error}, nil)
+
+  @doc false
+  # The moduledoc's bound for one sign/2 at the production defaults.
+  @spec worst_case_ms() :: pos_integer()
+  def worst_case_ms do
+    per_request = @pool_timeout + 2 * @timeout
+    (length(@backoff) + 1) * 2 * per_request + Enum.sum(@backoff)
+  end
 
   @doc false
   # Tests: forget the cached token and the last error.
