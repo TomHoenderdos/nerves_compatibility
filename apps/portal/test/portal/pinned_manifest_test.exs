@@ -364,6 +364,69 @@ defmodule Portal.PinnedManifestTest do
 
       assert listed_by_compiler(name) == %{nil => 8, "28.5.0.10" => 3}
     end
+
+    # Review N1: a v1 and a v2 build of one closure on the same side are one
+    # manifest entry, so they must take one place of the cap, not two.
+    test "two builder versions of one closure on one side take one place" do
+      name = unique()
+      sets = for i <- 1..8, do: pins(name, [dep("decimal", "2.3.#{i}")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(sets) do
+        ingest_at!(name, pins, "v1-#{name}-#{i}", "28.5.0.10", "2026-12-10T10:00:00Z")
+      end
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for {pins, i} <- sets |> Enum.with_index() |> Enum.drop(4) do
+        ingest_at!(name, pins, "v2-#{name}-#{i}", "28.5.0.10", "2026-12-12T10:00:00Z")
+      end
+
+      listed = name |> version() |> closure!()
+      assert length(listed) == 8
+      assert listed |> Enum.map(& &1["build"]["deps"]) |> Enum.uniq() |> length() == 8
+    end
+
+    test "an older builder version alone on its side stays listed" do
+      name = unique()
+      pins = pins(name, [dep("decimal", "2.3.1")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+      ingest_at!(name, pins, "v1-#{name}", "28.5.0.2", "2026-12-10T10:00:00Z")
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+      ingest_at!(name, pins, "v2-#{name}", "28.5.0.10", "2026-12-12T10:00:00Z")
+
+      assert listed_by_compiler(name) == %{"28.5.0.2" => 1, "28.5.0.10" => 1}
+    end
+
+    test "cap/1 keeps the newest builder version of a closure per side and toolchain" do
+      build = fn builder_version, toolchain, compiler, i ->
+        %Portal.Catalog.PinnedBuild{
+          version: "1.0.0",
+          target: "pure_elixir",
+          system_version: "",
+          toolchain: toolchain,
+          pin_hash: "same",
+          builder_version: builder_version,
+          otp: "28",
+          otp_compiler: compiler,
+          otp_compiler_run_id: "run-#{i}",
+          run_id: "run-#{i}",
+          finished_at: DateTime.add(~U[2026-12-01 00:00:00Z], i, :day)
+        }
+      end
+
+      kept =
+        Portal.Pins.Served.cap([
+          build.(1, "1.19/28", "28.5.0.10", 1),
+          build.(2, "1.19/28", "28.5.0.10", 2),
+          build.(1, "1.19/28", "28.5.0.2", 3),
+          build.(1, "1.20/28", "28.5.0.10", 4)
+        ])
+
+      assert kept |> Enum.map(& &1.run_id) |> Enum.sort() == ["run-2", "run-3", "run-4"]
+    end
   end
 
   test "a pinned build's sibling is served as a closure-only sibling and revocable" do

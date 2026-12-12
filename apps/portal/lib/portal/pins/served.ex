@@ -17,7 +17,9 @@ defmodule Portal.Pins.Served do
   reporters first, then newest (`cap/1`); the rest stay stored and
   unlisted. A client takes only builds of its own side, so the builds of
   one side never push those of another out: after a `builder_version` bump
-  the frozen pre-fix builds stay listed beside the new ones.
+  the frozen pre-fix builds stay listed beside the new ones. A closure
+  built at two builder versions on one side is one entry and takes one
+  place: only its newest builder version counts.
 
   A firmware one (phase 2) is served at its own target and release only:
   `Portal.Catalog` renders it without the facts that let a client take a
@@ -70,16 +72,32 @@ defmodule Portal.Pins.Served do
 
   @doc """
   At most `cap/0` builds per (version, target, system version) and side of
-  the OTP compiler floor (`side/1`): the most distinct reporters first,
+  the OTP compiler floor (`side/1`), counting only the newest builder
+  version of each closure (toolchain and pin hash) on a side: the most
+  distinct reporters first,
   then the newest, then by run id, so the pick and the manifest's bytes do
   not depend on read order.
   """
   @spec cap([PinnedBuild.t()]) :: [PinnedBuild.t()]
   def cap(builds) do
     builds
+    |> newest_builder_version()
     |> Enum.group_by(&{&1.version, &1.target, &1.system_version, side(&1)})
     |> Enum.flat_map(fn {_key, group} ->
       group |> Enum.sort_by(&rank/1, :desc) |> Enum.take(@cap)
+    end)
+  end
+
+  # One closure built at two builder versions on one side is one manifest
+  # entry, so only its newest builder version takes a place of the cap.
+  defp newest_builder_version(builds) do
+    builds
+    |> Enum.group_by(
+      &{&1.version, &1.target, &1.system_version, &1.toolchain, &1.pin_hash, side(&1)}
+    )
+    |> Enum.flat_map(fn {_key, group} ->
+      newest = group |> Enum.map(&(&1.builder_version || 0)) |> Enum.max()
+      Enum.filter(group, &((&1.builder_version || 0) == newest))
     end)
   end
 
