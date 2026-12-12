@@ -855,7 +855,8 @@ What it lists:
 - Pinned builds (`"variant": "pinned"`) are `closure_only` entries too: the package
   compiled against exactly one closure from a project's `mix.lock`, whose `deps` is the lock Mix
   resolved, checked equal to that closure before it is stored; at most 8 closures per version,
-  target and system version are listed. A pinned firmware build (a
+  target, system version and side of the OTP compiler floor are listed, so builds on one side
+  never push those on the other out. A pinned firmware build (a
   `nerves_system_*` target) was made on the project's exact system release and carries neither
   `portable` nor `native: false`, so a client takes it at that `system_version` only, unless the
   firmware judge passed it with its `compile_inputs` recorded: its trace ran with the Nerves

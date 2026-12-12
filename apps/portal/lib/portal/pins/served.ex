@@ -13,8 +13,11 @@ defmodule Portal.Pins.Served do
   predicate in SQL (`Portal.Catalog`'s `@served_pinned_clause`).
 
   A manifest lists at most 8 of them per (package, version, target,
-  system version), most distinct reporters first, then newest (`cap/1`);
-  the rest stay stored and unlisted.
+  system version) and side of the OTP compiler floor, most distinct
+  reporters first, then newest (`cap/1`); the rest stay stored and
+  unlisted. A client takes only builds of its own side, so the builds of
+  one side never push those of another out: after a `builder_version` bump
+  the frozen pre-fix builds stay listed beside the new ones.
 
   A firmware one (phase 2) is served at its own target and release only:
   `Portal.Catalog` renders it without the facts that let a client take a
@@ -66,18 +69,27 @@ defmodule Portal.Pins.Served do
   end
 
   @doc """
-  At most `cap/0` builds per (version, target, system version): the most
-  distinct reporters first, then the newest, then by run id, so the pick and
-  the manifest's bytes do not depend on read order.
+  At most `cap/0` builds per (version, target, system version) and side of
+  the OTP compiler floor (`side/1`): the most distinct reporters first,
+  then the newest, then by run id, so the pick and the manifest's bytes do
+  not depend on read order.
   """
   @spec cap([PinnedBuild.t()]) :: [PinnedBuild.t()]
   def cap(builds) do
     builds
-    |> Enum.group_by(&{&1.version, &1.target, &1.system_version})
+    |> Enum.group_by(&{&1.version, &1.target, &1.system_version, side(&1)})
     |> Enum.flat_map(fn {_key, group} ->
       group |> Enum.sort_by(&rank/1, :desc) |> Enum.take(@cap)
     end)
   end
+
+  # The side of the floor its own run's compiler is on, as
+  # `Portal.Catalog.ToolchainBuild.EarlierBuilds.side/1`: a compiler another
+  # run recorded says nothing of this build, so it counts as unknown.
+  defp side(%{otp_compiler_run_id: run, run_id: run} = build) when is_binary(run),
+    do: Portal.Precompiled.OtpFloors.side(build.otp_compiler, build.otp)
+
+  defp side(build), do: Portal.Precompiled.OtpFloors.side(nil, build.otp)
 
   defp rank(build) do
     at = if build.finished_at, do: DateTime.to_unix(build.finished_at, :microsecond), else: -1

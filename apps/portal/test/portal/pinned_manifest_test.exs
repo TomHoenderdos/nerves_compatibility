@@ -246,6 +246,126 @@ defmodule Portal.PinnedManifestTest do
     assert listed |> Enum.map(& &1["build"]["deps"]) |> Enum.uniq() |> length() == 8
   end
 
+  # A bump freezes the older pinned builds, which pre-fix clients still take:
+  # builds of the new version, on the fixed compiler, must not push them out
+  # of the listing. The cap counts each side of the OTP compiler floor apart.
+  describe "the cap per compiler side" do
+    defp set_config(kv) do
+      previous = Application.fetch_env!(:portal, Portal.Toolchains)
+      on_exit(fn -> Application.put_env(:portal, Portal.Toolchains, previous) end)
+      Application.put_env(:portal, Portal.Toolchains, Keyword.merge(previous, kv))
+    end
+
+    defp ingest_at!(name, pins, beam, otp_full, finished_at) do
+      result =
+        name
+        |> result(pins, beams: [beam], otp_full: otp_full)
+        |> Map.put("finished_at", finished_at)
+
+      {:ok, row} = Portal.Catalog.Ingestion.ingest_pinned(result, opts(name, pins, files([beam])))
+      row
+    end
+
+    defp listed_by_compiler(name) do
+      name |> version() |> closure!() |> Enum.frequencies_by(& &1["build"]["otp_compiler"])
+    end
+
+    test "8 newer builds on the fixed side leave 8 older pre-fix builds listed" do
+      name = unique()
+      sets = for i <- 1..8, do: pins(name, [dep("decimal", "2.3.#{i}")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(sets) do
+        row = ingest_at!(name, pins, "v1-#{name}-#{i}", "28.5.0.2", "2026-11-19T10:00:00Z")
+        assert row.status == :pass and row.builder_version == 1
+      end
+
+      assert listed_by_compiler(name) == %{"28.5.0.2" => 8}
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(sets) do
+        row = ingest_at!(name, pins, "v2-#{name}-#{i}", "28.5.0.10", "2026-12-12T10:00:00Z")
+        assert row.status == :pass and row.builder_version == 2
+      end
+
+      assert listed_by_compiler(name) == %{"28.5.0.2" => 8, "28.5.0.10" => 8}
+    end
+
+    test "each side keeps its own cap of 8, newest first" do
+      name = unique()
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+
+      for i <- 1..9 do
+        pins = pins(name, [dep("decimal", "2.3.#{i}")])
+        ingest_at!(name, pins, "v1-#{name}-#{i}", "28.5.0.2", "2026-11-#{10 + i}T10:00:00Z")
+      end
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for i <- 1..9 do
+        pins = pins(name, [dep("decimal", "2.4.#{i}")])
+        ingest_at!(name, pins, "v2-#{name}-#{i}", "28.5.0.10", "2026-12-#{10 + i}T10:00:00Z")
+      end
+
+      listed = name |> version() |> closure!()
+
+      assert Enum.frequencies_by(listed, & &1["build"]["otp_compiler"]) ==
+               %{"28.5.0.2" => 8, "28.5.0.10" => 8}
+
+      decimals = listed |> Enum.map(&get_in(&1, ["build", "deps", "decimal", "version"]))
+      refute "2.3.1" in decimals
+      refute "2.4.1" in decimals
+    end
+
+    # A compiler another run recorded (a backfill of an older build) says
+    # nothing of this build: it is on the unknown side.
+    test "a compiler recorded by another run counts as unknown" do
+      build = fn i, compiler, recorded_by ->
+        %Portal.Catalog.PinnedBuild{
+          version: "1.0.0",
+          target: "pure_elixir",
+          system_version: nil,
+          otp: "28",
+          otp_compiler: compiler,
+          otp_compiler_run_id: recorded_by,
+          run_id: "run-#{i}",
+          finished_at: DateTime.add(~U[2026-12-01 00:00:00Z], i, :day)
+        }
+      end
+
+      own = for i <- 1..8, do: build.(i, "28.5.0.10", "run-#{i}")
+      foreign = for i <- 9..16, do: build.(i, "28.5.0.10", "run-other")
+
+      kept = Portal.Pins.Served.cap(own ++ foreign)
+      assert length(kept) == 16
+
+      assert Enum.sort(Enum.map(kept, & &1.run_id)) ==
+               Enum.sort(Enum.map(own ++ foreign, & &1.run_id))
+    end
+
+    # A build with no compiler recorded by its own run is on the unknown
+    # side, apart from both: it never takes a place of a known side.
+    test "builds with no recorded compiler are capped on a side of their own" do
+      name = unique()
+
+      for i <- 1..9 do
+        {:ok, _} =
+          ingest(name, pins(name, [dep("decimal", "2.3.#{i}")]), beams: ["u-#{name}-#{i}"])
+      end
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for i <- 1..3 do
+        pins = pins(name, [dep("decimal", "2.4.#{i}")])
+        ingest_at!(name, pins, "v2-#{name}-#{i}", "28.5.0.10", "2026-12-12T10:00:00Z")
+      end
+
+      assert listed_by_compiler(name) == %{nil => 8, "28.5.0.10" => 3}
+    end
+  end
+
   test "a pinned build's sibling is served as a closure-only sibling and revocable" do
     {:ok, _} = Portal.Settings.save(%{deterministic_builds_enabled: true})
     name = unique()
