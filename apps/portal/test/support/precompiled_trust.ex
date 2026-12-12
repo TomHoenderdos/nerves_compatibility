@@ -201,9 +201,10 @@ defmodule Portal.PrecompiledTrust do
 
   @doc """
   Serves a tiered root v1 from a fresh dir under `c.dir`: root keys `ra`, `rb`
-  at threshold 2, intermediate key `i1`, expiring `c.now` + 300 days. No list.
+  at threshold 2, intermediate key `i1`, expiring `c.now` + 300 days, and
+  `opts[:min]` as its `min_signing_keys_version`. No list.
   """
-  def tiered_root_only!(c) do
+  def tiered_root_only!(c, opts \\ []) do
     [ra, rb] = [key(), key()]
     i1 = p256_key()
 
@@ -214,7 +215,8 @@ defmodule Portal.PrecompiledTrust do
           expires: DateTime.add(c.now, 300, :day),
           root: [ra, rb],
           root_threshold: 2,
-          intermediate: [i1]
+          intermediate: [i1],
+          min: opts[:min]
         },
         [ra, rb]
       )
@@ -224,13 +226,13 @@ defmodule Portal.PrecompiledTrust do
   end
 
   @doc """
-  `tiered_root_only!/1`, then a signing key list of `list_keys`
+  `tiered_root_only!/2`, then a signing key list of `list_keys`
   (`[{key, status}]`) signed by its intermediate key and stored. `opts`:
   `list_expires` (default `c.now` + 30 days), `list_version` (default a
-  rising integer).
+  rising integer), `min` (the root's).
   """
   def tiered!(c, list_keys, opts \\ []) do
-    %{i1: i1} = keys = tiered_root_only!(c)
+    %{i1: i1} = keys = tiered_root_only!(c, Keyword.take(opts, [:min]))
     list_exp = Keyword.get(opts, :list_expires, DateTime.add(c.now, 30, :day))
     # A rising version per call: a test that builds two chains stores two lists.
     version = Keyword.get(opts, :list_version, System.unique_integer([:positive, :monotonic]))

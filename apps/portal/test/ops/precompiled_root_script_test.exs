@@ -744,6 +744,8 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       # Health reads the stored batches and signing key lists.
       owner = Ecto.Adapters.SQL.Sandbox.start_owner!(Portal.Repo)
       on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
+      Portal.Precompiled.Signer.reset_node_state()
+      Portal.Precompiled.Signer.Kms.reset()
       assert %{level: :ok, root_version: 1} = Portal.Precompiled.Health.status()
     end
 

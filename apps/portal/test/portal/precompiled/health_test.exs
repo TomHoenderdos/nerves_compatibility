@@ -9,6 +9,14 @@ defmodule Portal.Precompiled.HealthTest do
 
   defp days(n), do: DateTime.add(@now, n, :day)
 
+  # Refusals and KMS errors are node-wide; another module's must not show here.
+  setup do
+    Signer.reset_node_state()
+    Signer.Kms.reset()
+    on_exit(fn -> Signer.reset_node_state() end)
+    :ok
+  end
+
   defp setup_root(dir, expires_in_days) do
     %{key: key} = signing_key!(dir, expires: days(expires_in_days))
     key
@@ -268,15 +276,15 @@ defmodule Portal.Precompiled.HealthTest do
       assert %{level: :ok, problems: []} = Health.status()
     end
 
-    test "a KMS error of the past hour warns; an older one does not", c do
+    test "a KMS error older than an hour raises no row", c do
       tiered!(c, [{c.s1, "active"}])
       FakeGcp.fail(c.fake, ":asymmetricSign", [{:status, 400}])
       assert {:error, _} = Signer.Kms.sign(@s1, "message")
 
-      assert {:warning, "last KMS error at " <> _} =
-               kms = Enum.find(Health.status().problems, &match?({:warning, "last KMS" <> _}, &1))
+      {:error, "last KMS error at " <> text} =
+        Enum.find(Health.status().problems, &match?({_, "last KMS" <> _}, &1))
 
-      refute elem(kms, 1) =~ "Bearer"
+      refute text =~ "Bearer"
       later = Health.status(DateTime.add(DateTime.utc_now(), 2, :hour)).problems
       refute Enum.any?(later, &match?({_, "last KMS error" <> _}, &1))
     end
@@ -346,6 +354,157 @@ defmodule Portal.Precompiled.HealthTest do
 
       assert {:error,
               "signing key list version 1 is below the candidate's min_signing_keys_version 2"} in ps
+    end
+
+    # Review fix round: each row below fails its test when removed.
+
+    test "migration mode: a stored list expiring within 7 days or expired is an error", c do
+      legacy_with_kms!(c)
+      ps = Health.status(DateTime.add(c.now, 26, :day)).problems
+      assert {:error, "signing key list version 1 expires in 4 days"} in ps
+      ps = Health.status(DateTime.add(c.now, 31, :day)).problems
+      assert Enum.any?(ps, &match?({:error, "signing key list version 1 expired at " <> _}, &1))
+    end
+
+    test "migration mode with a stored list and no KMS key still checks the list's dates", c do
+      legacy_with_kms!(c)
+      merge_env!(Signer, kms_keys: nil)
+      assert [{:warning, "migration mode: " <> _}] = Health.status().problems
+      ps = Health.status(DateTime.add(c.now, 31, :day)).problems
+      assert Enum.any?(ps, &match?({:error, "signing key list version 1 expired at " <> _}, &1))
+    end
+
+    test "candidate: the list that counts now expired is an error", c do
+      c = Map.merge(c, legacy_with_kms!(c))
+      ps = Health.candidate(dual_candidate!(c), DateTime.add(c.now, 31, :day)).problems
+      assert Enum.any?(ps, &match?({:error, "signing key list version 1 expired at " <> _}, &1))
+    end
+
+    test "a list below the served root's min_signing_keys_version is an error", c do
+      tiered!(c, [{c.s1, "active"}], list_version: 1, min: 5)
+
+      assert {:error,
+              "signing key list version 1 is below the served root's min_signing_keys_version 5"} in Health.status().problems
+    end
+
+    test "an expired list under a tiered root is an error", c do
+      tiered!(c, [{c.s1, "active"}], list_version: 1)
+      ps = Health.status(DateTime.add(c.now, 31, :day)).problems
+      assert Enum.any?(ps, &match?({:error, "signing key list version 1 expired at " <> _}, &1))
+    end
+
+    test "migration mode: a KMS key configured and no list stored is an error", c do
+      legacy_with_kms!(c)
+      Portal.Repo.query!("DELETE FROM precompiled_signing_key_lists")
+      assert %{level: :error, problems: ps} = Health.status()
+      assert {:error, "no signing key list stored"} in ps
+      assert Enum.any?(ps, &match?({:warning, "migration mode: " <> _}, &1))
+    end
+
+    test "migration mode: a stored list that does not parse is an error", c do
+      legacy_with_kms!(c)
+      Portal.Repo.query!("UPDATE precompiled_signing_key_lists SET body = 'not json'")
+      assert %{level: :error, problems: ps} = Health.status()
+
+      assert {:error, "the stored signing key list is unusable: signing key list malformed"} in ps
+    end
+
+    test "a malformed PRECOMPILED_KMS_KEYS is an error, in either mode", c do
+      bad = "PRECOMPILED_KMS_KEYS: each entry is <key version name>=<keyid>"
+      # Above the legacy fixture's list version 1, stored below.
+      tiered!(c, [{c.s1, "active"}], list_version: 10)
+      merge_env!(Signer, kms_keys: "nonsense")
+      assert {:error, bad} in Health.status().problems
+      legacy_with_kms!(c)
+      assert {:error, bad} in Health.status().problems
+    end
+
+    test "a served root with both a batch and an intermediate role is an error", c do
+      k = key()
+
+      doc =
+        JSON.decode!(
+          root_payload(%{
+            version: 1,
+            expires: DateTime.add(c.now, 300, :day),
+            root: [k],
+            batch: [k]
+          })
+        )
+
+      doc = put_in(doc, ["roles", "intermediate"], %{"keyids" => [k.keyid], "threshold" => 1})
+      write_roots!(Path.join(c.dir, "both"), [envelope(JSON.encode!(doc), [k])])
+
+      assert {:error,
+              "root version 1 has neither a batch nor an intermediate role: no batch is signed"} in Health.status().problems
+    end
+
+    test "candidate: no batch signer configured is an error", c do
+      c = Map.merge(c, legacy_with_kms!(c))
+      merge_env!(Signer, kms_keys: nil)
+      ps = Health.candidate(dual_candidate!(c)).problems
+      assert {:error, "no batch signer configured (PRECOMPILED_KMS_KEYS)"} in ps
+    end
+
+    test "a signer refusal of the past hour is an error until a batch is stored", c do
+      tiered!(c, [{c.s1, "revoked"}], list_version: 1)
+      assert {:error, {:refused, _}} = Signer.ready?()
+      assert {at, _why} = Signer.last_refusal()
+      ps = Health.status().problems
+
+      assert Enum.any?(
+               ps,
+               &match?({:error, "last batch refusal at " <> _}, &1)
+             )
+
+      assert Enum.any?(ps, fn {_, t} -> t =~ "is not active in signing key list version 1" end)
+      later = Health.status(DateTime.add(at, 2, :hour)).problems
+      refute Enum.any?(later, &match?({_, "last batch refusal" <> _}, &1))
+      insert_batch!(sequence: 1, issued_at: DateTime.add(at, 1, :second))
+
+      assert Enum.any?(
+               Health.status().problems,
+               &match?({:warning, "last batch refusal at " <> _}, &1)
+             )
+    end
+
+    test "a KMS error of the past hour is an error until a batch is stored", c do
+      tiered!(c, [{c.s1, "active"}])
+      FakeGcp.fail(c.fake, ":asymmetricSign", [{:status, 400}])
+      assert {:error, _} = Signer.Kms.sign(@s1, "message")
+      assert Enum.any?(Health.status().problems, &match?({:error, "last KMS error at " <> _}, &1))
+      {at, _} = Signer.Kms.last_error()
+      insert_batch!(sequence: 1, issued_at: DateTime.add(at, 1, :second))
+
+      assert Enum.any?(
+               Health.status().problems,
+               &match?({:warning, "last KMS error at " <> _}, &1)
+             )
+    end
+
+    test "after an intermediate key rotation the superseded list raises no row", c do
+      [ra, rb] = [key(), key()]
+      [i1, i2] = [p256_key(), p256_key()]
+      spec = %{expires: DateTime.add(c.now, 300, :day), root: [ra, rb], root_threshold: 2}
+      v1 = tiered_root_envelope(Map.merge(spec, %{version: 1, intermediate: [i1]}), [ra, rb])
+      v2 = tiered_root_envelope(Map.merge(spec, %{version: 2, intermediate: [i2]}), [ra, rb])
+      write_roots!(Path.join(c.dir, "rotated"), [v1, v2])
+
+      for {v, i} <- [{1, i1}, {2, i2}] do
+        store_list!(
+          list_envelope(
+            %{
+              version: v,
+              issued: DateTime.add(c.now, -60),
+              expires: DateTime.add(c.now, 30, :day),
+              keys: [{c.s1, "active"}]
+            },
+            [i]
+          )
+        )
+      end
+
+      assert %{level: :ok, root_version: 2, problems: []} = Health.status()
     end
   end
 end

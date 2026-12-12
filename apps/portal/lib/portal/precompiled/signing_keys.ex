@@ -341,20 +341,27 @@ defmodule Portal.Precompiled.SigningKeys do
   @doc """
   Health problems of the stored lists under a tiered `root` (the served one,
   or a candidate): a warning per refused row and per unrefused row its
-  intermediate keys do not sign. `[]` under any other root.
+  intermediate keys do not sign, except rows below the newest list they do
+  sign (superseded, e.g. by an intermediate key rotation). `[]` under any
+  other root.
   """
   @spec health(map(), term()) :: [{:warning, String.t()}]
   def health(root, root_version) do
     if Root.shape(root) == :tiered do
+      # Lists below the one that counts are superseded (an intermediate key rotation leaves them).
+      counted = counted_version(root)
+      newer = if counted, do: counted + 1, else: 0
+
       refused =
         for row <- refused_rows(),
+            counted == nil or row.version >= counted,
             do:
               {:warning,
                "refused signing key list version #{row.version} is stored: it was not signed " <>
                  "by the served root's intermediate keys"}
 
       unsigned =
-        for row <- rows_from(0),
+        for row <- rows_from(newer),
             not match?({:ok, _}, verify(row.body, root)),
             do:
               {:warning,
@@ -364,6 +371,13 @@ defmodule Portal.Precompiled.SigningKeys do
       refused ++ unsigned
     else
       []
+    end
+  end
+
+  defp counted_version(root) do
+    case first_verified(root) do
+      {_row, list} -> list.version
+      nil -> nil
     end
   end
 

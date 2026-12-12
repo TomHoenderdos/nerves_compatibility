@@ -196,8 +196,10 @@ defmodule Portal.Precompiled.Signer do
                ),
            do: all_active(Enum.map(ids, &%{keyid: &1}), keys, list)
 
-    with {:error, {:refused, why}} <- result,
-         do: Logger.error("Precompiled batch not stored: #{why}")
+    with {:error, {:refused, why}} <- result do
+      Logger.error("Precompiled batch not stored: #{why}")
+      record_refusal(why)
+    end
 
     result
   end
@@ -239,20 +241,35 @@ defmodule Portal.Precompiled.Signer do
   end
 
   @doc false
-  # Tests: forget the last sequence this node signed.
+  # Tests: forget the last sequence this node signed and the last refusal.
   @spec reset_node_state() :: :ok
   def reset_node_state do
     true = :ets.delete_all_objects(@node_table)
+    :persistent_term.erase({__MODULE__, :last_refusal})
     :ok
   end
 
+  @doc "The last refusal on this node (sign, readiness or store) and when it happened, or nil."
+  @spec last_refusal() :: {DateTime.t(), String.t()} | nil
+  def last_refusal, do: :persistent_term.get({__MODULE__, :last_refusal}, nil)
+
+  # Refusal texts carry keyids, versions and shown paths only, never key material.
+  defp record_refusal(why),
+    do:
+      :persistent_term.put(
+        {__MODULE__, :last_refusal},
+        {DateTime.utc_now(), String.slice(why, 0, 300)}
+      )
+
   defp logged({:error, {:refused, why}} = refused) do
     Logger.error("Precompiled batch not signed: #{why}")
+    record_refusal(why)
     refused
   end
 
   defp logged({:error, :kms_unavailable} = error) do
     Logger.error("Precompiled batch not signed: KMS unavailable")
+    record_refusal("KMS unavailable")
     error
   end
 

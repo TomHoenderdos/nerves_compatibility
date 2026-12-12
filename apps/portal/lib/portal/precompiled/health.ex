@@ -57,7 +57,7 @@ defmodule Portal.Precompiled.Health do
           expiry(version, root, now) ++
             signing(version, root, now) ++
             SigningKeys.health(root, version) ++
-            batch_age(now) ++ kms_error(now) ++ break_glass()
+            node_rows(now) ++ break_glass()
         )
 
       {:error, why} ->
@@ -94,7 +94,7 @@ defmodule Portal.Precompiled.Health do
           min_version(served, root) ++
           dates(root, now) ++
           expiry(version, root, now) ++
-          candidate_signing(version, root, served) ++ SigningKeys.health(root, version)
+          candidate_signing(version, root, served, now) ++ SigningKeys.health(root, version)
       )
     else
       {:error, why} when is_binary(why) -> report(nil, nil, [{:error, "no served root: " <> why}])
@@ -213,16 +213,16 @@ defmodule Portal.Precompiled.Health do
 
   defp signing(version, root, now) do
     case Root.shape(root) do
-      :legacy -> keys(version, root) ++ migration(root)
+      :legacy -> keys(version, root) ++ migration(root, now)
       :tiered -> tiered(root, now)
       :unknown -> [neither_shape(version)]
     end
   end
 
-  defp candidate_signing(version, root, served) do
+  defp candidate_signing(version, root, served, now) do
     case Root.shape(root) do
       :legacy -> keys(version, root)
-      :tiered -> candidate_list(root, served)
+      :tiered -> candidate_list(root, served, now)
       :unknown -> [neither_shape(version)]
     end
   end
@@ -233,14 +233,19 @@ defmodule Portal.Precompiled.Health do
        "root version #{version} has neither a batch nor an intermediate role: no batch is signed"}
 
   # Silent while only file keys sign and no list is stored: today's batches, unchanged.
-  defp migration(root) do
+  # A stored list's dates count from the first one on: it becomes the served list at the switch.
+  defp migration(root, now) do
     signers = Signer.configured()
     stored = SigningKeys.newest()
+    dates = stored_dates(stored, now)
 
     if signers == {:ok, []} and stored == :none,
       do: [],
-      else: [{:warning, @migration} | migration_keys(signers, stored, root)]
+      else: [{:warning, @migration} | dates ++ migration_keys(signers, stored, root)]
   end
+
+  defp stored_dates({:ok, list}, now), do: list_dates(list, now)
+  defp stored_dates(_stored, _now), do: []
 
   defp migration_keys({:error, why}, _stored, _root), do: [{:error, why}]
   defp migration_keys({:ok, []}, _stored, _root), do: []
@@ -333,22 +338,26 @@ defmodule Portal.Precompiled.Health do
   end
 
   # The list clients get today must verify under the candidate, or every 1.0 client misses after the switch.
-  defp candidate_list(root, served) do
+  defp candidate_list(root, served, now) do
     case counted_now(served) do
       {:ok, current} ->
-        case SigningKeys.verify(current.body, root) do
-          {:ok, list} ->
-            list_floor(list, root, "candidate") ++ candidate_signers(list, root)
-
-          {:error, _} ->
-            [
-              {:error,
-               "the stored signing key list does not verify under the candidate's intermediate role"}
-            ]
-        end
+        list_dates(current, now) ++ candidate_verified(current, root)
 
       {:error, why} ->
         [{:error, why}]
+    end
+  end
+
+  defp candidate_verified(current, root) do
+    case SigningKeys.verify(current.body, root) do
+      {:ok, list} ->
+        list_floor(list, root, "candidate") ++ candidate_signers(list, root)
+
+      {:error, _} ->
+        [
+          {:error,
+           "the stored signing key list does not verify under the candidate's intermediate role"}
+        ]
     end
   end
 
@@ -374,15 +383,25 @@ defmodule Portal.Precompiled.Health do
     end
   end
 
-  defp batch_age(now) do
-    newest =
-      Batch
-      |> Ash.Query.select([:sequence, :issued_at])
-      |> Ash.Query.sort(sequence: :desc)
-      |> Ash.Query.limit(1)
-      |> Ash.read!(domain: Portal.Precompiled)
-      |> List.first()
+  # Node-local records; a batch stored after one shows the signer recovered.
+  defp node_rows(now) do
+    newest = newest_batch()
 
+    batch_age(newest, now) ++
+      recent("last batch refusal", Signer.last_refusal(), newest, now) ++
+      recent("last KMS error", Signer.Kms.last_error(), newest, now)
+  end
+
+  defp newest_batch do
+    Batch
+    |> Ash.Query.select([:sequence, :issued_at])
+    |> Ash.Query.sort(sequence: :desc)
+    |> Ash.Query.limit(1)
+    |> Ash.read!(domain: Portal.Precompiled)
+    |> List.first()
+  end
+
+  defp batch_age(newest, now) do
     age = newest && DateTime.diff(now, newest.issued_at)
 
     cond do
@@ -393,20 +412,18 @@ defmodule Portal.Precompiled.Health do
     end
   end
 
-  defp kms_error(now) do
-    case Signer.Kms.last_error() do
-      {at, why} ->
-        if DateTime.compare(at, DateTime.add(now, -3600)) != :lt,
-          do: [
-            {:warning,
-             "last KMS error at #{at |> DateTime.truncate(:second) |> DateTime.to_iso8601()}: #{why}"}
-          ],
-          else: []
+  defp recent(_what, nil, _newest, _now), do: []
 
-      nil ->
-        []
+  defp recent(what, {at, why}, newest, now) do
+    cond do
+      DateTime.compare(at, DateTime.add(now, -3600)) == :lt -> []
+      newest && DateTime.compare(newest.issued_at, at) == :gt -> [{:warning, line(what, at, why)}]
+      true -> [{:error, line(what, at, why)}]
     end
   end
+
+  defp line(what, at, why),
+    do: "#{what} at #{at |> DateTime.truncate(:second) |> DateTime.to_iso8601()}: #{why}"
 
   # Red while set at all: a stale date means the operator has yet to remove it.
   defp break_glass do
