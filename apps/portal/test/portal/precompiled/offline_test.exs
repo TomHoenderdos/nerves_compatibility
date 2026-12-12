@@ -461,6 +461,19 @@ defmodule Portal.Precompiled.OfflineTest do
              Offline.check_bundle(bundle, trusted)
   end
 
+  test "legacy trusted root: a stray keys/signing.json is never read", c do
+    %{dir: bundle, trusted: trusted, sha: sha} = Portal.PrecompiledTrust.legacy_bundle!(c)
+    %{dir: tiered} = Portal.PrecompiledTrust.tiered_bundle!(c)
+    File.mkdir_p!(Path.join(bundle, "keys"))
+
+    for body <- [File.read!(Path.join(tiered, "keys/signing.json")), "not json"] do
+      File.write!(Path.join(bundle, "keys/signing.json"), body)
+
+      assert {:ok, %{batch: %{"manifests" => %{"recon" => ^sha}}, signing_keys: nil}} =
+               Offline.check_bundle(bundle, trusted)
+    end
+  end
+
   test "legacy root: an offline document signed with the offline prefix is refused", c do
     %{trusted: trusted, o: o, sha: sha} = Portal.PrecompiledTrust.legacy_bundle!(c)
     {:ok, root, _} = Portal.Precompiled.Root.verify_self(trusted)

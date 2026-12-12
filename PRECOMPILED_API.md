@@ -1803,7 +1803,8 @@ least the highest offline sequence it has seen.
   role. Under a `--root` with an `intermediate` role instead, the bundle's
   `keys/signing.json` must verify under that role, be at least the root's
   `min_signing_keys_version` and be unexpired by the signer's clock (issued
-  at most five minutes ahead of it), `batch.json` must be signed over
+  at most five minutes ahead of it, expiring at most 35 days after it and
+  after its `issued`), `batch.json` must be signed over
   `precompiled-batch\n` by a key that list makes usable, and `offline.json`
   is signed over `precompiled-offline\n`, keys another role names never
   counting. The bundle's `root.json` must have the same version and payload as

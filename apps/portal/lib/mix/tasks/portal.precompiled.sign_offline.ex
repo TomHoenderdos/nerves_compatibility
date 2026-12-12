@@ -8,7 +8,9 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
   in its `offline` role and the batch must verify under its `batch` role,
   or, for a tiered `--root`, through the bundle's `keys/signing.json` under
   its intermediate role; then `offline.json` is signed over the offline
-  prefix. That list must be unexpired by the signer's clock.
+  prefix. That list must be unexpired by the signer's clock, issued at most
+  five minutes ahead of it, and expire at most 35 days after both it and
+  its `issued`.
   The bundle's `root.json` must be `--root` itself; a newer one means
   `--root` is stale. See `PRECOMPILED_API.md`, "Offline bundles".
 
@@ -29,6 +31,7 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
 
   @max_batch_age 24 * 60 * 60
   @max_clock_skew 5 * 60
+  @max_list_ahead 35 * 86_400
 
   @impl true
   def run(args) do
@@ -90,6 +93,12 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
             "refusing to sign"
         )
 
+      too_far?(expires, now) or too_far?(expires, issued) ->
+        Mix.raise(
+          "bundle keys/signing.json (version #{v}) expires too far ahead " <>
+            "(#{DateTime.to_iso8601(expires)}); refusing to sign"
+        )
+
       DateTime.compare(issued, DateTime.add(now, @max_clock_skew, :second)) == :gt ->
         Mix.raise(
           "bundle keys/signing.json (version #{v}) was issued in the future " <>
@@ -100,6 +109,10 @@ defmodule Mix.Tasks.Portal.Precompiled.SignOffline do
         :ok
     end
   end
+
+  # As the client: a list expires at most 35 days after now and after its `issued`.
+  defp too_far?(expires, from),
+    do: DateTime.compare(expires, DateTime.add(from, @max_list_ahead, :second)) == :gt
 
   # lstat, so a link at the path counts as taken even when it dangles.
   defp refuse_existing!(path) do

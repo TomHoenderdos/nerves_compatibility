@@ -499,6 +499,34 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
       assert File.exists?(Path.join(b2.dir, "offline.json"))
     end
 
+    test "a signing key list that expires more than 35 days ahead is refused", c do
+      now = DateTime.utc_now()
+
+      for {issued, expires} <- [
+            {DateTime.add(now, -60), DateTime.add(now, 40, :day)},
+            {DateTime.add(now, -10, :day), DateTime.add(now, 26, :day)},
+            # issued a little ahead: within 35 days of issued, beyond 35 days of now
+            {DateTime.add(now, 120), DateTime.add(now, 35 * 86_400 + 120)}
+          ] do
+        b = tiered_bundle!(c, list_issued: issued, list_expires: expires)
+
+        assert_raise Mix.Error, ~r/keys\/signing.json \(version 1\) expires too far ahead/, fn ->
+          sign_tiered!(c, b)
+        end
+
+        refute File.exists?(Path.join(b.dir, "offline.json"))
+      end
+
+      b =
+        tiered_bundle!(c,
+          list_issued: DateTime.add(now, -5, :day),
+          list_expires: DateTime.add(now, 29, :day)
+        )
+
+      sign_tiered!(c, b)
+      assert File.exists?(Path.join(b.dir, "offline.json"))
+    end
+
     test "the batch's own checks still apply: a day-old batch is refused", c do
       b = tiered_bundle!(c, issued: DateTime.add(DateTime.utc_now(), -25, :hour))
 
