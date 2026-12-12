@@ -174,6 +174,27 @@ if portal_available? do
   # splits it when the keys are read (nothing of the portal is loaded yet here).
   config :portal, :precompiled_signing, key_paths: System.get_env("PRECOMPILED_SIGNING_KEY")
 
+  # Batch signers (Portal.Precompiled.Signer). The credential defaults to
+  # systemd's LoadCredential=precompiled-kms. The local key is dropped in :prod
+  # unless PRECOMPILED_BREAK_GLASS is today's UTC date: the rule of
+  # Portal.Precompiled.Signer.local_key_path_for/3, inlined; Signer.Local checks
+  # the date again before every signature.
+  break_glass = System.get_env("PRECOMPILED_BREAK_GLASS")
+  local_key = System.get_env("PRECOMPILED_LOCAL_SIGNING_KEY")
+  credentials_dir = System.get_env("CREDENTIALS_DIRECTORY")
+
+  config :portal, Portal.Precompiled.Signer,
+    env: config_env(),
+    kms_keys: System.get_env("PRECOMPILED_KMS_KEYS"),
+    credential_path:
+      System.get_env("PRECOMPILED_KMS_CREDENTIAL") ||
+        (credentials_dir && Path.join(credentials_dir, "precompiled-kms")),
+    local_key_path:
+      if(config_env() != :prod or break_glass == Date.to_iso8601(Date.utc_today()),
+        do: local_key
+      ),
+    break_glass: break_glass
+
   # Public URL of the signing key list (Portal.Precompiled.SigningKeys); unset: none fetched.
   if url = System.get_env("PRECOMPILED_SIGNING_KEYS_URL"),
     do: config(:portal, Portal.Precompiled.SigningKeys, url: url)
