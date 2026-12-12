@@ -558,13 +558,16 @@ defmodule Portal.HostNative.Ingest do
     with {:ok, staged} <- stage(shas, opts.files_dir) do
       Portal.Repo.transaction(fn ->
         :ok = lock_identity(opts)
-
-        # Read under the lock: a pass written meanwhile is kept, not overwritten.
-        case kept(attrs) do
-          nil -> attrs |> Map.delete(:compiler_floor) |> write_rows(staged)
-          row -> row
-        end
+        kept_or_written(attrs, staged)
       end)
+    end
+  end
+
+  # Read under the lock: a pass written meanwhile is kept, not overwritten.
+  defp kept_or_written(attrs, staged) do
+    case kept(attrs) do
+      nil -> attrs |> Map.delete(:compiler_floor) |> write_rows(staged)
+      row -> row
     end
   end
 
