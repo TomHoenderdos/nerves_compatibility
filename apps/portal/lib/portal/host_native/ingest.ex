@@ -71,17 +71,33 @@ defmodule Portal.HostNative.Ingest do
          {:ok, build} <- identity(result, opts),
          {:ok, package_id} <- package_id(opts.package),
          {:ok, attrs, shas} <- judged(floored(build, opts), result, opts) do
-      case kept(attrs, package_id) do
-        nil ->
-          attrs
-          |> Map.delete(:compiler_floor)
-          |> Map.put(:package_id, package_id)
-          |> write(shas, opts)
-
-        row ->
-          {:ok, row}
-      end
+      attrs |> Map.put(:package_id, package_id) |> write(shas, opts)
     end
+  end
+
+  @doc """
+  Takes the transaction lock of the identity in `opts` (`package`,
+  `version`, `toolchain`, `triple`, `builder_version`), which every ingest
+  takes before it reads or writes the identity's row. Call it inside a
+  `Repo` transaction; the lock is released when that transaction ends.
+  """
+  @spec lock_identity(map()) :: :ok
+  def lock_identity(opts) do
+    key =
+      Enum.join(
+        [
+          "host_native_build",
+          opts.package,
+          opts.version,
+          opts.toolchain,
+          opts.triple,
+          opts.builder_version
+        ],
+        "@"
+      )
+
+    Portal.Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1::text))", [key])
+    :ok
   end
 
   # The compiler-floor guard (as `Portal.Catalog.Ingestion`'s for toolchain
@@ -111,19 +127,19 @@ defmodule Portal.HostNative.Ingest do
 
   # A guarded `error` never replaces a pass or skipped row of the identity,
   # as an `error` the worker writes never does (`Portal.Workers.HostNativeBuild`).
-  defp kept(%{compiler_floor: true} = attrs, package_id) do
+  defp kept(%{compiler_floor: true} = attrs) do
     require Ash.Query
 
     HostNativeBuild
     |> Ash.Query.filter(
-      package_id == ^package_id and version == ^attrs.version and
+      package_id == ^attrs.package_id and version == ^attrs.version and
         toolchain == ^attrs.toolchain and triple == ^attrs.triple and
         builder_version == ^attrs.builder_version and status in [:pass, :skipped]
     )
     |> Ash.read_one!(domain: Portal.Catalog)
   end
 
-  defp kept(_attrs, _package_id), do: nil
+  defp kept(_attrs), do: nil
 
   defp current(opts) do
     if Portal.HostNative.stale?(opts.builder_version) do
@@ -537,10 +553,18 @@ defmodule Portal.HostNative.Ingest do
 
   # Every listed blob is moved into the store first (a missing one is
   # retried), then the row, the blobs' registry rows and the row's
-  # memberships are written together.
+  # memberships are written together, under the identity's lock.
   defp write(attrs, shas, opts) do
     with {:ok, staged} <- stage(shas, opts.files_dir) do
-      Portal.Repo.transaction(fn -> write_rows(attrs, staged) end)
+      Portal.Repo.transaction(fn ->
+        :ok = lock_identity(opts)
+
+        # Read under the lock: a pass written meanwhile is kept, not overwritten.
+        case kept(attrs) do
+          nil -> attrs |> Map.delete(:compiler_floor) |> write_rows(staged)
+          row -> row
+        end
+      end)
     end
   end
 

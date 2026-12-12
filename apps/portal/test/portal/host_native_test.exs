@@ -548,6 +548,80 @@ defmodule Portal.HostNativeTest do
       assert {kept.id, kept.status, kept.run_id} == {served.id, :pass, served.run_id}
       assert Catalog.published_sha256?(sha(nif()))
     end
+
+    # Review F6: the guard reads the row it keeps only once it holds the
+    # identity's lock, so a pass another ingest writes under that lock is
+    # the row it reads, never one it overwrites.
+    test "a guard error reads the kept row only under the identity lock" do
+      name = unique()
+      {tarball, origins, blobs} = downloader()
+
+      guard_opts =
+        opts(name, files_dir(blobs), tarball, %{builder_version: HostNative.fixed_compiler_from()})
+
+      # Written without an ingest: an ingest here would hold the lock until
+      # the test's sandbox transaction ends.
+      served =
+        HostNativeBuild
+        |> Ash.Changeset.for_create(:upsert, %{
+          package_id:
+            Catalog.Package
+            |> Ash.Changeset.for_create(:create, %{name: name})
+            |> Ash.create!(domain: Catalog)
+            |> Map.fetch!(:id),
+          version: guard_opts.version,
+          toolchain: guard_opts.toolchain,
+          triple: guard_opts.triple,
+          builder_version: guard_opts.builder_version,
+          status: :pass,
+          run_id: "served-#{name}",
+          finished_at: DateTime.utc_now()
+        })
+        |> Ash.create!(domain: Catalog)
+
+      parent = self()
+      handler = "f6-#{name}"
+
+      :telemetry.attach(
+        handler,
+        [:portal, :repo, :query],
+        fn _event, _measure, meta, _ ->
+          if meta[:source] == "catalog_host_native_builds",
+            do: send(parent, {:host_native_query, self()})
+        end,
+        nil
+      )
+
+      holder =
+        Task.async(fn ->
+          :ok = Ecto.Adapters.SQL.Sandbox.checkout(Portal.Repo)
+
+          Portal.Repo.transaction(fn ->
+            :ok = Ingest.lock_identity(guard_opts)
+            send(parent, :locked)
+            receive do: (:release -> :ok)
+          end)
+
+          Ecto.Adapters.SQL.Sandbox.checkin(Portal.Repo)
+        end)
+
+      ingest =
+        try do
+          assert_receive :locked, 5_000
+          ingest = Task.async(fn -> Ingest.ingest(result(name, tarball, origins), guard_opts) end)
+          assert Task.yield(ingest, 300) == nil
+          pid = ingest.pid
+          refute_received {:host_native_query, ^pid}
+          ingest
+        after
+          send(holder.pid, :release)
+          Task.await(holder)
+          :telemetry.detach(handler)
+        end
+
+      assert {:ok, kept} = Task.await(ingest)
+      assert {kept.id, kept.status, kept.run_id} == {served.id, :pass, served.run_id}
+    end
   end
 
   describe "publication" do
