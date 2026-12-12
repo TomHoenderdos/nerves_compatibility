@@ -164,7 +164,7 @@ defmodule Portal.Workers.HostNativeBuild do
     with id when is_binary(id) <- Portal.HostNative.package_id(args["package"]) do
       Portal.Repo.transaction(fn ->
         :ok = Portal.HostNative.Ingest.lock_identity(identity(args))
-        unless kept?(id, args, status), do: upsert_row(id, args, status, reason, run_id, digest)
+        kept?(id, args, status) or upsert_row(id, args, status, reason, run_id, digest)
       end)
     end
   rescue
