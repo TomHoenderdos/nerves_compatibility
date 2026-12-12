@@ -436,6 +436,79 @@ defmodule Portal.PinnedManifestTest do
       assert decimals(name, "28.5.0.2") == Enum.map(1..8, &"2.3.#{&1}")
     end
 
+    # Fix round 2 (Fable R1): the rank time is the closure's first build over
+    # every row, so retiring the v1 twins does not let their rebuilds rank new.
+    test "revoking the v1 twins of rebuilt closures leaves the demand builds listed" do
+      name = unique()
+      old = for i <- 1..8, do: pins(name, [dep("decimal", "2.3.#{i}")])
+      live = for i <- 1..8, do: pins(name, [dep("decimal", "2.4.#{i}")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(old),
+          do: ingest_at!(name, pins, "v1-#{name}-#{i}", "28.5.0.2", "2026-11-19T10:00:00Z")
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(live),
+          do: ingest_at!(name, pins, "v2-#{name}-#{i}", "28.5.0.10", "2026-12-12T10:00:00Z")
+
+      for {pins, i} <- Enum.with_index(old),
+          do: ingest_at!(name, pins, "rb-#{name}-#{i}", "28.5.0.10", "2026-12-13T10:00:00Z")
+
+      assert {:revoked, 8, _rows, _at} =
+               ToolchainRevocation.revoke(
+                 dry_run: false,
+                 everything: true,
+                 builder_version: 1,
+                 package: name
+               )
+
+      assert decimals(name, "28.5.0.2") == []
+      assert decimals(name, "28.5.0.10") == Enum.map(1..8, &"2.4.#{&1}")
+    end
+
+    # An older `error` is no verdict: the feed builds its set again on
+    # demand, and that build ranks at its own time.
+    test "an older error gives a demand build no early rank" do
+      name = unique()
+      errored = pins(name, [dep("decimal", "2.5.0")])
+      others = for i <- 1..8, do: pins(name, [dep("decimal", "2.4.#{i}")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+
+      package =
+        Portal.Catalog.Package
+        |> Ash.Changeset.for_create(:create, %{name: name})
+        |> Ash.create!(domain: Catalog)
+
+      Portal.Catalog.PinnedBuild
+      |> Ash.Changeset.for_create(:upsert, %{
+        package_id: package.id,
+        version: "1.0.0",
+        pin_hash: errored["hash"],
+        target: "pure_elixir",
+        system_version: "",
+        toolchain: "1.20/28",
+        builder_version: 1,
+        config_variant: "default",
+        pins: errored,
+        status: :error,
+        finished_at: ~U[2026-11-01 10:00:00Z]
+      })
+      |> Ash.create!(domain: Catalog)
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(others),
+          do: ingest_at!(name, pins, "o-#{name}-#{i}", "28.5.0.10", "2026-12-0#{i + 1}T10:00:00Z")
+
+      ingest_at!(name, errored, "e-#{name}", "28.5.0.10", "2026-12-12T10:00:00Z")
+
+      assert "2.5.0" in decimals(name, "28.5.0.10")
+      refute "2.4.1" in decimals(name, "28.5.0.10")
+    end
+
     # Ruling 6 (Fable F2, Opus L4): one entry per closure and side is picked
     # among the builds this host can list.
     test "a v2 rebuild whose files this host lacks leaves its v1 twin listed" do

@@ -50,14 +50,34 @@ defmodule Portal.Pins.Served do
         is_nil(unpublished_at) and config_variant == "default" and target in ^targets
     )
     |> Ash.read!(domain: Portal.Catalog)
-    |> then(fn read ->
-      read
-      |> Enum.reject(&withheld?(&1, package_name, withheld))
-      |> reject_plugin_withheld()
-      |> only_publishing()
-      |> cap(read)
+    |> Enum.reject(&withheld?(&1, package_name, withheld))
+    |> reject_plugin_withheld()
+    |> only_publishing()
+    |> cap(first_builds(package_id))
+  end
+
+  # The first verdict of each closure over every builder version, revoked,
+  # withdrawn and withheld rows too: retiring a v1 twin must not let its
+  # rebuild rank as new. An `error` is no verdict (the feed builds its set
+  # again on demand), so it gives no time.
+  @first_builds_sql """
+  SELECT version, target, system_version, toolchain, pin_hash, min(finished_at)
+  FROM catalog_pinned_builds
+  WHERE package_id = $1 AND status <> 'error' AND config_variant = 'default'
+  GROUP BY version, target, system_version, toolchain, pin_hash
+  """
+
+  defp first_builds(package_id) do
+    %{rows: rows} = Portal.Repo.query!(@first_builds_sql, [Ecto.UUID.dump!(package_id)])
+
+    Map.new(rows, fn [version, target, system_version, toolchain, pin_hash, at] ->
+      {{version, target, system_version, toolchain, pin_hash}, unix(at)}
     end)
   end
+
+  defp unix(%NaiveDateTime{} = at), do: at |> DateTime.from_naive!("Etc/UTC") |> unix()
+  defp unix(%DateTime{} = at), do: DateTime.to_unix(at, :microsecond)
+  defp unix(nil), do: -1
 
   # A build whose run ran a watched rebar3 plugin release
   # (`Portal.Precompiled.PluginWatch`).
@@ -81,12 +101,12 @@ defmodule Portal.Pins.Served do
   hash on a side; all its builder versions take one place and stay in the
   list, so the manifest picks among those this host can list. Most distinct
   reporters first, then the latest first build of the closure across
-  builder versions (`builds`, else `all`), then by run id, so the pick and
-  the manifest's bytes do not depend on read order.
+  builder versions (`first`, by closure, else over `builds`), then by run
+  id, so the pick and the manifest's bytes do not depend on read order.
   """
-  @spec cap([PinnedBuild.t()], [PinnedBuild.t()] | nil) :: [PinnedBuild.t()]
-  def cap(builds, all \\ nil) do
-    first = first_built(all || builds)
+  @spec cap([PinnedBuild.t()], map()) :: [PinnedBuild.t()]
+  def cap(builds, first \\ %{}) do
+    first = Map.merge(first_built(builds), first)
 
     builds
     |> Enum.group_by(
@@ -109,7 +129,7 @@ defmodule Portal.Pins.Served do
     builds
     |> Enum.group_by(&closure/1)
     |> Map.new(fn {key, rows} ->
-      times = for %{finished_at: %DateTime{} = at} <- rows, do: DateTime.to_unix(at, :microsecond)
+      times = for %{finished_at: %DateTime{} = at} <- rows, do: unix(at)
       {key, Enum.min(times, fn -> -1 end)}
     end)
   end
