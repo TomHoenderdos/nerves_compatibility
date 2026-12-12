@@ -2748,7 +2748,7 @@ defmodule Portal.Catalog do
   newest version, `:with` before `:without`, the default before named
   variants, and the package name.
   """
-  @spec rebuild_backlog(String.t(), pos_integer(), non_neg_integer()) :: [
+  @spec rebuild_backlog(String.t(), pos_integer(), non_neg_integer(), keyword()) :: [
           %{
             package: String.t(),
             version: String.t(),
@@ -2757,7 +2757,7 @@ defmodule Portal.Catalog do
             served: boolean()
           }
         ]
-  def rebuild_backlog(toolchain, builder_version, limit) do
+  def rebuild_backlog(toolchain, builder_version, limit, opts \\ []) do
     %{rows: rows} =
       Repo.query!(
         @rebuild_sql,
@@ -2770,7 +2770,7 @@ defmodule Portal.Catalog do
           limit,
           Portal.Toolchains.config_variants()
         ],
-        timeout: :timer.minutes(2)
+        timeout: Keyword.get(opts, :timeout, :timer.minutes(2))
       )
 
     for [package, version, variant, config_variant, served] <- rows,
@@ -2826,7 +2826,7 @@ defmodule Portal.Catalog do
   needs. Served builds first, then the most distinct reporters, then the
   package's hex.pm recent downloads.
   """
-  @spec pinned_rebuild_backlog(String.t(), pos_integer(), non_neg_integer()) :: [
+  @spec pinned_rebuild_backlog(String.t(), pos_integer(), non_neg_integer(), keyword()) :: [
           %{
             package: String.t(),
             version: String.t(),
@@ -2835,12 +2835,12 @@ defmodule Portal.Catalog do
             served: boolean()
           }
         ]
-  def pinned_rebuild_backlog(toolchain, builder_version, limit) do
+  def pinned_rebuild_backlog(toolchain, builder_version, limit, opts \\ []) do
     %{rows: rows} =
       Repo.query!(
         @pinned_rebuild_sql,
         [toolchain, builder_version, NaiveDateTime.add(NaiveDateTime.utc_now(), -1, :day), limit],
-        timeout: :timer.minutes(2)
+        timeout: Keyword.get(opts, :timeout, :timer.minutes(2))
       )
 
     for [package, version, pin_hash, pins, served] <- rows do

@@ -896,12 +896,12 @@ defmodule PortalWeb.Admin.MaintenanceLive do
                 <%= if @toolchains.rebuild_per_sweep == 0 do %>
                   Rebuilds are off.
                 <% else %>
-                  Each sweep queues up to {@toolchains.rebuild_per_sweep} rebuilds.
+                  At most {@toolchains.rebuild_per_sweep} rebuilds wait at once.
                 <% end %>
               </span>
               Builds of an older builder version (now {@toolchains.builder_version}) with no
-              verdict at this one are built again at priority 9, after all other toolchain work,
-              served builds and the most downloaded first. At most this many wait at once.
+              verdict at this one are built again at priority 3, after new releases,
+              served builds and the most downloaded first. Each sweep tops the rebuilds up to this many.
             </p>
           </div>
           <.form

@@ -1,18 +1,20 @@
 defmodule Portal.Workers.ToolchainSweepRebuildTest do
-  # The rebuild step of the toolchain sweep (OTP slow-rebuild design, T7):
-  # at most `rebuild_per_sweep` builds a `builder_version` bump froze are
-  # queued again at priority 9, after every other toolchain build.
+  # The rebuild step of the toolchain sweep (OTP slow-rebuild design, T7;
+  # fix round 1): at most `rebuild_per_sweep` builds a `builder_version`
+  # bump froze wait at once, queued again at priority 3.
   #
   # Not async: swaps the `Portal.Toolchains` application env.
   use Portal.DataCase, async: false
   use Oban.Testing, repo: Portal.Repo
 
+  import Ecto.Query
   import ExUnit.CaptureLog
 
   require Ash.Query
 
   alias Portal.Catalog
   alias Portal.Catalog.{Ingestion, Package, PinnedBuild, ToolchainBuild}
+  alias Portal.Repo
   alias Portal.Workers.{ClosureDrift, ToolchainSweep}
   alias Portal.Workers.PinnedBuild, as: PinnedJob
   alias Portal.Workers.ToolchainBuild, as: BuildJob
@@ -87,7 +89,7 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert rebuild_jobs() == []
     end
 
-    test "queues the first n at priority 9 with the reason; a second run queues none" do
+    test "queues the first n at priority 3 with the reason; a second run queues none" do
       names = frozen!(10, "pace")
 
       assert ToolchainSweep.rebuild(5) == 5
@@ -96,7 +98,7 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert Enum.sort(Enum.map(jobs, & &1.args["package"])) == Enum.sort(Enum.take(names, 5))
 
       for job <- jobs do
-        assert job.priority == 9
+        assert job.priority == 3
         assert job.queue == "toolchain"
 
         assert %{
@@ -120,7 +122,7 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert ToolchainSweep.rebuild(5) == 1
 
       assert [job] = all_enqueued(worker: PinnedJob)
-      assert job.priority == 9
+      assert job.priority == 3
       assert job.queue == "toolchain"
 
       assert job.args == %{
@@ -166,6 +168,129 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       log = info_log(fn -> ToolchainSweep.rebuild(3) end)
       assert log =~ "rebuilds: enqueued 1, already queued 2"
     end
+
+    # Ruling 2 (Opus L1): whatever the order does, at most n wait.
+    test "queues at most n less the rebuild jobs already waiting on both queues" do
+      frozen!(10, "budget")
+      waiting!(2, :toolchain, reason: "builder_rebuild")
+
+      %{package: "waitpin", version: "1.0.0", toolchain: @toolchain, reason: "builder_rebuild"}
+      |> PinnedJob.new(queue: :toolchain_big)
+      |> Oban.insert!()
+
+      assert ToolchainSweep.rebuild(5) == 2
+      assert ToolchainSweep.rebuild(5) == 0
+
+      # Other jobs and finished rebuilds take no place.
+      waiting!(3, :toolchain)
+
+      Repo.update_all(where(Oban.Job, [j], j.args["package"] == "waitpin"),
+        set: [state: "completed"]
+      )
+
+      assert ToolchainSweep.rebuild(5) == 1
+    end
+
+    # Ruling 3 (Opus L2, owner Q2): every served candidate of every list
+    # before any unserved one.
+    test "served candidates of every list come before unserved ones" do
+      frozen!(2, "served")
+      row!("unserved", "1.0.0", 1, :fail)
+      downloads!("unserved", 2_000_000)
+      pinned!("unservedpin", "1.0.0", 1, :fail)
+
+      assert ToolchainSweep.rebuild(2) == 2
+
+      assert rebuild_jobs() |> Enum.map(& &1.args["package"]) |> Enum.sort() ==
+               ~w(served1 served2)
+
+      assert ToolchainSweep.rebuild(4) == 2
+
+      assert rebuild_jobs() |> Enum.map(& &1.args["package"]) |> Enum.sort() ==
+               ~w(served1 served2 unserved unservedpin)
+    end
+
+    # Ruling 7 (Fable F4 b): a job cancelled without a row does not come back
+    # at the top every run.
+    test "an identity whose rebuild was cancelled in the last day is passed over" do
+      [first, second, third] = frozen!(3, "cancelled")
+      pinned!("cancelledpin", "1.0.0", 1, :pass)
+      ToolchainSweep.rebuild(4)
+      cancel!(first, DateTime.utc_now())
+      cancel!(second, ago(2 * @day))
+      cancel!("cancelledpin", DateTime.utc_now())
+
+      log = info_log(fn -> assert ToolchainSweep.rebuild(4) == 1 end)
+      assert log =~ "cancelled in the last day 2"
+
+      assert rebuild_jobs()
+             |> Enum.filter(&(&1.state == "available"))
+             |> Enum.map(& &1.args["package"])
+             |> Enum.sort() == Enum.sort([second, third])
+    end
+
+    # Ruling 9 (Fable F6): the pin feed's registry check.
+    test "a pinned set the registry no longer vouches for is not queued" do
+      pinned!("goodpin", "1.0.0", 1, :pass)
+      pinned!("retiredpin", "1.0.0", 1, :pass)
+      pinned!("changedpin", "1.0.0", 1, :pass)
+      hex_release!("retiredpin", "1.0.0", "pc-retiredpin", "security")
+      hex_release!("changedpin", "1.0.0", "other")
+
+      log = info_log(fn -> assert ToolchainSweep.rebuild(5) == 1 end)
+      assert [%{args: %{"package" => "goodpin"}}] = rebuild_jobs()
+      assert log =~ "refused by the registry 2"
+    end
+
+    # Ruling 8 (Fable F5): the rebuild is best effort.
+    test "an exception in the step is logged and queues nothing" do
+      pinned!("raisingpin", "1.0.0", 1, :pass)
+      Application.put_env(:portal, :hex_deps, __MODULE__.RaisingHex)
+      on_exit(fn -> Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps) end)
+
+      log = capture_log(fn -> assert ToolchainSweep.rebuild(5) == 0 end)
+      assert log =~ "rebuild step failed"
+      assert rebuild_jobs() == []
+    end
+
+    test "a backlog query is cut off at the rebuild timeout" do
+      frozen!(2, "slow")
+      Application.put_env(:portal, ToolchainSweep, rebuild_timeout_ms: 200)
+      on_exit(fn -> Application.delete_env(:portal, ToolchainSweep) end)
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          :ok = Ecto.Adapters.SQL.Sandbox.checkout(Portal.Repo)
+
+          Portal.Repo.transaction(fn ->
+            # A table only the rebuild query reads; this test wrote none of it.
+            Portal.Repo.query!("LOCK TABLE catalog_release_downloads IN ACCESS EXCLUSIVE MODE")
+            send(parent, :locked)
+            receive do: (:release -> :ok)
+          end)
+
+          Ecto.Adapters.SQL.Sandbox.checkin(Portal.Repo)
+        end)
+
+      try do
+        assert_receive :locked, 5_000
+        started = System.monotonic_time(:millisecond)
+        log = capture_log(fn -> assert ToolchainSweep.rebuild(5) == 0 end)
+        assert System.monotonic_time(:millisecond) - started < 5_000
+        assert log =~ "rebuild step failed"
+        assert log =~ "statement timeout"
+      after
+        send(holder.pid, :release)
+        Task.await(holder)
+      end
+
+      assert rebuild_jobs() == []
+    end
+  end
+
+  defmodule RaisingHex do
+    def releases(_name, _opts \\ []), do: raise("registry down")
   end
 
   describe "rebuild/1 and toolchain_big" do
@@ -210,6 +335,16 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert queues() == %{"smallpkg" => "toolchain"}
     end
 
+    # Ruling 7 (Fable F4 a): held candidates do not use the budget.
+    test "past a held big candidate the next one is queued", %{previous: previous} do
+      put_toolchains(previous, sweep_hold_big_when_queued: 1)
+      waiting!(1, :toolchain_big)
+
+      log = info_log(fn -> assert ToolchainSweep.rebuild(1) == 1 end)
+      assert queues() == %{"smallpkg" => "toolchain"}
+      assert log =~ "held back for toolchain_big 1"
+    end
+
     test "waiting rebuilds do not start the hold", %{previous: previous} do
       put_toolchains(previous, sweep_hold_big_when_queued: 1)
       waiting!(3, :toolchain_big, reason: "builder_rebuild")
@@ -235,13 +370,13 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert [%{priority: 0}] = queued("fresh")
     end
 
-    test "queues at most the pace a run, at priority 9" do
+    test "queues at most the pace a run, at priority 3" do
       pace!(5)
       frozen!(10, "perform")
 
       assert :ok = perform_job(ToolchainSweep, %{"force" => true})
       assert length(rebuild_jobs()) == 5
-      assert Enum.all?(rebuild_jobs(), &(&1.priority == 9))
+      assert Enum.all?(rebuild_jobs(), &(&1.priority == 3))
 
       assert :ok = perform_job(ToolchainSweep, %{"force" => true})
       assert length(rebuild_jobs()) == 5
@@ -268,6 +403,17 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert rebuild_jobs() == []
     end
 
+    test "a failing rebuild step does not fail the sweep" do
+      pace!(5)
+      pinned!("sweeppin", "1.0.0", 1, :pass)
+      run!("stillnew", "1.0.0")
+      Application.put_env(:portal, :hex_deps, __MODULE__.RaisingHex)
+      on_exit(fn -> Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps) end)
+
+      capture_log(fn -> assert :ok = perform_job(ToolchainSweep, %{"force" => true}) end)
+      assert [%{priority: 0}] = queued("stillnew")
+    end
+
     test "a new release of a small package goes at priority 0, ahead of every rebuild",
          %{previous: previous} do
       put_toolchains(previous, max_per_run: 1)
@@ -279,13 +425,13 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert :ok = perform_job(ToolchainSweep, %{"force" => true})
       assert [%{priority: 0}] = queued("tiny")
       assert length(rebuild_jobs()) == 5
-      assert Enum.all?(rebuild_jobs(), &(&1.priority == 9))
+      assert Enum.all?(rebuild_jobs(), &(&1.priority == 3))
     end
   end
 
-  # Design section 6: a waiting priority-9 rebuild job would turn a later
+  # Design section 6: a waiting rebuild job (priority 3) would turn a later
   # higher-priority insert of the same identity into a unique conflict, and
-  # the build would stay at 9. Every other enqueuer must pick identities the
+  # the build would stay at 3. Every other enqueuer must pick identities the
   # rebuild never does.
   describe "no higher-priority enqueuer meets a waiting rebuild" do
     @lv4 ~w(debug_attributes debug_heex_annotations enable_expensive_runtime_checks root_tag_attribute)
@@ -468,10 +614,13 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
         }
       end
 
-      Process.put({Portal.Test.FakeHexDeps, :releases}, %{
-        name => [release.("0.4.0", [{"certifi", "~> 2.18"}])],
-        "certifi" => [release.("2.18.0", []), release.("2.19.0", [])]
-      })
+      Process.put(
+        {Portal.Test.FakeHexDeps, :releases},
+        Map.merge(Process.get({Portal.Test.FakeHexDeps, :releases}, %{}), %{
+          name => [release.("0.4.0", [{"certifi", "~> 2.18"}])],
+          "certifi" => [release.("2.18.0", []), release.("2.19.0", [])]
+        })
+      )
     end
 
     defp wanted(name) do
@@ -562,8 +711,12 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
   defp pinned!(name, version, builder_version, status, opts \\ []) do
     pins = %{
       "hash" => "hash-#{name}-#{version}",
-      "deps" => [%{"name" => "jason", "version" => "1.4.4"}]
+      "package_checksum" => "pc-#{name}",
+      "deps" => [%{"name" => "jason", "hex" => "jason", "version" => "1.4.4", "checksum" => "jc"}]
     }
+
+    hex_release!(name, version, "pc-#{name}")
+    hex_release!("jason", "1.4.4", "jc")
 
     PinnedBuild
     |> Ash.Changeset.for_create(:upsert, %{
@@ -581,6 +734,21 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       finished_at: ago(30 * @day)
     })
     |> Ash.create!(domain: Catalog)
+  end
+
+  # `name` `version` on the registry, with `checksum` and a retirement reason.
+  defp hex_release!(name, version, checksum, retired \\ nil) do
+    key = {Portal.Test.FakeHexDeps, :releases}
+    release = %{version: version, outer_checksum: checksum, retired_reason: retired, deps: []}
+    Process.put(key, Map.put(Process.get(key, %{}), name, [release]))
+  end
+
+  # Marks the rebuild job of `name` cancelled at `at`.
+  defp cancel!(name, at) do
+    Repo.update_all(
+      where(Oban.Job, [j], j.args["package"] == ^name and j.args["reason"] == "builder_rebuild"),
+      set: [state: "cancelled", cancelled_at: at]
+    )
   end
 
   defp package!(name) do

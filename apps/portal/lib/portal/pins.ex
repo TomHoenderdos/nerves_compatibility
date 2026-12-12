@@ -901,6 +901,17 @@ defmodule Portal.Pins do
   # The signed registry's word on the package and every pin: the lock's
   # outer checksum, and not retired as security or invalid. `:queue` when
   # all hold, else the first reason.
+  @doc """
+  The feed's registry check of a stored pinned set (`pins`, as a
+  `Portal.Catalog.PinnedBuild` row holds it) of `package` `version`:
+  `:queue` when the package's and every pin's outer checksum are the
+  registry's and none is retired as `security` or `invalid`, else the
+  reason. `hex` is a module with `releases/2`.
+  """
+  @spec registry_check(String.t(), String.t(), map(), module()) :: :queue | String.t()
+  def registry_check(package, version, pins, hex),
+    do: registry(%{package: package, version: version, pins: pins}, hex)
+
   defp registry(set, hex) do
     members =
       [{set.package, set.version, set.pins["package_checksum"]}] ++
