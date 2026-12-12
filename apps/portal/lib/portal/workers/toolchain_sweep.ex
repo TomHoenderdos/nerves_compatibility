@@ -141,11 +141,14 @@ defmodule Portal.Workers.ToolchainSweep do
   cancelled in the last day (it wrote no row) are passed over without
   using the budget; the lists are fetched four times the pace deep for
   that. An unreachable registry stops the pinned part of the run at its
-  first answer. One step runs at a time across nodes (a transaction
-  advisory lock from the count of waiting jobs to the last insert; another
-  step skips). The step is best effort: its queries run under a statement
-  timeout, the insert loop stops at the same time bound, and an exception
-  is logged, never failing the sweep. The top-up guard
+  first answer. The step prepares its candidates outside any transaction
+  (the backlog queries under a statement timeout, the registry requests,
+  all within the same time bound), then inserts them in one short
+  transaction with no request in it: a try advisory lock, the count of
+  waiting jobs, at most the rest of the budget, commit. So one step runs at
+  a time across nodes (another skips) and at most `rebuild_per_sweep` wait.
+  The step is best effort: an exception is logged, never failing the
+  sweep. The top-up guard
   and the `:toolchain_big` bound leave these jobs out. No other enqueuer
   queues a frozen identity, so a waiting rebuild never turns a
   higher-priority insert into a conflict (OTP slow-rebuild design, section
@@ -189,6 +192,7 @@ defmodule Portal.Workers.ToolchainSweep do
   @tiers [:named, :refresh, :default, :backfill, :reopen, :world]
 
   @rebuild_reason "builder_rebuild"
+  @rebuild_waiting_states ~w(available scheduled executing retryable)
 
   # The tiers a run holds back from a full `:toolchain_big`. New builds,
   # named variants and defaults, still go there at their priority, so a new
@@ -299,18 +303,24 @@ defmodule Portal.Workers.ToolchainSweep do
   The rebuild step (see "Rebuild" above): queues builds a `builder_version`
   bump froze at priority 3 until `n` rebuild jobs wait, and returns how
   many it queued. `n` 0 queues nothing and runs no query. Best effort: an
-  exception or a timeout is logged and queues nothing more.
+  exception or a timeout is logged and queues nothing (the inserts commit
+  together).
   """
   @spec rebuild(non_neg_integer()) :: non_neg_integer()
   def rebuild(0), do: 0
 
   def rebuild(n) when is_integer(n) and n > 0 do
-    timeout = rebuild_timeout()
+    case n - rebuilds_waiting(n) do
+      budget when budget > 0 ->
+        {prepared, counts} = prepare(n, budget, rebuild_timeout())
 
-    {:ok, enqueued} =
-      Repo.transaction(fn -> locked_rebuild(n, timeout) end, timeout: 2 * timeout + 30_000)
+        counts
+        |> Map.merge(insert_prepared(n, prepared), fn _key, a, b -> a + b end)
+        |> log_rebuild()
 
-    enqueued
+      _ ->
+        log_rebuild(%{waiting: n})
+    end
   rescue
     e -> rebuild_failed(Exception.message(e))
   catch
@@ -320,39 +330,21 @@ defmodule Portal.Workers.ToolchainSweep do
   @doc false
   def rebuild_lock_key, do: "toolchain_sweep_rebuild"
 
-  # One step at a time across nodes, from the count of waiting jobs to the
-  # last insert, so two sweeps never let 2n wait; the other one skips.
-  defp locked_rebuild(n, timeout) do
-    %{rows: [[locked?]]} =
-      Repo.query!("SELECT pg_try_advisory_xact_lock(hashtext($1))", [rebuild_lock_key()])
-
-    cond do
-      not locked? ->
-        Logger.info("Toolchain sweep rebuilds skipped: another rebuild step is running")
-        0
-
-      (budget = n - rebuilds_waiting(n)) > 0 ->
-        # Local to this transaction: every query of the step, not the pool.
-        Repo.query!("SELECT set_config('statement_timeout', $1, true)", [
-          Integer.to_string(timeout)
-        ])
-
-        rebuild(n, budget, timeout)
-
-      true ->
-        log_rebuild(%{waiting: n})
-    end
-  end
-
-  defp rebuild(n, budget, timeout) do
+  # Step (a), outside any transaction: the backlog queries, the routing and
+  # the registry requests, bounded by `timeout`. At most `budget` candidates
+  # that are neither waiting already, held back, cancelled nor refused.
+  defp prepare(n, budget, timeout) do
     deadline = System.monotonic_time(:millisecond) + timeout
-    builder_version = Toolchains.builder_version()
-    {served, unserved} = rebuild_candidates(@max_fetch_caps * n, builder_version, timeout)
-    cancelled = recently_cancelled()
+    {served, unserved} = rebuild_candidates(@max_fetch_caps * n, timeout)
+    waiting = rebuild_job_keys(:waiting)
+    cancelled = rebuild_job_keys(:cancelled)
+
+    {pending, candidates} =
+      (round_robin(served) ++ round_robin(unserved))
+      |> Enum.split_with(&MapSet.member?(waiting, rebuild_key(&1)))
 
     {skipped, candidates} =
-      (round_robin(served) ++ round_robin(unserved))
-      |> Enum.split_with(&MapSet.member?(cancelled, rebuild_key(&1)))
+      Enum.split_with(candidates, &MapSet.member?(cancelled, rebuild_key(&1)))
 
     queue_for = MemoryRouting.router(candidates |> Enum.map(&elem(&1, 1)) |> Enum.uniq())
 
@@ -361,43 +353,71 @@ defmodule Portal.Workers.ToolchainSweep do
         do: MemoryRouting.big_queue()
 
     hex = Application.get_env(:portal, :hex_deps, Portal.HexDeps)
+    counts = %{pending: length(pending), cancelled: length(skipped), prepared: []}
 
     counts =
-      Enum.reduce_while(candidates, %{enqueued: 0}, fn candidate, counts ->
+      Enum.reduce_while(candidates, counts, fn candidate, counts ->
         cond do
-          counts.enqueued >= budget ->
+          length(counts.prepared) >= budget ->
             {:halt, counts}
 
           System.monotonic_time(:millisecond) > deadline ->
             {:halt, Map.put(counts, :deadline, true)}
 
           true ->
-            outcome = rebuild_one(candidate, queue_for, hold, hex, counts[:registry_down])
-            {:cont, Map.update(counts, outcome, 1, &(&1 + 1))}
+            {:cont, prepare_one(candidate, queue_for, hold, hex, counts)}
         end
       end)
 
-    counts
-    |> Map.merge(%{waiting: n - budget, cancelled: length(skipped)})
-    |> log_rebuild()
+    {counts.prepared |> Enum.reverse() |> Enum.map(&{&1, queue_for}),
+     Map.delete(counts, :prepared)}
   end
 
   # Held and refused candidates do not use the budget. Once the registry is
   # unreachable no pinned candidate asks it again in this run.
-  defp rebuild_one({worker, package, _args} = candidate, queue_for, hold, hex, down) do
-    cond do
-      hold != nil and queue_for.(package) == hold -> :held
-      worker == PinnedBuild and down != nil -> :registry_skipped
-      true -> checked(candidate, queue_for, hex)
+  defp prepare_one({worker, package, _args} = candidate, queue_for, hold, hex, counts) do
+    outcome =
+      cond do
+        hold != nil and queue_for.(package) == hold -> :held
+        worker == PinnedBuild and counts[:registry_down] != nil -> :registry_skipped
+        true -> registry_outcome(registry(candidate, hex))
+      end
+
+    case outcome do
+      :ok -> %{counts | prepared: [candidate | counts.prepared]}
+      other -> Map.update(counts, other, 1, &(&1 + 1))
     end
   end
 
-  defp checked(candidate, queue_for, hex) do
-    case registry(candidate, hex) do
-      :queue -> enqueue_rebuild(candidate, queue_for)
-      "registry_unavailable: " <> _ -> :registry_down
-      _reason -> :refused
-    end
+  defp registry_outcome(:queue), do: :ok
+  defp registry_outcome("registry_unavailable: " <> _), do: :registry_down
+  defp registry_outcome(_reason), do: :refused
+
+  # Step (b), one short transaction with no request in it: one step at a
+  # time across nodes (the other skips), from the count of waiting jobs to
+  # the last insert, so two sweeps never let 2n wait.
+  defp insert_prepared(n, prepared) do
+    {:ok, counts} =
+      Repo.transaction(
+        fn ->
+          %{rows: [[locked?]]} =
+            Repo.query!("SELECT pg_try_advisory_xact_lock(hashtext($1))", [rebuild_lock_key()])
+
+          if locked?, do: insert_within_budget(n, prepared), else: %{locked_out: true}
+        end,
+        timeout: :timer.minutes(1)
+      )
+
+    counts
+  end
+
+  defp insert_within_budget(n, prepared) do
+    waiting = rebuilds_waiting(n)
+
+    prepared
+    |> Enum.take(max(n - waiting, 0))
+    |> Enum.frequencies_by(fn {candidate, queue_for} -> enqueue_rebuild(candidate, queue_for) end)
+    |> Map.put(:waiting, waiting)
   end
 
   # The pin feed's check (`Portal.Pins.registry_check/4`) before a pinned set
@@ -406,6 +426,11 @@ defmodule Portal.Workers.ToolchainSweep do
     do: Portal.Pins.registry_check(package, args["version"], args["pins"], hex)
 
   defp registry(_candidate, _hex), do: :queue
+
+  defp log_rebuild(%{locked_out: true}) do
+    Logger.info("Toolchain sweep rebuilds skipped: another rebuild step is running")
+    0
+  end
 
   defp log_rebuild(counts) do
     count = &Map.get(counts, &1, 0)
@@ -436,7 +461,7 @@ defmodule Portal.Workers.ToolchainSweep do
   defp rebuilds_waiting(n) do
     from(j in Oban.Job,
       where: j.worker in ["Portal.Workers.ToolchainBuild", "Portal.Workers.PinnedBuild"],
-      where: j.state in ~w(available scheduled executing retryable),
+      where: j.state in ^@rebuild_waiting_states,
       where: fragment("(?->>'reason') = ?", j.args, ^@rebuild_reason),
       select: j.id,
       limit: ^n
@@ -445,11 +470,27 @@ defmodule Portal.Workers.ToolchainSweep do
     |> Repo.aggregate(:count)
   end
 
-  # Each list fetched `depth` deep (under the step's statement timeout),
-  # split into its served and its unserved part.
-  defp rebuild_candidates(depth, builder_version, timeout) do
+  # Each list fetched `depth` deep, split into its served and its unserved
+  # part. Queries only, in a transaction for the local statement timeout.
+  defp rebuild_candidates(depth, timeout) do
+    {:ok, lists} =
+      Repo.transaction(
+        fn ->
+          Repo.query!("SELECT set_config('statement_timeout', $1, true)", [
+            Integer.to_string(timeout)
+          ])
+
+          backlog_lists(depth, Toolchains.builder_version(), timeout: timeout + 5_000)
+        end,
+        timeout: timeout + 10_000
+      )
+
+    {Enum.map(lists, &for({true, job} <- &1, do: job)),
+     Enum.map(lists, &for({false, job} <- &1, do: job))}
+  end
+
+  defp backlog_lists(depth, builder_version, query) do
     images = Toolchains.images()
-    query = [timeout: timeout + 5_000]
 
     toolchain =
       for image <- images do
@@ -465,30 +506,34 @@ defmodule Portal.Workers.ToolchainSweep do
         |> Enum.map(&{&1.served, pinned_rebuild_job(&1, image, builder_version)})
       end
 
-    lists = toolchain ++ pinned
-
-    {Enum.map(lists, &for({true, job} <- &1, do: job)),
-     Enum.map(lists, &for({false, job} <- &1, do: job))}
+    toolchain ++ pinned
   end
 
   defp rebuild_timeout,
     do: Application.get_env(:portal, __MODULE__, []) |> Keyword.get(:rebuild_timeout_ms, 60_000)
 
-  # The identities whose rebuild job was cancelled in the last day: such a job
-  # wrote no row, so the identity would be first again every run. Oban keeps
-  # a finished job 12 hours, so it comes back at most twice a day.
-  defp recently_cancelled do
-    since = DateTime.add(DateTime.utc_now(), -1, :day)
-
+  # The identities with a rebuild job still waiting (`:waiting`, already
+  # queued), or cancelled in the last day (`:cancelled`: such a job wrote no
+  # row, so the identity would be first again every run; Oban keeps a
+  # finished job 12 hours, so it comes back at most twice a day).
+  defp rebuild_job_keys(which) do
     from(j in Oban.Job,
       where: j.worker in ["Portal.Workers.ToolchainBuild", "Portal.Workers.PinnedBuild"],
-      where: j.state == "cancelled" and j.cancelled_at > ^since,
       where: fragment("(?->>'reason') = ?", j.args, ^@rebuild_reason),
       select: {j.worker, j.args},
       limit: 10_000
     )
+    |> rebuild_job_state(which)
     |> Repo.all()
     |> MapSet.new(fn {worker, args} -> job_key(worker, args) end)
+  end
+
+  defp rebuild_job_state(query, :waiting),
+    do: where(query, [j], j.state in ^@rebuild_waiting_states)
+
+  defp rebuild_job_state(query, :cancelled) do
+    since = DateTime.add(DateTime.utc_now(), -1, :day)
+    where(query, [j], j.state == "cancelled" and j.cancelled_at > ^since)
   end
 
   defp rebuild_key({ToolchainBuild, _package, args}),

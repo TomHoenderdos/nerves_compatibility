@@ -312,6 +312,38 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert ToolchainSweep.rebuild(5) == 2
     end
 
+    # Fix round 3: no registry request while the step holds a connection in a
+    # transaction (the lock, the count, the inserts).
+    test "registry requests happen outside any transaction" do
+      for i <- 1..3, do: pinned!("outsidepin#{i}", "1.0.0", 1, :pass)
+      Application.put_env(:portal, :hex_deps, __MODULE__.TxCheckingHex)
+      on_exit(fn -> Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps) end)
+
+      assert ToolchainSweep.rebuild(5) == 3
+      assert_received {:hex_in_transaction, false}
+      refute_received {:hex_in_transaction, true}
+    end
+
+    test "a full budget asks the registry nothing" do
+      pinned!("fullpin", "1.0.0", 1, :pass)
+      waiting!(2, :toolchain, reason: "builder_rebuild")
+      Application.put_env(:portal, :hex_deps, __MODULE__.TxCheckingHex)
+      on_exit(fn -> Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps) end)
+
+      assert ToolchainSweep.rebuild(2) == 0
+      refute_received {:hex_in_transaction, _}
+    end
+
+    # Fix round 3: the budget is counted again under the lock, so rebuilds
+    # another node queued while this one prepared take their places.
+    test "the waiting rebuilds are counted again under the lock" do
+      for i <- 1..3, do: pinned!("recountpin#{i}", "1.0.0", 1, :pass)
+      Application.put_env(:portal, :hex_deps, __MODULE__.OtherNodeHex)
+      on_exit(fn -> Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps) end)
+
+      assert ToolchainSweep.rebuild(3) == 1
+    end
+
     # Ruling 8 (Fable F5): the rebuild is best effort.
     test "an exception in the step is logged and queues nothing" do
       pinned!("raisingpin", "1.0.0", 1, :pass)
@@ -363,6 +395,36 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
     def releases(name, _opts \\ []) do
       send(self(), {:hex_call, name})
       {:error, :hex_registry_unavailable}
+    end
+  end
+
+  defmodule TxCheckingHex do
+    def releases(name, opts \\ []) do
+      send(self(), {:hex_in_transaction, Portal.Repo.in_transaction?()})
+      Portal.Test.FakeHexDeps.releases(name, opts)
+    end
+  end
+
+  # Queues two rebuilds of other packages at its first request, as another
+  # node's step would.
+  defmodule OtherNodeHex do
+    def releases(name, opts \\ []) do
+      unless Process.get(:other_node_done) do
+        Process.put(:other_node_done, true)
+
+        for i <- 1..2 do
+          %{
+            package: "othernode#{i}",
+            version: "1.0.0",
+            toolchain: "1.19/28",
+            reason: "builder_rebuild"
+          }
+          |> Portal.Workers.ToolchainBuild.new()
+          |> Oban.insert!()
+        end
+      end
+
+      Portal.Test.FakeHexDeps.releases(name, opts)
     end
   end
 
