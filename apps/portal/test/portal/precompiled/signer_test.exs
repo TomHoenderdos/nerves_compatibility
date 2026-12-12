@@ -73,7 +73,88 @@ defmodule Portal.Precompiled.SignerTest do
     |> JSON.encode!()
   end
 
-  defp sign(c, p, prev \\ nil), do: Signer.sign_batch(p, prev, now: c.now)
+  # `prev` (a sequence or nil) becomes the only stored batch: the signer reads the newest itself.
+  defp sign(c, p, prev \\ nil) do
+    Portal.Repo.query!("DELETE FROM precompiled_batches")
+    Signer.sign_batch(p, prev && stored!(c, prev), now: c.now)
+  end
+
+  defp stored!(c, seq) do
+    Portal.Precompiled.Batch
+    |> Ash.Changeset.for_create(:create, %{
+      sequence: seq,
+      issued_at: c.now,
+      expires_at: DateTime.add(c.now, 24, :hour),
+      payload: "{}",
+      signatures: [],
+      manifest_count: 0
+    })
+    |> Ash.create!(domain: Portal.Precompiled)
+  end
+
+  defp wait_sign_call(fake, n \\ 300) do
+    cond do
+      FakeGcp.sign_calls(fake) != [] ->
+        :ok
+
+      n == 0 ->
+        flunk("no sign call")
+
+      true ->
+        Process.sleep(10)
+        wait_sign_call(fake, n - 1)
+    end
+  end
+
+  test "sequence: the previous batch given must be the newest stored", c do
+    tiered!(c, [{c.s1, "active"}])
+    fake_previous = %Portal.Precompiled.Batch{sequence: 999_999_999}
+
+    assert {:error, {:refused, msg}} =
+             Signer.sign_batch(payload(c, 1_000_000_000), fake_previous, now: c.now)
+
+    assert msg =~ "newest stored"
+    stored!(c, 4)
+
+    assert {:error, {:refused, _}} =
+             Signer.sign_batch(payload(c, 1), nil, now: c.now)
+
+    assert FakeGcp.sign_calls(c.fake) == []
+  end
+
+  test "one sign_batch at a time per node: a second call while one signs is refused", c do
+    tiered!(c, [{c.s1, "active"}])
+    FakeGcp.fail(c.fake, ":asymmetricSign", [{:status, 503}])
+    merge_env!(Signer, backoff_ms: [500, 0, 0])
+    a = Task.async(fn -> Signer.sign_batch(payload(c, 1), nil, now: c.now) end)
+    wait_sign_call(c.fake)
+    b = Task.async(fn -> Signer.sign_batch(payload(c, 1), nil, now: c.now) end)
+    assert {:error, {:refused, "another batch is being signed on this node"}} = Task.await(b)
+    assert {:ok, _} = Task.await(a)
+    assert {:ok, _} = Signer.sign_batch(payload(c, 1), nil, now: c.now)
+  end
+
+  test "a signing process killed mid-call (a job timeout) does not hold the node", c do
+    tiered!(c, [{c.s1, "active"}])
+    FakeGcp.fail(c.fake, ":asymmetricSign", [{:status, 503}])
+    merge_env!(Signer, backoff_ms: [5_000, 0, 0])
+    pid = spawn(fn -> Signer.sign_batch(payload(c, 1), nil, now: c.now) end)
+    wait_sign_call(c.fake)
+    Process.exit(pid, :kill)
+    merge_env!(Signer, backoff_ms: [0, 0, 0])
+    assert {:ok, _} = eventually(fn -> Signer.sign_batch(payload(c, 1), nil, now: c.now) end)
+  end
+
+  defp eventually(fun, n \\ 50) do
+    case fun.() do
+      {:error, {:refused, "another batch" <> _}} when n > 0 ->
+        Process.sleep(20)
+        eventually(fun, n - 1)
+
+      other ->
+        other
+    end
+  end
 
   test "tiered: a KMS signature over the batch prefix, verified as a client would", c do
     tiered!(c, [{c.s1, "active"}])
@@ -102,17 +183,17 @@ defmodule Portal.Precompiled.SignerTest do
     tiered!(c, [{c.s1, "active"}])
     assert {:error, {:refused, msg}} = sign(c, payload(c, 7))
     assert msg =~ "sequence"
-    prev = %Portal.Precompiled.Batch{sequence: 6}
+    prev = 6
     assert {:ok, _} = sign(c, payload(c, 7), prev)
   end
 
   test "sequence: never at or below a sequence this node signed, the same one excepted", c do
     tiered!(c, [{c.s1, "active"}])
-    assert {:ok, _} = sign(c, payload(c, 7), %Portal.Precompiled.Batch{sequence: 6})
+    assert {:ok, _} = sign(c, payload(c, 7), 6)
     later = %{c | now: DateTime.add(c.now, 600)}
 
     assert {:error, {:refused, msg}} =
-             sign(later, payload(later, 3), %Portal.Precompiled.Batch{sequence: 2})
+             sign(later, payload(later, 3), 2)
 
     assert msg =~ "sequence 3"
   end
@@ -138,11 +219,11 @@ defmodule Portal.Precompiled.SignerTest do
     assert {:ok, _} = sign(c, payload(c, 1))
 
     assert {:error, {:refused, msg}} =
-             sign(c, payload(c, 2), %Portal.Precompiled.Batch{sequence: 1})
+             sign(c, payload(c, 2), 1)
 
     assert msg =~ "rate"
     later = %{c | now: DateTime.add(c.now, 300)}
-    assert {:ok, _} = sign(later, payload(later, 2), %Portal.Precompiled.Batch{sequence: 1})
+    assert {:ok, _} = sign(later, payload(later, 2), 1)
   end
 
   test "keys: a configured key missing, revoked, or a list that expires before the batch", c do
@@ -204,10 +285,31 @@ defmodule Portal.Precompiled.SignerTest do
     assert [_] = FakeGcp.sign_calls(c.fake)
     # A refused signature still spends the rate; a retry of its sequence is allowed.
     assert {:error, {:refused, "batch signing rate" <> _}} =
-             sign(c, payload(c, 2), %Portal.Precompiled.Batch{sequence: 1})
+             sign(c, payload(c, 2), 1)
 
     merge_env!(Signer, kms_keys: "#{@s1}=#{c.s1.keyid}")
     assert {:ok, _} = sign(c, payload(c, 1))
+  end
+
+  test "confirm: the list the batch was checked against must still count", c do
+    %{i1: i1} = tiered!(c, [{c.s1, "active"}], list_version: 1)
+    assert {:ok, signed} = sign(c, payload(c, 1))
+    assert :ok = Signer.confirm(signed)
+
+    store_list!(
+      list_envelope(
+        %{
+          version: 2,
+          issued: DateTime.add(c.now, -30),
+          expires: DateTime.add(c.now, 30, :day),
+          keys: [{c.s1, "revoked"}]
+        },
+        [i1]
+      )
+    )
+
+    assert {:error, {:refused, msg}} = Signer.confirm(signed)
+    assert msg =~ "version 2 replaced version 1"
   end
 
   test "KMS down: unavailable, nothing signed", c do
@@ -273,6 +375,43 @@ defmodule Portal.Precompiled.SignerTest do
       p = payload(c, 1)
       assert {:ok, %{envelope: env, signer_refs: []}} = sign(c, p)
       assert env == Envelope.sign_legacy(p, [{c.b1.keyid, c.b1.private}])
+    end
+
+    test "confirm in migration mode: a newer stored list refuses; dark mode needs no list", c do
+      i1 = p256_key()
+
+      store_list!(
+        list_envelope(
+          %{
+            version: 1,
+            issued: c.now,
+            expires: DateTime.add(c.now, 30, :day),
+            keys: [{c.s1, "active"}]
+          },
+          [i1]
+        )
+      )
+
+      assert {:ok, signed} = sign(c, payload(c, 1))
+      assert :ok = Signer.confirm(signed)
+
+      store_list!(
+        list_envelope(
+          %{
+            version: 2,
+            issued: c.now,
+            expires: DateTime.add(c.now, 30, :day),
+            keys: [{c.s1, "active"}]
+          },
+          [i1]
+        )
+      )
+
+      assert {:error, {:refused, _}} = Signer.confirm(signed)
+      merge_env!(Signer, kms_keys: nil)
+      Signer.reset_node_state()
+      assert {:ok, dark} = sign(c, payload(c, 1))
+      assert :ok = Signer.confirm(dark)
     end
 
     test "file key unprefixed plus KMS prefixed, KMS checked against the stored list", c do

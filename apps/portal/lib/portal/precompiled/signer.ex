@@ -12,8 +12,9 @@ defmodule Portal.Precompiled.Signer do
     1. a served root (`Portal.Precompiled.Roots.latest/0`);
     2. the payload is at most 8 MiB and of the batch shape
        (`Portal.Precompiled.BatchShape`);
-    3. its sequence is the newest stored batch's + 1, and not below the
-       last sequence this node signed;
+    3. its sequence is the newest stored batch's + 1 (read here from
+       `Batches.latest/0`; a `previous` that is not that batch refuses), and
+       not below the last sequence this node signed;
     4. `issued` is within 120 s of this node's clock, and `expires` is
        `issued` + 24 h exactly;
     5. at most one signature per 5 minutes per node, except a retry of the
@@ -34,7 +35,11 @@ defmodule Portal.Precompiled.Signer do
   whether the signature then passes check 7 or not (an ETS table, node
   memory: a restart forgets it, and check 3's "newest stored + 1" still
   holds). The caller stores the batch with its digest and signer
-  names in one transaction.
+  names in one transaction, after `confirm/1`: under the signing key list's
+  advisory lock, held to commit, the list the batch was checked against must
+  still be the one that counts, with every signer active, or nothing is
+  stored. One `sign_batch/3` runs at a time per node (a `:global` lock that
+  dies with its process); a second call meanwhile is refused.
 
   Config (`config :portal, Portal.Precompiled.Signer`): `kms_keys`
   (`PRECOMPILED_KMS_KEYS`), `credential_path`, `local_key_path`,
@@ -51,7 +56,16 @@ defmodule Portal.Precompiled.Signer do
   @ttl_seconds 24 * 3600
 
   @type refusal :: {:refused, String.t()} | :kms_unavailable | :no_signer
-  @type signed :: %{envelope: map(), digest: String.t(), signer_refs: [String.t()]}
+  @type signed :: %{
+          envelope: map(),
+          digest: String.t(),
+          signer_refs: [String.t()],
+          recheck: %{
+            mode: :tiered | :migration,
+            list_version: non_neg_integer() | nil,
+            keyids: [String.t()]
+          }
+        }
 
   @doc "Signature bytes over the whole `message`: DER for P-256, 64 bytes for Ed25519."
   @callback sign(ref :: term(), message :: binary()) :: {:ok, binary()} | {:error, term()}
@@ -120,7 +134,17 @@ defmodule Portal.Precompiled.Signer do
           {:ok, signed()} | {:error, refusal()}
   def sign_batch(payload, previous, opts \\ []) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
+    # One call at a time per node; the lock dies with its process (a killed job).
+    lock = {{__MODULE__, :sign_batch}, self()}
 
+    case :global.trans(lock, fn -> checked_sign(payload, previous, now) end, [node()], 0) do
+      :aborted -> refused("another batch is being signed on this node")
+      result -> result
+    end
+    |> logged()
+  end
+
+  defp checked_sign(payload, previous, now) do
     with {:ok, root} <- served_root(),
          {:ok, doc} <- refuse_error(BatchShape.check(payload)),
          :ok <- sequence(doc, previous),
@@ -135,9 +159,60 @@ defmodule Portal.Precompiled.Signer do
          :ok <- each_verifies(plan, entries, message),
          :ok <- as_client(plan, env, payload) do
       digest = Base.encode16(:crypto.hash(:sha256, message), case: :lower)
-      {:ok, %{envelope: env, digest: digest, signer_refs: Enum.map(plan.signers, & &1.name)}}
+
+      {:ok,
+       %{
+         envelope: env,
+         digest: digest,
+         signer_refs: Enum.map(plan.signers, & &1.name),
+         recheck: %{
+           mode: plan.mode,
+           list_version: plan.list && plan.list.version,
+           keyids: Enum.map(plan.signers, & &1.keyid)
+         }
+       }}
     end
-    |> logged()
+  end
+
+  @doc false
+  # Inside the caller's store transaction: takes the signing key list's lock
+  # (held to commit) and refuses unless the list the batch was checked against
+  # still counts and still has every signer active. A list stored while KMS
+  # signed would otherwise let a batch by a just-revoked key be stored.
+  @spec confirm(signed()) :: :ok | {:error, {:refused, String.t()}}
+  def confirm(%{recheck: %{keyids: []}}), do: :ok
+
+  def confirm(%{recheck: %{mode: mode, list_version: v, keyids: ids}}) do
+    :ok = SigningKeys.lock()
+
+    result =
+      with {:ok, root} <- served_root(),
+           true <- mode(root) == mode || refused("the served root changed while signing"),
+           {:ok, list, keys} <- current_list(mode, root),
+           true <-
+             list.version == v ||
+               refused(
+                 "signing key list version #{list.version} replaced version #{v} while signing"
+               ),
+           do: all_active(Enum.map(ids, &%{keyid: &1}), keys, list)
+
+    with {:error, {:refused, why}} <- result,
+         do: Logger.error("Precompiled batch not stored: #{why}")
+
+    result
+  end
+
+  defp current_list(:tiered, root) do
+    with {:ok, list} <- served_list(root, DateTime.utc_now()),
+         do: {:ok, list, SigningKeys.usable_keys(list, root)}
+  end
+
+  defp current_list(:migration, root) do
+    case SigningKeys.newest() do
+      {:ok, list} -> {:ok, list, SigningKeys.usable_keys(list, root)}
+      :none -> refused("no signing key list is stored any more")
+      {:error, why} -> refused("the stored signing key list is unusable: #{why}")
+    end
   end
 
   @doc false
@@ -194,10 +269,18 @@ defmodule Portal.Precompiled.Signer do
     end
   end
 
+  # The newest stored batch is read here, whatever the caller passed.
   defp sequence(%{"sequence" => seq}, previous) do
-    next = if previous, do: previous.sequence + 1, else: 1
+    newest = sequence_of(Portal.Precompiled.Batches.latest())
+    given = sequence_of(previous)
+    next = (newest || 0) + 1
 
     case last_signed() do
+      _ when given != newest ->
+        refused(
+          "the previous batch given (#{inspect(given)}) is not the newest stored (#{inspect(newest)})"
+        )
+
       _ when seq != next ->
         refused("batch sequence #{seq} is not the newest stored + 1 (#{next})")
 
@@ -208,6 +291,9 @@ defmodule Portal.Precompiled.Signer do
         :ok
     end
   end
+
+  defp sequence_of(nil), do: nil
+  defp sequence_of(%{sequence: seq}), do: seq
 
   defp times(%{"issued" => i, "expires" => e}, now) do
     {:ok, issued, _} = DateTime.from_iso8601(i)

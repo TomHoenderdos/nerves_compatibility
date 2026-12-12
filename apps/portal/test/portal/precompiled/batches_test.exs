@@ -152,7 +152,7 @@ defmodule Portal.Precompiled.BatchesTest do
         )
       )
 
-      %{fake: fake, s1: s1, s2: s2}
+      %{fake: fake, s1: s1, s2: s2, i1: i1, now: now}
     end
 
     test "a tiered root: the KMS signature, its digest and the key version name are stored",
@@ -196,6 +196,38 @@ defmodule Portal.Precompiled.BatchesTest do
       assert {:error, {:refused, msg}} = result
       assert msg =~ "does not verify"
       assert log =~ "does not verify"
+      assert Batches.latest() == nil
+    end
+
+    # The list job stores a list revoking the signing key while KMS is still answering.
+    test "a list revoking the signing key, stored while KMS signs: nothing stored", c do
+      alias Portal.PrecompiledTrust, as: T
+      ingest_with_artifact()
+      Portal.Test.FakeGcp.fail(c.fake, ":asymmetricSign", [{:status, 503}])
+      T.merge_env!(Portal.Precompiled.Signer, backoff_ms: [1_000, 0, 0])
+      task = Task.async(fn -> Portal.BatchHooks.build_and_sign() end)
+      wait_sign_call(c.fake)
+
+      revoking =
+        T.list_envelope(
+          %{
+            version: 2,
+            issued: DateTime.add(c.now, -30),
+            expires: DateTime.add(c.now, 30, :day),
+            keys: [{c.s1, "revoked"}, {c.s2, "active"}]
+          },
+          [c.i1]
+        )
+
+      {:ok, _v, _b, root} = Portal.Precompiled.Roots.latest()
+
+      assert {:ok, :stored} =
+               Portal.Precompiled.SigningKeys.store(revoking, root, DateTime.utc_now())
+
+      {result, log} = with_log(fn -> Task.await(task, 10_000) end)
+      assert {:error, {:refused, msg}} = result
+      assert msg =~ "signing key list"
+      assert log =~ "not stored"
       assert Batches.latest() == nil
     end
 
@@ -987,6 +1019,20 @@ defmodule Portal.Precompiled.BatchesTest do
       {^id, :query} -> drain(id, n + 1)
     after
       0 -> n
+    end
+  end
+
+  defp wait_sign_call(fake, n \\ 300) do
+    cond do
+      Portal.Test.FakeGcp.sign_calls(fake) != [] ->
+        :ok
+
+      n == 0 ->
+        flunk("no sign call")
+
+      true ->
+        Process.sleep(10)
+        wait_sign_call(fake, n - 1)
     end
   end
 end

@@ -221,7 +221,7 @@ defmodule Portal.Precompiled.Batches do
           })
 
         Portal.Repo.transaction(fn ->
-          store(sequence, manifests, systems, release_index, changeset)
+          store(signed, sequence, manifests, systems, release_index, changeset)
         end)
       end
 
@@ -236,8 +236,10 @@ defmodule Portal.Precompiled.Batches do
   end
 
   # Inside the batch's transaction: rolls it back on the first failure.
-  defp store(sequence, manifests, systems, release_index, changeset) do
-    with :ok <- ManifestRefs.record(sequence, manifests),
+  # The signer's confirm comes first: it takes the signing key list's lock.
+  defp store(signed, sequence, manifests, systems, release_index, changeset) do
+    with :ok <- Signer.confirm(signed),
+         :ok <- ManifestRefs.record(sequence, manifests),
          :ok <- store_systems(systems),
          :ok <- store_release_index(release_index),
          {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do

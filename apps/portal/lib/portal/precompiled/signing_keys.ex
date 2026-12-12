@@ -165,9 +165,17 @@ defmodule Portal.Precompiled.SigningKeys do
     end
   end
 
+  @doc false
+  # Inside a transaction: the lock every list store holds to commit; the batch store takes it too.
+  @spec lock() :: :ok
+  def lock do
+    Portal.Repo.query!("SELECT pg_advisory_xact_lock($1)", [@lock])
+    :ok
+  end
+
   defp store_locked(list, root) do
     fn ->
-      Portal.Repo.query!("SELECT pg_advisory_xact_lock($1)", [@lock])
+      :ok = lock()
       if Root.shape(root) == :tiered, do: refuse_unsigned(list.version, root)
 
       # Refusals stand whatever the answer; only a failed insert undoes them.
