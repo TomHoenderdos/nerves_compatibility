@@ -4,7 +4,8 @@ defmodule Portal.Precompiled.Health do
   shows it. Every served root: its expiry (a warning below 90 days, an
   error below 30), the newest batch's age (a warning over 60 minutes, an
   error over 6 hours; no row before the first batch), a KMS error of the
-  past hour (`Signer.Kms.last_error/0`, node-local), and an error while
+  past hour (`Signer.Kms.last_error/0`, node-local) and the last signer refusal
+  (`Signer.last_refusal/0`; its benign ones only warn), and an error while
   `PRECOMPILED_BREAK_GLASS` is set.
 
   By the served root's shape:
@@ -414,9 +415,12 @@ defmodule Portal.Precompiled.Health do
 
   defp recent(_what, nil, _newest, _now), do: []
 
-  defp recent(what, {at, why}, newest, now) do
+  defp recent(what, {at, why}, newest, now), do: recent(what, {at, why, :error}, newest, now)
+
+  defp recent(what, {at, why, level}, newest, now) do
     cond do
       DateTime.compare(at, DateTime.add(now, -3600)) == :lt -> []
+      level == :warning -> [{:warning, line(what, at, why)}]
       newest && DateTime.compare(newest.issued_at, at) == :gt -> [{:warning, line(what, at, why)}]
       true -> [{:error, line(what, at, why)}]
     end

@@ -138,7 +138,7 @@ defmodule Portal.Precompiled.Signer do
     lock = {{__MODULE__, :sign_batch}, self()}
 
     case :global.trans(lock, fn -> checked_sign(payload, previous, now) end, [node()], 0) do
-      :aborted -> refused("another batch is being signed on this node")
+      :aborted -> benign("another batch is being signed on this node")
       result -> result
     end
     |> logged()
@@ -249,17 +249,28 @@ defmodule Portal.Precompiled.Signer do
     :ok
   end
 
-  @doc "The last refusal on this node (sign, readiness or store) and when it happened, or nil."
-  @spec last_refusal() :: {DateTime.t(), String.t()} | nil
+  @doc """
+  The last refusal on this node (sign, readiness or store), when it happened
+  and its level: `:warning` for the benign ones the next run settles (another
+  call holds the node, the 5-minute rate, a previous batch that is no longer
+  the newest), `:error` for every other; or nil.
+  """
+  @spec last_refusal() :: {DateTime.t(), String.t(), :warning | :error} | nil
   def last_refusal, do: :persistent_term.get({__MODULE__, :last_refusal}, nil)
 
   # Refusal texts carry keyids, versions and shown paths only, never key material.
-  defp record_refusal(why),
+  defp record_refusal(why, level \\ :error),
     do:
       :persistent_term.put(
         {__MODULE__, :last_refusal},
-        {DateTime.utc_now(), String.slice(why, 0, 300)}
+        {DateTime.utc_now(), String.slice(why, 0, 300), level}
       )
+
+  defp logged({:error, {:refused, why, :benign}}) do
+    Logger.warning("Precompiled batch not signed: #{why}")
+    record_refusal(why, :warning)
+    {:error, {:refused, why}}
+  end
 
   defp logged({:error, {:refused, why}} = refused) do
     Logger.error("Precompiled batch not signed: #{why}")
@@ -276,6 +287,8 @@ defmodule Portal.Precompiled.Signer do
   defp logged(result), do: result
 
   defp refused(why), do: {:error, {:refused, why}}
+  # Classified where made; `logged/1` returns it as a plain refusal.
+  defp benign(why), do: {:error, {:refused, why, :benign}}
   defp refuse_error({:error, why}) when is_binary(why), do: refused(why)
   defp refuse_error(ok), do: ok
 
@@ -294,7 +307,7 @@ defmodule Portal.Precompiled.Signer do
 
     case last_signed() do
       _ when given != newest ->
-        refused(
+        benign(
           "the previous batch given (#{inspect(given)}) is not the newest stored (#{inspect(newest)})"
         )
 
@@ -336,7 +349,7 @@ defmodule Portal.Precompiled.Signer do
       {_last, at} ->
         if DateTime.diff(now, at, :microsecond) >= @rate_seconds * 1_000_000,
           do: :ok,
-          else: refused("batch signing rate: one per 5 minutes per node")
+          else: benign("batch signing rate: one per 5 minutes per node")
 
       nil ->
         :ok
@@ -500,10 +513,10 @@ defmodule Portal.Precompiled.Signer do
           {:halt, refused("KMS: #{why}")}
 
         {:error, why} when is_atom(why) ->
-          {:halt, refused("#{s.name}: #{why}")}
+          {:halt, refused("signing key #{s.keyid}: #{why}")}
 
         _ ->
-          {:halt, refused("#{s.name}: signing failed")}
+          {:halt, refused("signing key #{s.keyid}: signing failed")}
       end
     end)
     |> case do

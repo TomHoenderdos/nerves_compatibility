@@ -449,7 +449,7 @@ defmodule Portal.Precompiled.HealthTest do
     test "a signer refusal of the past hour is an error until a batch is stored", c do
       tiered!(c, [{c.s1, "revoked"}], list_version: 1)
       assert {:error, {:refused, _}} = Signer.ready?()
-      assert {at, _why} = Signer.last_refusal()
+      assert {at, _why, :error} = Signer.last_refusal()
       ps = Health.status().problems
 
       assert Enum.any?(
@@ -505,6 +505,82 @@ defmodule Portal.Precompiled.HealthTest do
       end
 
       assert %{level: :ok, root_version: 2, problems: []} = Health.status()
+    end
+
+    defp batch_payload(c, seq, over \\ %{}) do
+      %{
+        "version" => 1,
+        "sequence" => seq,
+        "issued" => DateTime.to_iso8601(c.now),
+        "expires" => DateTime.to_iso8601(DateTime.add(c.now, 24, :hour)),
+        "manifests" => %{}
+      }
+      |> Map.merge(over)
+      |> JSON.encode!()
+    end
+
+    defp refusal_rows(ps), do: Enum.filter(ps, &match?({_, "last batch refusal at " <> _}, &1))
+
+    test "a refusal while another batch is being signed on this node is a warning", c do
+      tiered!(c, [{c.s1, "active"}])
+      me = self()
+
+      holder =
+        spawn(fn ->
+          :global.trans(
+            {{Signer, :sign_batch}, self()},
+            fn ->
+              send(me, :held)
+              receive do: (:release -> :ok)
+            end,
+            [node()],
+            0
+          )
+        end)
+
+      assert_receive :held
+
+      assert {:error, {:refused, "another batch is being signed" <> _}} =
+               Signer.sign_batch(batch_payload(c, 1), nil, now: c.now)
+
+      send(holder, :release)
+      assert %{level: :warning, problems: ps} = Health.status()
+      assert [{:warning, _}] = refusal_rows(ps)
+      assert [{:warning, _}] = ps
+    end
+
+    test "the 5-minute rate refusal is a warning", c do
+      tiered!(c, [{c.s1, "active"}])
+      assert {:ok, _} = Signer.sign_batch(batch_payload(c, 1), nil, now: c.now)
+      first = insert_batch!(sequence: 1, issued_at: c.now)
+
+      assert {:error, {:refused, "batch signing rate" <> _}} =
+               Signer.sign_batch(batch_payload(c, 2), first, now: c.now)
+
+      assert [{:warning, _}] = refusal_rows(Health.status().problems)
+    end
+
+    test "a previous batch that is not the newest stored is a warning", c do
+      tiered!(c, [{c.s1, "active"}])
+      insert_batch!(sequence: 4, issued_at: c.now)
+
+      assert {:error, {:refused, "the previous batch given" <> _}} =
+               Signer.sign_batch(batch_payload(c, 5), nil, now: c.now)
+
+      assert [{:warning, _}] = refusal_rows(Health.status().problems)
+    end
+
+    test "a trust or shape refusal stays an error", c do
+      tiered!(c, [{c.s1, "active"}])
+
+      bad =
+        batch_payload(c, 1, %{"expires" => DateTime.to_iso8601(DateTime.add(c.now, 25, :hour))})
+
+      assert {:error, {:refused, "batch expiry is not issued + 24 h"}} =
+               Signer.sign_batch(bad, nil, now: c.now)
+
+      assert %{level: :error, problems: ps} = Health.status()
+      assert [{:error, "last batch refusal at " <> _}] = refusal_rows(ps)
     end
   end
 end
