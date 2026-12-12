@@ -415,6 +415,10 @@ defmodule Portal.Precompiled.SigningKeysTest do
     end
 
     test "Health warns while a refused or an unverifiable row exists", c do
+      # Refusals and KMS errors are node-wide; another module's must not show here.
+      Portal.Precompiled.Signer.reset_node_state()
+      Portal.Precompiled.Signer.Kms.reset()
+
       warnings = fn ->
         for {:warning, w} <- Portal.Precompiled.Health.status(c.now).problems, do: w
       end
