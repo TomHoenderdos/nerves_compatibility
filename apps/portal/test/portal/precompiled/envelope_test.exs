@@ -182,6 +182,67 @@ defmodule Portal.Precompiled.EnvelopeTest do
       assert {:error, :below_threshold} = Envelope.verify(env, prefix, junk, 1)
     end
 
+    test "only the four prefixes are accepted; anything else is a bad envelope" do
+      k = key()
+      keys = PublicKey.resolve(entries([k]), [k.keyid])
+
+      for prefix <- ["", "precompiled-batch", "precompiled-batch\n\n", "x", "precompiled-root"] do
+        env = %{
+          "payload" => Base.url_encode64("{}", padding: false),
+          "signatures" => [
+            %{
+              "keyid" => k.keyid,
+              "sig" =>
+                Base.url_encode64(
+                  :crypto.sign(:eddsa, :none, prefix <> "{}", [k.private, :ed25519]),
+                  padding: false
+                )
+            }
+          ]
+        }
+
+        assert {:error, :bad_envelope} = Envelope.verify(env, prefix, keys, 1), inspect(prefix)
+        assert {:error, :bad_envelope} = Envelope.verify(JSON.encode!(env), prefix, keys, 1)
+      end
+    end
+
+    test "a key counts only under its own keyid" do
+      k = p256_key()
+      env = sign_kind("{}", [k, k], :batch)
+      [s1, s2] = env["signatures"]
+      {:ok, pk} = PublicKey.from_entry(entries([k])[k.keyid], k.keyid)
+      env = %{env | "signatures" => [%{s1 | "keyid" => "a"}, %{s2 | "keyid" => "b"}]}
+      prefix = Envelope.prefix(:batch)
+
+      assert {:error, :below_threshold} = Envelope.verify(env, prefix, %{"a" => pk, "b" => pk}, 1)
+
+      e = key()
+      {:ok, ek} = PublicKey.from_entry(entries([e])[e.keyid], e.keyid)
+      env = sign_kind("{}", [k], :batch)
+      assert {:error, :below_threshold} = Envelope.verify(env, prefix, %{k.keyid => ek}, 1)
+      assert {:ok, "{}", [_]} = Envelope.verify(env, prefix, %{k.keyid => pk}, 1)
+    end
+
+    test "two different signatures by one key count once" do
+      k = p256_key()
+      env = sign_kind("{}", [k, k], :batch)
+      [%{"sig" => a}, %{"sig" => b}] = env["signatures"]
+      assert a != b
+      keys = PublicKey.resolve(entries([k]), [k.keyid])
+      assert {:ok, "{}", [_]} = Envelope.verify(env, Envelope.prefix(:batch), keys, 1)
+      assert {:error, :below_threshold} = Envelope.verify(env, Envelope.prefix(:batch), keys, 2)
+    end
+
+    test "a small-order key put in the map by hand never counts" do
+      identity = <<1, 0::248>>
+      id = PublicKey.keyid(identity)
+      forged = Base.url_encode64(identity <> <<0::256>>, padding: false)
+      env = Envelope.wrap("{}", [%{"keyid" => id, "sig" => forged}])
+
+      assert {:error, :below_threshold} =
+               Envelope.verify(env, Envelope.prefix(:batch), %{id => {:ed25519, identity}}, 1)
+    end
+
     test "wrap gives the envelope shape" do
       assert Envelope.wrap("{}", []) == %{"payload" => "e30", "signatures" => []}
     end

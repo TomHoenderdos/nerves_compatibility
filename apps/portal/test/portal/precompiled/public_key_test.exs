@@ -139,5 +139,100 @@ defmodule Portal.Precompiled.PublicKeyTest do
     refute PublicKey.verify(nil, "m", sig)
   end
 
+  describe "weak and malformed key bytes" do
+    @ed_p Integer.pow(2, 255) - 19
+    # libsodium's order-8 point encoding; its negation is p minus it.
+    @ed_y8 :binary.decode_unsigned(
+             Base.decode16!("26E8958FC2B227B045C3F489F2EF98F0D5DFAC05D3C63339B13802886D53FC05"),
+             :little
+           )
+    @p256_p 0xFFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF
+
+    defp ed_bytes(n), do: <<n::little-256>>
+    defp ed_entry(raw), do: %{"type" => "ed25519", "public" => b64(raw)}
+    defp p256_entry(der), do: %{"type" => "ecdsa-p256-sha256", "public" => b64(der)}
+
+    defp spki(point),
+      do: Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200") <> point
+
+    test "the eight small-order Ed25519 points never resolve or verify, in either sign encoding" do
+      assert rem(@ed_y8 + (@ed_p - @ed_y8), @ed_p) == 0
+      sign = Integer.pow(2, 255)
+
+      for y <- [0, 1, @ed_p - 1, @ed_y8, @ed_p - @ed_y8], bit <- [0, sign] do
+        raw = ed_bytes(y + bit)
+        assert PublicKey.from_entry(ed_entry(raw), PublicKey.keyid(raw)) == :error, inspect(y)
+        assert PublicKey.id({:ed25519, raw}) == :error
+        refute PublicKey.verify({:ed25519, raw}, "m", ed_bytes(1) <> <<0::256>>)
+      end
+    end
+
+    test "the identity key accepts a forged signature in OpenSSL; it never counts here" do
+      identity = ed_bytes(1)
+      forged = identity <> <<0::256>>
+      assert :crypto.verify(:eddsa, :none, "any message", forged, [identity, :ed25519])
+      refute PublicKey.verify({:ed25519, identity}, "any message", forged)
+    end
+
+    test "non-canonical Ed25519 encodings (y at least p) never resolve" do
+      for y <- [@ed_p, @ed_p + 1, @ed_p + 2, @ed_p + 18, Integer.pow(2, 255) - 1] do
+        raw = ed_bytes(y)
+        assert PublicKey.from_entry(ed_entry(raw), PublicKey.keyid(raw)) == :error, inspect(y)
+        refute PublicKey.verify({:ed25519, raw}, "m", ed_bytes(1) <> <<0::256>>)
+      end
+    end
+
+    test "Ed25519 bytes that decode to no curve point never resolve" do
+      # y = 2, 7, 8, 11: (y^2 - 1) / (d y^2 + 1) is not a square mod p (computed outside Elixir).
+      for y <- [2, 7, 8, 11], bit <- [0, Integer.pow(2, 255)] do
+        raw = ed_bytes(y + bit)
+        assert PublicKey.from_entry(ed_entry(raw), PublicKey.keyid(raw)) == :error, inspect(y)
+      end
+
+      # y = 3 and 4 decode, with x != 0, so both sign bits name a point.
+      for y <- [3, 4], bit <- [0, Integer.pow(2, 255)] do
+        raw = ed_bytes(y + bit)
+        assert {:ok, {:ed25519, ^raw}} = PublicKey.from_entry(ed_entry(raw), PublicKey.keyid(raw))
+      end
+
+      raw = ed_bytes(@ed_p + 3)
+      assert PublicKey.from_entry(ed_entry(raw), PublicKey.keyid(raw)) == :error
+    end
+
+    test "a real Ed25519 key resolves; id gives its keyid" do
+      k = key()
+      assert {:ok, pk} = PublicKey.from_entry(ed_entry(k.public), k.keyid)
+      assert PublicKey.id(pk) == {:ok, k.keyid}
+      p = p256_key()
+      assert {:ok, pp} = PublicKey.from_entry(p256_entry(p.public), p.keyid)
+      assert PublicKey.id(pp) == {:ok, p.keyid}
+      assert PublicKey.id(nil) == :error
+      assert PublicKey.id({:p256, <<4, 1>>}) == :error
+    end
+
+    test "off-curve P-256 points never resolve, from an entry or a PEM" do
+      p = p256_key()
+      <<4, x::256, y::256>> = p.point
+
+      for point <- [
+            <<4, x::256, rem(y + 1, @p256_p)::256>>,
+            <<4, 1::256, 1::256>>,
+            <<4, 0::256, 0::256>>,
+            <<4, x + @p256_p::256, y::256>>,
+            <<4, x::256, y + @p256_p::256>>,
+            <<4, -1::256>> <> <<-1::256>>
+          ],
+          point != p.point do
+        der = spki(point)
+        assert PublicKey.from_entry(p256_entry(der), PublicKey.keyid(der)) == :error
+        pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, der, :not_encrypted}])
+        assert PublicKey.from_pem(pem) == :error
+        assert PublicKey.id({:p256, point}) == :error
+      end
+
+      assert {:ok, _} = PublicKey.from_entry(p256_entry(p.public), p.keyid)
+    end
+  end
+
   defp b64(bytes), do: Base.url_encode64(bytes, padding: false)
 end

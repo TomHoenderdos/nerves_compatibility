@@ -5,8 +5,9 @@ defmodule Portal.Precompiled.Envelope do
   payload only after verifying it.
 
   `verify/4` checks the prefixed form: each signature is over
-  `prefix(kind) <> payload`, by an Ed25519 or ECDSA P-256 key
-  (`Portal.Precompiled.PublicKey`), with at most `max_signatures/0` entries.
+  `prefix(kind) <> payload` (one of the four prefixes, nothing else), by an
+  Ed25519 or ECDSA P-256 key (`Portal.Precompiled.PublicKey`) counted only
+  under its own keyid, with at most `max_signatures/0` entries.
   `sign_legacy/2` and `verify_legacy/3` are the unprefixed Ed25519 form root
   versions 1 and 2 and pre-1.0 clients use.
   """
@@ -19,6 +20,7 @@ defmodule Portal.Precompiled.Envelope do
     batch: "precompiled-batch\n",
     offline: "precompiled-offline\n"
   }
+  @prefix_values Map.values(@prefixes)
   @max_signatures 16
 
   @type kind :: :root | :signing_keys | :batch | :offline
@@ -51,7 +53,7 @@ defmodule Portal.Precompiled.Envelope do
   end
 
   def verify(%{"payload" => p, "signatures" => sigs}, prefix, keys, threshold)
-      when is_binary(p) and is_list(sigs) and is_binary(prefix) and is_map(keys) and
+      when is_binary(p) and is_list(sigs) and prefix in @prefix_values and is_map(keys) and
              is_integer(threshold) and threshold > 0 do
     with {:ok, count} <- count_entries(sigs),
          true <- count <= @max_signatures || {:error, :too_many_signatures},
@@ -70,6 +72,8 @@ defmodule Portal.Precompiled.Envelope do
     for %{"keyid" => id, "sig" => sig} <- sigs,
         is_binary(id) and is_binary(sig),
         {:ok, key} <- [Map.fetch(keys, id)],
+        # A key counts only under the keyid its own bytes give.
+        {:ok, ^id} <- [PublicKey.id(key)],
         {:ok, raw} <- [Base.url_decode64(sig, padding: false)],
         PublicKey.verify(key, message, raw),
         uniq: true,

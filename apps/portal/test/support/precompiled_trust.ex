@@ -6,7 +6,7 @@ defmodule Portal.PrecompiledTrust do
   real roots come from the offline ceremony (`ops/precompiled-root.exs`).
   """
   import ExUnit.Callbacks, only: [on_exit: 1]
-  alias Portal.Precompiled.{Envelope, Keys}
+  alias Portal.Precompiled.{Envelope, Keys, PublicKey}
 
   @doc "A new Ed25519 key, `%{keyid, public, private}`."
   def key, do: Keys.generate()
@@ -18,7 +18,7 @@ defmodule Portal.PrecompiledTrust do
 
     %{
       type: "ecdsa-p256-sha256",
-      keyid: Keys.keyid_of(der),
+      keyid: PublicKey.keyid(der),
       public: der,
       point: point,
       private: private
