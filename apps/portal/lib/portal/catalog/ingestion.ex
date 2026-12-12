@@ -441,7 +441,10 @@ defmodule Portal.Catalog.Ingestion do
   `:error` "compiled before the OTP compiler fix (<release or unknown>)",
   whatever it reported, with no files: no gate, blob or sibling of it is
   read. As any `:error`, it never replaces a pass or skipped row of the
-  identity, and the backlog retries it after a day.
+  identity, and the backlog retries it after a day, unless the identity
+  has a pass, fail or skipped row of an older `builder_version`: the bump
+  froze that one, and the backlog leaves it out
+  (`Portal.Catalog.toolchain_backlog/3`).
   """
   @spec ingest_toolchain(map(), toolchain_opts()) ::
           {:ok, ToolchainBuild.t() | :stale}
@@ -897,7 +900,8 @@ defmodule Portal.Catalog.Ingestion do
   # build of this version: a node still on an old image, or a toolchain
   # config naming one. It is stored as an `:error` with no files, whatever
   # it reported, before any gate, blob or sibling is read, so nothing of it
-  # is staged or served and the backlog retries it after a day. The atom key
+  # is staged or served and the backlog retries it after a day (unless an
+  # older verdict froze the identity, `ingest_toolchain/2`). The atom key
   # marks it for `toolchain_verdict/1`: no `result.json` can carry one. Its
   # trace is dropped, so the reason is the guard's alone and a failed
   # declared fetch cannot withdraw a kept row (`kept_toolchain_build/4`).

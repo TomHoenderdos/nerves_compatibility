@@ -15,10 +15,12 @@ defmodule Portal.Toolchains do
   toolchain and pinned build of an older version: a job or a result of an
   older version is cancelled or not ingested (`stale?/1`), so no
   row of it is written again, and its builds stay served as they are. The
-  sweep's backlog leaves out an identity that has an older row and no
-  verdict at the current version (`Portal.Catalog.toolchain_backlog/3`), so
-  a bump does not queue every old build again ahead of new releases: those
-  are left to a separate, low-priority rebuild. From
+  sweep's backlog leaves out an identity that has an older verdict (a pass,
+  fail or skipped row) and no verdict at the current version
+  (`Portal.Catalog.toolchain_backlog/3`), so a bump does not queue every
+  old build again ahead of new releases. Nothing builds such an identity
+  at the new version yet; an identity whose older rows are all errors is
+  built as a new one. From
   `fixed_compiler_from/0` on, a result whose compiler is not on the fixed
   side of the OTP compiler floor is stored as an `error`
   (`Portal.Catalog.Ingestion`).

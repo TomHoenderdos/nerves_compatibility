@@ -121,9 +121,8 @@ defmodule Portal.Reports.Requeue do
   # happen sooner than the sweeps would, never ahead of them (`catalog_seed`
   # and `backfill` builds also run at 9).
   @priority 9
-  # A toolchain build's is one above: a rebuild of an older builder
-  # version's build is queued at 9 on the toolchain queues, and a user's
-  # report goes before it.
+  # A toolchain build's is one above, so a user's report goes before any
+  # build queued at the lowest priority on the toolchain queues.
   @toolchain_priority 8
   @sweep_days 7
   # An undecided line is the sweep's only once its report's own job had time.

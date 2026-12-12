@@ -2588,8 +2588,8 @@ defmodule Portal.Catalog do
   `builder_version`, no row there whose status is other than `error`, is
   left out of every tier, so the bump does not queue every old build again
   ahead of new releases. Those rows stay as they are (the freeze,
-  `Portal.Toolchains.stale?/1`) and are left to a separate
-  low-priority rebuild. An identity whose older rows are all errors serves
+  `Portal.Toolchains.stale?/1`), and nothing builds such an identity at
+  the new version yet. An identity whose older rows are all errors serves
   nothing a new build could take away: it is built as one with no older
   row. An identity with a verdict at `builder_version` follows the rules
   above; a version with no row at any version is a new build.
