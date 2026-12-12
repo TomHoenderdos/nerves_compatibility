@@ -158,27 +158,44 @@ defmodule Portal.Workers.HostNativeBuild do
   end
 
   # Best effort: the job's own outcome stands when the row cannot be
-  # written. An `error` never replaces a stored `pass` or `skipped`.
+  # written. An `error` never replaces a stored `pass` or `skipped`: the
+  # check and the write hold the identity's lock, as an ingest does.
   defp write_row(%Oban.Job{args: args}, status, reason, run_id, digest) do
-    with id when is_binary(id) <- Portal.HostNative.package_id(args["package"]),
-         false <- kept?(id, args, status) do
-      HostNativeBuild
-      |> Ash.Changeset.for_create(:upsert, %{
-        package_id: id,
-        version: args["version"],
-        toolchain: args["toolchain"],
-        triple: args["triple"],
-        builder_version: args["builder_version"],
-        status: status,
-        reason: reason,
-        run_id: run_id,
-        image_digest: digest,
-        finished_at: DateTime.utc_now()
-      })
-      |> Ash.create(domain: Portal.Catalog)
+    with id when is_binary(id) <- Portal.HostNative.package_id(args["package"]) do
+      Portal.Repo.transaction(fn ->
+        :ok = Portal.HostNative.Ingest.lock_identity(identity(args))
+        unless kept?(id, args, status), do: upsert_row(id, args, status, reason, run_id, digest)
+      end)
     end
   rescue
     e -> Logger.error("Could not write host-native row: #{Exception.message(e)}")
+  end
+
+  defp upsert_row(package_id, args, status, reason, run_id, digest) do
+    HostNativeBuild
+    |> Ash.Changeset.for_create(:upsert, %{
+      package_id: package_id,
+      version: args["version"],
+      toolchain: args["toolchain"],
+      triple: args["triple"],
+      builder_version: args["builder_version"],
+      status: status,
+      reason: reason,
+      run_id: run_id,
+      image_digest: digest,
+      finished_at: DateTime.utc_now()
+    })
+    |> Ash.create(domain: Portal.Catalog)
+  end
+
+  defp identity(args) do
+    %{
+      package: args["package"],
+      version: args["version"],
+      toolchain: args["toolchain"],
+      triple: args["triple"],
+      builder_version: args["builder_version"]
+    }
   end
 
   defp kept?(package_id, args, :error) do

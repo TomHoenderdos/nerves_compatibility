@@ -126,4 +126,87 @@ defmodule Portal.Workers.HostNativeBuildTest do
     assert {:error, "worker/runner exit 10"} = perform_job(HostNativeBuild, @args, attempt: 2)
     assert [%{status: :error}] = rows("fx_nif")
   end
+
+  test "the last failed attempt keeps a stored pass" do
+    package =
+      Package
+      |> Ash.Changeset.for_create(:create, %{name: "fx_nif"})
+      |> Ash.create!(domain: Catalog)
+
+    Row
+    |> Ash.Changeset.for_create(:upsert, %{
+      package_id: package.id,
+      version: @args["version"],
+      toolchain: @args["toolchain"],
+      triple: @args["triple"],
+      builder_version: @args["builder_version"],
+      status: :pass,
+      run_id: "served",
+      finished_at: DateTime.utc_now()
+    })
+    |> Ash.create!(domain: Catalog)
+
+    respond(10)
+
+    assert {:error, "worker/runner exit 10"} = perform_job(HostNativeBuild, @args, attempt: 2)
+    assert [%{status: :pass, run_id: "served"}] = rows("fx_nif")
+  end
+
+  # Fix round 1, ruling 10 (Fable F7, Opus L6): the worker's error row reads
+  # the kept row and writes only under the identity's lock, as an ingest.
+  test "the error row waits for another transaction holding the identity" do
+    Package
+    |> Ash.Changeset.for_create(:create, %{name: "fx_nif"})
+    |> Ash.create!(domain: Catalog)
+
+    identity = Map.new(@args, fn {key, value} -> {String.to_existing_atom(key), value} end)
+    parent = self()
+    handler = "hn-worker-lock-#{System.unique_integer([:positive])}"
+
+    :telemetry.attach(
+      handler,
+      [:portal, :repo, :query],
+      fn _event, _measure, meta, _ ->
+        if meta[:source] == "catalog_host_native_builds",
+          do: send(parent, {:host_native_query, self()})
+      end,
+      nil
+    )
+
+    holder =
+      Task.async(fn ->
+        :ok = Ecto.Adapters.SQL.Sandbox.checkout(Portal.Repo)
+
+        Portal.Repo.transaction(fn ->
+          :ok = Portal.HostNative.Ingest.lock_identity(identity)
+          send(parent, :locked)
+          receive do: (:release -> :ok)
+        end)
+
+        Ecto.Adapters.SQL.Sandbox.checkin(Portal.Repo)
+      end)
+
+    job =
+      try do
+        assert_receive :locked, 5_000
+
+        job =
+          Task.async(fn ->
+            respond(10)
+            capture_log(fn -> perform_job(HostNativeBuild, @args, attempt: 2) end)
+          end)
+
+        assert Task.yield(job, 300) == nil
+        pid = job.pid
+        refute_received {:host_native_query, ^pid}
+        job
+      after
+        send(holder.pid, :release)
+        Task.await(holder)
+        :telemetry.detach(handler)
+      end
+
+    Task.await(job)
+    assert [%{status: :error}] = rows("fx_nif")
+  end
 end
