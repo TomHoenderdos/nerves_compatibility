@@ -49,6 +49,34 @@ defmodule Portal.Precompiled.EnvelopeTest do
     assert {:error, :below_threshold} = Envelope.verify_legacy(env, malformed_keys, 1)
   end
 
+  test "a key that is not a binary never counts and never raises", %{key: key} do
+    env = Envelope.sign_legacy("hello", [{key.keyid, key.private}])
+
+    for bad <- [{:ed25519, key.public}, 7, nil, %{}, [key.public]] do
+      assert {:error, :below_threshold} = Envelope.verify_legacy(env, %{key.keyid => bad}, 1)
+    end
+
+    other = Keys.generate()
+    both = Envelope.sign_legacy("hello", [{key.keyid, key.private}, {other.keyid, other.private}])
+    mixed = %{key.keyid => {:ed25519, key.public}, other.keyid => other.public}
+    assert {:ok, "hello"} = Envelope.verify_legacy(both, mixed, 1)
+    assert {:error, :below_threshold} = Envelope.verify_legacy(both, mixed, 2)
+  end
+
+  test "keys that are not a map, or an improper signature list, are a bad envelope", %{
+    key: key,
+    keys: keys
+  } do
+    env = Envelope.sign_legacy("hello", [{key.keyid, key.private}])
+
+    for bad <- [nil, [{key.keyid, key.public}], "keys"] do
+      assert {:error, :bad_envelope} = Envelope.verify_legacy(env, bad, 1)
+    end
+
+    improper = %{env | "signatures" => [hd(env["signatures"]) | :tail]}
+    assert {:error, :bad_envelope} = Envelope.verify_legacy(improper, keys, 1)
+  end
+
   test "malformed signature does not crash, returns below_threshold" do
     key = Keys.generate()
     env = Envelope.sign_legacy("hello", [{key.keyid, key.private}])

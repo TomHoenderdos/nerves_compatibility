@@ -121,8 +121,9 @@ defmodule Portal.Precompiled.Envelope do
   end
 
   def verify_legacy(%{"payload" => p, "signatures" => sigs}, keys, threshold)
-      when is_binary(p) and is_list(sigs) and is_integer(threshold) and threshold > 0 do
-    case Base.url_decode64(p, padding: false) do
+      when is_binary(p) and is_list(sigs) and is_map(keys) and is_integer(threshold) and
+             threshold > 0 do
+    case proper_list?(sigs) && Base.url_decode64(p, padding: false) do
       {:ok, payload} ->
         valid =
           sigs
@@ -141,7 +142,8 @@ defmodule Portal.Precompiled.Envelope do
 
   defp valid_signature?(%{"keyid" => keyid, "sig" => sig}, payload, keys)
        when is_binary(keyid) and is_binary(sig) do
-    with {:ok, public} <- Map.fetch(keys, keyid),
+    # A key that is not raw bytes (a resolved key tuple, say) never counts.
+    with {:ok, public} when is_binary(public) <- Map.fetch(keys, keyid),
          {:ok, raw} <- Base.url_decode64(sig, padding: false),
          true <- byte_size(public) == 32,
          true <- byte_size(raw) == 64 do
@@ -152,4 +154,8 @@ defmodule Portal.Precompiled.Envelope do
   end
 
   defp valid_signature?(_, _, _), do: false
+
+  defp proper_list?([]), do: true
+  defp proper_list?([_ | t]), do: proper_list?(t)
+  defp proper_list?(_), do: false
 end
