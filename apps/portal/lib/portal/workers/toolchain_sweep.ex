@@ -118,6 +118,29 @@ defmodule Portal.Workers.ToolchainSweep do
   the depth: a run below it sends there every big build it picks, which on
   a new toolchain can be hundreds.
 
+  ## Rebuild
+
+  A `builder_version` bump freezes every build of an older version, and
+  the backlog leaves out an identity with an older verdict and none at the
+  current version (`Catalog.toolchain_backlog/3`). Each run that is not
+  skipped ends with a rebuild step for those: at most `rebuild_per_sweep`
+  (`Portal.Settings`, 0 by default, which queues nothing and reads
+  nothing) of `Catalog.rebuild_backlog/3` for every toolchain and
+  `Catalog.pinned_rebuild_backlog/3`, taken round-robin, served builds and
+  the most downloaded first. Each is a `Portal.Workers.ToolchainBuild` or a
+  `Portal.Workers.PinnedBuild` at priority 9, with `reason:
+  "builder_rebuild"` (`rebuild_reason/0`), so it runs only once no other
+  toolchain build waits on its queue. The backlog does not know what is
+  queued, so a waiting rebuild comes back as a unique conflict: at most
+  `rebuild_per_sweep` wait at once. The top-up guard and the
+  `:toolchain_big` bound leave these jobs out, so a full rebuild budget
+  never stops a new release being queued; while `:toolchain_big` is at its
+  bound, a rebuild the router would send there is held back. No other
+  enqueuer picks a frozen identity, so a waiting rebuild never turns a
+  higher-priority insert into a conflict (OTP slow-rebuild design, section
+  6). Setting the pace back to 0 stops new rebuilds; waiting ones stay
+  queued until cancelled by their reason.
+
   This worker's own `unique` (24 h, `states: :incomplete`) only blocks a new
   cron insert while an earlier one is still `available`, `scheduled`,
   `executing` or `retryable` -- not while one has `completed`, which is every
@@ -139,6 +162,7 @@ defmodule Portal.Workers.ToolchainSweep do
   alias Portal.Repo
   alias Portal.Toolchains
   alias Portal.Toolchains.MemoryRouting
+  alias Portal.Workers.PinnedBuild
   alias Portal.Workers.ReleaseFastPath
   alias Portal.Workers.ToolchainBuild
 
@@ -150,6 +174,8 @@ defmodule Portal.Workers.ToolchainSweep do
   @queued_states ~w(available scheduled retryable)
 
   @tiers [:named, :refresh, :default, :backfill, :reopen, :world]
+
+  @rebuild_reason "builder_rebuild"
 
   # The tiers a run holds back from a full `:toolchain_big`. New builds,
   # named variants and defaults, still go there at their priority, so a new
@@ -188,17 +214,19 @@ defmodule Portal.Workers.ToolchainSweep do
   # waiting on `:toolchain_big`, which only its few single-slot nodes drain,
   # say nothing about whether `:toolchain` needs topping up.
   #
-  # The release fast path's rebuilds are left out: they have their own
-  # budget (`Portal.Workers.ReleaseFastPath`), and counting a burst of them
-  # here would stop the sweep queueing any new release until it drained. On
-  # `:toolchain_big` that means a burst of them never starts the hold; the
-  # fast path's own budget bounds what they add there.
+  # The release fast path's rebuilds and the builder-version rebuilds are
+  # left out: each has its own budget (`Portal.Workers.ReleaseFastPath`,
+  # `rebuild_per_sweep`), and counting a burst of them here would stop the
+  # sweep queueing any new release until it drained. On `:toolchain_big`
+  # that means a burst of them never starts the hold; their own budgets
+  # bound what they add there.
   defp queued_at_least?(queue, threshold) do
     from(j in Oban.Job,
       where: j.worker == "Portal.Workers.ToolchainBuild",
       where: j.queue == ^Atom.to_string(queue),
       where: j.state in @queued_states,
       where: fragment("(?->>'reason') IS DISTINCT FROM ?", j.args, ^ReleaseFastPath.reason()),
+      where: fragment("(?->>'reason') IS DISTINCT FROM ?", j.args, ^@rebuild_reason),
       offset: ^(threshold - 1),
       limit: 1
     )
@@ -246,7 +274,102 @@ defmodule Portal.Workers.ToolchainSweep do
       )
     end
 
+    rebuild(Portal.Settings.get().rebuild_per_sweep)
     :ok
+  end
+
+  @doc "The `reason` a builder-version rebuild carries, which the top-up guard leaves out."
+  @spec rebuild_reason() :: String.t()
+  def rebuild_reason, do: @rebuild_reason
+
+  @doc """
+  The rebuild step (see "Rebuild" above): queues at most `n` builds a
+  `builder_version` bump froze, at priority 9, and returns how many it
+  queued. `n` 0 queues nothing and runs no query.
+  """
+  @spec rebuild(non_neg_integer()) :: non_neg_integer()
+  def rebuild(0), do: 0
+
+  def rebuild(n) when is_integer(n) and n > 0 do
+    builder_version = Toolchains.builder_version()
+    images = Toolchains.images()
+
+    toolchain =
+      for image <- images do
+        image.toolchain
+        |> Catalog.rebuild_backlog(builder_version, n)
+        |> Enum.map(&rebuild_job(&1, image, builder_version))
+      end
+
+    pinned =
+      for image <- images do
+        image.toolchain
+        |> Catalog.pinned_rebuild_backlog(builder_version, n)
+        |> Enum.map(&pinned_rebuild_job(&1, image, builder_version))
+      end
+
+    picked = (toolchain ++ pinned) |> round_robin() |> Enum.take(n)
+    queue_for = MemoryRouting.router(picked |> Enum.map(&elem(&1, 1)) |> Enum.uniq())
+    big = MemoryRouting.big_queue()
+
+    {held, kept} =
+      if queued_at_least?(big, Toolchains.sweep_hold_big_when_queued()),
+        do:
+          Enum.split_with(picked, fn {_worker, package, _args} -> queue_for.(package) == big end),
+        else: {[], picked}
+
+    counts = Enum.frequencies_by(kept, &enqueue_rebuild(&1, queue_for))
+    enqueued = Map.get(counts, :enqueued, 0)
+
+    Logger.info(
+      "Toolchain sweep (builder #{builder_version}) rebuilds: enqueued #{enqueued}, " <>
+        "already queued #{Map.get(counts, :pending, 0)}, held back for toolchain_big " <>
+        "#{length(held)}, failed #{Map.get(counts, :failed, 0)}"
+    )
+
+    enqueued
+  end
+
+  defp rebuild_job(candidate, image, builder_version) do
+    args =
+      candidate
+      |> build_args(image, builder_version)
+      |> Map.put(:reason, @rebuild_reason)
+
+    {ToolchainBuild, candidate.package, args}
+  end
+
+  defp pinned_rebuild_job(candidate, image, builder_version) do
+    args = %{
+      "package" => candidate.package,
+      "version" => candidate.version,
+      "toolchain" => image.toolchain,
+      "image" => image.image,
+      "builder_version" => builder_version,
+      "target" => "pure_elixir",
+      "pin_hash" => candidate.pin_hash,
+      "pins" => candidate.pins,
+      "reason" => @rebuild_reason
+    }
+
+    {PinnedBuild, candidate.package, args}
+  end
+
+  defp enqueue_rebuild({worker, package, args}, queue_for) do
+    case args |> worker.new(priority: 9, queue: queue_for.(package)) |> Oban.insert() do
+      {:ok, %Oban.Job{conflict?: true}} ->
+        :pending
+
+      {:ok, _job} ->
+        :enqueued
+
+      {:error, reason} ->
+        Logger.error(
+          "Toolchain sweep could not queue a rebuild of #{package}: #{inspect(reason)}"
+        )
+
+        :failed
+    end
   end
 
   @doc """
