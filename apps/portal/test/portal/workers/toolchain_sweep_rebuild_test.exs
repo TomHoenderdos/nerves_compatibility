@@ -242,6 +242,76 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       assert log =~ "refused by the registry 2"
     end
 
+    # Fix round 2 (Fable R2): one unreachable registry stops the pinned part;
+    # no request per remaining candidate.
+    test "an unreachable registry stops the pinned part at its first answer" do
+      # Turns: regdown1, a pinned set, regdown2 (after the failure), ...
+      frozen!(2, "regdown")
+      for i <- 1..3, do: pinned!("regdownpin#{i}", "1.0.0", 1, :pass)
+      Application.put_env(:portal, :hex_deps, __MODULE__.DownHex)
+      on_exit(fn -> Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps) end)
+
+      log = info_log(fn -> assert ToolchainSweep.rebuild(5) == 2 end)
+
+      assert rebuild_jobs() |> Enum.map(& &1.args["package"]) |> Enum.sort() ==
+               ~w(regdown1 regdown2)
+
+      assert_received {:hex_call, _}
+      refute_received {:hex_call, _}
+      assert log =~ "registry unreachable, pinned rebuilds stopped"
+    end
+
+    test "the insert loop stops at the time bound" do
+      for i <- 1..5, do: pinned!("slowpin#{i}", "1.0.0", 1, :pass)
+      Application.put_env(:portal, :hex_deps, __MODULE__.SlowHex)
+      Application.put_env(:portal, ToolchainSweep, rebuild_timeout_ms: 250)
+
+      on_exit(fn ->
+        Application.put_env(:portal, :hex_deps, Portal.Test.FakeHexDeps)
+        Application.delete_env(:portal, ToolchainSweep)
+      end)
+
+      started = System.monotonic_time(:millisecond)
+      log = info_log(fn -> assert ToolchainSweep.rebuild(5) in 1..3 end)
+      assert System.monotonic_time(:millisecond) - started < 1_500
+      assert log =~ "stopped at the time bound"
+    end
+
+    # Fix round 2 (Opus N-b): two steps at once on two nodes must not let 2n
+    # wait; the second one skips.
+    test "a rebuild step skips while another holds the rebuild lock" do
+      frozen!(2, "locked")
+      parent = self()
+
+      holder =
+        Task.async(fn ->
+          :ok = Ecto.Adapters.SQL.Sandbox.checkout(Portal.Repo)
+
+          Portal.Repo.transaction(fn ->
+            Portal.Repo.query!("SELECT pg_advisory_xact_lock(hashtext($1))", [
+              ToolchainSweep.rebuild_lock_key()
+            ])
+
+            send(parent, :locked)
+            receive do: (:release -> :ok)
+          end)
+
+          Ecto.Adapters.SQL.Sandbox.checkin(Portal.Repo)
+        end)
+
+      try do
+        assert_receive :locked, 5_000
+        log = info_log(fn -> assert ToolchainSweep.rebuild(5) == 0 end)
+        assert log =~ "another rebuild step is running"
+        assert rebuild_jobs() == []
+      after
+        send(holder.pid, :release)
+        Task.await(holder)
+      end
+
+      assert ToolchainSweep.rebuild(5) == 2
+    end
+
     # Ruling 8 (Fable F5): the rebuild is best effort.
     test "an exception in the step is logged and queues nothing" do
       pinned!("raisingpin", "1.0.0", 1, :pass)
@@ -286,6 +356,20 @@ defmodule Portal.Workers.ToolchainSweepRebuildTest do
       end
 
       assert rebuild_jobs() == []
+    end
+  end
+
+  defmodule DownHex do
+    def releases(name, _opts \\ []) do
+      send(self(), {:hex_call, name})
+      {:error, :hex_registry_unavailable}
+    end
+  end
+
+  defmodule SlowHex do
+    def releases(name, opts \\ []) do
+      Process.sleep(100)
+      Portal.Test.FakeHexDeps.releases(name, opts)
     end
   end
 
