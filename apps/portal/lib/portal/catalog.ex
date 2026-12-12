@@ -2673,6 +2673,178 @@ defmodule Portal.Catalog do
   # rather than built as one this release knows.
   defp variant(name), do: ToolchainBuild.parse_variant(name)
 
+  # The newest older verdict of each toolchain identity on $1 below $2: the
+  # identities `@older_identity_clause` leaves out of the backlog.
+  @rebuild_sql """
+  SELECT p.name, o.version, o.variant, o.config_variant,
+         (o.status = 'pass' AND o.revoked_at IS NULL) AS served
+  FROM (
+    SELECT DISTINCT ON (ob.package_id, ob.version, ob.variant, ob.config_variant) ob.*
+    FROM catalog_toolchain_builds ob
+    WHERE ob.toolchain = $1 AND ob.builder_version < $2 AND ob.status <> 'error'
+    ORDER BY ob.package_id, ob.version, ob.variant, ob.config_variant, ob.builder_version DESC
+  ) o
+  JOIN catalog_packages p ON p.id = o.package_id
+  LEFT JOIN catalog_release_downloads d ON d.package = p.name AND d.version = o.version
+  WHERE (o.revoked_at IS NULL OR o.revoked_reason IS NOT DISTINCT FROM $3)
+    AND (o.variant IN #{ToolchainBuild.optional_deps_variants_sql()}
+         OR o.variant = ANY($4::text[]))
+    AND CASE
+          WHEN o.config_variant <> 'default' THEN EXISTS (
+            SELECT 1 FROM catalog_toolchain_builds g
+            WHERE g.package_id = o.package_id AND g.version = o.version
+              AND g.toolchain = $1 AND g.builder_version = $2
+              AND g.variant = o.variant AND g.config_variant = 'default'
+              AND g.status = 'pass' AND g.revoked_at IS NULL)
+          WHEN o.variant IN #{ToolchainBuild.optional_deps_variants_sql()} THEN true
+          ELSE EXISTS (
+            SELECT 1 FROM catalog_toolchain_builds g
+            WHERE g.package_id = o.package_id AND g.version = o.version
+              AND g.toolchain = $1 AND g.builder_version = $2
+              AND g.variant = 'with' AND g.config_variant = 'default'
+              AND g.status IN ('pass', 'skipped') AND g.revoked_at IS NULL
+              AND jsonb_typeof(g.deps_lock) = 'object' AND g.deps_lock <> '{}'::jsonb)
+        END
+    AND NOT EXISTS (
+      SELECT 1 FROM catalog_toolchain_builds c
+      WHERE c.package_id = o.package_id AND c.version = o.version
+        AND c.toolchain = $1 AND c.builder_version = $2
+        AND c.variant = o.variant AND c.config_variant = o.config_variant
+        AND (c.status <> 'error' OR c.revoked_at IS NOT NULL
+             OR coalesce(c.finished_at, c.updated_at) > $5::timestamp))
+  ORDER BY served DESC,
+           p.hex_downloads_recent DESC NULLS LAST,
+           d.downloads DESC NULLS LAST,
+           #{String.replace(@candidate_version_order, "c.version", "o.version")} DESC NULLS LAST,
+           o.version DESC,
+           CASE o.variant WHEN 'with' THEN 0 WHEN 'without' THEN 1 ELSE 2 END,
+           o.config_variant <> 'default',
+           o.config_variant,
+           p.name
+  LIMIT $6
+  """
+
+  @doc """
+  The toolchain builds a `builder_version` bump froze on `toolchain`, to
+  build again at `builder_version` (OTP slow-rebuild design, T5;
+  `Portal.Workers.ToolchainSweep`'s rebuild step), at most `limit`: every
+  identity whose newest row below `builder_version` that is not an `error`
+  (its older verdict) is not revoked, or revoked only for its withheld
+  closure (`ToolchainBuild.withheld_revocation/0`), and that has no verdict
+  at `builder_version`: no row there that is not an `error`, is revoked, or
+  is an `error` younger than a day. An identity whose older rows are all
+  errors is the backlog's (`toolchain_backlog/3`), not this.
+
+  A default `:with` or `:without` build always qualifies. A named config
+  variant needs a passing, unrevoked default of its variant at
+  `builder_version`; a world build (only while world builds are on,
+  `Portal.Toolchains.world_variants/0`) a passing or skipped, unrevoked
+  `:with` default there with a lock that is not empty.
+
+  Served builds (`served: true`, a pass that is not revoked) first, then by
+  the package's hex.pm recent downloads, the release's own downloads, the
+  newest version, `:with` before `:without`, the default before named
+  variants, and the package name.
+  """
+  @spec rebuild_backlog(String.t(), pos_integer(), non_neg_integer()) :: [
+          %{
+            package: String.t(),
+            version: String.t(),
+            variant: atom(),
+            config_variant: String.t(),
+            served: boolean()
+          }
+        ]
+  def rebuild_backlog(toolchain, builder_version, limit) do
+    %{rows: rows} =
+      Repo.query!(
+        @rebuild_sql,
+        [
+          toolchain,
+          builder_version,
+          ToolchainBuild.withheld_revocation(),
+          Enum.map(Portal.Toolchains.world_variants(), &Atom.to_string/1),
+          NaiveDateTime.add(NaiveDateTime.utc_now(), -1, :day),
+          limit
+        ],
+        timeout: :timer.minutes(2)
+      )
+
+    for [package, version, variant, config_variant, served] <- rows,
+        {:ok, variant} <- [variant(variant)] do
+      %{
+        package: package,
+        version: version,
+        variant: variant,
+        config_variant: config_variant,
+        served: served
+      }
+    end
+  end
+
+  # As `@rebuild_sql`, for the `pure_elixir` pinned builds: the newest older
+  # verdict of each pinned identity, not revoked or withdrawn.
+  @pinned_rebuild_sql """
+  SELECT p.name, o.version, o.pin_hash, o.pins, o.status = 'pass' AS served
+  FROM (
+    SELECT DISTINCT ON (ob.package_id, ob.version, ob.pin_hash) ob.*
+    FROM catalog_pinned_builds ob
+    WHERE ob.toolchain = $1 AND ob.builder_version < $2 AND ob.status <> 'error'
+      AND ob.target = 'pure_elixir' AND ob.system_version = ''
+      AND ob.config_variant = 'default'
+    ORDER BY ob.package_id, ob.version, ob.pin_hash, ob.builder_version DESC
+  ) o
+  JOIN catalog_packages p ON p.id = o.package_id
+  WHERE o.revoked_at IS NULL AND o.unpublished_at IS NULL
+    AND NOT EXISTS (
+      SELECT 1 FROM catalog_pinned_builds c
+      WHERE c.package_id = o.package_id AND c.version = o.version
+        AND c.pin_hash = o.pin_hash AND c.target = o.target
+        AND c.system_version = o.system_version AND c.toolchain = $1
+        AND c.builder_version = $2 AND c.config_variant = o.config_variant
+        AND (c.status <> 'error' OR c.revoked_at IS NOT NULL OR c.unpublished_at IS NOT NULL
+             OR coalesce(c.finished_at, c.updated_at) > $3::timestamp))
+  ORDER BY served DESC,
+           o.reporters DESC,
+           p.hex_downloads_recent DESC NULLS LAST,
+           #{String.replace(@candidate_version_order, "c.version", "o.version")} DESC NULLS LAST,
+           o.version DESC,
+           p.name,
+           o.pin_hash
+  LIMIT $4
+  """
+
+  @doc """
+  `rebuild_backlog/3` for the `pure_elixir` pinned builds
+  (`Portal.Catalog.PinnedBuild`) of the default config variant on
+  `toolchain`: each identity whose newest older verdict is neither revoked
+  nor withdrawn and that has no verdict at `builder_version` (as there, a
+  withdrawn row counts as one too), with the `pins` and `pin_hash` its job
+  needs. Served builds first, then the most distinct reporters, then the
+  package's hex.pm recent downloads.
+  """
+  @spec pinned_rebuild_backlog(String.t(), pos_integer(), non_neg_integer()) :: [
+          %{
+            package: String.t(),
+            version: String.t(),
+            pin_hash: String.t(),
+            pins: map(),
+            served: boolean()
+          }
+        ]
+  def pinned_rebuild_backlog(toolchain, builder_version, limit) do
+    %{rows: rows} =
+      Repo.query!(
+        @pinned_rebuild_sql,
+        [toolchain, builder_version, NaiveDateTime.add(NaiveDateTime.utc_now(), -1, :day), limit],
+        timeout: :timer.minutes(2)
+      )
+
+    for [package, version, pin_hash, pins, served] <- rows do
+      %{package: package, version: version, pin_hash: pin_hash, pins: pins, served: served}
+    end
+  end
+
   @doc """
   The packages `Portal.Catalog.VersionBackfill` may reach back into, as
   `{name, rank}` in rank order: of the `limit` packages with the most hex.pm
