@@ -290,6 +290,47 @@ defmodule Portal.Precompiled.BatchesTest do
     assert Batches.manifests(batch) == %{name => sha}
   end
 
+  # Hex allows names such as `addressBook`; the client refuses them, so a
+  # batch never names one, and one never stops a batch.
+  test "a package whose name is not lowercase is left out; the batch still signs", %{key: key} do
+    run = ingest_with_artifact()
+    name = run["package"]["name"]
+    camel = "addressBook"
+    ingest_toolchain_build(camel, "0.3.0")
+    ingest_toolchain_build("yEnc", "0.3.0")
+    assert camel in Portal.Catalog.packages_with_precompiled_files()
+
+    {result, log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
+    assert {:ok, batch} = result
+    assert Batches.manifests(batch) |> Map.keys() == [name]
+    assert batch.manifest_count == 1
+    assert Batches.latest().sequence == batch.sequence
+
+    assert {:ok, _} =
+             Envelope.verify_legacy(Batches.envelope(batch), %{key.keyid => key.public}, 1)
+
+    assert log =~ "[warning]"
+
+    assert log =~
+             "2 packages left out of the batch: names not lowercase Hex names (addressBook, yEnc)"
+  end
+
+  test "the warning names at most ten left-out packages" do
+    names = for i <- 1..11, do: "camelCase#{<<?a + i - 1>>}"
+    Enum.each(names, &ingest_toolchain_build(&1, "0.3.0"))
+
+    {result, log} = with_log(fn -> Portal.BatchHooks.build_and_sign() end)
+    assert {:ok, batch} = result
+    assert Batches.manifests(batch) == %{}
+
+    shown = names |> Enum.sort() |> Enum.take(10) |> Enum.join(", ")
+
+    assert log =~
+             "11 packages left out of the batch: names not lowercase Hex names (#{shown}, ...)"
+
+    refute log =~ "camelCasek"
+  end
+
   # One map, `manifests`, names every package's manifest, a run's and a
   # toolchain build's alike; the payload has no other manifest map.
   test "the payload keeps version 1 and names every manifest in manifests alone" do

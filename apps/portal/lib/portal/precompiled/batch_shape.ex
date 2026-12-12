@@ -21,6 +21,10 @@ defmodule Portal.Precompiled.BatchShape do
   @sha ~r/\A[0-9a-f]{64}\z/
   @shard ~r/\A[0-9a-f]{2}\z/
 
+  @doc "Whether `name` may key `manifests`: a lowercase Hex name, as the client requires."
+  @spec package_name?(term()) :: boolean()
+  def package_name?(name), do: is_binary(name) and name =~ @name
+
   @spec check(term()) :: {:ok, map()} | {:error, String.t()}
   def check(payload) when is_binary(payload) and byte_size(payload) > @max_bytes,
     do: {:error, "batch payload over 8 MiB"}
@@ -62,7 +66,7 @@ defmodule Portal.Precompiled.BatchShape do
   defp sha?(s), do: is_binary(s) and s =~ @sha
 
   defp manifests?(m) when is_map(m),
-    do: Enum.all?(m, fn {k, v} -> is_binary(k) and k =~ @name and sha?(v) end)
+    do: Enum.all?(m, fn {k, v} -> package_name?(k) and sha?(v) end)
 
   defp manifests?(_), do: false
 

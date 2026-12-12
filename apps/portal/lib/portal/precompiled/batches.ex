@@ -78,6 +78,7 @@ defmodule Portal.Precompiled.Batches do
 
   alias Portal.Precompiled.{
     Batch,
+    BatchShape,
     Content,
     Lanes,
     ManifestRefs,
@@ -158,7 +159,7 @@ defmodule Portal.Precompiled.Batches do
     # package list is read beside the first read, also before any manifest.
     names_task = Task.async(&Catalog.packages_with_precompiled_files/0)
     fingerprints = fingerprints()
-    names = Task.await(names_task, :infinity)
+    names = names_task |> Task.await(:infinity) |> batchable()
 
     {reused, stale} =
       names |> Enum.map(&{&1, fingerprint(fingerprints, &1)}) |> split_remembered(lanes)
@@ -233,6 +234,24 @@ defmodule Portal.Precompiled.Batches do
     end
 
     result
+  end
+
+  # Hex allows names the client refuses (`addressBook`); naming one would fail
+  # `BatchShape` and stop every batch, so such packages are never in one.
+  defp batchable(names) do
+    {kept, skipped} = Enum.split_with(names, &BatchShape.package_name?/1)
+
+    if skipped != [] do
+      shown = skipped |> Enum.sort() |> Enum.take(10) |> Enum.join(", ")
+      more = if length(skipped) > 10, do: ", ...", else: ""
+
+      Logger.warning(
+        "#{length(skipped)} packages left out of the batch: names not lowercase Hex names " <>
+          "(#{shown}#{more})"
+      )
+    end
+
+    kept
   end
 
   # Inside the batch's transaction: rolls it back on the first failure.
