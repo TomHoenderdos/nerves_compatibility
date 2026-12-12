@@ -1,10 +1,12 @@
 defmodule Portal.Catalog.ToolchainBacklogOlderVersionTest do
   # The sweep filter (OTP slow-rebuild design, T4): after a `builder_version`
-  # bump, the backlog leaves out an identity that has a row of an older
-  # version and no verdict at the current one (no row there whose status is
-  # other than `error`). Without it, a bump puts every old build back at
-  # priority 0/1, ranked by downloads, ahead of new releases of smaller
-  # packages; those are rebuilt by a separate low-priority path instead. A
+  # bump, the backlog leaves out an identity that has a verdict of an older
+  # version (a pass, fail or skipped row) and no verdict at the current one
+  # (no row there whose status is other than `error`). Without it, a bump
+  # puts every old build back at priority 0/1, ranked by downloads, ahead of
+  # new releases of smaller packages. An identity whose older rows are all
+  # errors serves nothing a new build could take away, so it is built as one
+  # with no older row: a new build, or the current version's error rules. A
   # version with no row at any version is a new build, as before, and an
   # identity with a current verdict follows the usual live-row rules.
   #
@@ -50,13 +52,56 @@ defmodule Portal.Catalog.ToolchainBacklogOlderVersionTest do
       assert [%{variant: :with, refresh: false, reopen: false}] = wanted(name)
     end
 
-    for status <- [:pass, :skipped, :fail, :error] do
-      test "with a v1 #{status} row and no v2 row is not a candidate", %{name: name} do
+    for status <- [:pass, :skipped, :fail] do
+      test "with a v1 #{status} row and no v2 row is not a candidate or queued", %{name: name} do
         run!(name, "1.0.0")
         row!(name, "1.0.0", 1, unquote(status), finished_at: ago(30 * @day))
         assert wanted(name) == []
         assert backlog_count() == 0
+
+        assert :ok = perform_job(Portal.Workers.ToolchainSweep, %{"force" => true})
+        assert queued(name) == []
       end
+    end
+
+    test "with only a v1 error row is queued as a new build, at its priority", %{name: name} do
+      run!(name, "1.0.0")
+      row!(name, "1.0.0", 1, :error, finished_at: ago(30 * @day))
+      assert [%{variant: :with, refresh: false, reopen: false}] = wanted(name)
+
+      assert :ok = perform_job(Portal.Workers.ToolchainSweep, %{"force" => true})
+
+      assert [%{priority: 0, args: %{"version" => "1.0.0", "builder_version" => 2}}] =
+               Enum.filter(queued(name), &(&1.args["variant"] == "with"))
+    end
+
+    test "with a v1 error row, a v2 error follows the current version's error rules",
+         %{name: name} do
+      run!(name, "1.0.0")
+      row!(name, "1.0.0", 1, :error, finished_at: ago(30 * @day))
+      v2 = row!(name, "1.0.0", 2, :error, finished_at: ago(3_600))
+      assert wanted(name) == []
+
+      Portal.Repo.query!(
+        "UPDATE catalog_toolchain_builds SET finished_at = $2, updated_at = $2 WHERE id = $1",
+        [Ecto.UUID.dump!(v2.id), DateTime.to_naive(ago(2 * @day))]
+      )
+
+      assert [%{variant: :with}] = wanted(name)
+    end
+
+    test "an older verdict below a later older error keeps the identity frozen",
+         %{name: name} do
+      run!(name, "1.0.0")
+      row!(name, "1.0.0", 1, :pass)
+      row!(name, "1.0.0", 2, :error, finished_at: ago(30 * @day))
+
+      env = Application.fetch_env!(:portal, Portal.Toolchains)
+      Application.put_env(:portal, Portal.Toolchains, Keyword.put(env, :builder_version, 3))
+
+      assert @toolchain
+             |> Catalog.toolchain_backlog(3, 1_000, backfill: [])
+             |> Enum.filter(&(&1.package == name)) == []
     end
 
     test "with a revoked v1 row and no v2 row is not a candidate", %{name: name} do
@@ -182,6 +227,11 @@ defmodule Portal.Catalog.ToolchainBacklogOlderVersionTest do
     |> Catalog.toolchain_backlog(2, 1_000, backfill: [])
     |> Enum.filter(&(&1.package == name))
   end
+
+  defp queued(name),
+    do:
+      all_enqueued(worker: Portal.Workers.ToolchainBuild)
+      |> Enum.filter(&(&1.args["package"] == name))
 
   defp backlog_count do
     %{@toolchain => %{backlog: backlog}} = Catalog.toolchain_counts()

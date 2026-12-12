@@ -1968,9 +1968,9 @@ defmodule Portal.Catalog do
   # release whose deps do not resolve, or that does not compile, errors the
   # same way every day, and the row records nothing that tells that from a
   # transient error (a deterministic `deps_get_failed` included), so the
-  # day-old-error rule does not apply to it. A `builder_version` bump does not
-  # build it either: the older row freezes the identity
-  # (`@older_identity_clause`). NULL (no revision yet) reads as "not
+  # day-old-error rule does not apply to it. A `builder_version` bump builds
+  # it once at the new version, as an identity whose older rows are all
+  # errors (`@older_identity_clause`). NULL (no revision yet) reads as "not
   # reopened".
   @backfill_error_reopen """
   coalesce(coalesce(t.attempted_at, t.finished_at, t.updated_at) <
@@ -2075,15 +2075,19 @@ defmodule Portal.Catalog do
   )
   """
 
-  # The identity has a row of an older `builder_version` than $2 and no
-  # verdict at $2: no row there whose status is other than `error` (OTP
-  # slow-rebuild design, T4). The freeze: a bump leaves every older row as it
-  # is, and the backlog leaves such an identity out, so a bump does not queue
-  # every old build again at the new-build priorities, ranked by downloads
-  # ahead of new releases of smaller packages. A day-old `error` at $2 is no
-  # verdict, so it does not bring the identity back either. An identity with
-  # a verdict at $2 follows `@live_row_clause` as any other; one with no row
-  # at any version is a new build. Filled in as `@live_row_clause` is.
+  # The identity has a verdict of an older `builder_version` than $2 (a row
+  # there whose status is other than `error`, revoked or not) and no verdict
+  # at $2: no row there whose status is other than `error` (OTP slow-rebuild
+  # design, T4). The freeze: a bump leaves every older row as it is, and the
+  # backlog leaves such an identity out, so a bump does not queue every old
+  # build again at the new-build priorities, ranked by downloads ahead of new
+  # releases of smaller packages. A day-old `error` at $2 is no verdict, so
+  # it does not bring the identity back either. An identity whose older rows
+  # are all errors serves nothing a new build could take away: it is built
+  # as one with no older row, a new build or, with an `error` at $2, by that
+  # row's rules. An identity with a verdict at $2 follows `@live_row_clause`
+  # as any other; one with no row at any version is a new build. Filled in
+  # as `@live_row_clause` is.
   @older_identity_clause """
   (EXISTS (
      SELECT 1 FROM catalog_toolchain_builds ob
@@ -2093,6 +2097,7 @@ defmodule Portal.Catalog do
        AND ob.builder_version < $2
        AND ob.variant = $VARIANT
        AND ob.config_variant = $CONFIG
+       AND ob.status <> 'error'
    )
    AND NOT EXISTS (
      SELECT 1 FROM catalog_toolchain_builds nb
@@ -2248,7 +2253,7 @@ defmodule Portal.Catalog do
   # (`@killed_compile`) is no verdict and is built again 7 days after its
   # build ($4). A revoke is a human decision: the backlog never builds the
   # identity again, and a `builder_version` bump does not either (an
-  # identity with an older row and no verdict at $2 is left out,
+  # identity with an older verdict and no verdict at $2 is left out,
   # `@older_identity_clause`). Some rows are verdicts no
   # longer once they are due (`@reopen_due`:
   # 7 days after their build or last attempt, a day after a transient
@@ -2578,14 +2583,16 @@ defmodule Portal.Catalog do
   own, so `Portal.Workers.ToolchainSweep` can give them their share.
 
   A `builder_version` bump makes nothing new: an identity (variant and
-  config variant included) that has a row of an older builder version and
-  no verdict at `builder_version`, no row there whose status is other than
-  `error`, is left out of every tier, so the bump does not queue every old
-  build again ahead of new releases. Those rows stay as they are (the
-  freeze, `Portal.Toolchains.stale?/1`) and are left to a separate
-  low-priority rebuild. An identity with a verdict at `builder_version`
-  follows the rules above; a version with no row at any version is a new
-  build.
+  config variant included) that has a verdict of an older builder version
+  (a pass, fail or skipped row, revoked or not) and no verdict at
+  `builder_version`, no row there whose status is other than `error`, is
+  left out of every tier, so the bump does not queue every old build again
+  ahead of new releases. Those rows stay as they are (the freeze,
+  `Portal.Toolchains.stale?/1`) and are left to a separate
+  low-priority rebuild. An identity whose older rows are all errors serves
+  nothing a new build could take away: it is built as one with no older
+  row. An identity with a verdict at `builder_version` follows the rules
+  above; a version with no row at any version is a new build.
 
   Most wanted first, so a capped sweep builds what projects resolve before
   what nobody asks for: by the package's hex.pm recent downloads, then, within
