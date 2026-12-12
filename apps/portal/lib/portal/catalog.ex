@@ -4258,6 +4258,7 @@ defmodule Portal.Catalog do
       |> listed()
       |> drop_foreign(sources.foreign_enabled)
       |> drop_relocated(sources.relocated_enabled)
+      |> one_pinned_per_closure()
 
     %{
       package: sources.package_name,
@@ -4307,6 +4308,22 @@ defmodule Portal.Catalog do
 
   defp foreign_build?({_version, _at, entry}), do: Map.get(entry, :foreign) == true
   defp relocated_build?({_version, _at, entry}), do: Map.get(entry, :relocated) == true
+
+  # `Portal.Pins.Served.cap/1` keeps every builder version of a pinned
+  # closure; once the host's filters and tags have run, only the newest one
+  # left is listed, whatever its tag.
+  defp one_pinned_per_closure(list) do
+    winners =
+      list
+      |> Enum.filter(&pinned_entry?/1)
+      |> Enum.group_by(fn {_tag, build} -> build_key(build) end)
+      |> MapSet.new(fn {_key, group} -> Enum.max_by(group, fn {_tag, b} -> recency(b) end) end)
+
+    Enum.filter(list, &(not pinned_entry?(&1) or MapSet.member?(winners, &1)))
+  end
+
+  defp pinned_entry?({_tag, {_version, _at, %{closure_only: true}}}), do: true
+  defp pinned_entry?(_entry), do: false
 
   # With `relocated_enabled` off nothing relocated is listed, and a version
   # with only relocated builds is not listed at all.
@@ -4917,12 +4934,14 @@ defmodule Portal.Catalog do
   # after it are both listed, each for its own users.
   defp newest_per_key(builds) do
     builds
-    |> Enum.group_by(fn {version, _finished_at, %{"target" => target, "build" => build}} ->
-      {version, target, "#{elixir_minor(build["elixir"])}/#{build["otp"]}",
-       build["system_version"], build["deps"], build["config_variant"] || "default",
-       OtpFloors.side(build["otp_compiler"], build["otp"])}
-    end)
+    |> Enum.group_by(&build_key/1)
     |> Enum.map(fn {_key, group} -> Enum.max_by(group, &recency/1) end)
+  end
+
+  defp build_key({version, _finished_at, %{"target" => target, "build" => build}}) do
+    {version, target, "#{elixir_minor(build["elixir"])}/#{build["otp"]}", build["system_version"],
+     build["deps"], build["config_variant"] || "default",
+     OtpFloors.side(build["otp_compiler"], build["otp"])}
   end
 
   defp elixir_minor(elixir), do: elixir |> String.split(".") |> Enum.take(2) |> Enum.join(".")

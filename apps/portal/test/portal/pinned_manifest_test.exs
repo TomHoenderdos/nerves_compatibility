@@ -266,6 +266,18 @@ defmodule Portal.PinnedManifestTest do
       row
     end
 
+    defp decimals(name, compiler) do
+      name
+      |> version()
+      |> closure!()
+      |> Enum.filter(&(&1["build"]["otp_compiler"] == compiler))
+      |> Enum.map(&get_in(&1, ["build", "deps", "decimal", "version"]))
+      |> Enum.sort()
+    end
+
+    defp only_v2?(entry, name),
+      do: Enum.any?(entry["ebin"] || [], &(&1["sha256"] == sha("v2-#{name}")))
+
     defp listed_by_compiler(name) do
       name |> version() |> closure!() |> Enum.frequencies_by(& &1["build"]["otp_compiler"])
     end
@@ -400,32 +412,82 @@ defmodule Portal.PinnedManifestTest do
       assert listed_by_compiler(name) == %{"28.5.0.2" => 1, "28.5.0.10" => 1}
     end
 
-    test "cap/1 keeps the newest builder version of a closure per side and toolchain" do
-      build = fn builder_version, toolchain, compiler, i ->
+    # Fix round 1, ruling 5 (review Fable F1): a closure ranks by its first
+    # build, so a rebuild takes its v1 row's place, never a newer one.
+    test "rebuilds of frozen closures leave the newer demand builds listed" do
+      name = unique()
+      old = for i <- 1..8, do: pins(name, [dep("decimal", "2.3.#{i}")])
+      live = for i <- 1..8, do: pins(name, [dep("decimal", "2.4.#{i}")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(old),
+          do: ingest_at!(name, pins, "v1-#{name}-#{i}", "28.5.0.2", "2026-11-19T10:00:00Z")
+
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+
+      for {pins, i} <- Enum.with_index(live),
+          do: ingest_at!(name, pins, "v2-#{name}-#{i}", "28.5.0.10", "2026-12-12T10:00:00Z")
+
+      for {pins, i} <- Enum.with_index(old),
+          do: ingest_at!(name, pins, "rb-#{name}-#{i}", "28.5.0.10", "2026-12-13T10:00:00Z")
+
+      assert decimals(name, "28.5.0.10") == Enum.map(1..8, &"2.4.#{&1}")
+      assert decimals(name, "28.5.0.2") == Enum.map(1..8, &"2.3.#{&1}")
+    end
+
+    # Ruling 6 (Fable F2, Opus L4): one entry per closure and side is picked
+    # among the builds this host can list.
+    test "a v2 rebuild whose files this host lacks leaves its v1 twin listed" do
+      name = unique()
+      pins = pins(name, [dep("decimal", "2.3.1")])
+
+      set_config(builder_version: 1, fixed_compiler_from: 2)
+      ingest_at!(name, pins, "v1-#{name}", "28.5.0.10", "2026-12-10T10:00:00Z")
+      set_config(builder_version: 2, fixed_compiler_from: 2)
+      ingest_at!(name, pins, "v2-#{name}", "28.5.0.10", "2026-12-12T10:00:00Z")
+
+      assert [only] = name |> version() |> closure!()
+      assert only_v2?(only, name)
+
+      File.rm!(Portal.ArtifactStore.blob_path(sha("v2-#{name}")))
+
+      assert [v1] = name |> version() |> closure!()
+      refute only_v2?(v1, name)
+    end
+
+    test "cap/1 counts the builder versions of one closure on one side as one place" do
+      build = fn closure, builder_version, toolchain, compiler, day ->
         %Portal.Catalog.PinnedBuild{
           version: "1.0.0",
           target: "pure_elixir",
           system_version: "",
           toolchain: toolchain,
-          pin_hash: "same",
+          pin_hash: "c#{closure}",
           builder_version: builder_version,
           otp: "28",
           otp_compiler: compiler,
-          otp_compiler_run_id: "run-#{i}",
-          run_id: "run-#{i}",
-          finished_at: DateTime.add(~U[2026-12-01 00:00:00Z], i, :day)
+          otp_compiler_run_id: "run-#{closure}-#{builder_version}-#{toolchain}",
+          run_id: "run-#{closure}-#{builder_version}-#{toolchain}",
+          finished_at: DateTime.add(~U[2026-12-01 00:00:00Z], day, :day)
         }
       end
 
-      kept =
-        Portal.Pins.Served.cap([
-          build.(1, "1.19/28", "28.5.0.10", 1),
-          build.(2, "1.19/28", "28.5.0.10", 2),
-          build.(1, "1.19/28", "28.5.0.2", 3),
-          build.(1, "1.20/28", "28.5.0.10", 4)
-        ])
+      # Nine closures, each built at v1 and again at v2 on the same side:
+      # eight places, both rows of each kept closure.
+      twins =
+        for c <- 1..9, bv <- [1, 2], do: build.(c, bv, "1.19/28", "28.5.0.10", c + 10 * bv)
 
-      assert kept |> Enum.map(& &1.run_id) |> Enum.sort() == ["run-2", "run-3", "run-4"]
+      kept = Portal.Pins.Served.cap(twins)
+      assert kept |> Enum.map(& &1.pin_hash) |> Enum.uniq() |> length() == 8
+      assert length(kept) == 16
+      # Ranked by first build: the closure first built earliest is the one out.
+      refute "c1" in Enum.map(kept, & &1.pin_hash)
+
+      # Another toolchain is another closure, with a place of its own.
+      eight = for c <- 1..8, do: build.(c, 1, "1.19/28", "28.5.0.10", c)
+      kept = Portal.Pins.Served.cap([build.(8, 1, "1.20/28", "28.5.0.10", 0) | eight])
+      assert Enum.sort(kept) == Enum.sort(eight)
     end
   end
 

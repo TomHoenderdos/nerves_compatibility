@@ -12,14 +12,16 @@ defmodule Portal.Pins.Served do
   files route, the package list and the batch fingerprints apply the same
   predicate in SQL (`Portal.Catalog`'s `@served_pinned_clause`).
 
-  A manifest lists at most 8 of them per (package, version, target,
+  A manifest lists at most 8 closures per (package, version, target,
   system version) and side of the OTP compiler floor, most distinct
-  reporters first, then newest (`cap/1`); the rest stay stored and
-  unlisted. A client takes only builds of its own side, so the builds of
-  one side never push those of another out: after a `builder_version` bump
-  the frozen pre-fix builds stay listed beside the new ones. A closure
-  built at two builder versions on one side is one entry and takes one
-  place: only its newest builder version counts.
+  reporters first, then the latest first build (`cap/1`); the rest stay
+  stored and unlisted. A client takes only builds of its own side, so the
+  builds of one side never push those of another out: after a
+  `builder_version` bump the frozen pre-fix builds stay listed beside the
+  new ones. A closure built at two builder versions on one side takes one
+  place and ranks at its first build, so a rebuild never pushes a newer
+  closure out; the manifest lists the newest of its builds this host can
+  list.
 
   A firmware one (phase 2) is served at its own target and release only:
   `Portal.Catalog` renders it without the facts that let a client take a
@@ -48,10 +50,13 @@ defmodule Portal.Pins.Served do
         is_nil(unpublished_at) and config_variant == "default" and target in ^targets
     )
     |> Ash.read!(domain: Portal.Catalog)
-    |> Enum.reject(&withheld?(&1, package_name, withheld))
-    |> reject_plugin_withheld()
-    |> only_publishing()
-    |> cap()
+    |> then(fn read ->
+      read
+      |> Enum.reject(&withheld?(&1, package_name, withheld))
+      |> reject_plugin_withheld()
+      |> only_publishing()
+      |> cap(read)
+    end)
   end
 
   # A build whose run ran a watched rebar3 plugin release
@@ -71,35 +76,53 @@ defmodule Portal.Pins.Served do
   end
 
   @doc """
-  At most `cap/0` builds per (version, target, system version) and side of
-  the OTP compiler floor (`side/1`), counting only the newest builder
-  version of each closure (toolchain and pin hash) on a side: the most
-  distinct reporters first,
-  then the newest, then by run id, so the pick and the manifest's bytes do
-  not depend on read order.
+  At most `cap/0` closures per (version, target, system version) and side
+  of the OTP compiler floor (`side/1`). A closure is one toolchain and pin
+  hash on a side; all its builder versions take one place and stay in the
+  list, so the manifest picks among those this host can list. Most distinct
+  reporters first, then the latest first build of the closure across
+  builder versions (`builds`, else `all`), then by run id, so the pick and
+  the manifest's bytes do not depend on read order.
   """
-  @spec cap([PinnedBuild.t()]) :: [PinnedBuild.t()]
-  def cap(builds) do
-    builds
-    |> newest_builder_version()
-    |> Enum.group_by(&{&1.version, &1.target, &1.system_version, side(&1)})
-    |> Enum.flat_map(fn {_key, group} ->
-      group |> Enum.sort_by(&rank/1, :desc) |> Enum.take(@cap)
-    end)
-  end
+  @spec cap([PinnedBuild.t()], [PinnedBuild.t()] | nil) :: [PinnedBuild.t()]
+  def cap(builds, all \\ nil) do
+    first = first_built(all || builds)
 
-  # One closure built at two builder versions on one side is one manifest
-  # entry, so only its newest builder version takes a place of the cap.
-  defp newest_builder_version(builds) do
     builds
     |> Enum.group_by(
       &{&1.version, &1.target, &1.system_version, &1.toolchain, &1.pin_hash, side(&1)}
     )
-    |> Enum.flat_map(fn {_key, group} ->
-      newest = group |> Enum.map(&(&1.builder_version || 0)) |> Enum.max()
-      Enum.filter(group, &((&1.builder_version || 0) == newest))
+    |> Enum.group_by(fn {{version, target, sv, _toolchain, _hash, side}, _rows} ->
+      {version, target, sv, side}
+    end)
+    |> Enum.flat_map(fn {_key, closures} ->
+      closures
+      |> Enum.sort_by(fn {_closure, rows} -> rank(rows, first) end, :desc)
+      |> Enum.take(@cap)
+      |> Enum.flat_map(fn {_closure, rows} -> rows end)
     end)
   end
+
+  # A rebuild ranks at its closure's first build, so it never pushes a newer
+  # demand-built closure out of the cap.
+  defp first_built(builds) do
+    builds
+    |> Enum.group_by(&closure/1)
+    |> Map.new(fn {key, rows} ->
+      times = for %{finished_at: %DateTime{} = at} <- rows, do: DateTime.to_unix(at, :microsecond)
+      {key, Enum.min(times, fn -> -1 end)}
+    end)
+  end
+
+  defp rank([row | _] = rows, first) do
+    reporters = rows |> Enum.map(&(&1.reporters || 0)) |> Enum.max()
+
+    {reporters, Map.fetch!(first, closure(row)),
+     rows |> Enum.map(&(&1.run_id || "")) |> Enum.max()}
+  end
+
+  defp closure(row),
+    do: {row.version, row.target, row.system_version, row.toolchain, row.pin_hash}
 
   # The side of the floor its own run's compiler is on, as
   # `Portal.Catalog.ToolchainBuild.EarlierBuilds.side/1`: a compiler another
@@ -108,11 +131,6 @@ defmodule Portal.Pins.Served do
     do: Portal.Precompiled.OtpFloors.side(build.otp_compiler, build.otp)
 
   defp side(build), do: Portal.Precompiled.OtpFloors.side(nil, build.otp)
-
-  defp rank(build) do
-    at = if build.finished_at, do: DateTime.to_unix(build.finished_at, :microsecond), else: -1
-    {build.reporters || 0, at, build.run_id || ""}
-  end
 
   defp withheld?(build, package_name, withheld) do
     Withheld.withheld?(package_name, build.deps_lock, withheld, %{

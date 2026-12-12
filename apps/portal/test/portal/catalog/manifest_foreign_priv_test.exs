@@ -27,6 +27,41 @@ defmodule Portal.Catalog.ManifestForeignPrivTest do
     %{writer: writer, kino: kino, plain: plain}
   end
 
+  # Fix round 1, ruling 6: a pinned closure's builder versions are one
+  # entry, picked after the foreign tag and the setting have run.
+  test "a pinned closure is listed once whatever tag each builder version has" do
+    toolchains = Application.fetch_env!(:portal, Portal.Toolchains)
+    on_exit(fn -> Application.put_env(:portal, Portal.Toolchains, toolchains) end)
+    on!()
+
+    Application.put_env(:portal, Portal.Toolchains, Keyword.put(toolchains, :builder_version, 1))
+    {:ok, v1} = F.ingest_pinned!(%{"finished_at" => "2026-11-20T10:00:00Z"})
+
+    # Recorded before foreign priv: a regular build of the same closure.
+    Portal.Repo.query!(
+      "UPDATE catalog_pinned_builds SET foreign_priv = NULL, foreign_priv_run_id = NULL WHERE id = $1",
+      [Ecto.UUID.dump!(v1.id)]
+    )
+
+    Application.put_env(:portal, Portal.Toolchains, Keyword.put(toolchains, :builder_version, 2))
+    {:ok, v2} = F.ingest_pinned!(%{"finished_at" => "2026-12-12T10:00:00Z"})
+    assert v2.builder_version == 2 and v2.foreign_priv != nil
+
+    closures = fn ->
+      version = get_in(manifest("kino_vega_lite") || %{}, ["versions", "0.1.13"])
+
+      {length(ManifestView.entries(version, closure: true)),
+       length(foreign(version, closure: true))}
+    end
+
+    # {regular closure entries, foreign closure entries}: the newer v2 only.
+    assert closures.() == {0, 1}
+
+    # With the setting off the v2 cannot be listed here: the v1 is.
+    off!()
+    assert closures.() == {1, 0}
+  end
+
   test "setting on: the writer is listed only as a foreign entry" do
     on!()
     m = manifest("kino_vega_lite")
