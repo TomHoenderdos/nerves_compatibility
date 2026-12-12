@@ -72,6 +72,16 @@ defmodule Portal.Precompiled.SignerKmsTest do
     assert length(FakeGcp.sign_calls(fake)) == 2
   end
 
+  test "a reply that drips slower than the timeout is cut off at the timeout, then retried",
+       %{fake: fake} do
+    FakeGcp.fail(fake, ":asymmetricSign", List.duplicate(:drip, 4))
+    {us, result} = :timer.tc(fn -> Signer.Kms.sign(@name, "m") end)
+    assert result == {:error, :kms_unavailable}
+    assert length(FakeGcp.sign_calls(fake)) == 4
+    # Four attempts of timeout_ms (500) each; without the cut-off, four 2 s drips.
+    assert div(us, 1000) < 6_000
+  end
+
   test "403 is not retried", %{fake: fake} do
     FakeGcp.fail(fake, ":asymmetricSign", [{:status, 403}])
     assert {:error, {:kms_refused, _}} = Signer.Kms.sign(@name, "m")
@@ -213,6 +223,14 @@ defmodule Portal.Precompiled.SignerKmsTest do
              Signer.Kms.public_key_pem(String.replace(@name, "Versions/1", "Versions/9"))
   end
 
+  test "public_key_pem refuses a reply with no name or another name", %{fake: fake} do
+    for answer <- [:no_name, :wrong_name] do
+      FakeGcp.fail(fake, "/publicKey", [answer])
+      assert {:error, {:kms_refused, why}} = Signer.Kms.public_key_pem(@name)
+      assert why =~ "name"
+    end
+  end
+
   test "PRECOMPILED_KMS_KEYS parsing" do
     ab = String.duplicate("ab", 32)
     cd = String.duplicate("cd", 32)
@@ -228,6 +246,9 @@ defmodule Portal.Precompiled.SignerKmsTest do
           "#{@name}=#{ab},#{@name}=#{cd}"
         ],
         do: assert({:error, _} = Signer.Kms.parse_keys(bad))
+
+    assert {:error, "PRECOMPILED_KMS_KEYS: a keyid named twice"} =
+             Signer.Kms.parse_keys("#{@name}=#{ab},#{@name}2=#{ab}")
   end
 
   defp pem_body(pem),

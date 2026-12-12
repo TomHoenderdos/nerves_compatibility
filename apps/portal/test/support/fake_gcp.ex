@@ -12,9 +12,13 @@ defmodule Portal.Test.FakeGcp do
 
     * `{:status, n}` - HTTP `n` with `{"error": {"code": n}}`
     * `:hang` - no answer until well past the client's timeout
+    * `:drip` - the right `asymmetricSign` reply, sent in ten chunks over
+      `hang_ms` (default 2 s)
     * `:wrong_crc`, `:wrong_name`, `:unverified_digest` - an
       `asymmetricSign` reply with a wrong `signatureCrc32c`, the name of
       another key version, or `verifiedDigestCrc32c: false`
+    * `:wrong_name`, `:no_name` - a `publicKey` reply naming another key
+      version, or no `name`
   """
 
   alias Portal.Precompiled.Crc32c
@@ -219,7 +223,9 @@ defmodule Portal.Test.FakeGcp.Plug do
         "protectionLevel" => key.protection
       }
 
-      json(conn, 200, apply_fault(reply, fault))
+      if fault == :drip,
+        do: drip(conn, agent, JSON.encode!(reply)),
+        else: json(conn, 200, apply_fault(reply, fault))
     else
       :unauthorized -> json(conn, 401, %{"error" => %{"code" => 401}})
       :not_found -> json(conn, 404, %{"error" => %{"code" => 404}})
@@ -227,19 +233,25 @@ defmodule Portal.Test.FakeGcp.Plug do
     end
   end
 
-  defp route(conn, agent, "GET", "/v1/" <> rest, _body, _fault) do
+  defp route(conn, agent, "GET", "/v1/" <> rest, _body, fault) do
     with true <- String.ends_with?(rest, "/publicKey") || :not_found,
          true <- authorized?(conn, agent) || :unauthorized,
          name = String.replace_suffix(rest, "/publicKey", ""),
          %{} = key <- Agent.get(agent, &Map.get(&1.keys, name)) || :not_found do
       pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, key.public_der, :not_encrypted}])
 
-      json(conn, 200, %{
+      reply = %{
         "pem" => pem,
         "algorithm" => key.algorithm,
         "protectionLevel" => key.protection,
         "name" => name
-      })
+      }
+
+      json(
+        conn,
+        200,
+        if(fault == :no_name, do: Map.delete(reply, "name"), else: apply_fault(reply, fault))
+      )
     else
       :unauthorized -> json(conn, 401, %{"error" => %{"code" => 401}})
       _ -> json(conn, 404, %{"error" => %{"code" => 404}})
@@ -379,6 +391,35 @@ defmodule Portal.Test.FakeGcp.Plug do
     case hit do
       {suffix, [fault | rest]} -> {fault, %{s | faults: Map.put(s.faults, suffix, rest)}}
       nil -> {nil, s}
+    end
+  end
+
+  defp drip(conn, agent, body) do
+    conn = conn |> put_resp_content_type("application/json") |> send_chunked(200)
+    pause = div(Agent.get(agent, & &1.hang_ms), 10)
+    size = div(byte_size(body), 10) + 1
+
+    body
+    |> chunks(size)
+    |> Enum.reduce(conn, &drip_chunk(&2, &1, pause))
+  end
+
+  defp chunks(<<>>, _size), do: []
+  defp chunks(bin, size) when byte_size(bin) <= size, do: [bin]
+
+  defp chunks(bin, size) do
+    <<part::binary-size(^size), rest::binary>> = bin
+    [part | chunks(rest, size)]
+  end
+
+  defp drip_chunk(:closed, _part, _pause), do: :closed
+
+  defp drip_chunk(conn, part, pause) do
+    Process.sleep(pause)
+
+    case chunk(conn, part) do
+      {:ok, conn} -> conn
+      {:error, _} -> :closed
     end
   end
 

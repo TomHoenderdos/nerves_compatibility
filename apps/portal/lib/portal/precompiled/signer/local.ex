@@ -20,60 +20,110 @@ defmodule Portal.Precompiled.Signer.Local do
 
   @doc false
   @impl true
-  @spec sign(String.t(), binary()) ::
-          {:ok, binary()} | {:error, :break_glass_not_today | :unreadable}
-  def sign(path, message) when is_binary(message) do
-    if env() == :prod and not break_glass?() do
-      {:error, :break_glass_not_today}
-    else
-      with {:ok, key} <- read(path), do: {:ok, do_sign(key, message)}
+  @spec sign(term(), term()) ::
+          {:ok, binary()} | {:error, :break_glass_not_today | :unreadable | :sign_failed}
+  def sign(path, message) do
+    cond do
+      not allowed?() -> {:error, :break_glass_not_today}
+      not is_binary(message) -> {:error, :sign_failed}
+      true -> with {:ok, key} <- read(path), do: do_sign(key, message)
     end
   end
 
-  defp do_sign(%{type: "ecdsa-p256-sha256", private: p}, m),
-    do: :crypto.sign(:ecdsa, :sha256, m, [p, :secp256r1])
+  @doc false
+  # Whether sign/2 would sign now: outside :prod, or on the break-glass date.
+  @spec allowed?() :: boolean()
+  def allowed?, do: env() != :prod or break_glass?()
 
-  defp do_sign(%{type: "ed25519", private: p}, m),
-    do: :crypto.sign(:eddsa, :none, m, [p, :ed25519])
+  # A raise here would put the private key into a stack frame's arguments, so nothing escapes.
+  defp do_sign(%{type: type, private: p}, m) do
+    case type do
+      "ecdsa-p256-sha256" -> {:ok, :crypto.sign(:ecdsa, :sha256, m, [p, :secp256r1])}
+      "ed25519" -> {:ok, :crypto.sign(:eddsa, :none, m, [p, :ed25519])}
+    end
+  rescue
+    _ -> {:error, :sign_failed}
+  catch
+    _, _ -> {:error, :sign_failed}
+  end
 
   @doc """
   Writes a new key of `type` to `path` (mode 0600) and returns only its
   keyid and base64url public key. Refuses a path that exists, a dangling
-  link included. For an operator over rpc: the private half never leaves
-  the file.
+  link included. The file is written 0600 inside a fresh 0700 directory
+  beside `path` and then hard-linked to `path`, so no other user can ever
+  open it. For an operator over rpc: the private half never leaves the
+  file, nor any error.
   """
   @spec generate_file!(Path.t(), :p256 | :ed25519) :: %{keyid: String.t(), public: String.t()}
+  def generate_file!(path, type) when type in [:p256, :ed25519] do
+    if match?({:ok, _}, File.lstat(path)), do: refuse_existing!(path)
+
+    case write_new(path, type) do
+      {:ok, shown} -> shown
+      {:error, :exists} -> refuse_existing!(path)
+      {:error, :failed} -> raise RuntimeError, "could not write a new key file at #{path}"
+    end
+  end
+
+  defp refuse_existing!(path), do: raise(ArgumentError, "#{path} exists; refusing to overwrite")
+
   # sobelow_skip ["Traversal.FileModule"]
   # The path is the operator's rpc argument, not a request.
-  def generate_file!(path, type) when type in [:p256, :ed25519] do
-    if match?({:ok, _}, File.lstat(path)),
-      do: raise(ArgumentError, "#{path} exists; refusing to overwrite")
+  defp write_new(path, type) do
+    tmp_dir =
+      Path.join(
+        Path.dirname(path),
+        ".#{Path.basename(path)}.#{Base.encode16(:crypto.strong_rand_bytes(8), case: :lower)}"
+      )
 
-    {type_name, public, private} =
-      case type do
-        :p256 ->
-          {point, priv} = :crypto.generate_key(:ecdh, :secp256r1)
-          {"ecdsa-p256-sha256", @spki_header <> point, priv}
+    case File.mkdir(tmp_dir) do
+      :ok ->
+        try do
+          write_linked(tmp_dir, path, type)
+        after
+          File.rm_rf(tmp_dir)
+        end
 
-        :ed25519 ->
-          {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
-          {"ed25519", pub, priv}
-      end
+      _ ->
+        {:error, :failed}
+    end
+  rescue
+    _ -> {:error, :failed}
+  catch
+    _, _ -> {:error, :failed}
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  # Paths derive from the operator's rpc argument, not a request.
+  defp write_linked(tmp_dir, path, type) do
+    {type_name, public, private} = new_key(type)
+    tmp = Path.join(tmp_dir, "key")
 
     json =
       JSON.encode!(%{"type" => type_name, "public" => b64(public), "private" => b64(private)})
 
-    # :exclusive is O_EXCL: a file or link created since the check is never written through.
-    file = File.open!(path, [:write, :exclusive, :binary])
-
-    try do
-      File.chmod!(path, 0o600)
-      IO.binwrite(file, json)
-    after
-      File.close(file)
+    with :ok <- File.chmod(tmp_dir, 0o700),
+         {:ok, file} <- File.open(tmp, [:write, :exclusive, :binary]),
+         :ok <- File.chmod(tmp, 0o600),
+         :ok <- IO.binwrite(file, json),
+         :ok <- File.close(file),
+         :ok <- File.ln(tmp, path) do
+      {:ok, %{keyid: PublicKey.keyid(public), public: b64(public)}}
+    else
+      {:error, :eexist} -> {:error, :exists}
+      _ -> {:error, :failed}
     end
+  end
 
-    %{keyid: PublicKey.keyid(public), public: b64(public)}
+  defp new_key(:p256) do
+    {point, priv} = :crypto.generate_key(:ecdh, :secp256r1)
+    {"ecdsa-p256-sha256", @spki_header <> point, priv}
+  end
+
+  defp new_key(:ed25519) do
+    {pub, priv} = :crypto.generate_key(:eddsa, :ed25519)
+    {"ed25519", pub, priv}
   end
 
   @doc false
@@ -98,12 +148,16 @@ defmodule Portal.Precompiled.Signer.Local do
     end
   rescue
     _ -> {:error, :unreadable}
+  catch
+    _, _ -> {:error, :unreadable}
   end
 
   def read(_path), do: {:error, :unreadable}
 
   defp gives?("ecdsa-p256-sha256", private, <<@spki_header::binary, point::binary>>),
-    do: match?({^point, _}, :crypto.generate_key(:ecdh, :secp256r1, private))
+    do:
+      byte_size(private) == 32 and
+        match?({^point, _}, :crypto.generate_key(:ecdh, :secp256r1, private))
 
   defp gives?("ed25519", private, public),
     do:

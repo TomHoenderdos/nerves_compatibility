@@ -33,6 +33,19 @@ defmodule Portal.Precompiled.SignerLocalTest do
     assert PublicKey.verify(pk, "m", sig)
   end
 
+  test "generate_file! leaves only the key file, mode 0600, and nothing behind on refusal", %{
+    tmp_dir: dir
+  } do
+    sub = Path.join(dir, "keys")
+    File.mkdir_p!(sub)
+    path = Path.join(sub, "local.key")
+    Signer.Local.generate_file!(path, :ed25519)
+    assert File.ls!(sub) == ["local.key"]
+    assert File.stat!(path).mode |> Bitwise.band(0o777) == 0o600
+    assert_raise ArgumentError, fn -> Signer.Local.generate_file!(path, :p256) end
+    assert File.ls!(sub) == ["local.key"]
+  end
+
   test "generate_file! never overwrites, a dangling link included", %{tmp_dir: dir} do
     path = Path.join(dir, "local.key")
     Signer.Local.generate_file!(path, :p256)
@@ -84,6 +97,27 @@ defmodule Portal.Precompiled.SignerLocalTest do
     assert Signer.Local.break_glass?()
   end
 
+  test "sign never raises and its error never carries key material", %{tmp_dir: dir} do
+    path = Path.join(dir, "local.key")
+    Signer.Local.generate_file!(path, :p256)
+    %{"private" => private} = JSON.decode!(File.read!(path))
+
+    for {p, m} <- [{path, :not_a_binary}, {:not_a_path, "m"}, {path, nil}] do
+      assert {:error, reason} = Signer.Local.sign(p, m)
+      refute inspect(reason) =~ private
+    end
+  end
+
+  test "a P-256 private key that is not 32 bytes is unreadable", %{tmp_dir: dir} do
+    path = Path.join(dir, "local.key")
+    Signer.Local.generate_file!(path, :p256)
+    doc = JSON.decode!(File.read!(path))
+    private = Base.url_decode64!(doc["private"], padding: false)
+    padded = Base.url_encode64(<<0>> <> private, padding: false)
+    File.write!(path, JSON.encode!(%{doc | "private" => padded}))
+    assert {:error, :unreadable} = Signer.Local.sign(path, "m")
+  end
+
   test "without an env setting it acts as :prod", %{tmp_dir: dir} do
     path = Path.join(dir, "local.key")
     Signer.Local.generate_file!(path, :p256)
@@ -106,6 +140,32 @@ defmodule Portal.Precompiled.SignerLocalTest do
                 %{backend: Signer.Kms, ref: @name, keyid: ^ab, name: @name},
                 %{backend: Signer.Local, ref: ^path, keyid: ^lid, name: "local:" <> ^lid}
               ]} = Signer.configured()
+    end
+
+    test "in :prod after the break-glass day the local key is left out, so the KMS keys stand",
+         %{tmp_dir: dir} do
+      ab = String.duplicate("ab", 32)
+      yesterday = Date.utc_today() |> Date.add(-1) |> Date.to_iso8601()
+      gone = Path.join(dir, "deleted.key")
+
+      merge_env!(Signer,
+        env: :prod,
+        break_glass: yesterday,
+        kms_keys: "#{@name}=#{ab}",
+        local_key_path: gone
+      )
+
+      assert {:ok, [%{backend: Signer.Kms, keyid: ^ab}]} = Signer.configured()
+
+      path = Path.join(dir, "local.key")
+      %{keyid: lid} = Signer.Local.generate_file!(path, :p256)
+      merge_env!(Signer, local_key_path: path)
+      assert {:ok, [%{backend: Signer.Kms}]} = Signer.configured()
+
+      merge_env!(Signer, break_glass: Date.utc_today() |> Date.to_iso8601())
+
+      assert {:ok, [%{backend: Signer.Kms}, %{backend: Signer.Local, keyid: ^lid}]} =
+               Signer.configured()
     end
 
     test "nothing configured is an empty list; a bad setting is an error", %{tmp_dir: dir} do

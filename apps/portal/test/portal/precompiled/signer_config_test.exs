@@ -1,6 +1,11 @@
 defmodule Portal.Precompiled.SignerConfigTest do
-  use ExUnit.Case, async: true
+  # Reads `config/runtime.exs` with the signer env vars set, so it changes the
+  # process environment and cannot run alongside other tests.
+  use ExUnit.Case, async: false
   alias Portal.Precompiled.Signer
+
+  @runtime Path.expand("../../../../../config/runtime.exs", __DIR__)
+  @vars ~w(PRECOMPILED_LOCAL_SIGNING_KEY PRECOMPILED_BREAK_GLASS SECRET_KEY_BASE)
 
   test "outside :prod a local key path is taken as given" do
     assert Signer.local_key_path_for(:dev, "/k", nil) == "/k"
@@ -15,10 +20,36 @@ defmodule Portal.Precompiled.SignerConfigTest do
     assert Signer.local_key_path_for(:prod, nil, today) == nil
   end
 
-  test "config/runtime.exs states the same rule" do
-    runtime = File.read!(Path.expand("../../../../../config/runtime.exs", __DIR__))
-    assert runtime =~ "Portal.Precompiled.Signer.local_key_path_for/3"
-    assert runtime =~ ~s|System.get_env("PRECOMPILED_BREAK_GLASS")|
-    assert runtime =~ "Date.to_iso8601(Date.utc_today())"
+  test "config/runtime.exs applies the rule: in :prod the key only on the break-glass date" do
+    today = Date.utc_today() |> Date.to_iso8601()
+    yesterday = Date.utc_today() |> Date.add(-1) |> Date.to_iso8601()
+    tomorrow = Date.utc_today() |> Date.add(1) |> Date.to_iso8601()
+
+    assert runtime(:prod, "/k", today)[:local_key_path] == "/k"
+    assert runtime(:prod, "/k", today)[:break_glass] == today
+
+    for date <- [nil, "", yesterday, tomorrow, "today", today <> " "] do
+      assert runtime(:prod, "/k", date)[:local_key_path] == nil, "accepted #{inspect(date)}"
+    end
+
+    assert runtime(:dev, "/k", nil)[:local_key_path] == "/k"
+    assert runtime(:dev, "/k", nil)[:env] == :dev
+    assert runtime(:prod, "/k", today)[:env] == :prod
   end
+
+  defp runtime(env, key, date) do
+    previous = Map.new(@vars, &{&1, System.get_env(&1)})
+
+    try do
+      set("PRECOMPILED_LOCAL_SIGNING_KEY", key)
+      set("PRECOMPILED_BREAK_GLASS", date)
+      set("SECRET_KEY_BASE", String.duplicate("s", 64))
+      @runtime |> Config.Reader.read!(env: env) |> get_in([:portal, Signer])
+    after
+      Enum.each(previous, fn {k, v} -> set(k, v) end)
+    end
+  end
+
+  defp set(name, nil), do: System.delete_env(name)
+  defp set(name, value), do: System.put_env(name, value)
 end

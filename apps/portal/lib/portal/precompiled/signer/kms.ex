@@ -13,11 +13,17 @@ defmodule Portal.Precompiled.Signer.Kms do
   file, so a changed file never reuses another file's token. A 401 from KMS
   drops the cached token.
 
-  At most four attempts per request: the first, then one after each of the
-  `backoff_ms` waits (default 1 s, 4 s, 16 s), each bounded by `timeout_ms`
-  (default 10 s), so about 61 s at worst. Only transport errors, 429 and 5xx
-  are retried; anything else is refused at once. URLs must be https, except
-  plain http to a loopback address (tests).
+  At most four attempts per signature: the first, then one after each of
+  the `backoff_ms` waits (default 1 s, 4 s, 16 s). Only transport errors,
+  429 and 5xx are retried; anything else is refused at once. Each HTTP
+  request is bounded by `timeout_ms` (default 10 s) for the connection and
+  again for the whole response, from the request sent to its last byte, so
+  a reply that drips never holds the caller; the pool checkout adds at most
+  Finch's 5 s. An attempt is the sign request, preceded by a token request
+  when no token is cached. A KMS that answers nothing costs
+  4 x 10 s + 21 s = 61 s; the bound at worst is 4 x 2 x 25 s + 21 s, about
+  3.7 min. URLs must be https, except plain http to a loopback address
+  (tests).
 
   No error, log line or exception text carries the token, the JWT, the key
   file's contents or a path that looks like key material.
@@ -58,6 +64,10 @@ defmodule Portal.Precompiled.Signer.Kms do
 
       length(Enum.uniq_by(pairs, &hd/1)) != length(pairs) ->
         {:error, "PRECOMPILED_KMS_KEYS: a key version named twice"}
+
+      # One key behind two versions is an operator typo: refused before any signature.
+      length(Enum.uniq_by(pairs, &List.last/1)) != length(pairs) ->
+        {:error, "PRECOMPILED_KMS_KEYS: a keyid named twice"}
 
       true ->
         {:ok, Enum.map(pairs, &List.to_tuple/1)}
@@ -104,7 +114,7 @@ defmodule Portal.Precompiled.Signer.Kms do
          {:ok, reply} <- attempt(fn -> get_public_key(name) end, backoffs()),
          %{"pem" => pem} when is_binary(pem) <- reply,
          true <-
-           reply["name"] in [nil, name] ||
+           reply["name"] == name ||
              {:error, {:kms_refused, "reply names another key version"}, nil},
          true <-
            pem_crc_ok?(pem, reply["pemCrc32c"]) ||
@@ -179,6 +189,7 @@ defmodule Portal.Precompiled.Signer.Kms do
       retry: false,
       redirect: false,
       receive_timeout: timeout,
+      request_timeout: timeout,
       connect_options: [timeout: timeout]
     ]
   end

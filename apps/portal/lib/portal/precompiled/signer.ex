@@ -18,7 +18,8 @@ defmodule Portal.Precompiled.Signer do
 
   @doc """
   The configured signers: the KMS key versions of `kms_keys` in order, then
-  the local key when one is configured. `name` is what a batch stores as
+  the local key when one is configured and `Signer.Local` would sign now
+  (outside `:prod`, or on the break-glass date). `name` is what a batch stores as
   its signer: the KMS key version name, or `"local:<keyid>"`.
   """
   @spec configured() :: {:ok, [signer()]} | {:error, String.t()}
@@ -31,21 +32,20 @@ defmodule Portal.Precompiled.Signer do
     end
   end
 
+  # In :prod past the break-glass date the local key is left out, so a deleted key file never blocks KMS.
   defp local do
-    case config(:local_key_path) do
-      path when is_binary(path) and path != "" ->
-        case Local.read(path) do
-          {:ok, k} ->
-            {:ok, [%{backend: Local, ref: path, keyid: k.keyid, name: "local:" <> k.keyid}]}
+    path = config(:local_key_path)
 
-          {:error, _} ->
-            {:error, "PRECOMPILED_LOCAL_SIGNING_KEY is unreadable"}
-        end
-
-      _ ->
-        {:ok, []}
-    end
+    if is_binary(path) and path != "" and Local.allowed?(),
+      do: local_signer(path, Local.read(path)),
+      else: {:ok, []}
   end
+
+  defp local_signer(path, {:ok, k}),
+    do: {:ok, [%{backend: Local, ref: path, keyid: k.keyid, name: "local:" <> k.keyid}]}
+
+  defp local_signer(_path, {:error, _}),
+    do: {:error, "PRECOMPILED_LOCAL_SIGNING_KEY is unreadable"}
 
   @doc """
   The local key path to configure: in `:prod` only while `date` is today's
