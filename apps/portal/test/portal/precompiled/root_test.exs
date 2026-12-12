@@ -309,6 +309,38 @@ defmodule Portal.Precompiled.RootTest do
       assert Root.min_signing_keys_version(%{}) == 0
     end
 
+    test "a tiered root whose min_signing_keys_version is not a non-negative integer is refused",
+         c do
+      {:ok, legacy, _} = Root.verify_self(v2(c))
+
+      for good <- [0, 1, 7] do
+        assert {:ok, %{"min_signing_keys_version" => ^good}, _} =
+                 Root.verify_self(with_min(c, good, []))
+
+        assert {:ok, _, _} = Root.follows(with_min(c, good, [c.ra, c.rb]), legacy)
+      end
+
+      for bad <- [nil, -1, "1", 1.0, [1], %{"n" => 1}] do
+        assert Root.verify_self(with_min(c, bad, [])) == :error, "accepted #{inspect(bad)}"
+        assert Root.follows(with_min(c, bad, [c.ra, c.rb]), legacy) == :error
+      end
+    end
+
+    # A v3 root with `min_signing_keys_version` set to `value` (any JSON term),
+    # prefixed by ra and rb, unprefixed by `legacy_signers`.
+    defp with_min(c, value, legacy_signers) do
+      payload =
+        v3_spec(c)
+        |> tiered_root_payload()
+        |> JSON.decode!()
+        |> Map.put("min_signing_keys_version", value)
+        |> JSON.encode!()
+
+      %{"signatures" => prefixed} = env = sign_kind(payload, [c.ra, c.rb], :root)
+      %{"signatures" => legacy} = sign_kind(payload, legacy_signers, :none)
+      JSON.encode!(%{env | "signatures" => prefixed ++ legacy})
+    end
+
     test "intermediate keys of a well-formed root, and a key the root role also names dropped",
          c do
       root = JSON.decode!(tiered_root_payload(v3_spec(c)))

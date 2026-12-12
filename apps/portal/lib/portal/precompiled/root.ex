@@ -106,8 +106,10 @@ defmodule Portal.Precompiled.Root do
   A root envelope (a map, or its JSON bytes) that verifies under its own
   `root` role by the rule of its shape: `{:ok, root, payload_bytes}`. The
   role's keys are read from the unverified payload; the signature check then
-  decides. A root of neither shape, one listing more than 32 keys, or an
-  envelope over 65,536 bytes (a map: its JSON encoding) never verifies.
+  decides. A root of neither shape, one listing more than 32 keys, a
+  tiered root whose `min_signing_keys_version` is present and not a
+  non-negative integer, or an envelope over 65,536 bytes (a map: its JSON
+  encoding) never verifies.
   """
   @spec verify_self(map() | binary()) :: {:ok, map(), binary()} | :error
   def verify_self(env) when is_binary(env) and byte_size(env) <= @max_bytes do
@@ -127,6 +129,7 @@ defmodule Portal.Precompiled.Root do
     with {:ok, bytes} <- Base.url_decode64(p, padding: false),
          {:ok, %{} = root} <- JSON.decode(bytes),
          true <- key_count(root) <= @max_keys,
+         true <- min_ok?(shape(root), root),
          true <- signed_by(shape(root), env, root, bytes) do
       {:ok, root, bytes}
     else
@@ -135,6 +138,10 @@ defmodule Portal.Precompiled.Root do
   end
 
   defp checked_self(_env), do: :error
+
+  # As the client: a malformed floor refuses the tiered root rather than reading as 0.
+  defp min_ok?(:tiered, %{"min_signing_keys_version" => n}), do: is_integer(n) and n >= 0
+  defp min_ok?(_shape, _root), do: true
 
   defp key_count(%{"keys" => keys}) when is_map(keys), do: map_size(keys)
   defp key_count(_root), do: 0
