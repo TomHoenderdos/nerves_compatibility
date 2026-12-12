@@ -30,37 +30,6 @@ defmodule Portal.Precompiled.SignerTest do
     %{fake: fake, s1: s1, now: now, dir: dir}
   end
 
-  defp tiered!(c, list_keys, opts \\ []) do
-    [ra, rb] = [key(), key()]
-    i1 = p256_key()
-
-    v =
-      tiered_root_envelope(
-        %{
-          version: 1,
-          expires: DateTime.add(c.now, 300, :day),
-          root: [ra, rb],
-          root_threshold: 2,
-          intermediate: [i1]
-        },
-        [ra, rb]
-      )
-
-    write_roots!(Path.join(c.dir, "roots-#{System.unique_integer([:positive])}"), [v])
-    list_exp = Keyword.get(opts, :list_expires, DateTime.add(c.now, 30, :day))
-    # A rising version per call: a test that builds two chains stores two lists.
-    version = Keyword.get(opts, :list_version, System.unique_integer([:positive, :monotonic]))
-
-    store_list!(
-      list_envelope(
-        %{version: version, issued: DateTime.add(c.now, -60), expires: list_exp, keys: list_keys},
-        [i1]
-      )
-    )
-
-    %{ra: ra, i1: i1}
-  end
-
   defp payload(c, seq, over \\ %{}) do
     %{
       "version" => 1,

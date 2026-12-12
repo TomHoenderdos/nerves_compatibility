@@ -2,7 +2,8 @@ defmodule Portal.Precompiled.HealthTest do
   use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledTrust
-  alias Portal.Precompiled.{Health, Keys}
+  alias Portal.Precompiled.{Health, Keys, Signer}
+  alias Portal.Test.FakeGcp
 
   @now ~U[2027-01-01 00:00:00Z]
 
@@ -159,6 +160,192 @@ defmodule Portal.Precompiled.HealthTest do
          %{k1: k1, b1: b1, ra: ra} do
       %{problems: ps} = Health.candidate(v2(%{root: [ra], batch: [b1]}, [k1, ra]), @now)
       refute Enum.any?(ps, fn {_, t} -> t =~ "min_signing_keys_version" end)
+    end
+  end
+
+  describe "tiered rows" do
+    @s1 "projects/p/locations/l/keyRings/r/cryptoKeys/batch/cryptoKeyVersions/1"
+    @s2 "projects/p/locations/l/keyRings/r/cryptoKeys/batch/cryptoKeyVersions/2"
+
+    setup %{tmp_dir: dir} do
+      Signer.reset_node_state()
+      Signer.Kms.reset()
+      on_exit(&Signer.Kms.reset/0)
+      fake = FakeGcp.start()
+      s1 = FakeGcp.add_kms_key(fake, @s1, :p256)
+
+      put_env!(Signer,
+        kms_url: fake.base_url,
+        credential_path: FakeGcp.credential!(dir, fake),
+        backoff_ms: [0, 0, 0],
+        kms_keys: "#{@s1}=#{s1.keyid}",
+        local_key_path: nil,
+        env: :test
+      )
+
+      key_paths!([])
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      %{fake: fake, s1: s1, now: now, dir: dir}
+    end
+
+    test "a list expiring in 10 days warns; in 5 days errors", c do
+      tiered!(c, [{c.s1, "active"}],
+        list_version: 1,
+        list_expires: DateTime.add(DateTime.utc_now(), 10, :day)
+      )
+
+      assert %{level: :warning, problems: ps} = Health.status()
+      assert Enum.any?(ps, &match?({:warning, "signing key list version 1 expires in " <> _}, &1))
+
+      tiered!(c, [{c.s1, "active"}],
+        list_version: 2,
+        list_expires: DateTime.add(DateTime.utc_now(), 5, :day)
+      )
+
+      assert %{level: :error, problems: ps} = Health.status()
+      assert Enum.any?(ps, &match?({:error, "signing key list version 2 expires in " <> _}, &1))
+    end
+
+    test "a list with more than 14 days left, an active key and no batch yet is ok", c do
+      tiered!(c, [{c.s1, "active"}])
+      assert %{level: :ok, problems: []} = Health.status()
+    end
+
+    test "no list under a tiered root is an error", c do
+      tiered_root_only!(c)
+      assert %{level: :error, problems: ps} = Health.status()
+      assert {:error, "no signing key list stored"} in ps
+    end
+
+    test "a stored list the served root's intermediate key does not sign is an error", c do
+      tiered_root_only!(c)
+
+      store_list!(
+        list_envelope(
+          %{
+            version: 3,
+            issued: c.now,
+            expires: DateTime.add(c.now, 30, :day),
+            keys: [{c.s1, "active"}]
+          },
+          [p256_key()]
+        )
+      )
+
+      assert %{level: :error, problems: ps} = Health.status()
+
+      assert {:error,
+              "signing key list version 3 does not verify under the served root: " <>
+                "signing key list signature invalid"} in ps
+    end
+
+    test "a configured key the list does not make active is an error", c do
+      tiered!(c, [{c.s1, "revoked"}], list_version: 1)
+      assert %{level: :error, problems: ps} = Health.status()
+
+      assert {:error, "signing key #{c.s1.keyid} is not active in signing key list version 1"} in ps
+    end
+
+    test "no batch signer configured under a tiered root is an error", c do
+      tiered!(c, [{c.s1, "active"}])
+      merge_env!(Signer, kms_keys: nil)
+      assert %{level: :error, problems: ps} = Health.status()
+      assert {:error, "no batch signer configured (PRECOMPILED_KMS_KEYS)"} in ps
+    end
+
+    test "batch age", c do
+      tiered!(c, [{c.s1, "active"}])
+      insert_batch!(sequence: 1, issued_at: DateTime.add(DateTime.utc_now(), -7, :hour))
+
+      assert Enum.any?(
+               Health.status().problems,
+               &match?({:error, "newest batch is 7 hours old"}, &1)
+             )
+
+      insert_batch!(sequence: 2, issued_at: DateTime.add(DateTime.utc_now(), -61, :minute))
+      assert {:warning, "newest batch is 61 minutes old"} in Health.status().problems
+      insert_batch!(sequence: 3, issued_at: DateTime.add(DateTime.utc_now(), -30, :minute))
+      assert %{level: :ok, problems: []} = Health.status()
+    end
+
+    test "a KMS error of the past hour warns; an older one does not", c do
+      tiered!(c, [{c.s1, "active"}])
+      FakeGcp.fail(c.fake, ":asymmetricSign", [{:status, 400}])
+      assert {:error, _} = Signer.Kms.sign(@s1, "message")
+
+      assert {:warning, "last KMS error at " <> _} =
+               kms = Enum.find(Health.status().problems, &match?({:warning, "last KMS" <> _}, &1))
+
+      refute elem(kms, 1) =~ "Bearer"
+      later = Health.status(DateTime.add(DateTime.utc_now(), 2, :hour)).problems
+      refute Enum.any?(later, &match?({_, "last KMS error" <> _}, &1))
+    end
+
+    test "break-glass is red for as long as it is set", c do
+      tiered!(c, [{c.s1, "active"}])
+
+      merge_env!(Portal.Precompiled.Signer,
+        env: :prod,
+        break_glass: Date.to_iso8601(Date.utc_today())
+      )
+
+      assert {:error, "break-glass signer in use (PRECOMPILED_BREAK_GLASS)"} in Health.status().problems
+
+      merge_env!(Portal.Precompiled.Signer, break_glass: "2020-01-01")
+
+      assert {:error, "break-glass signer in use (PRECOMPILED_BREAK_GLASS)"} in Health.status().problems
+    end
+
+    test "migration mode warns", c do
+      legacy_with_kms!(c)
+      assert %{level: :warning, problems: ps} = Health.status()
+      assert Enum.any?(ps, &match?({:warning, "migration mode: " <> _}, &1))
+    end
+
+    test "migration mode: a configured key the stored list does not make active is an error", c do
+      legacy_with_kms!(c)
+      s2 = FakeGcp.add_kms_key(c.fake, @s2, :p256)
+      merge_env!(Signer, kms_keys: "#{@s1}=#{c.s1.keyid},#{@s2}=#{s2.keyid}")
+      assert %{level: :error, problems: ps} = Health.status()
+      assert {:error, "signing key #{s2.keyid} is not active in signing key list version 1"} in ps
+    end
+
+    test "a legacy root with file keys only and no list: no migration row (today's batches)", c do
+      legacy_with_kms!(c)
+      Portal.Repo.query!("DELETE FROM precompiled_signing_key_lists")
+      merge_env!(Signer, kms_keys: nil)
+      assert %{level: :ok, problems: []} = Health.status()
+    end
+
+    test "candidate: a tiered v2 whose intermediate role does not verify the stored list", c do
+      c = Map.merge(c, legacy_with_kms!(c))
+      other_i = p256_key()
+      cand = dual_candidate!(c, intermediate: [other_i])
+      assert %{level: :error, problems: ps} = Health.candidate(cand)
+
+      assert {:error,
+              "the stored signing key list does not verify under the candidate's intermediate role"} in ps
+    end
+
+    test "candidate: a tiered v2 whose intermediate key signs the stored list passes", c do
+      c = Map.merge(c, legacy_with_kms!(c))
+      assert %{level: :ok, root_version: 2, problems: []} = Health.candidate(dual_candidate!(c))
+    end
+
+    test "candidate: a configured key the candidate cannot use is an error", c do
+      c = Map.merge(c, legacy_with_kms!(c))
+      s2 = FakeGcp.add_kms_key(c.fake, @s2, :p256)
+      merge_env!(Signer, kms_keys: "#{@s1}=#{c.s1.keyid},#{@s2}=#{s2.keyid}")
+      assert %{level: :error, problems: ps} = Health.candidate(dual_candidate!(c))
+      assert {:error, "signing key #{s2.keyid} is not active under the candidate"} in ps
+    end
+
+    test "candidate: a min_signing_keys_version above the stored list is an error", c do
+      c = Map.merge(c, legacy_with_kms!(c))
+      assert %{level: :error, problems: ps} = Health.candidate(dual_candidate!(c, min: 2))
+
+      assert {:error,
+              "signing key list version 1 is below the candidate's min_signing_keys_version 2"} in ps
     end
   end
 end

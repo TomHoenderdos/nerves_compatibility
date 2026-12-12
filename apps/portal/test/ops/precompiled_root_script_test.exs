@@ -741,6 +741,9 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
       Portal.PrecompiledTrust.roots_dir!(ctx.roots)
       Portal.PrecompiledTrust.key_paths!([Path.join(ctx.dir, "batch.key")])
       assert {:ok, 1, _bytes, _root} = Portal.Precompiled.Roots.latest()
+      # Health reads the stored batches and signing key lists.
+      owner = Ecto.Adapters.SQL.Sandbox.start_owner!(Portal.Repo)
+      on_exit(fn -> Ecto.Adapters.SQL.Sandbox.stop_owner(owner) end)
       assert %{level: :ok, root_version: 1} = Portal.Precompiled.Health.status()
     end
 

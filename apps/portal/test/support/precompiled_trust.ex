@@ -199,6 +199,128 @@ defmodule Portal.PrecompiledTrust do
     |> Ash.create!(domain: Portal.Precompiled)
   end
 
+  @doc """
+  Serves a tiered root v1 from a fresh dir under `c.dir`: root keys `ra`, `rb`
+  at threshold 2, intermediate key `i1`, expiring `c.now` + 300 days. No list.
+  """
+  def tiered_root_only!(c) do
+    [ra, rb] = [key(), key()]
+    i1 = p256_key()
+
+    v =
+      tiered_root_envelope(
+        %{
+          version: 1,
+          expires: DateTime.add(c.now, 300, :day),
+          root: [ra, rb],
+          root_threshold: 2,
+          intermediate: [i1]
+        },
+        [ra, rb]
+      )
+
+    write_roots!(Path.join(c.dir, "roots-#{System.unique_integer([:positive])}"), [v])
+    %{ra: ra, rb: rb, i1: i1}
+  end
+
+  @doc """
+  `tiered_root_only!/1`, then a signing key list of `list_keys`
+  (`[{key, status}]`) signed by its intermediate key and stored. `opts`:
+  `list_expires` (default `c.now` + 30 days), `list_version` (default a
+  rising integer).
+  """
+  def tiered!(c, list_keys, opts \\ []) do
+    %{i1: i1} = keys = tiered_root_only!(c)
+    list_exp = Keyword.get(opts, :list_expires, DateTime.add(c.now, 30, :day))
+    # A rising version per call: a test that builds two chains stores two lists.
+    version = Keyword.get(opts, :list_version, System.unique_integer([:positive, :monotonic]))
+
+    store_list!(
+      list_envelope(
+        %{version: version, issued: DateTime.add(c.now, -60), expires: list_exp, keys: list_keys},
+        [i1]
+      )
+    )
+
+    keys
+  end
+
+  @doc """
+  Serves a legacy root v1 (root key `ra`, batch key `b1`, expiring `c.now` +
+  300 days), configures `b1` as the file key, and stores a signing key list
+  version 1 naming `c.s1` active, signed by a fresh intermediate key `i1`
+  (migration mode, with the KMS key the test configured).
+  """
+  def legacy_with_kms!(c) do
+    [ra, b1] = [key(), key()]
+    i1 = p256_key()
+    n = System.unique_integer([:positive])
+
+    root =
+      root_envelope(
+        %{version: 1, expires: DateTime.add(c.now, 300, :day), root: [ra], batch: [b1]},
+        [ra]
+      )
+
+    write_roots!(Path.join(c.dir, "roots-legacy-#{n}"), [root])
+    b1_path = Path.join(c.dir, "b1-#{n}.key")
+    Keys.write!(b1_path, b1)
+    key_paths!([b1_path])
+
+    store_list!(
+      list_envelope(
+        %{
+          version: 1,
+          issued: DateTime.add(c.now, -60),
+          expires: DateTime.add(c.now, 30, :day),
+          keys: [{c.s1, "active"}]
+        },
+        [i1]
+      )
+    )
+
+    %{ra: ra, b1: b1, i1: i1}
+  end
+
+  @doc """
+  The tiered root that follows a legacy one, as JSON bytes: root role
+  `c.ra` and a new key at threshold 2, both signing prefixed and unprefixed.
+  `opts`: `intermediate` (default `[c.i1]`), `version` (2), `min` (1).
+  """
+  def dual_candidate!(c, opts \\ []) do
+    r2 = key()
+
+    tiered_root_envelope(
+      %{
+        version: Keyword.get(opts, :version, 2),
+        issued: c.now,
+        expires: DateTime.add(c.now, 365, :day),
+        root: [c.ra, r2],
+        root_threshold: 2,
+        intermediate: Keyword.get(opts, :intermediate, [c.i1]),
+        min: Keyword.get(opts, :min, 1)
+      },
+      [c.ra, r2],
+      [c.ra, r2]
+    )
+  end
+
+  @doc "Stores a batch row: `sequence`, `issued_at` (expires 24 h later), an empty payload."
+  def insert_batch!(opts) do
+    issued = Keyword.fetch!(opts, :issued_at)
+
+    Portal.Precompiled.Batch
+    |> Ash.Changeset.for_create(:create, %{
+      sequence: Keyword.fetch!(opts, :sequence),
+      issued_at: issued,
+      expires_at: DateTime.add(issued, 24, :hour),
+      payload: "{}",
+      signatures: [],
+      manifest_count: 0
+    })
+    |> Ash.create!(domain: Portal.Precompiled)
+  end
+
   @doc "Writes `envelopes` as `dir/1.json`, `dir/2.json`, ... and points the portal at `dir`."
   def write_roots!(dir, envelopes) do
     File.mkdir_p!(dir)
