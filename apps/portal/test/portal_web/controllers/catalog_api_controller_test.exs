@@ -1413,6 +1413,65 @@ defmodule PortalWeb.CatalogApiControllerTest do
     end
   end
 
+  describe "signing key list endpoint" do
+    @describetag :tmp_dir
+    import Portal.PrecompiledTrust
+
+    setup %{tmp_dir: dir} do
+      [ra, i1, s1] = [key(), p256_key(), p256_key()]
+      now = DateTime.utc_now()
+
+      v1 =
+        tiered_root_envelope(
+          %{version: 1, expires: DateTime.add(now, 300, :day), root: [ra], intermediate: [i1]},
+          [ra]
+        )
+
+      write_roots!(Path.join(dir, "roots"), [v1])
+
+      list = fn signer ->
+        list_envelope(
+          %{
+            version: 1,
+            issued: now,
+            expires: DateTime.add(now, 30, :day),
+            keys: [{s1, "active"}]
+          },
+          [signer]
+        )
+      end
+
+      %{i1: i1, list: list}
+    end
+
+    test "503 before any list, as documented", %{conn: conn} do
+      resp = get(conn, "/api/precompiled/keys/signing.json")
+      assert response(resp, 503)
+      assert_documented_response(resp, "getSigningKeys")
+    end
+
+    test "the stored bytes, as documented, when the served root's intermediate key signed them",
+         %{conn: conn, i1: i1, list: list} do
+      body = list.(i1)
+      store_list!(body)
+      resp = get(conn, "/api/precompiled/keys/signing.json")
+      assert response(resp, 200) == body
+      assert_documented_response(resp, "getSigningKeys")
+      [etag] = get_resp_header(resp, "etag")
+      again = build_conn() |> put_req_header("if-none-match", etag) |> get(resp.request_path)
+      assert response(again, 304) == ""
+      assert_documented_response(again, "getSigningKeys")
+    end
+
+    test "503, not a list clients refuse, when the served root's intermediate key did not sign it",
+         %{conn: conn, list: list} do
+      store_list!(list.(p256_key()))
+      resp = get(conn, "/api/precompiled/keys/signing.json")
+      assert response(resp, 503)
+      assert get_resp_header(resp, "cache-control") == ["no-store"]
+    end
+  end
+
   describe "GET /api/failing" do
     # The fixture's latest run fails on one system, so `jason` is a top failing package.
     test "?limit=1 returns one package, cached by the minute", %{conn: conn} do

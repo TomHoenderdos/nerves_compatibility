@@ -5,5 +5,6 @@ defmodule Portal.Precompiled do
   resources do
     resource(Portal.Precompiled.Batch)
     resource(Portal.Precompiled.ManifestRef)
+    resource(Portal.Precompiled.SigningKeyList)
   end
 end

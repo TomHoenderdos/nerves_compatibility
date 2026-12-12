@@ -5,7 +5,7 @@ defmodule PortalWeb.CatalogApiController do
   alias OpenApiSpex.Schema
   alias Portal.Catalog
   alias Portal.Catalog.TopFailing
-  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests, Roots, SystemAbi}
+  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests, Roots, SigningKeys, SystemAbi}
   alias PortalWeb.PrecompiledHTTP
 
   alias PortalWeb.ApiSchemas.{
@@ -371,6 +371,35 @@ defmodule PortalWeb.CatalogApiController do
         |> PrecompiledHTTP.no_store()
         |> put_status(:not_found)
         |> json(%{error: "root not found"})
+    end
+  end
+
+  operation :precompiled_signing_keys,
+    tags: ["Precompiled"],
+    operation_id: "getSigningKeys",
+    summary: "Signed signing key list",
+    description:
+      "Which keys may sign batches: each key's public half and status (`active` or `revoked`), " <>
+        "valid for at most 35 days, signed by the root's intermediate role over " <>
+        "`precompiled-signing-keys\\n` followed by the payload bytes. The newest version this " <>
+        "portal holds; clients refuse an older version than one they stored.",
+    responses: [
+      ok: {"The signed list", "application/json", SignedEnvelope, headers: @etag_header},
+      not_modified: @not_modified,
+      service_unavailable:
+        {"No signing key list a client would accept", "application/json", Error}
+    ]
+
+  def precompiled_signing_keys(conn, _params) do
+    with {:ok, _version, _bytes, root} <- Roots.latest(),
+         {:ok, row} <- SigningKeys.served(root, DateTime.utc_now()) do
+      PrecompiledHTTP.send_bytes(conn, row.body, PrecompiledHTTP.etag(row.body), :revalidate)
+    else
+      _ ->
+        conn
+        |> PrecompiledHTTP.no_store()
+        |> put_status(:service_unavailable)
+        |> json(%{error: "no signing key list"})
     end
   end
 

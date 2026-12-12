@@ -210,6 +210,55 @@ version behind walks them upward, each verifying under the one before it.
 Status codes: `200`, `304` (as for `root.json`), `404` for a version that
 does not exist (`cache-control: no-store`).
 
+### GET /api/precompiled/keys/signing.json
+
+Returns the signing key list: which keys may sign batches. The portal
+fetches it every 15 minutes from where the list is published, checks it and
+stores each new version exactly as fetched; this route serves the newest, the
+same bytes. See Trust.
+
+Response: a signed envelope, signed by the root's `intermediate` role over
+`precompiled-signing-keys\n` followed by the payload bytes, wrapping:
+
+```json
+{
+  "version": 12,
+  "issued": "2026-12-21T03:00:00Z",
+  "expires": "2027-01-20T03:00:00Z",
+  "keys": {
+    "<keyid A>": {"type": "ecdsa-p256-sha256", "public": "<base64url DER SPKI>", "status": "active"},
+    "<keyid B>": {"type": "ecdsa-p256-sha256", "public": "<base64url DER SPKI>", "status": "revoked"}
+  }
+}
+```
+
+- `version` rises with every list, also when it is re-signed with the same
+  keys; no two lists with different payloads share a version. A client
+  refuses a version older than one it stored, or below the root's
+  `min_signing_keys_version`.
+- `expires` is at most 35 days after `issued` (lists are signed for 30 days
+  and re-signed every week); `issued` is at most 300 s ahead of the clock
+  that checks it.
+- `type` is `ed25519` or `ecdsa-p256-sha256`, as in the root's `keys`. A key
+  may sign batches only with `status` `active`; `revoked` or any other or
+  absent status means it may not. A revoked key stays listed at least 35
+  days. A keyid that the root names in any role never signs batches.
+- At most 32 keys, and at most 65,536 bytes of envelope with at most 16
+  signature entries.
+
+Status codes:
+
+- `200` — the newest list
+- `304` — `If-None-Match` names the current bytes
+- `503` — no list a client would accept: none fetched yet, or the newest has
+  expired, is below the root's `min_signing_keys_version`, or is not signed
+  by the served root's intermediate keys (`cache-control: no-store`)
+
+Cache headers as for `root.json`: an `etag` of the SHA256 of the envelope
+bytes and `cache-control: public, max-age=60, must-revalidate`. Like the
+root, the list is fetched from the portal only, never from a content
+origin, and does not belong on a CDN.
+
 ### GET /api/precompiled/batch.json
 
 Returns the newest signed batch: every package with precompiled files and the SHA256 of its manifest bytes. See Trust.

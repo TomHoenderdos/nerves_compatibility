@@ -107,6 +107,16 @@ defmodule Portal.ObanConfigTest do
     assert Portal.Workers.PrecompiledBatch.__opts__()[:queue] == :maintenance
   end
 
+  test "the signing key list is fetched every 15 minutes on the maintenance queue" do
+    {_mod, opts} = plugin(Oban.Plugins.Cron)
+
+    assert {"*/15 * * * *", Portal.Workers.SigningKeysFetch} =
+             Enum.find(opts[:crontab], &match?({_e, Portal.Workers.SigningKeysFetch}, &1))
+
+    assert Portal.Workers.SigningKeysFetch.__opts__()[:queue] == :maintenance
+    assert Portal.Workers.SigningKeysFetch.__opts__()[:max_attempts] == 3
+  end
+
   test "the lease reaper is scheduled every five minutes on the maintenance queue" do
     {_mod, opts} = plugin(Oban.Plugins.Cron)
 

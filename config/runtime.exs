@@ -174,6 +174,10 @@ if portal_available? do
   # splits it when the keys are read (nothing of the portal is loaded yet here).
   config :portal, :precompiled_signing, key_paths: System.get_env("PRECOMPILED_SIGNING_KEY")
 
+  # Public URL of the signing key list (Portal.Precompiled.SigningKeys); unset: none fetched.
+  if url = System.get_env("PRECOMPILED_SIGNING_KEYS_URL"),
+    do: config(:portal, Portal.Precompiled.SigningKeys, url: url)
+
   # Served root documents come from the release's priv dir. Outside :prod a
   # developer may serve a test chain instead (Portal.Precompiled.Roots).
   if config_env() != :prod do

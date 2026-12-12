@@ -337,6 +337,7 @@ defmodule PortalWeb.Router do
     get "/precompiled/files/:sha256", CatalogApiController, :precompiled_file
     get "/precompiled/root.json", CatalogApiController, :precompiled_root
     get "/precompiled/roots/:version", CatalogApiController, :precompiled_root_version
+    get "/precompiled/keys/signing.json", CatalogApiController, :precompiled_signing_keys
     get "/precompiled/batch.json", CatalogApiController, :precompiled_batch
     get "/precompiled/batches/:sequence", CatalogApiController, :precompiled_batch_history
 

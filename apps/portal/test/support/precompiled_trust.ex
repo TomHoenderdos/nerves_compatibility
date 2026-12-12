@@ -158,6 +158,47 @@ defmodule Portal.PrecompiledTrust do
     JSON.encode!(%{env | "signatures" => prefixed ++ legacy})
   end
 
+  @doc """
+  Signing key list payload bytes. `spec`: `version`, `issued` and `expires`
+  (DateTimes), `keys` (`[{key, status}]`; status `nil` leaves it out) and
+  optional `extra` (a map merged into the payload last).
+  """
+  def list_payload(spec) do
+    keys =
+      for {k, status} <- spec.keys, into: %{} do
+        entry = entry(k)
+        {k.keyid, if(status == nil, do: entry, else: Map.put(entry, "status", status))}
+      end
+
+    %{
+      "version" => spec.version,
+      "issued" => DateTime.to_iso8601(spec.issued),
+      "expires" => DateTime.to_iso8601(spec.expires),
+      "keys" => keys
+    }
+    |> Map.merge(Map.get(spec, :extra, %{}))
+    |> JSON.encode!()
+  end
+
+  @doc "`list_payload(spec)` as envelope JSON bytes, each of `signers` signing over the list prefix."
+  def list_envelope(spec, signers),
+    do: spec |> list_payload() |> sign_kind(signers, :signing_keys) |> JSON.encode!()
+
+  @doc "Inserts the list `body` as a stored row with no check but parsing, for tests."
+  def store_list!(body) do
+    {:ok, list} = Portal.Precompiled.SigningKeys.parse(body)
+
+    Portal.Precompiled.SigningKeyList
+    |> Ash.Changeset.for_create(:create, %{
+      version: list.version,
+      issued_at: list.issued,
+      expires_at: list.expires,
+      body: body,
+      payload: list.payload
+    })
+    |> Ash.create!(domain: Portal.Precompiled)
+  end
+
   @doc "Writes `envelopes` as `dir/1.json`, `dir/2.json`, ... and points the portal at `dir`."
   def write_roots!(dir, envelopes) do
     File.mkdir_p!(dir)
@@ -217,6 +258,12 @@ defmodule Portal.PrecompiledTrust do
       "roles" =>
         Map.new(roles, fn {name, {ids, t}} -> {name, %{"keyids" => ids, "threshold" => t}} end)
     })
+  end
+
+  @doc "As `put_env!/2`, with `opts` merged into the keyword list `key` holds now."
+  def merge_env!(key, opts) do
+    current = Application.get_env(:portal, key, [])
+    put_env!(key, Keyword.merge(current, opts))
   end
 
   @doc false
