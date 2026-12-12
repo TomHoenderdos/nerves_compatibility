@@ -132,5 +132,33 @@ defmodule Portal.Precompiled.HealthTest do
         assert %{level: :error} = Health.candidate(v2(spec, [k1, ra]), @now), inspect(spec)
       end
     end
+
+    test "a candidate that lowers min_signing_keys_version is an error; absent counts as 0",
+         %{tmp_dir: dir, ra: ra} do
+      i1 = p256_key()
+      tiered = %{expires: days(365), issued: @now, root: [ra], intermediate: [i1]}
+      served = tiered_root_envelope(Map.merge(tiered, %{version: 1, min: 3}), [ra])
+      write_roots!(Path.join(dir, "tiered"), [served])
+
+      problem = fn over ->
+        spec = Map.merge(Map.put(tiered, :version, 2), over)
+        %{problems: ps} = Health.candidate(tiered_root_envelope(spec, [ra]), @now)
+        Enum.filter(ps, fn {_, t} -> t =~ "min_signing_keys_version" end)
+      end
+
+      assert problem.(%{min: 2}) == [
+               {:error, "candidate lowers min_signing_keys_version from 3 to 2"}
+             ]
+
+      assert problem.(%{}) == [{:error, "candidate lowers min_signing_keys_version from 3 to 0"}]
+      assert problem.(%{min: 3}) == []
+      assert problem.(%{min: 4}) == []
+    end
+
+    test "a legacy served root has min_signing_keys_version 0: a candidate cannot lower it",
+         %{k1: k1, b1: b1, ra: ra} do
+      %{problems: ps} = Health.candidate(v2(%{root: [ra], batch: [b1]}, [k1, ra]), @now)
+      refute Enum.any?(ps, fn {_, t} -> t =~ "min_signing_keys_version" end)
+    end
   end
 end

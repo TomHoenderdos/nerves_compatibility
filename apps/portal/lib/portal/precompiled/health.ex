@@ -8,7 +8,7 @@ defmodule Portal.Precompiled.Health do
 
   `candidate/2` runs the same checks on a root not yet committed, the next
   version: it must follow the served root, carry `issued`, live at most 400
-  days, and accept the loaded keys. Run it over rpc on the web host before
+  days, not lower `min_signing_keys_version`, and accept the loaded keys. Run it over rpc on the web host before
   a new root is published.
   """
   alias Portal.Precompiled.{Keys, Root, Roots}
@@ -62,7 +62,9 @@ defmodule Portal.Precompiled.Health do
       report(
         version,
         root,
-        follows ++ dates(root, now) ++ expiry(version, root, now) ++ keys(version, root)
+        follows ++
+          min_version(served, root) ++
+          dates(root, now) ++ expiry(version, root, now) ++ keys(version, root)
       )
     else
       {:error, why} when is_binary(why) -> report(nil, nil, [{:error, "no served root: " <> why}])
@@ -111,6 +113,15 @@ defmodule Portal.Precompiled.Health do
             []
         end
     end
+  end
+
+  # Clients keep the highest value of every root they adopted; a lower one is an operator slip.
+  defp min_version(served, root) do
+    {from, to} = {Root.min_signing_keys_version(served), Root.min_signing_keys_version(root)}
+
+    if to < from,
+      do: [{:error, "candidate lowers min_signing_keys_version from #{from} to #{to}"}],
+      else: []
   end
 
   defp dates(root, now) do
