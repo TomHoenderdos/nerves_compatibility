@@ -529,6 +529,40 @@ defmodule Portal.PinnedManifestTest do
       refute only_v2?(v1, name)
     end
 
+    # Fix round 2 (Fable R5): only toolchain-path pinned entries are deduped
+    # across tags; firmware run variants and firmware pinned builds pass.
+    test "the cross-tag pick touches only pure_elixir pinned entries" do
+      entry = fn target, variant, run, day ->
+        build = %{
+          "elixir" => "1.20.0",
+          "otp" => "28",
+          "otp_compiler" => "28.5.0.10",
+          "deps" => %{"decimal" => %{"version" => "2.3.1"}},
+          "run_id" => run,
+          "variant" => variant
+        }
+
+        {"1.0.0", DateTime.add(~U[2026-12-01 00:00:00Z], day, :day),
+         %{"target" => target, "build" => build, closure_only: true}}
+      end
+
+      pure_v1 = entry.("pure_elixir", "pinned", "v1", 1)
+      pure_v2 = entry.("pure_elixir", "pinned", "v2", 2)
+      fw_run = entry.("nerves_system_rpi4", nil, "run", 1)
+      fw_pinned = entry.("nerves_system_rpi4", "pinned", "fw", 2)
+      fw_pinned_old = entry.("nerves_system_rpi4", "pinned", "fw-old", 1)
+
+      list = [
+        {:closure, pure_v1},
+        {{:foreign, :closure}, pure_v2},
+        {:closure, fw_run},
+        {{:foreign, :closure}, fw_pinned},
+        {:closure, fw_pinned_old}
+      ]
+
+      assert Catalog.one_pinned_per_closure(list) == List.delete_at(list, 0)
+    end
+
     test "cap/1 counts the builder versions of one closure on one side as one place" do
       build = fn closure, builder_version, toolchain, compiler, day ->
         %Portal.Catalog.PinnedBuild{

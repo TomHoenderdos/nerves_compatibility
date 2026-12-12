@@ -4315,7 +4315,8 @@ defmodule Portal.Catalog do
   # `Portal.Pins.Served.cap/1` keeps every builder version of a pinned
   # closure; once the host's filters and tags have run, only the newest one
   # left is listed, whatever its tag.
-  defp one_pinned_per_closure(list) do
+  @doc false
+  def one_pinned_per_closure(list) do
     winners =
       list
       |> Enum.filter(&pinned_entry?/1)
@@ -4325,7 +4326,15 @@ defmodule Portal.Catalog do
     Enum.filter(list, &(not pinned_entry?(&1) or MapSet.member?(winners, &1)))
   end
 
-  defp pinned_entry?({_tag, {_version, _at, %{closure_only: true}}}), do: true
+  # A toolchain-path pinned build only (`pinned_builds/1`): firmware run
+  # variants and firmware pinned builds keep their own per-tag pick.
+  defp pinned_entry?(
+         {_tag,
+          {_version, _at,
+           %{"target" => "pure_elixir", "build" => %{"variant" => "pinned"}, closure_only: true}}}
+       ),
+       do: true
+
   defp pinned_entry?(_entry), do: false
 
   # With `relocated_enabled` off nothing relocated is listed, and a version
