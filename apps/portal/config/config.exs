@@ -289,13 +289,20 @@ config :portal, Portal.Catalog.Cache, ttl_ms: :timer.seconds(60)
 # toolchain image that carries it (`make build-toolchains`, the Makefile's
 # TOOLCHAIN_IMAGES; 1.20/29 is no longer the firmware image `ncc-worker:local`,
 # whose OTP comes from its Nerves base). `images` is runtime-
-# overridable from NCC_TOOLCHAINS in config/runtime.exs. Bumping
-# `builder_version` makes every toolchain build stale. Bump it only once
-# every node that runs `toolchain` or `toolchain_big` runs the new images
-# (and its NCC_TOOLCHAINS names them): a job carries the version it was
-# queued under, so a node still on an old image would write the new
-# version's rows with the old compiler, and the backlog would count them
-# done. `max_per_run` caps how
+# overridable from NCC_TOOLCHAINS in config/runtime.exs. `builder_version`
+# names the build recipe, and a job carries the version it was queued
+# under. A bump freezes every row of an older version: a job or a result of
+# an older version is cancelled or not ingested, so nothing writes an older
+# row again, and the backlog leaves an identity alone that has an older
+# verdict (a pass, fail or skipped row) and no verdict at the current version
+# (`Portal.Catalog.toolchain_backlog/3`).
+# Version 2 is the first built on the OTP compiler fix of 2026-12-09
+# (`Portal.Precompiled.OtpFloors`). From `fixed_compiler_from` on, a
+# toolchain or pinned result whose compiler is not known to be on the fixed
+# side of its major's floor is stored as an `error` with no files
+# (`Portal.Catalog.Ingestion`), so a node still on an old image writes
+# nothing that is served or counted done, and the bump need not wait for
+# every node. Without the key that guard is off. `max_per_run` caps how
 # many builds one toolchain sweep enqueues. `sweep_skip_when_queued` is the
 # cron's top-up guard: an unforced run that finds at least this many
 # ToolchainBuild jobs already available/scheduled/retryable on `:toolchain`
@@ -314,7 +321,8 @@ config :portal, Portal.Toolchains,
     %{toolchain: "1.20/29", image: "ncc-worker:elixir-1.20-otp-29"},
     %{toolchain: "1.19/28", image: "ncc-worker:elixir-1.19-otp-28"}
   ],
-  builder_version: 1,
+  builder_version: 2,
+  fixed_compiler_from: 2,
   max_per_run: 1000,
   sweep_skip_when_queued: 500,
   # Older Hex releases of popular pure packages the toolchain backlog also

@@ -67,8 +67,20 @@ defmodule Portal.ToolchainsTest do
                %{toolchain: "1.19/28", image: "ncc-worker:elixir-1.19-otp-28"}
              ]
 
-      assert Toolchains.builder_version() == 1
       assert Toolchains.max_per_run() == 1000
+    end
+
+    # The test env runs at builder_version 1 (config/test.exs); the release
+    # ships 2, the first on the OTP compiler fix, with the floor guard on.
+    test "the shipped config is builder_version 2 with the compiler-floor guard from 2" do
+      shipped =
+        Path.expand("../../config/config.exs", __DIR__)
+        |> Config.Reader.read!(env: :prod, target: :host)
+        |> Keyword.fetch!(:portal)
+        |> Keyword.fetch!(Toolchains)
+
+      assert shipped[:builder_version] == 2
+      assert shipped[:fixed_compiler_from] == 2
     end
 
     # The compiler-floor guard (`Portal.Catalog.Ingestion`) is off unless the

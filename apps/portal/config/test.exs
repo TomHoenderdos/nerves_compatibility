@@ -107,9 +107,14 @@ config :portal, Portal.Builders.CA, key_path: nil
 
 config :portal, Portal.Builders.Upload, root: Path.join(test_tmp, "uploads")
 
-# The compiler-floor guard (`fixed_compiler_from`) is off in the suite, far
-# above every version a test ingests: a few tests ingest a later version as
-# a newer build of the same identity, with no recorded compiler. The guard
-# and the freeze are tested with their values set explicitly
-# (`builder_version_freeze_test.exs`, `compiler_floor_guard_test.exs`).
-config :portal, Portal.Toolchains, fixed_compiler_from: 1_000
+# The suite runs at `builder_version` 1, the version its fixtures and its
+# hand-built rows, results and jobs are written at, with the compiler-floor
+# guard off (`fixed_compiler_from` far above every version a test ingests):
+# a few tests ingest a later version as a newer build of the same identity,
+# with no recorded compiler. The shipped version 2 and its guard are tested
+# with their values set explicitly: the freeze
+# (`builder_version_freeze_test.exs`), the guard
+# (`compiler_floor_guard_test.exs`) and the backlog filter
+# (`toolchain_backlog_older_version_test.exs`), and `toolchains_test.exs`
+# reads the shipped values from config.exs itself.
+config :portal, Portal.Toolchains, builder_version: 1, fixed_compiler_from: 1_000
