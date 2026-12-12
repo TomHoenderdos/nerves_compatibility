@@ -149,6 +149,31 @@ defmodule Portal.Catalog.RebuildBacklogTest do
       assert [%{variant: :without, config_variant: @lv}] = backlog(name)
     end
 
+    # Fix round 1, ruling 4 (Opus L3): as the sweep, only the enabled ones.
+    test "no named variant is rebuilt while its overlay is off", %{name: name} do
+      row!(name, "1.0.0", 1, :pass, config_variant: @lv)
+      row!(name, "1.0.0", 1, :pass)
+      row!(name, "1.0.0", 2, :pass)
+
+      toolchains = Application.fetch_env!(:portal, Portal.Toolchains)
+
+      Application.put_env(
+        :portal,
+        Portal.Toolchains,
+        Keyword.put(toolchains, :config_variants, [])
+      )
+
+      assert backlog(name) == []
+
+      Application.put_env(
+        :portal,
+        Portal.Toolchains,
+        Keyword.put(toolchains, :config_variants, [@lv])
+      )
+
+      assert [%{config_variant: @lv}] = backlog(name)
+    end
+
     test "a world needs a v2 with default, pass or skip, unrevoked, with a lock",
          %{name: name} do
       [world | _] = Portal.Toolchains.world_variants()

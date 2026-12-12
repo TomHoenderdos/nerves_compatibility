@@ -2689,6 +2689,7 @@ defmodule Portal.Catalog do
   WHERE (o.revoked_at IS NULL OR o.revoked_reason IS NOT DISTINCT FROM $3)
     AND (o.variant IN #{ToolchainBuild.optional_deps_variants_sql()}
          OR o.variant = ANY($4::text[]))
+    AND (o.config_variant = 'default' OR o.config_variant = ANY($7::text[]))
     AND CASE
           WHEN o.config_variant <> 'default' THEN EXISTS (
             SELECT 1 FROM catalog_toolchain_builds g
@@ -2736,7 +2737,8 @@ defmodule Portal.Catalog do
   errors is the backlog's (`toolchain_backlog/3`), not this.
 
   A default `:with` or `:without` build always qualifies. A named config
-  variant needs a passing, unrevoked default of its variant at
+  variant (only one this release still builds,
+  `Portal.Toolchains.config_variants/0`) needs a passing, unrevoked default of its variant at
   `builder_version`; a world build (only while world builds are on,
   `Portal.Toolchains.world_variants/0`) a passing or skipped, unrevoked
   `:with` default there with a lock that is not empty.
@@ -2765,7 +2767,8 @@ defmodule Portal.Catalog do
           ToolchainBuild.withheld_revocation(),
           Enum.map(Portal.Toolchains.world_variants(), &Atom.to_string/1),
           NaiveDateTime.add(NaiveDateTime.utc_now(), -1, :day),
-          limit
+          limit,
+          Portal.Toolchains.config_variants()
         ],
         timeout: :timer.minutes(2)
       )
