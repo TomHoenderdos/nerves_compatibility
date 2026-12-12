@@ -147,7 +147,10 @@ defmodule Portal.Precompiled.PublicKey do
     _, _ -> false
   end
 
-  defp proper_list?([]), do: true
-  defp proper_list?([_ | t]), do: proper_list?(t)
-  defp proper_list?(_), do: false
+  @doc false
+  # Shared by Envelope and Root: an improper list from a hand-built map never raises.
+  @spec proper_list?(term()) :: boolean()
+  def proper_list?([]), do: true
+  def proper_list?([_ | t]), do: proper_list?(t)
+  def proper_list?(_), do: false
 end

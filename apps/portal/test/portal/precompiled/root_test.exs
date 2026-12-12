@@ -450,4 +450,91 @@ defmodule Portal.Precompiled.RootTest do
       end
     end
   end
+
+  describe "root limits" do
+    setup do
+      %{ra: key(), rb: key(), i1: p256_key(), b1: key()}
+    end
+
+    defp tiered_spec(c),
+      do: %{
+        version: 1,
+        expires: DateTime.add(DateTime.utc_now(), 365, :day),
+        root: [c.ra, c.rb],
+        root_threshold: 2,
+        intermediate: [c.i1]
+      }
+
+    defp legacy_limits_spec(c),
+      do: %{
+        version: 1,
+        expires: DateTime.add(DateTime.utc_now(), 300, :day),
+        root: [c.ra, c.rb],
+        root_threshold: 2,
+        batch: [c.b1]
+      }
+
+    # The payload with `extra` more key entries and a `note` of `pad` bytes, signed by the
+    # rule of its shape.
+    defp padded(c, shape, extra, pad) do
+      payload =
+        if(shape == :tiered,
+          do: tiered_root_payload(tiered_spec(c)),
+          else: root_payload(legacy_limits_spec(c))
+        )
+        |> JSON.decode!()
+        |> Map.update!("keys", fn keys ->
+          Map.merge(keys, Portal.PrecompiledTrust.entries(for _ <- 1..extra//1, do: key()))
+        end)
+        |> Map.put("note", String.duplicate("a", pad))
+        |> JSON.encode!()
+
+      kind = if shape == :tiered, do: :root, else: :none
+      JSON.encode!(sign_kind(payload, [c.ra, c.rb], kind))
+    end
+
+    test "a root naming 32 keys verifies and one naming 33 does not, both shapes", c do
+      # tiered: ra, rb, i1 listed; legacy: ra, rb, b1 listed.
+      for shape <- [:tiered, :legacy] do
+        assert {:ok, root, _} = Root.verify_self(padded(c, shape, 29, 0)), inspect(shape)
+        assert map_size(root["keys"]) == 32
+        assert Root.verify_self(padded(c, shape, 30, 0)) == :error, inspect(shape)
+        assert Root.verify_self(JSON.decode!(padded(c, shape, 30, 0))) == :error
+      end
+    end
+
+    test "a root envelope of 65,536 bytes verifies and a longer one does not, both shapes", c do
+      for shape <- [:tiered, :legacy] do
+        base = byte_size(padded(c, shape, 0, 0))
+        start = div((65_536 - base) * 3, 4) - 8
+
+        {under, over} =
+          Enum.reduce_while(start..(start + 64), nil, fn pad, last ->
+            env = padded(c, shape, 0, pad)
+            if byte_size(env) > 65_536, do: {:halt, {last, env}}, else: {:cont, env}
+          end)
+
+        assert byte_size(under) <= 65_536 and byte_size(over) > 65_536
+        assert {:ok, _, _} = Root.verify_self(under), inspect(shape)
+        assert {:ok, _, _} = Root.verify_self(JSON.decode!(under)), inspect(shape)
+        assert Root.verify_self(over) == :error, inspect(shape)
+        assert Root.verify_self(JSON.decode!(over)) == :error, inspect(shape)
+      end
+    end
+
+    test "an over-long next root does not follow", c do
+      {:ok, current, _} = Root.verify_self(padded(c, :tiered, 0, 0))
+
+      next =
+        tiered_spec(c)
+        |> Map.put(:version, 2)
+        |> tiered_root_payload()
+        |> JSON.decode!()
+        |> Map.put("note", String.duplicate("a", 70_000))
+        |> JSON.encode!()
+        |> sign_kind([c.ra, c.rb], :root)
+
+      assert Root.follows(next, current) == :error
+    end
+  end
 end

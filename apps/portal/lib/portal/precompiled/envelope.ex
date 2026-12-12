@@ -123,7 +123,7 @@ defmodule Portal.Precompiled.Envelope do
   def verify_legacy(%{"payload" => p, "signatures" => sigs}, keys, threshold)
       when is_binary(p) and is_list(sigs) and is_map(keys) and is_integer(threshold) and
              threshold > 0 do
-    case proper_list?(sigs) && Base.url_decode64(p, padding: false) do
+    case PublicKey.proper_list?(sigs) && Base.url_decode64(p, padding: false) do
       {:ok, payload} ->
         valid =
           sigs
@@ -154,8 +154,4 @@ defmodule Portal.Precompiled.Envelope do
   end
 
   defp valid_signature?(_, _, _), do: false
-
-  defp proper_list?([]), do: true
-  defp proper_list?([_ | t]), do: proper_list?(t)
-  defp proper_list?(_), do: false
 end

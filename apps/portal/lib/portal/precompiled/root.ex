@@ -17,8 +17,14 @@ defmodule Portal.Precompiled.Root do
       unprefixed entries to its own root role's threshold and to the previous
       root's, so clients that know only the legacy rule can adopt it;
     * a legacy root after a tiered one never follows.
+
+  Either shape lists at most 32 keys, and its envelope is at most 65,536
+  bytes.
   """
   alias Portal.Precompiled.{Envelope, Keys, PublicKey}
+
+  @max_keys 32
+  @max_bytes 65_536
 
   @type shape :: :legacy | :tiered | :unknown
   @type keys :: %{String.t() => PublicKey.t()}
@@ -100,19 +106,27 @@ defmodule Portal.Precompiled.Root do
   A root envelope (a map, or its JSON bytes) that verifies under its own
   `root` role by the rule of its shape: `{:ok, root, payload_bytes}`. The
   role's keys are read from the unverified payload; the signature check then
-  decides. A root of neither shape never verifies.
+  decides. A root of neither shape, one listing more than 32 keys, or an
+  envelope over 65,536 bytes (a map: its JSON encoding) never verifies.
   """
   @spec verify_self(map() | binary()) :: {:ok, map(), binary()} | :error
-  def verify_self(env) when is_binary(env) do
+  def verify_self(env) when is_binary(env) and byte_size(env) <= @max_bytes do
     case JSON.decode(env) do
-      {:ok, map} when is_map(map) -> verify_self(map)
+      {:ok, map} when is_map(map) -> checked_self(map)
       _ -> :error
     end
   end
 
-  def verify_self(%{"payload" => p} = env) when is_binary(p) do
+  def verify_self(env) when is_map(env) do
+    if encoded_size(env) <= @max_bytes, do: checked_self(env), else: :error
+  end
+
+  def verify_self(_), do: :error
+
+  defp checked_self(%{"payload" => p} = env) when is_binary(p) do
     with {:ok, bytes} <- Base.url_decode64(p, padding: false),
          {:ok, %{} = root} <- JSON.decode(bytes),
+         true <- key_count(root) <= @max_keys,
          true <- signed_by(shape(root), env, root, bytes) do
       {:ok, root, bytes}
     else
@@ -120,7 +134,17 @@ defmodule Portal.Precompiled.Root do
     end
   end
 
-  def verify_self(_), do: :error
+  defp checked_self(_env), do: :error
+
+  defp key_count(%{"keys" => keys}) when is_map(keys), do: map_size(keys)
+  defp key_count(_root), do: 0
+
+  # Unencodable terms never come from JSON; they count as too long.
+  defp encoded_size(env) do
+    byte_size(JSON.encode!(env))
+  rescue
+    _ -> @max_bytes + 1
+  end
 
   @doc """
   Whether the root envelope `env` may follow `current`, by the era rule (see
@@ -178,7 +202,9 @@ defmodule Portal.Precompiled.Root do
   defp role_entry(%{"roles" => roles}, role) when is_map(roles) do
     case Map.get(roles, role) do
       %{"keyids" => ids, "threshold" => t} when is_integer(t) and t > 0 ->
-        if keyid_list?(ids), do: {:ok, ids, t}, else: :error
+        if PublicKey.proper_list?(ids) and Enum.all?(ids, &is_binary/1),
+          do: {:ok, ids, t},
+          else: :error
 
       _ ->
         :error
@@ -190,17 +216,9 @@ defmodule Portal.Precompiled.Root do
   # Each role's string keyids; a role without a proper keyid list names nothing.
   defp role_lists(%{"roles" => roles}) when is_map(roles) do
     for {name, %{"keyids" => ids}} <- roles,
-        proper?(ids),
+        PublicKey.proper_list?(ids),
         do: {name, Enum.filter(ids, &is_binary/1)}
   end
 
   defp role_lists(_root), do: []
-
-  defp keyid_list?([]), do: true
-  defp keyid_list?([id | rest]) when is_binary(id), do: keyid_list?(rest)
-  defp keyid_list?(_), do: false
-
-  defp proper?([]), do: true
-  defp proper?([_ | rest]), do: proper?(rest)
-  defp proper?(_), do: false
 end
