@@ -3,6 +3,8 @@ defmodule Portal.PinsTest do
   use Portal.DataCase, async: false
   use Oban.Testing, repo: Portal.Repo
 
+  require Ash.Query
+
   alias Portal.Catalog
   alias Portal.Workers.PinnedBuild
 
@@ -211,6 +213,111 @@ defmodule Portal.PinsTest do
     assert {:ok, report} = run()
     assert reasons(report)["jason"] == "served"
     assert reasons(report)["decimal"] == "judged"
+  end
+
+  # A bump freezes the pinned builds of the older version, served or
+  # refused: the feed must not build their sets again at the new version
+  # ahead of new work. Only an older `error`, which serves nothing, leaves
+  # the set to the feed as it is.
+  describe "a pinned row of an older builder_version" do
+    setup do
+      previous = Application.fetch_env!(:portal, Portal.Toolchains)
+      on_exit(fn -> Application.put_env(:portal, Portal.Toolchains, previous) end)
+
+      Application.put_env(
+        :portal,
+        Portal.Toolchains,
+        Keyword.merge(previous, builder_version: 2, fixed_compiler_from: 2)
+      )
+
+      :ok
+    end
+
+    defp pinned_row!(package, status, builder_version) do
+      {sets, _} = Portal.Pins.derive(elem(Portal.Pins.Lock.parse(lock()), 1))
+      set = Enum.find(sets, &(&1.package == package))
+
+      record =
+        case Catalog.Package
+             |> Ash.Query.filter(name == ^package)
+             |> Ash.read_one!(domain: Catalog) do
+          nil ->
+            Catalog.Package
+            |> Ash.Changeset.for_create(:create, %{name: package})
+            |> Ash.create!(domain: Catalog)
+
+          found ->
+            found
+        end
+
+      Catalog.PinnedBuild
+      |> Ash.Changeset.for_create(:upsert, %{
+        package_id: record.id,
+        version: set.version,
+        pin_hash: set.pins["hash"],
+        target: "pure_elixir",
+        system_version: "",
+        toolchain: "1.20/29",
+        builder_version: builder_version,
+        config_variant: "default",
+        pins: set.pins,
+        status: status
+      })
+      |> Ash.create!(domain: Catalog)
+    end
+
+    defp queued_packages,
+      do: all_enqueued(worker: PinnedBuild) |> Enum.map(& &1.args["package"]) |> Enum.sort()
+
+    test "a pass, fail or skipped row of it is judged, and nothing is queued for it" do
+      pinned_row!("decimal", :pass, 1)
+      pinned_row!("floki", :fail, 1)
+      pinned_row!("jason", :skipped, 1)
+
+      assert {:ok, report} = run(dry_run: false)
+      assert reasons(report)["decimal"] == "judged"
+      assert reasons(report)["floki"] == "judged"
+      assert reasons(report)["jason"] == "judged"
+      assert queued_packages() == ~w(app_a ranch)
+    end
+
+    test "an error row of it is no verdict: the set is queued at the current version" do
+      pinned_row!("decimal", :error, 1)
+
+      assert {:ok, report} = run(dry_run: false)
+      assert "decimal" in Enum.map(report.queue, & &1.package)
+
+      assert [%{priority: 3, args: %{"builder_version" => 2}}] =
+               Enum.filter(all_enqueued(worker: PinnedBuild), &(&1.args["package"] == "decimal"))
+    end
+
+    test "it stays judged beside an error row of the current version" do
+      pinned_row!("decimal", :pass, 1)
+      pinned_row!("decimal", :error, 2)
+
+      assert {:ok, report} = run(dry_run: false)
+      assert reasons(report)["decimal"] == "judged"
+      refute "decimal" in queued_packages()
+    end
+
+    # A served pass of the older version that never tried for a sibling is
+    # not queued for one at the new version either.
+    test "a bare pass of it is judged when holding sets to their siblings" do
+      {:ok, _} = Portal.Settings.save(%{deterministic_builds_enabled: true})
+      pinned_row!("decimal", :pass, 1)
+
+      assert {:ok, report} = run(dry_run: false, deterministic: true)
+      assert reasons(report)["decimal"] == "judged"
+      refute "decimal" in queued_packages()
+    end
+
+    test "a current-version bare pass is still queued for its sibling" do
+      {:ok, _} = Portal.Settings.save(%{deterministic_builds_enabled: true})
+      pinned_row!("decimal", :pass, 2)
+
+      assert {:ok, report} = run(dry_run: false, deterministic: true)
+      assert "decimal" in Enum.map(report.queue, & &1.package)
+    end
   end
 
   test "the signed registry must agree with the lock" do

@@ -7,6 +7,8 @@ defmodule Portal.Pins.RefeedTest do
   use Portal.DataCase, async: false
   use Oban.Testing, repo: Portal.Repo
 
+  require Ash.Query
+
   alias Portal.Pins.Locks
   alias Portal.Pins.Refeed
   alias Portal.Workers.{PinnedBuild, PinRefeed}
@@ -280,6 +282,83 @@ defmodule Portal.Pins.RefeedTest do
 
       refed = Locks.all() |> Enum.map(&{&1.content =~ "not a lock", &1.refed}) |> Enum.sort()
       assert refed == [{false, %{"nerves_system_rpi4" => "2.2.3"}}, {true, %{}}]
+    end
+  end
+
+  # A bump freezes the pinned builds of the older version: a refeed after it
+  # builds the lock's sets at the new release (new keys), but not again the
+  # pure sets an older-version pinned build already judged.
+  describe "a refeed after a builder_version bump" do
+    defp pinned_row!(args, status) do
+      package =
+        Portal.Catalog.Package
+        |> Ash.Query.filter(name == ^args["package"])
+        |> Ash.read_one!(domain: Portal.Catalog)
+        |> case do
+          nil ->
+            Portal.Catalog.Package
+            |> Ash.Changeset.for_create(:create, %{name: args["package"]})
+            |> Ash.create!(domain: Portal.Catalog)
+
+          found ->
+            found
+        end
+
+      Portal.Catalog.PinnedBuild
+      |> Ash.Changeset.for_create(:upsert, %{
+        package_id: package.id,
+        version: args["version"],
+        pin_hash: args["pin_hash"],
+        target: args["target"],
+        system_version: args["system_version"] || "",
+        toolchain: args["toolchain"],
+        builder_version: args["builder_version"],
+        config_variant: "default",
+        pins: args["pins"],
+        status: status
+      })
+      |> Ash.create!(domain: Portal.Catalog)
+    end
+
+    test "does not queue a pure set an older-version pinned build judged" do
+      abi!("2.2.2")
+      abi!("2.2.3")
+      # The lock with a pure set (decimal) beside its native one.
+      content = String.replace(lock("2.2.2"), ~r/}\n$/, hex("decimal", "2.3.0", "b") <> "}\n")
+      {:ok, _} = feed(content, dry_run: false)
+
+      pure =
+        for job <- all_enqueued(worker: PinnedBuild), job.args["target"] == "pure_elixir", do: job
+
+      assert pure != []
+      assert Enum.all?(pure, &(&1.args["builder_version"] == 1))
+      Enum.each(pure, &pinned_row!(&1.args, :pass))
+      Portal.Repo.query!("DELETE FROM oban_jobs WHERE worker = $1", [inspect(PinnedBuild)])
+
+      previous = Application.fetch_env!(:portal, Portal.Toolchains)
+      on_exit(fn -> Application.put_env(:portal, Portal.Toolchains, previous) end)
+
+      Application.put_env(
+        :portal,
+        Portal.Toolchains,
+        Keyword.merge(previous, builder_version: 2, fixed_compiler_from: 2)
+      )
+
+      Process.put({:refeed_hex, "nerves_system_rpi4"}, [
+        system_release("2.2.2"),
+        system_release("2.2.3")
+      ])
+
+      assert :ok =
+               perform_job(PinRefeed, %{"system" => "nerves_system_rpi4", "version" => "2.2.3"})
+
+      assert {"nif", "2.2.3"} in firmware_releases()
+
+      assert for(
+               job <- all_enqueued(worker: PinnedBuild),
+               job.args["target"] == "pure_elixir",
+               do: job.args["package"]
+             ) == []
     end
   end
 end

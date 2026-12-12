@@ -41,7 +41,10 @@ defmodule Portal.Pins do
 
   Then, in package order, each set is skipped when its build is already
   `judged` (a pinned build row of the key, its target and release included,
-  that is not an `error`), `served` (on the toolchain path, a toolchain build
+  that is not an `error`, at the current `builder_version` or an older one:
+  a bump freezes the older rows, so the feed never builds a set an older
+  pinned build passed, refused or skipped again at the new version; an
+  older `error` is no verdict), `served` (on the toolchain path, a toolchain build
   of the version on the toolchain, of any builder version or variant,
   passing, unrevoked, with exactly these `deps`, itself or as an earlier
   build; on the firmware path, that or a passing, served system result of
@@ -72,8 +75,9 @@ defmodule Portal.Pins do
   manifest's own selection, so whatever keeps a sibling out of it
   (`Portal.Deterministic.served/1`, `served_pinned/1`, a firmware sibling
   beside a build that lost its key) keeps it out here. Its key's pinned row
-  stays `judged` unless it is a served pass (passing, neither revoked nor
-  withdrawn) whose sibling was never tried for
+  stays `judged` unless it is a served pass of the current
+  `builder_version` (passing, neither revoked nor withdrawn) whose sibling
+  was never tried for
   (`Portal.Catalog.PinnedBuild`'s `sibling_attempted`), that owns no
   sibling row, revoked or not, and whose closure no listed sibling serves.
   A closure with a revoked sibling of any owner
@@ -712,18 +716,29 @@ defmodule Portal.Pins do
   # recorded, and no sibling row of its own, revoked or not: a row written
   # before attempts were recorded may own one), and whether it records a
   # sibling attempt.
+  #
+  # A row of an older builder version than `$6` is frozen by the bump
+  # (`Portal.Toolchains`): a verdict of it (pass, fail or skipped) is the
+  # key's verdict while the current version has none, so the feed never
+  # builds its set again at the current version, for a sibling neither (it
+  # is never bare). An older `error` serves nothing and is no verdict, as a
+  # current one. So the row read is the first verdict, the current
+  # version's before an older one, else the current version's error.
   @pinned_row_sql """
   SELECT pb.status <> 'error',
-         pb.status = 'pass' AND pb.revoked_at IS NULL AND pb.unpublished_at IS NULL
+         pb.builder_version = $6
+           AND pb.status = 'pass' AND pb.revoked_at IS NULL AND pb.unpublished_at IS NULL
            AND NOT pb.sibling_attempted
            AND NOT EXISTS (SELECT 1 FROM catalog_deterministic_builds d
                            WHERE d.pinned_build_id = pb.id),
-         pb.sibling_attempted
+         pb.builder_version = $6 AND pb.sibling_attempted
   FROM catalog_pinned_builds pb
   JOIN catalog_packages p ON p.id = pb.package_id
   WHERE p.name = $1 AND pb.version = $2 AND pb.pin_hash = $3 AND pb.target = $4
-    AND pb.system_version = $7 AND pb.toolchain = $5 AND pb.builder_version = $6
+    AND pb.system_version = $7 AND pb.toolchain = $5
+    AND (pb.builder_version = $6 OR (pb.builder_version < $6 AND pb.status <> 'error'))
     AND pb.config_variant = 'default'
+  ORDER BY pb.status <> 'error' DESC, pb.builder_version DESC
   LIMIT 1
   """
 
