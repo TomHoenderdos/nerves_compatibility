@@ -1,6 +1,7 @@
 defmodule Portal.PrecompiledTrust do
   @moduledoc """
-  Test trust material: Ed25519 keys, root envelopes and the config that
+  Test trust material: Ed25519 and P-256 keys, root envelopes of the legacy
+  and the tiered shape, and the config that
   points the portal at them. The only code in the umbrella that writes a
   root, and test-only: the portal never builds one (`Portal.Precompiled.Root`);
   real roots come from the offline ceremony (`ops/precompiled-root.exs`).
@@ -101,6 +102,61 @@ defmodule Portal.PrecompiledTrust do
 
   @doc "`root_payload(spec)` signed by `signers`, as JSON bytes."
   def root_envelope(spec, signers), do: envelope(root_payload(spec), signers)
+
+  @tiered_roles [
+    {"root", :root, :root_threshold},
+    {"intermediate", :intermediate, :intermediate_threshold},
+    {"offline", :offline, :offline_threshold}
+  ]
+
+  @doc """
+  Tiered root payload bytes: roles `root`, `intermediate` and optional
+  `offline`, no `batch`. `spec`: `version`, `expires` (a DateTime), `root`
+  and `intermediate` (keys of either type), optional `offline`, `issued` (as
+  `root_payload/1`), `root_threshold`, `intermediate_threshold`,
+  `offline_threshold` (default 1) and `min` (`min_signing_keys_version`,
+  left out when absent).
+  """
+  def tiered_root_payload(spec) do
+    roles =
+      for {name, field, t} <- @tiered_roles,
+          keys = Map.get(spec, field),
+          keys != nil,
+          into: %{} do
+        {name, %{"keyids" => Enum.map(keys, & &1.keyid), "threshold" => Map.get(spec, t, 1)}}
+      end
+
+    keys =
+      for {_, field, _} <- @tiered_roles,
+          k <- Map.get(spec, field) || [],
+          into: %{},
+          do: {k.keyid, entry(k)}
+
+    %{
+      "version" => spec.version,
+      "expires" => DateTime.to_iso8601(spec.expires),
+      "keys" => keys,
+      "roles" => roles
+    }
+    |> put_issued(Map.get(spec, :issued, DateTime.add(DateTime.utc_now(), -60, :second)))
+    |> put_min(Map.get(spec, :min))
+    |> JSON.encode!()
+  end
+
+  defp put_min(doc, nil), do: doc
+  defp put_min(doc, n), do: Map.put(doc, "min_signing_keys_version", n)
+
+  @doc """
+  `tiered_root_payload(spec)` as envelope JSON bytes: a prefixed root
+  signature by each of `signers`, then an unprefixed (legacy) one by each of
+  `legacy_signers`.
+  """
+  def tiered_root_envelope(spec, signers, legacy_signers \\ []) do
+    payload = tiered_root_payload(spec)
+    %{"signatures" => prefixed} = env = sign_kind(payload, signers, :root)
+    %{"signatures" => legacy} = sign_kind(payload, legacy_signers, :none)
+    JSON.encode!(%{env | "signatures" => prefixed ++ legacy})
+  end
 
   @doc "Writes `envelopes` as `dir/1.json`, `dir/2.json`, ... and points the portal at `dir`."
   def write_roots!(dir, envelopes) do
