@@ -17,6 +17,8 @@ defmodule Portal.Test.FakeGcp do
     * `:wrong_crc`, `:wrong_name`, `:unverified_digest` - an
       `asymmetricSign` reply with a wrong `signatureCrc32c`, the name of
       another key version, or `verifiedDigestCrc32c: false`
+    * `:other_key` - an `asymmetricSign` reply, CRCs right, signed by a
+      fresh key instead of the named one
     * `:wrong_name`, `:no_name` - a `publicKey` reply naming another key
       version, or no `name`
   """
@@ -213,7 +215,12 @@ defmodule Portal.Test.FakeGcp.Plug do
          {:ok, %{"digest" => %{"sha256" => d64}, "digestCrc32c" => dcrc}} <- JSON.decode(body),
          {:ok, digest} <- Base.decode64(d64),
          true <- FakeGcp.crc(digest) == dcrc || :bad_crc do
-      sig = :crypto.sign(:ecdsa, :sha256, {:digest, digest}, [key.private, :secp256r1])
+      private =
+        if fault == :other_key,
+          do: elem(:crypto.generate_key(:ecdh, :secp256r1), 1),
+          else: key.private
+
+      sig = :crypto.sign(:ecdsa, :sha256, {:digest, digest}, [private, :secp256r1])
 
       reply = %{
         "signature" => Base.encode64(sig),
@@ -313,6 +320,7 @@ defmodule Portal.Test.FakeGcp.Plug do
   defp precondition_ok?(_g, nil), do: false
 
   defp apply_fault(reply, nil), do: reply
+  defp apply_fault(reply, :other_key), do: reply
 
   defp apply_fault(reply, :wrong_crc),
     do: %{
