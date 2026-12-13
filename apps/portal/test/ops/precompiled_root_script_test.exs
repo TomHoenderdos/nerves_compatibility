@@ -1312,6 +1312,7 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
                    "5000",
                    "--days",
                    "30",
+                   "--first",
                    "--key",
                    "-",
                    "--out",
@@ -1322,6 +1323,7 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
 
       assert o =~ s.keyid
       assert e =~ "warning"
+      assert e =~ "--first: no previous list"
       refute o <> e =~ b64(i_off.private)
 
       {:ok, pk} =
@@ -1355,6 +1357,7 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
                    keys,
                    "--version",
                    "5001",
+                   "--first",
                    "--key",
                    "-",
                    "--out",
@@ -1383,18 +1386,42 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
           [ra]
         )
 
-      %{dir: dir, roots: chain_dir!(dir, [v1]), ra: ra, i1: i1, s1: p256_key(), s2: p256_key()}
+      s1 = p256_key()
+      prev = Path.join(dir, "prev6.json")
+      File.write!(prev, list!(6, [{s1, "active"}], [i1]))
+
+      %{
+        dir: dir,
+        roots: chain_dir!(dir, [v1]),
+        ra: ra,
+        i1: i1,
+        s1: s1,
+        s2: p256_key(),
+        prev: prev
+      }
     end
 
+    defp list!(version, keys, signers) do
+      n = DateTime.utc_now()
+
+      list_envelope(
+        %{version: version, issued: n, expires: DateTime.add(n, 30, :day), keys: keys},
+        signers
+      )
+    end
+
+    # The newest published list is c.prev unless `previous:` says otherwise (nil: none).
     defp sign_list(c, entries, version, key, opts \\ []) do
       keys = Path.join(c.dir, "keys-#{System.unique_integer([:positive])}.json")
       File.write!(keys, JSON.encode!(for {k, s} <- entries, do: Map.put(entry(k), "status", s)))
       out = opts[:out] || Path.join(c.dir, "list-#{System.unique_integer([:positive])}.json")
+      roots = opts[:roots] || c.roots
 
       args =
-        ["sign-list", "--dir", c.roots, "--keys", keys, "--version", "#{version}"] ++
+        ["sign-list", "--dir", roots, "--keys", keys, "--version", "#{version}"] ++
           ["--key", opts[:key] || "-", "--out", out] ++
-          if(p = opts[:previous], do: ["--previous", p], else: []) ++ (opts[:args] || [])
+          if(p = Keyword.get(opts, :previous, c.prev), do: ["--previous", p], else: []) ++
+          (opts[:args] || [])
 
       run(args, private_json(key)) |> Map.put(:path, out)
     end
@@ -1422,7 +1449,7 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
 
     test "refuses what the scheduled job refuses", c do
       for {entries, version, args, why} <- [
-            {[{c.s1, "active"}], 6, [], "below the newest root's min_signing_keys_version"},
+            {[{c.s1, "active"}], 6, [], "below the chain's min_signing_keys_version 7"},
             {[{c.s1, "active"}], 0, [], "--version must be 1.."},
             {[{c.s1, "active"}], 2 ** 53, [], "--version must be 1.."},
             {[{c.s1, "retiring"}], 7, [], "status must be active or revoked"},
@@ -1482,6 +1509,222 @@ defmodule Portal.Ops.PrecompiledRootScriptTest do
 
       assert %{code: 1, err: err} = sign_list(c, [{c.s1, "active"}], 11, c.i1, previous: forged)
       assert err =~ "--previous does not verify"
+    end
+
+    test "--previous is required; --first only before any list, and never with --previous", c do
+      assert %{code: 64, err: err, path: path} =
+               sign_list(c, [{c.s1, "active"}], 7, c.i1, previous: nil)
+
+      assert err =~ "--previous LIST"
+      refute File.exists?(path)
+
+      assert %{code: 1, err: err, path: path} =
+               sign_list(c, [{c.s1, "active"}], 7, c.i1, previous: nil, args: ["--first"])
+
+      assert err =~ "min_signing_keys_version 7"
+      refute File.exists?(path)
+
+      assert %{code: 64} = sign_list(c, [{c.s1, "active"}], 7, c.i1, args: ["--first"])
+    end
+
+    test "without --previous a list that re-activates a revoked key is never written", c do
+      prev = Path.join(c.dir, "prev10.json")
+      assert %{code: 0} = sign_list(c, [{c.s1, "revoked"}, {c.s2, "active"}], 10, c.i1, out: prev)
+
+      for opts <- [[previous: nil], [previous: nil, args: ["--first"]]] do
+        %{code: code, path: path} = sign_list(c, [{c.s1, "active"}], 8, c.i1, opts)
+        assert code != 0
+        refute File.exists?(path)
+      end
+    end
+
+    test "a version jump is capped at 10,000,000 above the previous list, as the job does", c do
+      prev = Path.join(c.dir, "prev10.json")
+      assert %{code: 0} = sign_list(c, [{c.s1, "active"}], 10, c.i1, out: prev)
+
+      for version <- [10 + 10_000_001, 2 ** 53 - 1] do
+        assert %{code: 1, err: err, path: path} =
+                 sign_list(c, [{c.s1, "active"}], version, c.i1, previous: prev)
+
+        assert err =~ "more than 10,000,000 above 10"
+        refute File.exists?(path)
+      end
+
+      assert %{code: 0} =
+               sign_list(c, [{c.s1, "active"}], 10 + 10_000_000, c.i1, previous: prev)
+    end
+
+    test "prints the keyid that verified --previous, and says when the newest root no longer names it",
+         c do
+      assert %{code: 0, out: out} = sign_list(c, [{c.s1, "active"}], 7, c.i1)
+
+      assert out =~
+               "previous list version 6 verified by #{c.i1.keyid} (an intermediate key of the newest root)"
+
+      i2 = p256_key()
+
+      v2 =
+        tiered_root_envelope(
+          %{version: 2, expires: year_from(now()), root: [c.ra], intermediate: [i2], min: 7},
+          [c.ra]
+        )
+
+      roots =
+        chain_dir!(Path.join(c.dir, "rotated"), [File.read!(Path.join(c.roots, "1.json")), v2])
+
+      assert %{code: 0, out: out} = sign_list(c, [{c.s1, "active"}], 7, i2, roots: roots)
+      assert out =~ "verified by #{c.i1.keyid} (NOT named by the newest root"
+    end
+
+    test "a list below the newest root's intermediate threshold is refused, with what is missing",
+         c do
+      i2 = p256_key()
+
+      v1 =
+        tiered_root_envelope(
+          %{
+            version: 1,
+            expires: year_from(now()),
+            root: [c.ra],
+            intermediate: [c.i1, i2],
+            intermediate_threshold: 2,
+            min: 7
+          },
+          [c.ra]
+        )
+
+      roots = chain_dir!(Path.join(c.dir, "two"), [v1])
+      prev = Path.join(c.dir, "prev-two.json")
+      File.write!(prev, list!(6, [{c.s1, "active"}], [c.i1, i2]))
+
+      assert %{code: 1, err: err, path: path} =
+               sign_list(c, [{c.s1, "active"}], 7, c.i1, roots: roots, previous: prev)
+
+      assert err =~ "needs 2 signatures"
+      assert err =~ "1 more needed"
+      refute File.exists?(path)
+    end
+
+    test "verify --candidate refuses a root that lowers min_signing_keys_version", c do
+      cand = Path.join(c.dir, "v2.json")
+
+      File.write!(
+        cand,
+        tiered_root_envelope(
+          %{version: 2, expires: year_from(now()), root: [c.ra], intermediate: [c.i1], min: 0},
+          [c.ra]
+        )
+      )
+
+      assert %{code: 1, out: out, err: err} =
+               run(["verify", "--dir", c.roots, "--candidate", cand])
+
+      assert out <> err =~ "lowers"
+    end
+
+    test "verify refuses a root whose offline role has no key of its own", c do
+      cand = Path.join(c.dir, "v2.json")
+
+      File.write!(
+        cand,
+        tiered_root_envelope(
+          %{
+            version: 2,
+            expires: year_from(now()),
+            root: [c.ra],
+            intermediate: [c.i1],
+            offline: [c.ra],
+            min: 7
+          },
+          [c.ra]
+        )
+      )
+
+      assert %{code: 1, out: out, err: err} =
+               run(["verify", "--dir", c.roots, "--candidate", cand])
+
+      assert out <> err =~ "offline role names 0 usable keys"
+    end
+
+    test "sign and add-signature refuse a hand-written payload that draft would refuse", c do
+      p = fn name, spec ->
+        path = Path.join(c.dir, name)
+
+        File.write!(
+          path,
+          tiered_root_payload(
+            Map.merge(
+              %{
+                version: 2,
+                expires: year_from(now()),
+                root: [c.ra],
+                intermediate: [c.i1],
+                min: 7
+              },
+              spec
+            )
+          )
+        )
+
+        path
+      end
+
+      weak = %{public: <<1::256-little>>, keyid: PrecompiledRoot.keyid(<<1::256-little>>)}
+
+      for {path, why} <- [
+            {p.("offline-root.payload", %{offline: [c.ra]}), "more than one role"},
+            {p.("weak-offline.payload", %{offline: [weak]}), "weak or malformed"},
+            {p.("offline-t2.payload", %{offline: [Keys.generate()], offline_threshold: 2}),
+             "offline role names 1 usable keys for threshold 2"},
+            {p.("p256-root.payload", %{root: [c.ra, p256_key()], root_threshold: 1}),
+             "not an Ed25519 key"}
+          ] do
+        out = Path.join(c.dir, "out-#{System.unique_integer([:positive])}.json")
+
+        assert %{code: 1, err: err} =
+                 run(
+                   ["sign", "--dir", c.roots, "--payload", path, "--key", "-", "--out", out] ++
+                     ["--confirm", confirm(path)],
+                   private_json(c.ra)
+                 )
+
+        assert err =~ why
+        refute File.exists?(out)
+
+        assert %{code: 1, err: err} =
+                 run([
+                   "add-signature",
+                   "--dir",
+                   c.roots,
+                   "--payload",
+                   path,
+                   "--envelope",
+                   path,
+                   "--signature",
+                   path,
+                   "--out",
+                   out
+                 ])
+
+        assert err =~ why
+        refute File.exists?(out)
+      end
+    end
+  end
+
+  describe "signing errors" do
+    test "a key :crypto.sign cannot use gives a fixed error, never the key" do
+      for key <- [
+            %{keyid: "k", alg: :p256, private: nil},
+            %{keyid: "k", private: <<1, 2, 3>>}
+          ] do
+        assert {:error, why} = PrecompiledRoot.sign_entry(:root, "payload", key)
+        assert why == "signing failed; nothing written"
+
+        assert_raise RuntimeError, "signing failed; nothing written", fn ->
+          PrecompiledRoot.prefixed_signature(:root, "payload", key)
+        end
+      end
     end
   end
 

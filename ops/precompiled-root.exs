@@ -19,7 +19,7 @@
 #   elixir ops/precompiled-root.exs add-signature --dir ROOTS --payload PAYLOAD
 #       --envelope PARTIAL --signature JSON --out ENVELOPE
 #   elixir ops/precompiled-root.exs sign-list --dir ROOTS --keys FILE --version N
-#       [--previous LIST] [--days D] --key - --out FILE
+#       --previous LIST|--first [--days D] --key - --out FILE
 #   elixir ops/precompiled-root.exs draft --genesis --dir EMPTY_DIR --version 1 ... --out PAYLOAD
 #   elixir ops/precompiled-root.exs sign --genesis --dir EMPTY_DIR --payload PAYLOAD --key PATH|- \
 #       --out EMPTY_DIR/1.json [--confirm SHA16]
@@ -49,7 +49,10 @@
 # intermediate key (an Ed25519 or P-256 key file, on stdin only) when the
 # scheduled list job cannot, refusing what that job refuses. --keys is a JSON
 # array of {"type", "public", "status"}; --previous is the newest published
-# list, for the rules between two lists.
+# list, for the rules between two lists, and is required: --first (no list
+# published yet, every root's min_signing_keys_version 0) is the only
+# alternative. It writes a list only when its one signature meets the
+# newest root's intermediate threshold.
 #
 # ROOTS is the committed chain, apps/portal/priv/precompiled/roots. It never
 # opens a network connection and refuses to run with :ssl, :inets or :httpc
@@ -76,6 +79,7 @@ defmodule PrecompiledRoot do
   # Above 2^53 - 1 JSON tools lose precision; a typo must not pin clients.
   @max_json_int 9_007_199_254_740_991
   @list_max_days 30
+  @max_version_step 10_000_000
   @statuses ~w(active revoked)
   @name ~r/\A([1-9][0-9]{0,5})\.json\z/
 
@@ -199,16 +203,32 @@ defmodule PrecompiledRoot do
   # --- envelopes
 
   # Legacy: unprefixed Ed25519 entries (Envelope.sign_legacy/verify_legacy).
-  def signature(payload, %{keyid: id, private: private}),
-    do: %{"keyid" => id, "sig" => b64(:crypto.sign(:eddsa, :none, payload, [private, :ed25519]))}
+  def signature(payload, key), do: entry!(:legacy, payload, key)
 
   def envelope(payload, signers),
     do: %{"payload" => b64(payload), "signatures" => Enum.map(signers, &signature(payload, &1))}
 
   def legacy_envelope(payload, signers), do: envelope(payload, signers)
 
-  def prefixed_signature(kind, payload, %{keyid: id} = key),
-    do: %{"keyid" => id, "sig" => b64(sign_raw(prefix(kind) <> payload, key))}
+  def prefixed_signature(kind, payload, key), do: entry!(kind, payload, key)
+
+  defp entry!(kind, payload, key) do
+    case sign_entry(kind, payload, key) do
+      {:ok, entry} -> entry
+      {:error, why} -> raise why
+    end
+  end
+
+  # One entry by `key`: unprefixed for `:legacy`, else over prefix(kind) <> payload.
+  # A raise in :crypto.sign carries the private key in its frame: nothing escapes.
+  def sign_entry(kind, payload, %{keyid: id} = key) do
+    msg = if kind == :legacy, do: payload, else: prefix(kind) <> payload
+    {:ok, %{"keyid" => id, "sig" => b64(sign_raw(msg, key))}}
+  rescue
+    _ -> {:error, "signing failed; nothing written"}
+  catch
+    _, _ -> {:error, "signing failed; nothing written"}
+  end
 
   defp sign_raw(msg, %{alg: :p256, private: p}),
     do: :crypto.sign(:ecdsa, :sha256, msg, [p, :secp256r1])
@@ -669,6 +689,7 @@ defmodule PrecompiledRoot do
     with {:self, {:ok, root, bytes}} <- {:self, self_check(env)},
          {:version, ^v} <- {:version, root["version"]},
          {:chain, {:ok, label}} <- {:chain, step_label(env, prev, root, bytes)},
+         {:floor, :ok} <- {:floor, if(prev, do: not_lowered(root, prev), else: :ok)},
          {:dates, :ok} <- {:dates, dates(root, now)},
          {:roles, :ok} <- {:roles, roles_well_formed(root)} do
       {:ok, root, "v#{v} ok #{label}: " <> describe(root, env)}
@@ -676,6 +697,7 @@ defmodule PrecompiledRoot do
       {:self, {:error, why}} -> {:error, why}
       {:version, other} -> {:error, "its payload says version #{inspect(other)}"}
       {:chain, {:error, why}} -> {:error, why}
+      {:floor, {:error, why}} -> {:error, why}
       {:dates, {:error, why}} -> {:error, why}
       {:roles, {:error, why}} -> {:error, why}
     end
@@ -689,8 +711,8 @@ defmodule PrecompiledRoot do
 
   # The signing role (batch, or intermediate) is needed and the offline role
   # optional; a role that is present but malformed is refused, as a client
-  # would ignore it. An intermediate role with fewer usable keys than its
-  # threshold would verify no signing key list: refused too.
+  # would ignore it. An intermediate or offline role with fewer usable keys
+  # than its threshold would verify no list or offline document: refused too.
   defp roles_well_formed(root) do
     roles = if is_map(root["roles"]), do: root["roles"], else: %{}
 
@@ -706,15 +728,17 @@ defmodule PrecompiledRoot do
           do: {:error, "its #{role} role is malformed or missing"}
       end)
 
-    with :ok <- malformed, do: usable_intermediate(root)
+    with :ok <- malformed,
+         :ok <- usable(root, "intermediate", "no signing key list would verify"),
+         do: usable(root, "offline", "no offline document would verify")
   end
 
-  defp usable_intermediate(root) do
-    case shape(root) == :tiered && own_keys(root, "intermediate") do
+  # Keys another role also names never count here (the client drops them).
+  defp usable(root, role, why) do
+    case is_map(root["roles"]) and Map.has_key?(root["roles"], role) and own_keys(root, role) do
       {:ok, {keys, t}} when map_size(keys) < t ->
         {:error,
-         "its intermediate role names #{map_size(keys)} usable keys for threshold #{t}: " <>
-           "no signing key list would verify"}
+         "its #{role} role names #{map_size(keys)} usable keys for threshold #{t}: #{why}"}
 
       _ ->
         :ok
@@ -1084,6 +1108,7 @@ defmodule PrecompiledRoot do
         keys: :string,
         version: :integer,
         previous: :string,
+        first: :boolean,
         days: :integer,
         key: :string,
         out: :string,
@@ -1098,25 +1123,42 @@ defmodule PrecompiledRoot do
     if required!(opts, :key) != "-",
       do: throw({:usage, "--key takes - only: pipe the intermediate key file on stdin"})
 
+    first? = opts[:first] == true
+
+    case {opts[:previous], first?} do
+      {nil, false} ->
+        throw(
+          {:usage,
+           "--previous LIST (the newest published list) is required; --first is for the very first list only"}
+        )
+
+      {p, true} when p != nil ->
+        throw({:usage, "--previous and --first do not mix"})
+
+      _ ->
+        :ok
+    end
+
     with {:ok, roots} <- committed_roots(required!(opts, :dir), now),
          newest = List.last(roots),
+         floor = chain_floor(roots),
+         :ok <- first_allowed(first?, floor),
          {:ok, listed} <- read_list_keys(required!(opts, :keys)),
          true <- days in 1..@list_max_days || {:error, "--days must be 1..#{@list_max_days}"},
          :ok <- not_exists(out),
          {:ok, key} <- read_key("-", [:ed25519, :p256]),
          {:ok, previous} <- read_previous(opts[:previous], roots, key),
-         :ok <- list_version_ok(version, newest, previous),
+         :ok <- list_version_ok(version, floor, previous),
          :ok <- list_rules(listed, key, roots, newest, previous),
          :ok <- list_signer(key, newest),
          expires = DateTime.add(now, days * 86_400),
          {:ok, payload} <- list_payload(version, now, expires, listed),
-         env = %{
-           "payload" => b64(payload),
-           "signatures" => [prefixed_signature(:signing_keys, payload, key)]
-         },
+         {:ok, entry} <- sign_entry(:signing_keys, payload, key),
+         env = %{"payload" => b64(payload), "signatures" => [entry]},
          {:ok, ^payload, _} <-
            verify_prefixed(env, prefix(:signing_keys), %{key.keyid => key_tuple(key)}, 1)
            |> or_error("the new signature does not verify; nothing written"),
+         :ok <- list_threshold(env, key, newest),
          body = encode(env),
          true <-
            byte_size(body) <= @max_doc_bytes || {:error, "the list envelope exceeds 65,536 bytes"} do
@@ -1267,7 +1309,37 @@ defmodule PrecompiledRoot do
         {:error, "the payload is not a root with root and intermediate roles"}
 
       true ->
-        with :ok <- min_well_formed(shape(next), next), do: not_lowered(next, current)
+        with :ok <- payload_keys(next),
+             :ok <- roles_well_formed(next),
+             :ok <- min_well_formed(shape(next), next),
+             do: not_lowered(next, current)
+    end
+  end
+
+  # `draft`'s key rules, for a payload written by hand: every named key valid
+  # (Ed25519 outside the intermediate role) and no key in two roles.
+  defp payload_keys(next) do
+    keys = if is_map(next["keys"]), do: next["keys"], else: %{}
+    named = for {name, ids} <- role_lists(next), do: {name, Enum.uniq(ids)}
+
+    bad =
+      Enum.find_value(named, fn {name, ids} ->
+        Enum.find_value(ids, &key_rule(name, &1, Map.get(keys, &1)))
+      end)
+
+    bad || disjoint(for {name, ids} <- named, do: {name, Enum.map(ids, &{&1, nil}), nil})
+  end
+
+  defp key_rule(name, id, entry) do
+    case {checked(entry, id, name), entry} do
+      {{:error, why}, _} ->
+        {:error, why}
+
+      {_, %{"type" => type}} when name != "intermediate" and type != "ed25519" ->
+        {:error, "the #{name} key #{id} is not an Ed25519 key"}
+
+      _ ->
+        nil
     end
   end
 
@@ -1490,7 +1562,7 @@ defmodule PrecompiledRoot do
          :ok <- signer_allowed(key, current, next),
          {:ok, env} <- start_envelope(partial, payload),
          :ok <- not_signed(env, key.keyid),
-         added = new_entries(next, payload, key, legacy?),
+         {:ok, added} <- new_entries(next, payload, key, legacy?),
          env = Map.update!(env, "signatures", &(&1 ++ added)),
          :ok <- within_caps(env),
          :ok <- own_entries_verify(added, next, payload, key) do
@@ -1505,14 +1577,18 @@ defmodule PrecompiledRoot do
   end
 
   defp new_entries(next, payload, key, legacy?) do
-    case shape(next) do
-      :legacy ->
-        [signature(payload, key)]
+    kinds =
+      case shape(next) do
+        :legacy -> [:legacy]
+        :tiered -> [:root] ++ if(legacy?, do: [:legacy], else: [])
+      end
 
-      :tiered ->
-        [prefixed_signature(:root, payload, key)] ++
-          if(legacy?, do: [signature(payload, key)], else: [])
-    end
+    Enum.reduce_while(kinds, {:ok, []}, fn kind, {:ok, acc} ->
+      case sign_entry(kind, payload, key) do
+        {:ok, entry} -> {:cont, {:ok, acc ++ [entry]}}
+        error -> {:halt, error}
+      end
+    end)
   end
 
   defp own_entries_verify(added, next, payload, key) do
@@ -1717,9 +1793,23 @@ defmodule PrecompiledRoot do
 
     with {:ok, bytes} <- read_doc(path),
          {:ok, %{} = env} <- decode(bytes),
-         {:ok, payload, _} <- verify_prefixed(env, prefix(:signing_keys), verifiers, 1),
+         {:ok, payload, signers} <- verify_prefixed(env, prefix(:signing_keys), verifiers, 1),
          {:ok, %{"version" => v, "keys" => keys} = doc} when is_integer(v) and is_map(keys) <-
            decode(payload) do
+      newest = Map.keys(chain_intermediates([List.last(roots)]))
+
+      # An old (perhaps compromised) intermediate key must show.
+      for id <- signers do
+        whose =
+          cond do
+            id in newest -> "an intermediate key of the newest root"
+            id == key.keyid -> "the signing key"
+            true -> "NOT named by the newest root: an earlier root's intermediate key"
+          end
+
+        IO.puts("previous list version #{v} verified by #{id} (#{whose})")
+      end
+
       {:ok, doc}
     else
       _ ->
@@ -1737,20 +1827,48 @@ defmodule PrecompiledRoot do
     end
   end
 
-  defp list_version_ok(version, newest, previous) do
-    min = min_version(newest)
+  # The highest floor any committed root names: a client keeps the maximum.
+  defp chain_floor(roots), do: roots |> Enum.map(&min_version/1) |> Enum.max(fn -> 0 end)
+
+  # As the job's allow_first_list: only before any list was published, and a
+  # root with a floor above 0 says one was.
+  defp first_allowed(false, _floor), do: :ok
+
+  defp first_allowed(true, 0) do
+    IO.puts(
+      :stderr,
+      "warning: --first: no previous list; the rules between two lists are not checked"
+    )
+
+    :ok
+  end
+
+  defp first_allowed(true, floor),
+    do:
+      {:error,
+       "a committed root names min_signing_keys_version #{floor}: lists were published; " <>
+         "give the newest with --previous instead of --first"}
+
+  defp list_version_ok(version, floor, previous) do
+    base = max(floor, (previous && previous["version"]) || 0)
 
     cond do
       version < 1 or version > @max_json_int ->
         {:error, "--version must be 1..#{@max_json_int}"}
 
-      version < min ->
+      version < floor ->
         {:error,
-         "--version #{version} is below the newest root's min_signing_keys_version #{min}: " <>
+         "--version #{version} is below the chain's min_signing_keys_version #{floor}: " <>
            "every client would refuse the list"}
 
       previous != nil and version <= previous["version"] ->
         {:error, "--version #{version} must be above the previous list's #{previous["version"]}"}
+
+      # As the job: a typo must not pin every client.
+      version > base + @max_version_step ->
+        {:error,
+         "--version #{version} is more than 10,000,000 above #{base} " <>
+           "(the previous list's version or the chain's floor)"}
 
       true ->
         :ok
@@ -1847,6 +1965,26 @@ defmodule PrecompiledRoot do
         :ok
 
       true ->
+        :ok
+    end
+  end
+
+  # A list the newest root's intermediate role would refuse is never written.
+  # This script signs with one key; several holders would need a co-signing step.
+  defp list_threshold(env, key, newest) do
+    case own_keys(newest, "intermediate") do
+      {:ok, {keys, t}} when is_map_key(keys, key.keyid) ->
+        case verify_prefixed(env, prefix(:signing_keys), keys, t) do
+          {:ok, _, _} ->
+            :ok
+
+          _ ->
+            {:error,
+             "the newest root's intermediate role needs #{t} signatures; this list carries 1 " <>
+               "(#{t - 1} more needed): nothing written"}
+        end
+
+      _ ->
         :ok
     end
   end
