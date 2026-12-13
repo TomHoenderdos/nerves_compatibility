@@ -24,14 +24,21 @@ One run:
    the newest list has is missing from the policy, no key is `active`, a key is
    an intermediate key or named by the root (`root_keyids`), a key is listed
    twice, or there are more than 32 keys.
-5. If `signing/<n + 1>.json` exists while `latest.json` is at `n` (a run that
-   stopped between its two writes), promotes it to `latest.json` and goes on
-   from it, only when it is what this run would have written: signed by
-   exactly the `intermediate` keys (no pinned, previous or other key),
-   version `n + 1`, the key set this policy builds, issued no earlier than the
-   newest list, at most 35 days long and not expired, and this is not a
-   recovery run (`min_version` above `n + 1`). Anything else is the exit-2
-   alert, naming the object. One step at most.
+5. Looks for a list a run left when it stopped between its two writes: with
+   `latest.json` at `n`, at `signing/<target>.json`, `target` being the version
+   this run writes (`n + 1`, or `min_version` in a recovery run; then any object
+   at `n + 1` is the exit-2 alert). It is the job's own only when it is signed by
+   exactly the `intermediate` keys (no pinned, previous or other key), has
+   version `target`, lasts at most 35 days and was issued no earlier than the
+   newest list; anything else is the exit-2 alert, naming the object.
+   - The key set this policy builds, and not expired: it is promoted to
+     `latest.json` and the run goes on from it.
+   - Stale (expired, or the policy changed since, as after an emergency
+     revocation): it is skipped with a warning and never published; the run
+     writes the version above it, and the new list may not undo anything it
+     holds (no key it revoked active again, no key it has dropped).
+
+   One step at most.
 6. Builds the next list: `version` = the larger of newest + 1 and
    `min_version`, `issued` = now, `expires` = now + `validity_days`, keys sorted
    by keyid. No KMS resource name appears in it.
@@ -111,7 +118,7 @@ good. Plan new signing key versions with that in mind.
 | Code | |
 | --- | --- |
 | 0 | a list was written |
-| 1 | refused (one line on stderr, `refused: ...`); nothing was written, or `signing/<version>.json` was written and `latest.json` was not (the next run promotes it) |
+| 1 | refused (one line on stderr, `refused: ...`); nothing was written, or `signing/<version>.json` was written and `latest.json` was not (the next run promotes it, or skips it if stale and writes the version above it, in a normal or a recovery run alike) |
 | 2 | alert, investigate before anything else: the newest published list does not verify under the policy's intermediate keys, or a numbered list above it is not one this job's stopped run would have left (`signing/<n>.json exists and cannot be promoted: ...`) |
 | 64 | usage: missing or malformed env, arguments given, or a SOFTWARE policy without `KEYLIST_ALLOW_SOFTWARE=1` |
 

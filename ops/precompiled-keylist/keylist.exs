@@ -114,12 +114,15 @@ defmodule Keylist do
          {:ok, prev} <- public_keys(ep, token, policy, policy["previous_intermediate"]),
          verifiers = inter ++ prev ++ policy.pinned,
          {:ok, latest, gen} <- read_latest(ep, token, policy, verifiers),
-         {:ok, keys} <- signing_keys(ep, token, policy, latest),
-         policy = Map.put(policy, :intermediate_keyids, Enum.map(verifiers, & &1.keyid)),
+         {:ok, stopped} <- stopped_list(ep, token, policy, {inter, verifiers}, latest),
+         {:ok, keys} <- signing_keys(ep, token, policy, latest, stopped),
+         policy =
+           policy
+           |> Map.put(:intermediate_keyids, Enum.map(verifiers, & &1.keyid))
+           |> Map.put(:stopped, stopped),
          # The policy's own checks, before anything is promoted.
          {:ok, _, _} <- build(policy, latest, keys, now),
-         {:ok, latest, gen} <-
-           promote(ep, token, policy, {inter, verifiers}, keys, latest, gen, now),
+         {:ok, latest, gen, policy} <- settle(ep, token, policy, keys, latest, gen, now),
          {:ok, payload, version} <- build(policy, latest, keys, now),
          {:ok, signatures} <- sign_all(ep, token, inter, payload),
          body = encode(%{"payload" => b64url(payload), "signatures" => signatures}),
@@ -437,8 +440,10 @@ defmodule Keylist do
     end)
   end
 
-  defp signing_keys(ep, token, policy, latest) do
-    old = if latest, do: latest["keys"], else: %{}
+  # A revoked key's entry comes from the newest list, or from a stopped run's
+  # list (verified as this job's own) for a key only that one has.
+  defp signing_keys(ep, token, policy, latest, stopped) do
+    old = Map.merge((stopped && stopped.doc["keys"]) || %{}, (latest && latest["keys"]) || %{})
 
     Enum.reduce_while(policy["keys"], {:ok, []}, fn k, {:ok, acc} ->
       case signing_key(ep, token, policy, old, k) do
@@ -534,54 +539,96 @@ defmodule Keylist do
         do: IO.puts(:stderr, "warning: used previous_intermediate_public #{id} to verify #{what}")
   end
 
-  # A run that stopped between its two writes left signing/<n + 1>.json
-  # ahead of latest.json at n: checked as the job checks any list, it
-  # becomes latest.json. One step only; anything else stays refused.
-  defp promote(_ep, _token, _policy, _verifiers, _keys, nil, gen, _now), do: {:ok, nil, gen}
+  # A run that stopped between its two writes left signing/<target>.json
+  # ahead of latest.json at n, target being the version a run writes now:
+  # max(n + 1, min_version). Only a list this job could have written there
+  # (signed by exactly the intermediate keys, version, dates) is its own;
+  # anything else is an alert.
+  defp stopped_list(_ep, _token, _policy, _verifiers, nil), do: {:ok, nil}
 
-  defp promote(ep, token, policy, {inter, verifiers}, keys, latest, gen, now) do
+  defp stopped_list(ep, token, policy, {inter, verifiers}, latest) do
     next = latest["version"] + 1
+    target = max(next, policy["min_version"])
+    name = "signing/#{target}.json"
+
+    with :ok <- nothing_at(ep, token, next, target, policy) do
+      case get_object(ep, token, ep.lists_bucket, name) do
+        {:error, :not_found} ->
+          {:ok, nil}
+
+        {:error, _} = e ->
+          e
+
+        {:ok, bytes, _} ->
+          with {:ok, doc, _signers} <-
+                 verify_list(bytes, verifiers) |> prefix("it does not verify: "),
+               :ok <- signed_by_exactly(bytes, inter),
+               :ok <- successor(latest, doc, target) do
+            {:ok, %{name: name, doc: doc, bytes: bytes}}
+          else
+            {:error, why} -> {:error, "#{name} exists and cannot be promoted: #{why}"}
+          end
+      end
+    end
+  end
+
+  # A recovery run starts from a list the owner restored; an object at
+  # n + 1 below its target is not trusted.
+  defp nothing_at(_ep, _token, next, target, _policy) when target == next, do: :ok
+
+  defp nothing_at(ep, token, next, _target, policy) do
     name = "signing/#{next}.json"
 
     case get_object(ep, token, ep.lists_bucket, name) do
       {:error, :not_found} ->
-        {:ok, latest, gen}
+        :ok
 
       {:error, _} = e ->
         e
 
-      {:ok, bytes, _} ->
-        with :ok <- not_recovery(policy, next),
-             {:ok, doc, _signers} <-
-               verify_list(bytes, verifiers) |> prefix("it does not verify: "),
-             :ok <- signed_by_exactly(bytes, doc, inter),
-             :ok <- successor(latest, doc, next, now),
-             :ok <- same_keys(doc, keys) do
-          with {:ok, new_gen} <-
-                 write(ep, token, ep.lists_bucket, @latest, bytes, {:generation, gen},
-                   cache_control: "no-store"
-                 ) do
-            IO.puts("promoted #{name} to #{@latest}")
-            {:ok, doc, new_gen}
-          end
-        else
-          {:error, why} -> {:error, "#{name} exists and cannot be promoted: #{why}"}
-        end
+      {:ok, _, _} ->
+        {:error,
+         "#{name} exists and cannot be promoted: this is a recovery run " <>
+           "(min_version #{policy["min_version"]}); move it aside"}
     end
   end
 
-  # A recovery run starts from a list the owner restored; whatever lies
-  # above it is not trusted.
-  defp not_recovery(policy, next) do
-    if policy["min_version"] > next,
-      do:
-        {:error, "this is a recovery run (min_version #{policy["min_version"]}); move it aside"},
-      else: :ok
+  # The stopped list becomes latest.json when it is what this run would
+  # write; stale (an expired list, or keys the policy has since changed) it
+  # is skipped, and the next list goes above it, bound by its keys too.
+  defp settle(_ep, _token, %{stopped: nil} = policy, _keys, latest, gen, _now),
+    do: {:ok, latest, gen, policy}
+
+  defp settle(ep, token, %{stopped: stopped} = policy, keys, latest, gen, now) do
+    case stale(stopped.doc, keys, now) do
+      nil ->
+        with {:ok, new_gen} <-
+               write(ep, token, ep.lists_bucket, @latest, stopped.bytes, {:generation, gen},
+                 cache_control: "no-store"
+               ) do
+          IO.puts("promoted #{stopped.name} to #{@latest}")
+          {:ok, stopped.doc, new_gen, policy}
+        end
+
+      why ->
+        IO.puts(:stderr, "warning: skipped #{stopped.name} (stale: #{why})")
+        {:ok, latest, gen, Map.put(policy, :above, stopped.doc["version"])}
+    end
+  end
+
+  defp stale(doc, keys, now) do
+    expected = Map.new(keys, &{&1.keyid, Map.put(&1.entry, "status", &1.status)})
+
+    cond do
+      DateTime.compare(elem(instant(doc["expires"]), 1), now) != :gt -> "it has expired"
+      doc["keys"] != expected -> "its keys are not the ones this policy lists"
+      true -> nil
+    end
   end
 
   # The job's own stopped run signed with every current intermediate key and
-  # nothing else; a pinned or previous key never vouches for a promotion.
-  defp signed_by_exactly(bytes, _doc, inter) do
+  # nothing else; a pinned or previous key never vouches for a stopped list.
+  defp signed_by_exactly(bytes, inter) do
     want = inter |> Enum.map(& &1.keyid) |> Enum.sort()
     by_id = Map.new(inter, &{&1.keyid, &1})
 
@@ -597,18 +644,10 @@ defmodule Keylist do
     end
   end
 
-  defp same_keys(doc, keys) do
-    expected = Map.new(keys, &{&1.keyid, Map.put(&1.entry, "status", &1.status)})
-
-    if doc["keys"] == expected,
-      do: :ok,
-      else: {:error, "its keys are not the ones this policy lists"}
-  end
-
   defp prefix({:error, why}, text), do: {:error, text <> why}
   defp prefix(ok, _text), do: ok
 
-  defp successor(latest, doc, next, now) do
+  defp successor(latest, doc, next) do
     with true <-
            doc["version"] == next || {:error, "its version is #{doc["version"]}, not #{next}"},
          {:ok, issued} <- instant(doc["issued"]),
@@ -620,8 +659,7 @@ defmodule Keylist do
              {:error, "it lasts more than 35 days"},
          true <-
            DateTime.compare(issued, newest_issued) != :lt ||
-             {:error, "it was issued before the newest list"},
-         true <- DateTime.compare(expires, now) == :gt || {:error, "it has expired"} do
+             {:error, "it was issued before the newest list"} do
       :ok
     end
   end
@@ -637,7 +675,7 @@ defmodule Keylist do
 
   # The rules between a list and the next: no revoked key active again, no
   # key dropped.
-  defp transition(old, keys, what) do
+  defp transition(old, keys, what, whose \\ "the newest list") do
     ids = Enum.map(keys, & &1.keyid)
 
     again =
@@ -645,10 +683,10 @@ defmodule Keylist do
 
     cond do
       again ->
-        {:error, "a key the newest list marks revoked is active again: #{again.keyid}"}
+        {:error, "a key #{whose} marks revoked is active again: #{again.keyid}"}
 
       dropped = Enum.min(Map.keys(old) -- ids, fn -> nil end) ->
-        {:error, "a key the newest list has is missing from #{what}: #{dropped}"}
+        {:error, "a key #{whose} has is missing from #{what}: #{dropped}"}
 
       true ->
         :ok
@@ -754,6 +792,12 @@ defmodule Keylist do
         )
       end,
       fn -> transition(old, keys, "the policy") end,
+      fn ->
+        case policy[:stopped] do
+          %{name: name, doc: doc} -> transition(doc["keys"], keys, "the policy", name)
+          _ -> :ok
+        end
+      end,
       fn -> Enum.any?(keys, &(&1.status == "active")) || "the policy has no active key" end,
       fn ->
         (policy["min_version"] || 0) <= @max_min_version ||
@@ -770,7 +814,7 @@ defmodule Keylist do
 
     with :ok <- run_checks(checks) do
       newest = if latest, do: latest["version"] + 1, else: 1
-      version = max(newest, policy["min_version"] || 0)
+      version = Enum.max([newest, policy["min_version"] || 0, (policy[:above] || 0) + 1])
       payload = payload(version, now, DateTime.add(now, days * 86_400, :second), keys)
 
       if byte_size(payload) <= @max_bytes,

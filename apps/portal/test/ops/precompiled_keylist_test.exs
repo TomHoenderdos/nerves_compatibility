@@ -820,9 +820,10 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       honest = [{c.sign, "active"}]
       attacker = [{c.sign, "active"}, {p256_key(), "active"}]
 
+      # Every case here is not a list this job's stopped run could have left.
+
       for {body, why} <- [
             {"taken", "signing/2.json exists and cannot be promoted: it does not verify"},
-            {list_envelope(at.(2, []), [c.inter]), "keys"},
             {list_envelope(at.(7, honest), [c.inter]), "version"},
             {list_envelope(at.(2, honest), [p256_key()]), "does not verify"},
             {list_envelope(%{at.(2, honest) | expires: DateTime.add(@now, 40, :day)}, [c.inter]),
@@ -832,9 +833,6 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
             {list_envelope(at.(2, honest), [pinned]), "exactly the intermediate keys"},
             {list_envelope(at.(2, honest), [c.inter, p256_key()]),
              "exactly the intermediate keys"},
-            {list_envelope(at.(2, attacker), [c.inter]), "keys"},
-            # Another intermediate key named as an active signing key.
-            {list_envelope(at.(2, [{c.sign, "active"}, {c.next, "active"}]), [c.inter]), "keys"},
             {list_envelope(
                %{
                  at.(2, honest)
@@ -846,11 +844,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
             {list_envelope(
                %{at.(2, honest) | issued: DateTime.add(@now, -1, :day)},
                [c.inter]
-             ), "issued"},
-            {list_envelope(
-               %{at.(2, honest) | expires: DateTime.add(@now, 6, :day)},
-               [c.inter]
-             ), "expired"}
+             ), "issued"}
           ] do
         FakeGcp.put_object(c.fake, "lists", "signing/2.json", body)
         FakeGcp.put_object(c.fake, "lists", "signing/latest.json", one)
@@ -904,6 +898,149 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       assert {:error, msg} = run(c.env, DateTime.add(@now, 21, :day))
       assert msg =~ "signing/3.json exists"
       assert latest(c) == two
+    end
+  end
+
+  describe "a stopped run's list" do
+    # A run that wrote signing/<v>.json and stopped before latest.json.
+    defp stop_after_numbered(c) do
+      FakeGcp.fail(c.fake, "/upload/storage/v1/b/lists/o", [nil, {:status, 403}])
+    end
+
+    test "an interrupted recovery run: the next run promotes signing/<min_version>.json", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      policy(c, %{"min_version" => 5000})
+      stop_after_numbered(c)
+
+      assert {:error, "writing signing/latest.json: HTTP 403"} =
+               run(c.env, DateTime.add(@now, 1, :day))
+
+      {:ok, stopped} = FakeGcp.get_object(c.fake, "lists", "signing/5000.json")
+
+      assert {{:ok, 5001}, out, _} = run_io(c.env, DateTime.add(@now, 2, :day))
+      assert out =~ "promoted signing/5000.json"
+      assert {:ok, ^stopped} = FakeGcp.get_object(c.fake, "lists", "signing/5000.json")
+      {:ok, payload, _} = verify(latest(c), c.inter)
+      assert JSON.decode!(payload)["version"] == 5001
+    end
+
+    test "a recovery run's target signed by a pinned key is an alert", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      pinned = p256_key()
+      pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, pinned.public, :not_encrypted}])
+
+      planted =
+        list_envelope(
+          %{
+            version: 5000,
+            issued: @now,
+            expires: DateTime.add(@now, 30, :day),
+            keys: [{c.sign, "active"}]
+          },
+          [pinned]
+        )
+
+      FakeGcp.put_object(c.fake, "lists", "signing/5000.json", planted)
+      policy(c, %{"min_version" => 5000, "previous_intermediate_public" => [pem]})
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 1, :day))
+      assert msg =~ "signing/5000.json exists and cannot be promoted: it is not signed by exactly"
+      assert Keylist.exit_code({:error, msg}) == 2
+    end
+
+    test "after an emergency revocation the stopped list is skipped, not promoted", c do
+      s2 = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+      policy(c, %{"keys" => [active(@sign), active(@sign_next)]})
+      stop_after_numbered(c)
+      {:error, _} = run(c.env, DateTime.add(@now, 7, :day))
+      {:ok, two} = FakeGcp.get_object(c.fake, "lists", "signing/2.json")
+      assert latest(c) == one
+
+      # The new key is revoked before the stopped list ever reached a client;
+      # its entry comes from the skipped list, the only one that has it.
+      policy(c, %{"keys" => [active(@sign), revoked(s2)]})
+      assert {{:ok, 3}, _out, err} = run_io(c.env, DateTime.add(@now, 8, :day))
+
+      assert err =~
+               "warning: skipped signing/2.json (stale: its keys are not the ones this policy lists)"
+
+      assert {:ok, ^two} = FakeGcp.get_object(c.fake, "lists", "signing/2.json")
+      {:ok, payload, _} = verify(latest(c), c.inter)
+      doc = JSON.decode!(payload)
+      assert doc["version"] == 3
+      assert doc["keys"][s2.keyid]["status"] == "revoked"
+      assert doc["keys"][c.sign.keyid]["status"] == "active"
+    end
+
+    test "an expired stopped list is skipped", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      stop_after_numbered(c)
+      {:error, _} = run(c.env, DateTime.add(@now, 7, :day))
+      assert {{:ok, 3}, _out, err} = run_io(c.env, DateTime.add(@now, 40, :day))
+      assert err =~ "warning: skipped signing/2.json (stale: it has expired)"
+    end
+
+    test "a recovery run skips its stale target and writes the version above it", c do
+      s2 = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      policy(c, %{"min_version" => 5000, "keys" => [active(@sign), active(@sign_next)]})
+      stop_after_numbered(c)
+      {:error, _} = run(c.env, DateTime.add(@now, 1, :day))
+      policy(c, %{"min_version" => 5000, "keys" => [active(@sign), revoked(s2)]})
+      assert {{:ok, 5001}, _out, err} = run_io(c.env, DateTime.add(@now, 2, :day))
+      assert err =~ "skipped signing/5000.json"
+    end
+
+    test "the skipped list binds the next one: no key it revoked comes back, none it has is dropped",
+         c do
+      s2 = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+      policy(c, %{"keys" => [active(@sign), active(@sign_next)]})
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+
+      # The stopped run revoked s2.
+      policy(c, %{"keys" => [active(@sign), revoked(s2)]})
+      stop_after_numbered(c)
+      {:error, _} = run(c.env, DateTime.add(@now, 7, :day))
+
+      policy(c, %{"keys" => [active(@sign), active(@sign_next)]})
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 8, :day))
+      assert msg =~ "signing/2.json marks revoked is active again: #{s2.keyid}"
+      assert Keylist.exit_code({:error, msg}) == 1
+      assert latest(c) == one
+
+      # A stopped list naming a key the policy no longer lists.
+      third = FakeGcp.add_kms_key(c.fake, "#{@sign}3", :p256)
+      FakeGcp.delete_object(c.fake, "lists", "signing/2.json")
+      policy(c, %{"keys" => [active(@sign), active(@sign_next), active("#{@sign}3")]})
+      stop_after_numbered(c)
+      {:error, _} = run(c.env, DateTime.add(@now, 9, :day))
+      policy(c, %{"keys" => [active(@sign), active(@sign_next)]})
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 10, :day))
+      assert msg =~ "a key signing/2.json has is missing from the policy: #{third.keyid}"
+      assert latest(c) == one
+    end
+
+    test "a stale-looking list not signed by exactly the intermediate keys is still an alert",
+         c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+
+      planted =
+        list_envelope(
+          %{version: 2, issued: @now, expires: DateTime.add(@now, 30, :day), keys: []},
+          [c.inter, p256_key()]
+        )
+
+      FakeGcp.put_object(c.fake, "lists", "signing/2.json", planted)
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 40, :day))
+      assert Keylist.exit_code({:error, msg}) == 2
     end
   end
 
