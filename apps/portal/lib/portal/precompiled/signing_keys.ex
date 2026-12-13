@@ -459,15 +459,44 @@ defmodule Portal.Precompiled.SigningKeys do
     Ash.Query.filter(SigningKeyList, is_nil(refused_at))
   end
 
-  @doc "GETs the configured https URL and stores the body under the served root (`store/3`)."
+  @doc """
+  GETs the configured https URL and stores the body under the served root
+  (`store/3`). A stored or unchanged answer is recorded on this node
+  (`last_fetch_ok/0`).
+  """
   @spec fetch_and_store() :: {:ok, :stored | :unchanged} | {:error, term()}
   def fetch_and_store do
     with url when is_binary(url) <- url() || {:error, :no_url},
          :ok <- https(url),
          {:ok, body} <- get(url),
-         {:ok, _v, _bytes, root} <- Roots.latest() do
-      store(body, root, DateTime.utc_now())
+         {:ok, _v, _bytes, root} <- Roots.latest(),
+         {:ok, _} = ok <- store(body, root, DateTime.utc_now()) do
+      record_fetch_ok(DateTime.utc_now())
+      ok
     end
+  end
+
+  @doc "When this node last fetched a list it stored or found unchanged; nil before the first."
+  @spec last_fetch_ok() :: DateTime.t() | nil
+  def last_fetch_ok do
+    case :persistent_term.get({__MODULE__, :last_fetch_ok}, nil) do
+      nil -> nil
+      unix -> DateTime.from_unix!(unix)
+    end
+  end
+
+  @doc false
+  # A small integer: replacing it costs no global GC.
+  @spec record_fetch_ok(DateTime.t()) :: :ok
+  def record_fetch_ok(at),
+    do: :persistent_term.put({__MODULE__, :last_fetch_ok}, DateTime.to_unix(at))
+
+  @doc false
+  # Tests: forget the last fetch.
+  @spec reset_node_state() :: :ok
+  def reset_node_state do
+    :persistent_term.erase({__MODULE__, :last_fetch_ok})
+    :ok
   end
 
   # Plain http only where test config allows it (a loopback fake).

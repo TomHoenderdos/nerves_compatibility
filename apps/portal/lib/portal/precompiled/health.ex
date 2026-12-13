@@ -20,7 +20,10 @@ defmodule Portal.Precompiled.Health do
       `min_signing_keys_version` and not expire within 14 days (a warning)
       or 7 (an error); a signer must be configured, each key active in that
       list. A warning per stored list that is refused or that its
-      intermediate keys do not sign (`SigningKeys.health/2`).
+      intermediate keys do not sign (`SigningKeys.health/2`). A warning
+      when `PRECOMPILED_SIGNING_KEYS_URL` is unset or no list fetch
+      succeeded on this node in the past hour (`SigningKeys.last_fetch_ok/0`,
+      node-local; counted from node start before the first).
 
   `candidate/2` runs the root checks on a root not yet committed, the next
   version: it must follow the served root, carry `issued`, live at most 400
@@ -257,7 +260,36 @@ defmodule Portal.Precompiled.Health do
 
   defp migration_keys({:ok, signers}, {:ok, list}, root), do: inactive(signers, list, root)
 
-  defp tiered(root, now) do
+  defp tiered(root, now), do: tiered_list(root, now) ++ list_fetch(now)
+
+  # The signer's own refusal alerts once the list runs out; this says why no new one arrived.
+  defp list_fetch(now) do
+    last = SigningKeys.last_fetch_ok()
+
+    cond do
+      SigningKeys.url() == nil ->
+        [{:warning, "PRECOMPILED_SIGNING_KEYS_URL is unset: no new signing key list is fetched"}]
+
+      DateTime.diff(now, last || node_started()) <= 3600 ->
+        []
+
+      true ->
+        [
+          {:warning,
+           "no signing key list fetch succeeded in the past hour (#{fetched_text(last)})"}
+        ]
+    end
+  end
+
+  defp fetched_text(nil), do: "none since this node started"
+  defp fetched_text(at), do: "last at #{at |> DateTime.to_iso8601()}"
+
+  defp node_started do
+    {up_ms, _} = :erlang.statistics(:wall_clock)
+    DateTime.add(DateTime.utc_now(), -up_ms, :millisecond)
+  end
+
+  defp tiered_list(root, now) do
     case {SigningKeys.newest_row(), SigningKeys.newest_verified(root)} do
       {nil, _} ->
         [{:error, "no signing key list stored"} | signers_configured()]

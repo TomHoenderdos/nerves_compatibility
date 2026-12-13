@@ -293,6 +293,19 @@ defmodule Portal.Precompiled.SigningKeysTest do
       assert msg =~ "older"
     end
 
+    test "a fetch that stores or finds the list unchanged is recorded; a refused one is not", c do
+      SigningKeys.reset_node_state()
+      on_exit(&SigningKeys.reset_node_state/0)
+      serve(%{"/signing/latest.json" => {200, list_envelope(spec(c, %{version: 2}), [c.i1])}})
+      assert {:error, _} = SigningKeys.fetch_and_store()
+      assert SigningKeys.last_fetch_ok() == nil
+
+      serve(%{"/signing/latest.json" => {200, list_envelope(spec(c), [c.i1])}})
+      assert {:ok, :unchanged} = SigningKeys.fetch_and_store()
+      assert %DateTime{} = at = SigningKeys.last_fetch_ok()
+      assert DateTime.diff(DateTime.utc_now(), at) in 0..5
+    end
+
     test "an HTTP error stores nothing" do
       serve(%{})
       assert {:error, "signing key list fetch: HTTP 404"} = SigningKeys.fetch_and_store()
@@ -476,6 +489,9 @@ defmodule Portal.Precompiled.SigningKeysTest do
       # Refusals and KMS errors are node-wide; another module's must not show here.
       Portal.Precompiled.Signer.reset_node_state()
       Portal.Precompiled.Signer.Kms.reset()
+      merge_env!(SigningKeys, url: "https://lists.example/signing/latest.json")
+      SigningKeys.record_fetch_ok(c.now)
+      on_exit(&SigningKeys.reset_node_state/0)
 
       warnings = fn ->
         for {:warning, w} <- Portal.Precompiled.Health.status(c.now).problems, do: w

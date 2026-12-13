@@ -2,7 +2,7 @@ defmodule Portal.Precompiled.HealthTest do
   use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledTrust
-  alias Portal.Precompiled.{Health, Keys, Signer}
+  alias Portal.Precompiled.{Health, Keys, Signer, SigningKeys}
   alias Portal.Test.FakeGcp
 
   @now ~U[2027-01-01 00:00:00Z]
@@ -12,8 +12,14 @@ defmodule Portal.Precompiled.HealthTest do
   # Refusals and KMS errors are node-wide; another module's must not show here.
   setup do
     Signer.reset_node_state()
+    SigningKeys.reset_node_state()
     Signer.Kms.reset()
-    on_exit(fn -> Signer.reset_node_state() end)
+
+    on_exit(fn ->
+      Signer.reset_node_state()
+      SigningKeys.reset_node_state()
+    end)
+
     :ok
   end
 
@@ -193,6 +199,8 @@ defmodule Portal.Precompiled.HealthTest do
 
       key_paths!([])
       now = DateTime.utc_now() |> DateTime.truncate(:second)
+      merge_env!(SigningKeys, url: "https://lists.example/signing/latest.json")
+      SigningKeys.record_fetch_ok(now)
       %{fake: fake, s1: s1, now: now, dir: dir}
     end
 
@@ -217,6 +225,35 @@ defmodule Portal.Precompiled.HealthTest do
     test "a list with more than 14 days left, an active key and no batch yet is ok", c do
       tiered!(c, [{c.s1, "active"}])
       assert %{level: :ok, problems: []} = Health.status()
+    end
+
+    test "the list fetch: a warning when the URL is unset or none succeeded in the past hour",
+         c do
+      tiered!(c, [{c.s1, "active"}])
+      assert %{level: :ok} = Health.status(c.now)
+
+      later = DateTime.add(c.now, 61, :minute)
+      assert %{level: :warning, problems: [{:warning, text}]} = Health.status(later)
+
+      assert text ==
+               "no signing key list fetch succeeded in the past hour " <>
+                 "(last at #{DateTime.to_iso8601(c.now)})"
+
+      SigningKeys.record_fetch_ok(later)
+      assert %{level: :ok} = Health.status(later)
+
+      SigningKeys.reset_node_state()
+      far = DateTime.add(DateTime.utc_now(), 2, :hour)
+
+      assert {:warning,
+              "no signing key list fetch succeeded in the past hour (none since this node started)"} in Health.status(
+               far
+             ).problems
+
+      merge_env!(SigningKeys, url: nil)
+
+      assert {:warning,
+              "PRECOMPILED_SIGNING_KEYS_URL is unset: no new signing key list is fetched"} in Health.status().problems
     end
 
     test "no list under a tiered root is an error", c do
