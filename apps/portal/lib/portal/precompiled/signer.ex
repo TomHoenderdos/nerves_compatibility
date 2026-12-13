@@ -105,8 +105,9 @@ defmodule Portal.Precompiled.Signer do
 
   @doc """
   The local key path to configure: in `:prod` only while `date` is today's
-  UTC date, else nil. `config/runtime.exs` inlines this rule rather than
-  calling into the portal; this function and its test state it.
+  UTC date, else nil. `config/runtime.exs` states the same rule itself and
+  calls nothing of the portal (none of it is loaded there); its tests
+  evaluate that file and check it calls no portal module.
   """
   @spec local_key_path_for(atom(), String.t() | nil, String.t() | nil) :: String.t() | nil
   def local_key_path_for(:prod, path, date) when is_binary(path),

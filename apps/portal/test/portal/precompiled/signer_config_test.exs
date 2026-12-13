@@ -37,6 +37,32 @@ defmodule Portal.Precompiled.SignerConfigTest do
     assert runtime(:prod, "/k", today)[:env] == :prod
   end
 
+  test "config/runtime.exs states the rule itself: no call into the portal decides the key path" do
+    {:ok, ast} = @runtime |> File.read!() |> Code.string_to_quoted()
+
+    {_, [opts]} =
+      Macro.prewalk(ast, [], fn
+        {:config, _, [:portal, {:__aliases__, _, [:Portal, :Precompiled, :Signer]}, opts]} = node,
+        acc ->
+          {node, [opts | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    {_, calls} =
+      Macro.prewalk(opts, [], fn
+        {{:., _, [{:__aliases__, _, [top | _] = mod}, fun]}, _, _} = node, acc
+        when top in [:Portal, :Code] ->
+          {node, [{Module.concat(mod), fun} | acc]}
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    assert calls == []
+  end
+
   defp runtime(env, key, date) do
     previous = Map.new(@vars, &{&1, System.get_env(&1)})
 
