@@ -34,7 +34,7 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
     File.mkdir_p!(roots)
     File.write!(Path.join(roots, "1.json"), v1)
     {:ok, committed} = PrecompiledBatchArchive.committed(roots, @t0)
-    %{k1: k1, v1: v1, committed: committed, dir: dir}
+    %{k1: k1, v1: v1, committed: committed, dir: dir, now: @t0}
   end
 
   defp batch(seq, at, signers, lifetime \\ 24 * 3600) do
@@ -168,5 +168,790 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
     assert %{sequence: 11, at: at} = PrecompiledBatchArchive.last_state(archive)
     assert DateTime.compare(at, DateTime.add(@t0, 900)) == :eq
     assert PrecompiledBatchArchive.last_state(Path.join(dir, "empty")) == nil
+  end
+
+  defmodule Origin do
+    @moduledoc false
+    # Serves whatever path => body the agent holds, and records each request path.
+    @behaviour Plug
+    def init(agent), do: agent
+
+    def call(conn, agent) do
+      Agent.update(agent, &Map.update!(&1, :requests, fn r -> r ++ [conn.request_path] end))
+
+      case Agent.get(agent, &Map.get(&1.paths, conn.request_path)) do
+        nil -> Plug.Conn.send_resp(conn, 404, "")
+        body -> Plug.Conn.send_resp(conn, 200, body)
+      end
+    end
+  end
+
+  @sha_a String.duplicate("a", 64)
+  @sha_b String.duplicate("b", 64)
+
+  defp batch_payload(seq, at, manifests) do
+    JSON.encode!(%{
+      "version" => 1,
+      "sequence" => seq,
+      "issued" => DateTime.to_iso8601(at),
+      "expires" => DateTime.to_iso8601(DateTime.add(at, 24 * 3600)),
+      "manifests" => manifests
+    })
+  end
+
+  defp list_spec(c, keys, version, opts \\ []) do
+    %{
+      version: version,
+      issued: Keyword.get(opts, :issued, DateTime.add(c.now, -60)),
+      expires: Keyword.get(opts, :expires, DateTime.add(c.now, 30, :day)),
+      keys: keys
+    }
+  end
+
+  # A committed tiered chain (root keys ra, rb at 2, intermediate i1), a list
+  # by i1 naming s1 active and old revoked, and batches over it.
+  defp tiered_fixture!(c, opts \\ []) do
+    [ra, rb] = [key(), key()]
+    [i1, s1, old, extra] = [p256_key(), p256_key(), p256_key(), p256_key()]
+
+    root =
+      tiered_root_envelope(
+        %{
+          version: 1,
+          issued: DateTime.add(c.now, -60),
+          expires: DateTime.add(c.now, 300, :day),
+          root: [ra, rb],
+          root_threshold: 2,
+          intermediate: [i1],
+          min: Keyword.get(opts, :min, 1)
+        },
+        [ra, rb]
+      )
+
+    roots = Path.join(c.dir, "tiered-roots")
+    File.mkdir_p!(roots)
+    File.write!(Path.join(roots, "1.json"), root)
+    {:ok, committed} = PrecompiledBatchArchive.committed(roots, c.now)
+    keys = [{s1, "active"}, {old, "revoked"}]
+    payload = batch_payload(10, c.now, %{})
+
+    %{
+      ra: ra,
+      i1: i1,
+      s1: s1,
+      old: old,
+      extra: extra,
+      root: root,
+      roots: roots,
+      committed: committed,
+      list: list_envelope(list_spec(c, keys, 2), [i1]),
+      list_extra: list_envelope(list_spec(c, [{extra, "active"} | keys], 2), [i1]),
+      batch: payload |> sign_kind([s1], :batch) |> JSON.encode!(),
+      batch_unprefixed: payload |> sign_kind([s1], :none) |> JSON.encode!(),
+      batch_revoked: payload |> sign_kind([old], :batch) |> JSON.encode!(),
+      payload: payload,
+      expected: [s1.keyid]
+    }
+  end
+
+  defp tiered(c, fx, overrides) do
+    snap = Map.merge(%{batch: fx.batch, root: nil, list: fx.list, now: c.now}, Map.new(overrides))
+    PrecompiledBatchArchive.findings(snap, fx.committed, nil, [], fx.expected)
+  end
+
+  describe "tiered chain" do
+    test "clean: list verifies, its active keys equal the expected set, the batch is signed by one",
+         c do
+      %{committed: committed, list: list, batch: batch, expected: expected} = tiered_fixture!(c)
+
+      assert PrecompiledBatchArchive.findings(
+               %{batch: batch, root: nil, list: list, now: c.now},
+               committed,
+               nil,
+               [],
+               expected
+             ) == []
+    end
+
+    test "an extra active key in the list is reported", c do
+      %{committed: committed, list_extra: list, batch: batch, expected: expected} =
+        tiered_fixture!(c)
+
+      assert [f] =
+               PrecompiledBatchArchive.findings(
+                 %{batch: batch, root: nil, list: list, now: c.now},
+                 committed,
+                 nil,
+                 [],
+                 expected
+               )
+
+      assert f =~ "signing key list active keys differ from signing-keys.expected: +"
+    end
+
+    test "a batch signed by a revoked key, or unprefixed, is reported", c do
+      %{committed: committed, list: list, batch_unprefixed: b, expected: expected} =
+        tiered_fixture!(c)
+
+      assert Enum.any?(
+               PrecompiledBatchArchive.findings(
+                 %{batch: b, root: nil, list: list, now: c.now},
+                 committed,
+                 nil,
+                 [],
+                 expected
+               ),
+               &(&1 =~ "batch not signed by an active key")
+             )
+    end
+
+    test "the heuristic warns when a sha changes and the run id does not", _c do
+      before = %{"jason" => {"aa", 7}}
+      now = %{"jason" => {"bb", 7}, "telemetry" => {"cc", 9}}
+
+      assert [
+               "warning: jason manifest changed but its newest run id did not (same origin; suspicion only)"
+             ] =
+               PrecompiledBatchArchive.run_id_warnings(before, now)
+
+      assert PrecompiledBatchArchive.run_id_warnings(before, %{"jason" => {"bb", 8}}) == []
+    end
+
+    test "the diff names the added and the missing keyids", c do
+      fx = tiered_fixture!(c)
+
+      assert [f] = tiered(c, fx, list: fx.list_extra)
+
+      assert f ==
+               "signing key list active keys differ from signing-keys.expected: +#{fx.extra.keyid} -"
+
+      fx = %{fx | expected: [fx.s1.keyid, fx.extra.keyid]}
+      assert [f] = tiered(c, fx, [])
+
+      assert f ==
+               "signing key list active keys differ from signing-keys.expected: + -#{fx.extra.keyid}"
+
+      # A revoked key the expected set still names is missing from the active keys.
+      fx = %{fx | expected: [fx.s1.keyid, fx.old.keyid]}
+      assert [f] = tiered(c, fx, [])
+      assert f =~ "-#{fx.old.keyid}"
+    end
+
+    test "an active entry of a type no client knows still counts as active", c do
+      fx = tiered_fixture!(c)
+      odd = String.duplicate("c", 64)
+
+      spec =
+        list_spec(c, [{fx.s1, "active"}], 2)
+        |> Map.put(:extra, %{
+          "keys" => %{
+            fx.s1.keyid => fx.s1 |> entry() |> Map.put("status", "active"),
+            odd => %{"type" => "ml-dsa-65", "public" => "AAAA", "status" => "active"}
+          }
+        })
+
+      assert [f] = tiered(c, fx, list: list_envelope(spec, [fx.i1]))
+      assert f == "signing key list active keys differ from signing-keys.expected: +#{odd} -"
+    end
+
+    test "with no expected set every list is reported", c do
+      fx = tiered_fixture!(c)
+      assert [f] = tiered(c, %{fx | expected: nil}, [])
+      assert f =~ "signing-keys.expected"
+    end
+
+    test "a batch by a revoked key is reported, and so is a revoked co-signer", c do
+      fx = tiered_fixture!(c)
+      fs = tiered(c, fx, batch: fx.batch_revoked)
+      assert Enum.any?(fs, &(&1 =~ "batch not signed by an active key of the served list"))
+      assert Enum.any?(fs, &(&1 =~ fx.old.keyid))
+
+      both = fx.payload |> sign_kind([fx.s1, fx.old], :batch) |> JSON.encode!()
+      assert [f] = tiered(c, fx, batch: both)
+      assert f =~ "batch signed also by keyid #{fx.old.keyid}"
+    end
+
+    test "a batch by a key the list does not name, or the root names, is reported", c do
+      fx = tiered_fixture!(c)
+      stranger = fx.payload |> sign_kind([fx.extra], :batch) |> JSON.encode!()
+
+      assert Enum.any?(
+               tiered(c, fx, batch: stranger),
+               &(&1 =~ "batch not signed by an active key")
+             )
+
+      # The intermediate key listed active is never a signing key: the root names it.
+      list = list_envelope(list_spec(c, [{fx.s1, "active"}, {fx.i1, "active"}], 2), [fx.i1])
+      by_i1 = fx.payload |> sign_kind([fx.i1], :batch) |> JSON.encode!()
+      fs = tiered(c, %{fx | expected: [fx.s1.keyid, fx.i1.keyid]}, list: list, batch: by_i1)
+      assert Enum.any?(fs, &(&1 =~ "batch not signed by an active key"))
+    end
+
+    test "a legacy co-signer flag never excuses a key in the tiered era", c do
+      fx = tiered_fixture!(c)
+      both = fx.payload |> sign_kind([fx.s1, fx.extra], :batch) |> JSON.encode!()
+      snap = %{batch: both, root: nil, list: fx.list, now: c.now}
+
+      assert [f] =
+               PrecompiledBatchArchive.findings(
+                 snap,
+                 fx.committed,
+                 nil,
+                 [fx.extra.keyid],
+                 fx.expected
+               )
+
+      assert f =~ "batch signed also by keyid #{fx.extra.keyid}"
+    end
+
+    test "a batch over the signature cap or not an envelope is reported", c do
+      fx = tiered_fixture!(c)
+      many = fx.payload |> sign_kind(List.duplicate(fx.s1, 17), :batch) |> JSON.encode!()
+      assert Enum.any?(tiered(c, fx, batch: many), &(&1 =~ "batch not signed by an active key"))
+      assert Enum.any?(tiered(c, fx, batch: "[1]"), &(&1 =~ "batch.json is not an envelope"))
+    end
+
+    test "a batch over 8 MiB is reported", c do
+      fx = tiered_fixture!(c)
+
+      big =
+        batch_payload(10, c.now, %{"jason" => @sha_a})
+        |> String.replace_suffix("}", ",\"pad\":\"#{String.duplicate("x", 8 * 1_048_576)}\"}")
+
+      bytes = big |> sign_kind([fx.s1], :batch) |> JSON.encode!()
+      assert Enum.any?(tiered(c, fx, batch: bytes), &(&1 =~ "8 MiB"))
+    end
+
+    test "a list the committed intermediate key did not sign does not verify", c do
+      fx = tiered_fixture!(c)
+      keys = [{fx.s1, "active"}]
+      prefix = "signing key list does not verify under the committed root"
+
+      for list <- [
+            list_envelope(list_spec(c, keys, 2), [fx.extra]),
+            list_spec(c, keys, 2)
+            |> list_payload()
+            |> sign_kind([fx.i1], :none)
+            |> JSON.encode!(),
+            list_spec(c, keys, 2)
+            |> list_payload()
+            |> sign_kind([fx.i1], :batch)
+            |> JSON.encode!(),
+            list_spec(c, keys, 2)
+            |> list_payload()
+            |> sign_kind([fx.ra], :signing_keys)
+            |> JSON.encode!(),
+            list_envelope(list_spec(c, keys, 2), List.duplicate(fx.i1, 17)),
+            "not json",
+            nil
+          ] do
+        fs = tiered(c, fx, list: list)
+        assert Enum.any?(fs, &String.starts_with?(&1, prefix)), inspect(fs)
+        # Its keys count for nothing: the batch has no active key to verify under.
+        assert Enum.any?(fs, &(&1 =~ "batch not signed by an active key")), inspect(fs)
+      end
+    end
+
+    test "a list the client would refuse is reported", c do
+      fx = tiered_fixture!(c, min: 5)
+      keys = [{fx.s1, "active"}]
+      at = fn spec -> tiered(c, fx, list: list_envelope(spec, [fx.i1])) end
+
+      assert Enum.any?(
+               at.(list_spec(c, keys, 4)),
+               &(&1 =~ "below the committed root's min_signing_keys_version 5")
+             )
+
+      assert [] = at.(list_spec(c, keys, 5))
+
+      assert Enum.any?(
+               at.(list_spec(c, keys, 6, issued: DateTime.add(c.now, 301))),
+               &(&1 =~ "issued in the future")
+             )
+
+      assert [] = at.(list_spec(c, keys, 6, issued: DateTime.add(c.now, 300)))
+
+      assert Enum.any?(at.(list_spec(c, keys, 6, expires: c.now)), &(&1 =~ "expired"))
+
+      far = DateTime.add(c.now, 35 * 86_400 + 1)
+      assert Enum.any?(at.(list_spec(c, keys, 6, expires: far)), &(&1 =~ "too far ahead"))
+
+      # Past now + 35 days, though within 35 days of an issued instant inside the skew.
+      ahead = [issued: DateTime.add(c.now, 200), expires: DateTime.add(c.now, 35 * 86_400 + 100)]
+      assert Enum.any?(at.(list_spec(c, keys, 6, ahead)), &(&1 =~ "too far ahead"))
+      edge = [issued: c.now, expires: DateTime.add(c.now, 35 * 86_400)]
+      assert [] = at.(list_spec(c, keys, 6, edge))
+
+      long = [issued: DateTime.add(c.now, -10, :day), expires: DateTime.add(c.now, 26, :day)]
+      assert Enum.any?(at.(list_spec(c, keys, 6, long)), &(&1 =~ "too far ahead"))
+
+      many = for _ <- 1..32, do: {p256_key(), "revoked"}
+      assert Enum.any?(at.(list_spec(c, keys ++ many, 6)), &(&1 =~ "does not verify"))
+
+      # A known key type whose key does not give its keyid refuses the whole list.
+      bad = %{fx.extra | keyid: fx.old.keyid}
+      assert Enum.any?(at.(list_spec(c, [{bad, "active"} | keys], 6)), &(&1 =~ "does not verify"))
+    end
+
+    test "an oversize list does not verify", c do
+      fx = tiered_fixture!(c)
+
+      big =
+        list_spec(c, [{fx.s1, "active"}], 2)
+        |> Map.put(:extra, %{"pad" => String.duplicate("x", 65_536)})
+
+      fs = tiered(c, fx, list: list_envelope(big, [fx.i1]))
+      assert Enum.any?(fs, &(&1 =~ "signing key list does not verify under the committed root"))
+    end
+
+    test "batch manifest names and shas outside the client's shape are reported, not echoed", c do
+      fx = tiered_fixture!(c)
+
+      for {name, sha} <- [
+            {"../etc", @sha_a},
+            {"Jason", @sha_a},
+            {"jason\n2027 seq=1 x", @sha_a},
+            {"jason", "AA"}
+          ] do
+        b =
+          batch_payload(10, c.now, %{"ok" => @sha_b, name => sha})
+          |> sign_kind([fx.s1], :batch)
+          |> JSON.encode!()
+
+        assert [f] = tiered(c, fx, batch: b)
+        assert f =~ "batch manifests carry 1 entry with a malformed package name or sha"
+        refute f =~ "etc"
+        refute f =~ "\n"
+      end
+    end
+
+    test "a committed root with both an intermediate and a batch role is refused", c do
+      [ra, i1, b1] = [key(), p256_key(), key()]
+
+      payload =
+        %{
+          version: 1,
+          issued: DateTime.add(c.now, -60),
+          expires: DateTime.add(c.now, 300, :day),
+          root: [ra],
+          intermediate: [i1],
+          min: 1
+        }
+        |> tiered_root_payload()
+        |> JSON.decode!()
+        |> put_in(["roles", "batch"], %{"keyids" => [b1.keyid], "threshold" => 1})
+        |> put_in(["keys", b1.keyid], entry(b1))
+        |> JSON.encode!()
+
+      roots = Path.join(c.dir, "both-roots")
+      File.mkdir_p!(roots)
+      File.write!(Path.join(roots, "1.json"), payload |> sign_kind([ra], :root) |> JSON.encode!())
+      assert {:error, why} = PrecompiledBatchArchive.committed(roots, c.now)
+      assert why =~ "both a batch and an intermediate role"
+    end
+
+    test "findings never carry a line break from fetched bytes", c do
+      fx = tiered_fixture!(c)
+      %{"signatures" => sigs} = env = JSON.decode!(fx.batch)
+
+      forged = %{
+        env
+        | "signatures" =>
+            sigs ++ [%{"keyid" => "x\n2027-01-01T00:00:00Z seq=99999 clean", "sig" => "AA"}]
+      }
+
+      fs = tiered(c, fx, batch: JSON.encode!(forged))
+      assert [f] = fs
+      assert f =~ "batch signed also by keyid"
+      refute f =~ "\n"
+      refute f =~ "seq=99999"
+    end
+  end
+
+  describe "bounds" do
+    test "a list version above what the portal stores does not verify", c do
+      fx = tiered_fixture!(c)
+      spec = list_spec(c, [{fx.s1, "active"}], 9_223_372_036_854_775_808)
+      fs = tiered(c, fx, list: list_envelope(spec, [fx.i1]))
+
+      assert Enum.any?(
+               fs,
+               &(&1 =~ "does not verify under the committed root v1: its version is too large")
+             )
+    end
+
+    test "a batch with many entries gets a bounded number of findings", c do
+      fx = tiered_fixture!(c)
+      %{"signatures" => sigs} = env = JSON.decode!(fx.batch)
+      junk = for n <- 1..1000, do: %{"keyid" => "k#{n}", "sig" => "AA"}
+      fs = tiered(c, fx, batch: JSON.encode!(%{env | "signatures" => sigs ++ junk}))
+      assert length(fs) <= 18
+
+      %{"signatures" => sigs} = env = batch(10, @t0, [c.k1]) |> JSON.decode!()
+      bytes = JSON.encode!(%{env | "signatures" => sigs ++ junk})
+      fs = PrecompiledBatchArchive.findings(snap(bytes, @t0, c.v1), c.committed, nil)
+      assert length(fs) in 1..18
+    end
+
+    test "a log line stays one line", %{dir: dir} do
+      archive = Path.join(dir, "archive")
+
+      PrecompiledBatchArchive.log(
+        archive,
+        @t0,
+        10,
+        "a",
+        ["x\n2027-01-01T00:00:00Z seq=99999 clean"],
+        ["w\r\n"]
+      )
+
+      assert [line] =
+               archive |> Path.join("log") |> File.read!() |> String.split("\n", trim: true)
+
+      assert line =~ "seq=10 "
+      assert %{sequence: 10} = PrecompiledBatchArchive.last_state(archive)
+    end
+  end
+
+  describe "expected keys and stored state" do
+    test "the expected file: one keyid per line, # comments", %{dir: dir} do
+      path = Path.join(dir, "signing-keys.expected")
+      a = String.duplicate("a", 64)
+      b = String.duplicate("b", 64)
+      File.write!(path, "# the active signing keys\n#{a}\n\n#{b}  # the second\n")
+      assert {:ok, [^a, ^b]} = PrecompiledBatchArchive.expected_keys(path)
+
+      for bad <- ["#{a}x\n", "AA\n", "#{String.upcase(a)}\n", "#{a} #{b}\n"] do
+        File.write!(path, bad)
+        assert {:error, _} = PrecompiledBatchArchive.expected_keys(path)
+      end
+
+      assert {:error, _} = PrecompiledBatchArchive.expected_keys(Path.join(dir, "absent"))
+    end
+
+    test "runs.json round-trips and a damaged one reads as empty", %{dir: dir} do
+      archive = Path.join(dir, "archive")
+      state = %{"jason" => {@sha_a, "r7"}, "telemetry" => {@sha_b, nil}}
+      :ok = PrecompiledBatchArchive.save_runs(archive, state)
+      assert PrecompiledBatchArchive.load_runs(archive) == state
+
+      File.write!(
+        Path.join(archive, "runs.json"),
+        ~s({"../x": ["#{@sha_a}", 1], "ok": ["zz", 1], "jason": ["#{@sha_a}", {"a": 1}]})
+      )
+
+      assert PrecompiledBatchArchive.load_runs(archive) == %{"jason" => {@sha_a, nil}}
+      File.write!(Path.join(archive, "runs.json"), "not json")
+      assert PrecompiledBatchArchive.load_runs(archive) == %{}
+      assert PrecompiledBatchArchive.load_runs(Path.join(dir, "none")) == %{}
+    end
+
+    test "the heuristic: no warning for a new package or an unknown run id", _c do
+      assert PrecompiledBatchArchive.run_id_warnings(%{}, %{"jason" => {"bb", 7}}) == []
+
+      assert PrecompiledBatchArchive.run_id_warnings(%{"jason" => {"aa", nil}}, %{
+               "jason" => {"bb", nil}
+             }) == []
+
+      assert PrecompiledBatchArchive.run_id_warnings(%{"jason" => {"aa", 7}}, %{
+               "jason" => {"aa", 7}
+             }) == []
+    end
+
+    test "the newest run id of a package document", _c do
+      doc = fn systems ->
+        JSON.encode!(%{"schema" => 2, "packages" => %{"jason" => %{"systems" => systems}}})
+      end
+
+      assert PrecompiledBatchArchive.run_id_of(
+               doc.(%{"a" => %{"run_id" => "r7"}, "b" => %{"run_id" => "r7"}}),
+               "jason"
+             ) == "r7"
+
+      assert PrecompiledBatchArchive.run_id_of(
+               doc.(%{"a" => %{"run_id" => "r7"}, "b" => %{"run_id" => "r8"}}),
+               "jason"
+             ) == nil
+
+      assert PrecompiledBatchArchive.run_id_of(doc.(%{}), "jason") == nil
+
+      assert PrecompiledBatchArchive.run_id_of(
+               doc.(%{"a" => %{"run_id" => %{"x" => 1}}}),
+               "jason"
+             ) == nil
+
+      assert PrecompiledBatchArchive.run_id_of(
+               doc.(%{"a" => %{"run_id" => String.duplicate("r", 300)}}),
+               "jason"
+             ) == nil
+
+      assert PrecompiledBatchArchive.run_id_of("[]", "jason") == nil
+    end
+  end
+
+  describe "fetch" do
+    setup c do
+      {:ok, agent} = Agent.start_link(fn -> %{paths: %{}, requests: []} end)
+
+      pid =
+        start_supervised!(
+          {Bandit,
+           plug: {Origin, agent}, scheme: :http, ip: {127, 0, 0, 1}, port: 0, startup_log: false}
+        )
+
+      {:ok, {_ip, port}} = ThousandIsland.listener_info(pid)
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+
+      %{
+        agent: agent,
+        base: "http://127.0.0.1:#{port}",
+        now: now,
+        archive: Path.join(c.dir, "archive")
+      }
+    end
+
+    defp serve(c, paths), do: Agent.update(c.agent, &%{&1 | paths: Map.merge(&1.paths, paths)})
+    defp requests(c), do: Agent.get(c.agent, & &1.requests)
+
+    defp run_fetch(c, fx) do
+      args = [
+        "fetch",
+        "--source",
+        c.base <> "/p",
+        "--roots-dir",
+        fx.roots,
+        "--archive",
+        c.archive,
+        "--packages-api",
+        c.base <> "/api/packages"
+      ]
+
+      err =
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          out =
+            ExUnit.CaptureIO.capture_io(fn ->
+              send(self(), {:code, PrecompiledBatchArchive.main(args)})
+            end)
+
+          send(self(), {:out, out})
+        end)
+
+      assert_received {:code, code}
+      assert_received {:out, out}
+      {code, out, err}
+    end
+
+    defp package_doc(run_id),
+      do:
+        JSON.encode!(%{
+          "schema" => 2,
+          "packages" => %{"jason" => %{"systems" => %{"rpi4" => %{"run_id" => run_id}}}}
+        })
+
+    defp signed_batch(fx, seq, now, manifests),
+      do: batch_payload(seq, now, manifests) |> sign_kind([fx.s1], :batch) |> JSON.encode!()
+
+    test "a tiered origin: the list is checked, archived, and the heuristic warns", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/batch.json" => signed_batch(fx, 10, c.now, %{"jason" => @sha_a}),
+        "/p/keys/signing.json" => fx.list,
+        "/api/packages/jason" => package_doc("r7")
+      })
+
+      assert {0, "clean\n", ""} = run_fetch(c, fx)
+      assert File.read!(Path.join([c.archive, "lists", "2.json"])) == fx.list
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, "r7"}}
+      assert "/api/packages/jason" in requests(c)
+
+      serve(c, %{"/p/batch.json" => signed_batch(fx, 11, c.now, %{"jason" => @sha_b})})
+      assert {0, "clean\n", err} = run_fetch(c, fx)
+
+      assert err =~
+               "warning: jason manifest changed but its newest run id did not (same origin; suspicion only)"
+
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_b, "r7"}}
+
+      serve(c, %{
+        "/p/batch.json" => signed_batch(fx, 12, c.now, %{"jason" => @sha_a}),
+        "/api/packages/jason" => package_doc("r8")
+      })
+
+      assert {0, "clean\n", ""} = run_fetch(c, fx)
+      assert Enum.count(requests(c), &(&1 == "/api/packages/jason")) == 3
+
+      # An unchanged sha with a known run id is not fetched again.
+      serve(c, %{"/p/batch.json" => signed_batch(fx, 13, c.now, %{"jason" => @sha_a})})
+      assert {0, "clean\n", ""} = run_fetch(c, fx)
+      assert Enum.count(requests(c), &(&1 == "/api/packages/jason")) == 3
+    end
+
+    test "a list with other bytes under an archived version, an older one, a missing or oversize one",
+         c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/batch.json" => signed_batch(fx, 10, c.now, %{}),
+        "/p/keys/signing.json" => fx.list
+      })
+
+      assert {0, _, _} = run_fetch(c, fx)
+
+      other =
+        list_envelope(
+          list_spec(c, [{fx.s1, "active"}, {fx.old, "revoked"}], 2,
+            issued: DateTime.add(c.now, -120)
+          ),
+          [fx.i1]
+        )
+
+      serve(c, %{"/p/keys/signing.json" => other})
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "signing key list version 2 was served before with other bytes"
+
+      older = list_envelope(list_spec(c, [{fx.s1, "active"}, {fx.old, "revoked"}], 1), [fx.i1])
+      serve(c, %{"/p/keys/signing.json" => older})
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "signing key list version 1 is older than version 2 archived before"
+
+      Agent.update(c.agent, &%{&1 | paths: Map.delete(&1.paths, "/p/keys/signing.json")})
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "signing key list does not verify under the committed root"
+      assert err =~ "404"
+
+      serve(c, %{"/p/keys/signing.json" => String.duplicate(" ", 65_537)})
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "signing key list does not verify under the committed root"
+    end
+
+    test "an oversize body stops the fetch", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+
+      serve(c, %{
+        "/p/root.json" => String.duplicate(" ", 1_048_577),
+        "/p/batch.json" => fx.batch,
+        "/p/keys/signing.json" => fx.list
+      })
+
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "cannot check"
+      assert err =~ "larger than 1048576 bytes"
+    end
+
+    test "at most 100 package GETs a run, changed packages first", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+      :ok = PrecompiledBatchArchive.save_runs(c.archive, %{"zz" => {@sha_a, "r1"}})
+      fresh = for n <- 100..200, into: %{}, do: {"p#{n}", @sha_a}
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/keys/signing.json" => fx.list,
+        "/p/batch.json" => signed_batch(fx, 10, c.now, Map.put(fresh, "zz", @sha_b))
+      })
+
+      assert {0, _, _} = run_fetch(c, fx)
+      gets = Enum.filter(requests(c), &String.starts_with?(&1, "/api/packages/"))
+      assert length(gets) == 100
+      assert "/api/packages/zz" in gets
+    end
+
+    test "no expected file under a tiered root: cannot check", c do
+      fx = tiered_fixture!(c)
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/batch.json" => fx.batch,
+        "/p/keys/signing.json" => fx.list
+      })
+
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "cannot check"
+      assert err =~ "signing-keys.expected"
+    end
+
+    test "a malformed package name is never fetched, and an unverified batch feeds no state", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/keys/signing.json" => fx.list,
+        "/p/batch.json" => signed_batch(fx, 10, c.now, %{"../x" => @sha_a, "jason" => @sha_a})
+      })
+
+      assert {1, _, _} = run_fetch(c, fx)
+      refute Enum.any?(requests(c), &(&1 =~ ".."))
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, nil}}
+
+      bad =
+        batch_payload(11, c.now, %{"jason" => @sha_b})
+        |> sign_kind([fx.extra], :batch)
+        |> JSON.encode!()
+
+      serve(c, %{"/p/batch.json" => bad})
+      assert {1, _, _} = run_fetch(c, fx)
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, nil}}
+    end
+
+    test "a legacy origin needs no list and no expected file", c do
+      serve(c, %{"/p/root.json" => c.v1, "/p/batch.json" => batch(10, c.now, [c.k1])})
+      roots = Path.join(c.dir, "roots")
+      args = ["fetch", "--source", c.base <> "/p", "--roots-dir", roots, "--archive", c.archive]
+
+      assert ExUnit.CaptureIO.capture_io(fn -> assert PrecompiledBatchArchive.main(args) == 0 end) ==
+               "clean\n"
+
+      refute "/p/keys/signing.json" in requests(c)
+    end
+  end
+
+  describe "check" do
+    test "a tiered chain: --list and --expected-keys", c do
+      fx = tiered_fixture!(c)
+      w = fn name, bytes -> tap(Path.join(c.dir, name), &File.write!(&1, bytes)) end
+      batch = w.("batch.json", fx.batch)
+      list = w.("signing.json", fx.list)
+
+      args = [
+        "check",
+        "--roots-dir",
+        fx.roots,
+        "--batch",
+        batch,
+        "--now",
+        DateTime.to_iso8601(c.now)
+      ]
+
+      run = fn extra ->
+        ExUnit.CaptureIO.capture_io(:stderr, fn ->
+          ExUnit.CaptureIO.capture_io(fn ->
+            send(self(), {:code, PrecompiledBatchArchive.main(args ++ extra)})
+          end)
+        end)
+      end
+
+      expected = w.("expected.txt", "#{fx.s1.keyid}\n")
+      assert "" = run.(["--list", list, "--expected-keys", expected])
+      assert_received {:code, 0}
+
+      assert run.(["--expected-keys", expected]) =~
+               "signing key list does not verify under the committed root v1: no list was served or given"
+
+      assert_received {:code, 1}
+
+      other = w.("other.txt", "#{fx.extra.keyid}\n")
+      assert run.(["--list", list, "--expected-keys", other]) =~ "active keys differ"
+      assert_received {:code, 1}
+
+      assert run.(["--list", list]) =~ "cannot check"
+      assert_received {:code, 1}
+    end
   end
 end
