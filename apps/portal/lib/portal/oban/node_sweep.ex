@@ -25,6 +25,11 @@ defmodule Portal.Oban.NodeSweep do
   queues nothing, and says so in a warning naming that job. A failed insert
   is logged as an error, and the next tick tries again.
 
+  The tick at `:gc_hour` (default 02 UTC) also queues this node's nightly
+  `Portal.Workers.ArtifactGc` on the same queue, unique there the same way.
+  Builders collect their artifact stores here, before the web host's run
+  (an `Oban.Plugins.Cron` entry on `:remote`), whose mirror they feed.
+
   For one release, each tick also cancels a sweep left on the shared
   `:ingest` queue (`Portal.NodeQueue`, "From the previous release"): a node
   still on the previous release can be the leader, and its cron puts its
@@ -43,9 +48,10 @@ defmodule Portal.Oban.NodeSweep do
 
   alias Oban.Job
   alias Portal.NodeQueue
-  alias Portal.Workers.Sweep
+  alias Portal.Workers.{ArtifactGc, Sweep}
 
   @default_minute 23
+  @default_gc_hour 2
   @legacy_queue "ingest"
   @legacy_after_s 2 * 3600
 
@@ -58,7 +64,8 @@ defmodule Portal.Oban.NodeSweep do
       state = %{
         oban: conf.name,
         queue: queue,
-        minute: Keyword.get(opts, :minute, @default_minute)
+        minute: Keyword.get(opts, :minute, @default_minute),
+        gc_hour: Keyword.get(opts, :gc_hour, @default_gc_hour)
       }
 
       GenServer.start_link(__MODULE__, state, name: opts[:name])
@@ -74,6 +81,7 @@ defmodule Portal.Oban.NodeSweep do
       {:name, _name}, :ok -> {:cont, :ok}
       {:queue, queue}, :ok when is_binary(queue) -> {:cont, :ok}
       {:minute, minute}, :ok when minute in 0..59 -> {:cont, :ok}
+      {:gc_hour, hour}, :ok when hour in 0..23 -> {:cont, :ok}
       {key, value}, :ok -> {:halt, {:error, "invalid #{key}: #{inspect(value)}"}}
     end)
   end
@@ -83,7 +91,7 @@ defmodule Portal.Oban.NodeSweep do
 
   @impl GenServer
   def handle_info(:tick, state) do
-    tick(state.oban, state.queue)
+    tick(state.oban, state.queue, at: state.at, gc_hour: state.gc_hour)
     {:noreply, schedule(state, state.at)}
   end
 
@@ -91,12 +99,16 @@ defmodule Portal.Oban.NodeSweep do
 
   @doc """
   Queues this hour's sweep on `queue` through the Oban instance `oban`, and
-  cancels the previous release's sweeps left on the shared queue. Always
-  `:ok`: what went wrong is logged, and the next tick tries again.
+  the nightly artifact GC when the tick is aimed at (`:at`, default now) the
+  hour `:gc_hour`, and cancels the previous release's sweeps left on the
+  shared queue. Always `:ok`: what went wrong is logged, and the next tick
+  tries again.
   """
-  @spec tick(Oban.name(), String.t()) :: :ok
-  def tick(oban, queue) do
+  @spec tick(Oban.name(), String.t(), keyword()) :: :ok
+  def tick(oban, queue, opts \\ []) do
+    at = Keyword.get_lazy(opts, :at, &DateTime.utc_now/0)
     queue_sweep(oban, queue)
+    if at.hour == Keyword.get(opts, :gc_hour, @default_gc_hour), do: queue_gc(oban, queue)
     cancel_legacy(oban)
   end
 
@@ -144,6 +156,27 @@ defmodule Portal.Oban.NodeSweep do
   rescue
     exception ->
       Logger.error("#{queue}: could not queue this hour's sweep: #{Exception.message(exception)}")
+  end
+
+  defp queue_gc(oban, queue) do
+    case Oban.insert(oban, ArtifactGc.new(%{}, queue: queue)) do
+      {:ok, %Job{conflict?: true} = last} ->
+        Logger.warning(
+          "#{queue}: no artifact gc queued tonight, the last one (job #{last.id}) " <>
+            "is still #{last.state}"
+        )
+
+      {:ok, _job} ->
+        :ok
+
+      {:error, reason} ->
+        Logger.error("#{queue}: could not queue tonight's artifact gc: #{inspect(reason)}")
+    end
+  rescue
+    exception ->
+      Logger.error(
+        "#{queue}: could not queue tonight's artifact gc: #{Exception.message(exception)}"
+      )
   end
 
   defp cancel_legacy(oban) do

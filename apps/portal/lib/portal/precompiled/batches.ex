@@ -330,12 +330,15 @@ defmodule Portal.Precompiled.Batches do
   defp remembered(name, fingerprint) do
     with [{^name, ^fingerprint, sha, absent}] <- :ets.lookup(@memo, name),
          false <- Enum.any?(absent, &ArtifactStore.present?/1),
-         true <- sha == nil or Manifests.intact?(sha) do
+         true <- sha == nil or reusable?(sha) do
       {:ok, sha}
     else
       _ -> :render
     end
   end
+
+  # Refreshed like a stored manifest, so the GC keeps it until this batch names it.
+  defp reusable?(sha), do: Manifests.intact?(sha) and ArtifactStore.reuse?(sha)
 
   # Renders and stores each package in `Portal.Precompiled.Lanes`, by the
   # size the newest batch named its manifest at: a render's memory grows

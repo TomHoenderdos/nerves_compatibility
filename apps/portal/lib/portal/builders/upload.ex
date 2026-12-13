@@ -52,7 +52,11 @@ defmodule Portal.Builders.Upload do
     uuid
   end
 
-  @doc "The shas of `shas` neither the store nor this lease's uploads already hold."
+  @doc """
+  The shas of `shas` neither the store nor this lease's uploads already hold.
+  A blob the store holds is refreshed (`ArtifactStore.reuse?/1`): the agent
+  skips its upload, and the ingest that relies on it can come hours later.
+  """
   @spec missing(String.t(), term()) :: {:ok, [String.t()]} | {:error, :too_many | :invalid_sha}
   def missing(lease_id, shas) when is_list(shas) do
     cond do
@@ -66,7 +70,7 @@ defmodule Portal.Builders.Upload do
         {:ok,
          shas
          |> Enum.uniq()
-         |> Enum.reject(&(ArtifactStore.present?(&1) or local_file?(lease_id, &1)))}
+         |> Enum.reject(&(ArtifactStore.reuse?(&1) or local_file?(lease_id, &1)))}
     end
   end
 

@@ -71,7 +71,9 @@ config :portal, Oban,
     # leader, with one queue for every node, and the sweep then ran on
     # whichever builder fetched it. A node without a node queue (the web
     # host) starts nothing.
-    {Portal.Oban.NodeSweep, minute: 23},
+    # The 02:23 UTC tick also queues the node's nightly
+    # `Portal.Workers.ArtifactGc`, ahead of the web host's at 04:26.
+    {Portal.Oban.NodeSweep, minute: 23, gc_hour: 2},
     {Oban.Plugins.Cron,
      crontab: [
        # Daily, well off the hour and off the :23 sweep. Retention deletes
@@ -108,6 +110,11 @@ config :portal, Oban,
        # the slot the batch above signs on, so it runs off the 15-minute
        # marks and stops after 1,000 rows or five minutes a night.
        {"8 4 * * *", Portal.Workers.BatchRetention},
+       # Daily at 04:26 UTC, after every builder's 02:23 run: collect the web
+       # host's artifact store (`Portal.Workers.ArtifactGc`). Carries `:remote`,
+       # which only the web host runs, not `:maintenance`: a run takes up to
+       # two hours and must not hold that single slot.
+       {"26 4 * * *", Portal.Workers.ArtifactGc},
        # Every 15 minutes, at :02/:17/:32/:47, minutes no other entry here uses:
        # enqueue the pure-BEAM package versions still missing a build on each
        # configured toolchain (`Portal.Toolchains`), up to `max_per_run`. The

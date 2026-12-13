@@ -170,6 +170,27 @@ if portal_available? do
     config :portal, :artifact_store, path: store
   end
 
+  # The nightly artifact store GC (`Portal.Workers.ArtifactGc`): `on` (the
+  # default), `dry_run` (logs what would go, removes nothing) or `off`; and how
+  # many days a blob must have gone unused before it can go (default 2).
+  artifact_gc_mode =
+    case System.get_env("NCC_ARTIFACT_GC", "on") do
+      "on" -> :on
+      "dry_run" -> :dry_run
+      "off" -> :off
+      other -> raise "NCC_ARTIFACT_GC must be on, dry_run or off, got: #{inspect(other)}"
+    end
+
+  artifact_gc_min_age_days =
+    case Integer.parse(System.get_env("NCC_ARTIFACT_GC_MIN_AGE_DAYS", "2")) do
+      {days, ""} when days >= 1 -> days
+      _ -> raise "NCC_ARTIFACT_GC_MIN_AGE_DAYS must be a whole number of days, 1 or more"
+    end
+
+  config :portal, Portal.ArtifactStore.Gc,
+    mode: artifact_gc_mode,
+    min_age_days: artifact_gc_min_age_days
+
   # One path, or several separated by commas; Portal.Precompiled.Keys
   # splits it when the keys are read (nothing of the portal is loaded yet here).
   config :portal, :precompiled_signing, key_paths: System.get_env("PRECOMPILED_SIGNING_KEY")

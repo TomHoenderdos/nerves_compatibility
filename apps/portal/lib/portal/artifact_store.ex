@@ -3,8 +3,15 @@ defmodule Portal.ArtifactStore do
   Content-addressed blob store on disk. Blobs are named by their SHA256 hash;
   the database (`Portal.Catalog.Artifact`) holds only metadata pointing here.
 
-  Serving blobs over HTTP is Phase 5 — this module only stores them.
+  A blob's mtime means "last relied on": `put/2` publishes a fresh file or
+  refreshes the one it reuses, and every other path that reuses a stored blob
+  goes through `reuse?/1`. `Portal.ArtifactStore.Gc` removes only blobs no
+  membership, manifest ref or system table names that nobody relied on for
+  `min_age`, so a blob about to be referenced is never old.
   """
+
+  require Record
+  Record.defrecordp(:file_info, Record.extract(:file_info, from_lib: "kernel/include/file.hrl"))
 
   @doc "Configured root directory for the blob store."
   @spec path() :: Path.t()
@@ -38,9 +45,34 @@ defmodule Portal.ArtifactStore do
   def valid_sha256?(_), do: false
 
   @doc """
+  Marks a stored blob as relied on now by setting its mtime. Never creates
+  the file: a blob that is gone is `{:error, :enoent}`.
+  """
+  @spec refresh(String.t()) :: :ok | {:error, term()}
+  def refresh(sha256) do
+    if valid_sha256?(sha256), do: refresh_path(blob_path(sha256)), else: {:error, :invalid_sha256}
+  end
+
+  @doc """
+  Whether a stored blob can be reused (`present?/1`), refreshing it when it
+  can. A refresh the filesystem refuses (a blob another user owns) still
+  reuses it; a blob gone by then does not.
+  """
+  @spec reuse?(String.t()) :: boolean()
+  def reuse?(sha256), do: present?(sha256) and refresh(sha256) != {:error, :enoent}
+
+  # The path is the store joined with a validated digest.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp refresh_path(path) do
+    now = System.os_time(:second)
+    :file.write_file_info(path, file_info(atime: now, mtime: now), [{:time, :posix}])
+  end
+
+  @doc """
   Move a content-addressed file from `source_path` into the store under
   `sha256`. Bytes are copied to a private staging file, verified, then atomically
-  published. Retries with an already moved source verify the stored blob.
+  published. Retries with an already moved source verify the stored blob and
+  refresh its mtime; a blob that is gone by then is `{:error, :source_missing}`.
   A digest mismatch returns `{:error, :checksum_mismatch}`.
 
   Returns `{:ok, %{sha256:, disk_path:, byte_size:}}` or `{:error, reason}`.
@@ -67,12 +99,34 @@ defmodule Portal.ArtifactStore do
         publish(sha256, source_path, dest)
 
       File.regular?(dest) ->
-        with :ok <- verify_digest(dest, sha256) do
-          {:ok, %{sha256: sha256, disk_path: dest, byte_size: file_size(dest)}}
-        end
+        reuse(sha256, dest)
 
       true ->
         {:error, :source_missing}
+    end
+  end
+
+  # Refresh before verifying: a GC that renamed the blob away after this
+  # refresh sees the new mtime and renames it back, so one retry covers the
+  # instant it is not under its name.
+  defp reuse(sha256, dest) do
+    with refreshed when refreshed != {:error, :enoent} <- refresh_path(dest),
+         :ok <- verify_reused(dest, sha256) do
+      {:ok, %{sha256: sha256, disk_path: dest, byte_size: file_size(dest)}}
+    else
+      {:error, :enoent} -> {:error, :source_missing}
+      other -> other
+    end
+  end
+
+  defp verify_reused(dest, sha256) do
+    case verify_digest(dest, sha256) do
+      {:error, :enoent} ->
+        Process.sleep(50)
+        verify_digest(dest, sha256)
+
+      other ->
+        other
     end
   end
 

@@ -6,7 +6,7 @@ defmodule Portal.Oban.NodeSweepTest do
 
   alias Portal.NodeQueue
   alias Portal.Oban.NodeSweep
-  alias Portal.Workers.Sweep
+  alias Portal.Workers.{ArtifactGc, Sweep}
 
   defp conf(queues), do: %{Oban.Config.new(repo: Portal.Repo) | queues: queues}
 
@@ -51,6 +51,8 @@ defmodule Portal.Oban.NodeSweepTest do
       assert {:error, _} = NodeSweep.validate(minute: 60)
       assert {:error, _} = NodeSweep.validate(minute: "23")
       assert {:error, _} = NodeSweep.validate(hour: 1)
+      assert NodeSweep.validate(gc_hour: 2) == :ok
+      assert {:error, _} = NodeSweep.validate(gc_hour: 24)
     end
   end
 
@@ -97,6 +99,27 @@ defmodule Portal.Oban.NodeSweepTest do
     test "queues this hour's sweep on the node's queue" do
       assert :ok = NodeSweep.tick(Oban, "node_a")
       assert [%{queue: "node_a", args: %{}}] = all_enqueued(worker: Sweep)
+    end
+
+    test "queues the nightly artifact gc on the node's queue only at the gc hour" do
+      assert :ok = NodeSweep.tick(Oban, "node_a", at: ~U[2026-11-17 03:23:00Z], gc_hour: 2)
+      assert [] = all_enqueued(worker: ArtifactGc)
+
+      assert :ok = NodeSweep.tick(Oban, "node_a", at: ~U[2026-11-17 02:23:00Z], gc_hour: 2)
+      assert [%{queue: "node_a"}] = all_enqueued(worker: ArtifactGc)
+    end
+
+    test "skips the artifact gc, with a warning, while the last one is incomplete" do
+      {:ok, last} = Oban.insert(ArtifactGc.new(%{}, queue: "node_a"))
+      set!(last, state: "executing", attempted_at: DateTime.utc_now())
+
+      log =
+        capture_log(fn ->
+          assert :ok = NodeSweep.tick(Oban, "node_a", at: ~U[2026-11-17 02:23:00Z], gc_hour: 2)
+        end)
+
+      assert [_one] = Repo.all(where(Oban.Job, worker: "Portal.Workers.ArtifactGc"))
+      assert log =~ "#{last.id}"
     end
 
     # Unique over its incomplete states: the last hour's sweep still waiting

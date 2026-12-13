@@ -100,8 +100,9 @@ instead of the redirect. Clients never request it.
 ## 5. Why nothing here needs purging or eviction
 
 A SHA256 path never changes meaning, so neither the CDN nor the portal's own
-disk housekeeping (`Portal.Workers.Sweep`) ever has to evict a manifest or
-file blob on the strength of a newer batch existing:
+disk housekeeping (`Portal.Workers.Sweep`, `Portal.Workers.ArtifactGc`) ever
+has to evict a manifest or file blob on the strength of a newer batch
+existing:
 
 - **Withdrawn manifests stay servable by sha.** When a build is withdrawn,
   the next batch simply stops naming its manifest sha in `manifests`; the
@@ -116,16 +117,23 @@ file blob on the strength of a newer batch existing:
   its 24-hour freshness bound) batch legitimately stays fetchable, which is
   exactly the property that makes serving it safe to leave to the CDN's
   normal one-year cache instead of trying to invalidate it.
-- **The portal never evicts a manifest or file blob a batch named.**
-  `Portal.ArtifactStore` (the file blob store) has no eviction path at all,
-  and `Portal.Workers.Sweep`, the host's disk-reclaiming worker, never
-  touches it either — Sweep only reclaims build scratch directories, the
+- **The portal evicts only blobs it already refuses to serve.**
+  `Portal.ArtifactStore` (the file blob store) is collected nightly on every
+  node (`Portal.Workers.ArtifactGc`), but only of blobs the origin already
+  answers `404` for: no `catalog_artifact_memberships` row (the gate of
+  `/files/<sha256>`), no `precompiled_manifest_refs` row (the gate of the
+  by-sha manifests, which are never deleted) and no system table names it,
+  and unused for 2 days, longer than a batch's 24-hour freshness. Mostly
+  these are the dependency blobs ingestion stores beside a package's own
+  files. A manifest a batch named is never one of them; a file is one only
+  once the origin already refuses it, which a CDN copy can outlive (the
+  bullet above). `Portal.Workers.Sweep`, the host's disk-reclaiming worker, does not
+  touch the store either — Sweep only reclaims build scratch directories, the
   dependency build cache, the Hex cache and the Nerves cache, all of which
-  are rebuildable working storage, never the published artifact or manifest
-  stores. A CDN or mirror in front of this API must hold to the same rule:
+  are rebuildable working storage. A CDN or mirror in front of this API must
   never evict a `/files/<sha256>`, `*/manifests/by-sha/<sha256>.json` or
-  `/systems/by-sha/<sha256>.json` object it has ever served, for the same reason the portal doesn't — an
-  older, still-fresh client's batch may still name it.
+  `/systems/by-sha/<sha256>.json` object it has ever served: an older,
+  still-fresh client's batch may still name it.
 - **Deleting old batches deletes no manifest.** The portal keeps signed
   batches for 7 days (`Portal.Workers.BatchRetention`, the newest always
   kept). The by-sha routes do not read the batches: they serve any sha a

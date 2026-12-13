@@ -66,7 +66,14 @@ defmodule Portal.Precompiled.Manifests do
   @spec store(binary()) :: {:ok, String.t()} | {:error, term()}
   def store(bytes) do
     sha = sha256(bytes)
-    if read(sha) == {:ok, bytes}, do: {:ok, sha}, else: put(sha, bytes)
+
+    # A reused blob is refreshed, so the GC keeps it until its batch names it.
+    with {:ok, ^bytes} <- read(sha),
+         true <- ArtifactStore.reuse?(sha) do
+      {:ok, sha}
+    else
+      _ -> put(sha, bytes)
+    end
   end
 
   @doc "The bytes stored under `sha`, only when they hash to it."

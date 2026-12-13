@@ -48,6 +48,11 @@ defmodule Portal.Catalog.ArtifactMembership do
   per-file manifests are deliberately stripped before persisting (see
   `Portal.Catalog.Ingestion.drop_file_manifests/1`), so there is nothing to
   publish them against and no way to reconstruct them for historical rows.
+
+  A blob without a membership is never served, so `Portal.ArtifactStore.Gc`
+  removes it, and its registry row, once nothing else names it and it has
+  gone unused for its minimum age (2 days). The `sha256` index answers its
+  per-batch "who references these" query.
   """
 
   use Ash.Resource,

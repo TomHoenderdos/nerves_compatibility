@@ -599,7 +599,7 @@ defmodule Portal.HostNative.Ingest do
         {:ok, %{sha256: sha, byte_size: size, disk_path: path}}
 
       _ ->
-        if ArtifactStore.present?(sha), do: {:ok, stored(sha)}, else: :missing
+        if ArtifactStore.reuse?(sha), do: {:ok, stored(sha)}, else: :missing
     end
   end
 

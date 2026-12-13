@@ -72,6 +72,47 @@ defmodule Portal.ArtifactStoreTest do
     assert {:ok, %{disk_path: ^dest}} = ArtifactStore.put(sha, source)
   end
 
+  # mtime is "last relied on" for `Portal.ArtifactStore.Gc`: a reuse must
+  # refresh it, and must never create a blob that is gone.
+  test "reusing a stored blob refreshes its mtime", %{dir: dir} do
+    source = Path.join(dir, "source")
+    File.write!(source, "reused")
+    sha = :crypto.hash(:sha256, "reused") |> Base.encode16(case: :lower)
+    assert {:ok, %{disk_path: dest}} = ArtifactStore.put(sha, source)
+    File.touch!(dest, System.os_time(:second) - 5 * 86_400)
+
+    assert {:ok, %{disk_path: ^dest}} = ArtifactStore.put(sha, source)
+    assert {:ok, %File.Stat{mtime: mtime}} = File.lstat(dest, time: :posix)
+    assert mtime >= System.os_time(:second) - 60
+  end
+
+  test "a reuse whose blob is gone is source_missing, and creates nothing", %{dir: dir} do
+    sha = :crypto.hash(:sha256, "gone") |> Base.encode16(case: :lower)
+    File.mkdir_p!(ArtifactStore.path())
+
+    assert {:error, :source_missing} = ArtifactStore.put(sha, Path.join(dir, "source"))
+    refute File.exists?(ArtifactStore.blob_path(sha))
+  end
+
+  test "refresh sets the mtime of a stored blob and never creates one" do
+    sha = :crypto.hash(:sha256, "refresh") |> Base.encode16(case: :lower)
+    File.mkdir_p!(ArtifactStore.path())
+
+    assert {:error, :enoent} = ArtifactStore.refresh(sha)
+    refute File.exists?(ArtifactStore.blob_path(sha))
+
+    File.write!(ArtifactStore.blob_path(sha), "refresh")
+    File.touch!(ArtifactStore.blob_path(sha), System.os_time(:second) - 5 * 86_400)
+    assert :ok = ArtifactStore.refresh(sha)
+
+    assert {:ok, %File.Stat{mtime: mtime}} =
+             File.lstat(ArtifactStore.blob_path(sha), time: :posix)
+
+    assert mtime >= System.os_time(:second) - 60
+
+    assert {:error, :invalid_sha256} = ArtifactStore.refresh("../x")
+  end
+
   test "a mismatched upload cannot replace an existing valid blob", %{dir: dir} do
     source = Path.join(dir, "source")
     sha = :crypto.hash(:sha256, "expected bytes") |> Base.encode16(case: :lower)

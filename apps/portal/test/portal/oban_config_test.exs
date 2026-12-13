@@ -68,6 +68,25 @@ defmodule Portal.ObanConfigTest do
              Portal.NodeQueue.name()
   end
 
+  # Every node collects its own store, builders before the web host whose
+  # mirror they feed, and Lifeline must not rescue a run still in its budget.
+  test "the artifact gc runs nightly on every node, builders first" do
+    {_mod, opts} = plugin(Portal.Oban.NodeSweep)
+    assert opts[:gc_hour] == 2
+
+    {_mod, cron} = plugin(Oban.Plugins.Cron)
+
+    assert {"26 4 * * *", Portal.Workers.ArtifactGc} =
+             Enum.find(cron[:crontab], &match?({_e, Portal.Workers.ArtifactGc}, &1))
+
+    # `:remote` runs only on the web host; `:maintenance` has one slot that a
+    # two-hour run would hold.
+    assert Portal.Workers.ArtifactGc.__opts__()[:queue] == :remote
+
+    {_mod, lifeline} = plugin(Oban.Plugins.Lifeline)
+    assert lifeline[:rescue_after] > Portal.ArtifactStore.Gc.budget_ms() + :timer.minutes(5)
+  end
+
   # No node runs the shared `:ingest` queue any more, so a job put there
   # would wait forever.
   test "no worker defaults to the shared ingest queue" do

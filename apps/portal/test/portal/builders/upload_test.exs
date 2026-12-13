@@ -119,6 +119,20 @@ defmodule Portal.Builders.UploadTest do
     assert {:error, :too_many} = Upload.missing(lease.id, [present, mine, wanted])
   end
 
+  # The agent skips a blob the store holds; the ingest relying on it may come
+  # hours later, so the store's copy must look used to the artifact GC.
+  test "missing refreshes the mtime of a blob the store holds", %{lease: lease} do
+    present = sha("held for later")
+    tmp = Path.join(System.tmp_dir!(), present)
+    File.write!(tmp, "held for later")
+    {:ok, %{disk_path: dest}} = ArtifactStore.put(present, tmp)
+    File.touch!(dest, System.os_time(:second) - 5 * 86_400)
+
+    assert {:ok, []} = Upload.missing(lease.id, [present])
+    assert {:ok, %File.Stat{mtime: mtime}} = File.lstat(dest, time: :posix)
+    assert mtime >= System.os_time(:second) - 60
+  end
+
   test "a bad sha is discarded, the batch is 422-shaped, the good entry stays", %{lease: lease} do
     good = sha("good bytes")
     bad = sha("something else")
