@@ -42,6 +42,7 @@ defmodule Portal.Test.FakeGcp do
           faults: %{},
           sign_calls: [],
           objects: %{},
+          metadata: %{},
           generation: 0
         }
       end)
@@ -118,6 +119,11 @@ defmodule Portal.Test.FakeGcp do
       nil -> {:error, :not_found}
     end
   end
+
+  @doc "The metadata a multipart upload gave `bucket/name` (`%{}` for a media upload), or nil."
+  @spec object_metadata(t(), String.t(), String.t()) :: map() | nil
+  def object_metadata(%{agent: agent}, bucket, name),
+    do: Agent.get(agent, &Map.get(&1.metadata, {bucket, name}))
 
   @doc """
   Writes `dir/sa.json`, a service-account key file whose fresh RSA-2048 key
@@ -283,11 +289,11 @@ defmodule Portal.Test.FakeGcp.Plug do
   defp route(conn, agent, "POST", "/upload/storage/v1/b/" <> rest, body, _fault) do
     with [bucket, "o"] <- String.split(rest, "/", parts: 2),
          true <- authorized?(conn, agent) || :unauthorized,
-         name when is_binary(name) <- conn.query_params["name"] do
+         {:ok, name, meta, body} <- upload_parts(conn, body) do
       bucket = URI.decode(bucket)
       match = conn.query_params["ifGenerationMatch"]
 
-      result = Agent.get_and_update(agent, &store(&1, bucket, name, match, body))
+      result = Agent.get_and_update(agent, &store(&1, bucket, name, match, body, meta))
 
       case result do
         {:ok, g} ->
@@ -305,12 +311,45 @@ defmodule Portal.Test.FakeGcp.Plug do
   defp route(conn, _agent, _method, _path, _body, _fault),
     do: json(conn, 404, %{"error" => %{"code" => 404}})
 
-  defp store(s, bucket, name, match, body) do
+  defp store(s, bucket, name, match, body, meta) do
     if precondition_ok?(match, Map.get(s.objects, {bucket, name})) do
       g = s.generation + 1
-      {{:ok, g}, %{s | generation: g, objects: Map.put(s.objects, {bucket, name}, {g, body})}}
+
+      {{:ok, g},
+       %{
+         s
+         | generation: g,
+           objects: Map.put(s.objects, {bucket, name}, {g, body}),
+           metadata: Map.put(s.metadata, {bucket, name}, meta)
+       }}
     else
       {:precondition, s}
+    end
+  end
+
+  # A media upload names the object in the query; a multipart one in its
+  # first (JSON metadata) part, the bytes in the second.
+  defp upload_parts(conn, body) do
+    case conn.query_params["uploadType"] do
+      "multipart" ->
+        with [type] <- get_req_header(conn, "content-type"),
+             [_, boundary] <- Regex.run(~r/\Amultipart\/related; *boundary=([^;\s]+)\z/, type),
+             ["", meta_part, media_part, "--\r\n"] <-
+               String.split(body, "--" <> boundary),
+             [_, meta_json] <- String.split(meta_part, "\r\n\r\n", parts: 2),
+             [_, media] <- String.split(media_part, "\r\n\r\n", parts: 2),
+             {:ok, %{"name" => name} = meta} when is_binary(name) <-
+               JSON.decode(String.trim_trailing(meta_json, "\r\n")) do
+          {:ok, name, meta, String.replace_suffix(media, "\r\n", "")}
+        else
+          _ -> :bad_multipart
+        end
+
+      _ ->
+        case conn.query_params["name"] do
+          name when is_binary(name) -> {:ok, name, %{}, body}
+          _ -> :no_name
+        end
     end
   end
 

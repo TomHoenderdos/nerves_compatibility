@@ -2,7 +2,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   use ExUnit.Case, async: false
   import ExUnit.CaptureIO
   import Portal.PrecompiledTrust
-  alias Portal.Precompiled.{Crc32c, Envelope, PublicKey, SigningKeys}
+  alias Portal.Precompiled.{Crc32c, Envelope, PublicKey, Root, SigningKeys}
   alias Portal.Test.FakeGcp
 
   @script Path.expand("../../../../ops/precompiled-keylist/keylist.exs", __DIR__)
@@ -17,11 +17,13 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   @sign "projects/a/locations/l/keyRings/r/cryptoKeys/batch/cryptoKeyVersions/1"
   @sign_next "projects/a/locations/l/keyRings/r/cryptoKeys/batch/cryptoKeyVersions/2"
   @now ~U[2027-01-04 03:00:00Z]
+  @root_hex String.duplicate("ab", 32)
 
   setup do
     fake = FakeGcp.start()
     inter = FakeGcp.add_kms_key(fake, @inter, :p256)
     sign = FakeGcp.add_kms_key(fake, @sign, :p256)
+    next = FakeGcp.add_kms_key(fake, @inter_next, :p256)
 
     env = %{
       "KEYLIST_POLICY_BUCKET" => "pol",
@@ -31,7 +33,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       "KEYLIST_KMS_URL" => fake.base_url
     }
 
-    %{fake: fake, inter: inter, sign: sign, env: env}
+    %{fake: fake, inter: inter, next: next, sign: sign, env: env}
   end
 
   defp policy(c, over \\ %{}) do
@@ -39,7 +41,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       "intermediate" => [@inter],
       "previous_intermediate" => [],
       "keys" => [%{"kms" => @sign, "status" => "active"}],
-      "root_keyids" => ["aa", "bb"],
+      "root_keyids" => [@root_hex, c.inter.keyid, c.next.keyid],
       "validity_days" => 30,
       "allow_first_list" => true
     }
@@ -63,6 +65,38 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
 
     assert_received {:result, result}
     result
+  end
+
+  defp run_io(env, now) do
+    parent = self()
+
+    err =
+      capture_io(:stderr, fn ->
+        out = capture_io(fn -> send(parent, {:result, Keylist.run(env, now)}) end)
+        send(parent, {:out, out})
+      end)
+
+    assert_received {:result, result}
+    assert_received {:out, out}
+    {result, out, err}
+  end
+
+  defp active(name), do: %{"kms" => name, "status" => "active"}
+  defp revoked(key), do: %{"keyid" => key.keyid, "status" => "revoked"}
+
+  # A tiered root naming `inter` as its intermediate key, as the client and
+  # the portal read it.
+  defp recovery_root(inter, min) do
+    %{
+      version: 4,
+      expires: DateTime.add(@now, 300, :day),
+      root: [key(), key()],
+      root_threshold: 2,
+      intermediate: [inter],
+      min: min
+    }
+    |> tiered_root_payload()
+    |> JSON.decode!()
   end
 
   defp verify(body, key) do
@@ -125,8 +159,8 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   test "a create-only write of the bytes already there counts as written", c do
     {:ok, ep} = Keylist.endpoints(c.env)
     {:ok, token} = Keylist.token(ep)
-    assert :ok = Keylist.write(ep, token, "lists", "signing/9.json", "same", :create_only)
-    assert :ok = Keylist.write(ep, token, "lists", "signing/9.json", "same", :create_only)
+    assert {:ok, _} = Keylist.write(ep, token, "lists", "signing/9.json", "same", :create_only)
+    assert {:ok, _} = Keylist.write(ep, token, "lists", "signing/9.json", "same", :create_only)
 
     assert {:error, "signing/9.json exists"} =
              Keylist.write(ep, token, "lists", "signing/9.json", "other", :create_only)
@@ -185,11 +219,11 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
     _next = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
 
     for {over, why} <- [
-          {%{"keys" => [%{"kms" => @sign, "status" => "revoked"}]}, "no active"},
+          {%{"keys" => [revoked(c.sign)]}, "no active"},
           {%{"keys" => [%{"kms" => @sign_next, "status" => "active"}]}, "missing"},
           {%{
              "keys" => [%{"kms" => @sign, "status" => "active"}],
-             "root_keyids" => [c.sign.keyid]
+             "root_keyids" => [c.inter.keyid, c.sign.keyid]
            }, "root names"},
           {%{
              "keys" => [
@@ -209,7 +243,12 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
           {%{"keys" => [%{"kms" => "projects/a/../x", "status" => "active"}]}, "key version"},
           {%{"intermediate" => []}, "intermediate"},
           {%{"root_keyids" => []}, "root_keyids"},
-          {%{"allow_first_lists" => true}, "unknown field"}
+          {%{"allow_first_lists" => true}, "unknown field"},
+          {%{"min_version" => -1}, "min_version"},
+          {%{"min_version" => "5000"}, "min_version"},
+          {%{"previous_intermediate_public" => ["not a pem"]}, "previous_intermediate_public"},
+          {%{"previous_intermediate_public" => [%{"type" => "rsa", "public" => "AA"}]},
+           "previous_intermediate_public"}
         ] do
       policy(c, over)
       assert {:error, msg} = run(c.env, DateTime.add(@now, 1, :day))
@@ -228,7 +267,6 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   test "a previous intermediate key cannot be a signing key", c do
     policy(c)
     {:ok, 1} = run(c.env, @now)
-    FakeGcp.add_kms_key(c.fake, @inter_next, :p256)
 
     policy(c, %{
       "intermediate" => [@inter_next],
@@ -244,15 +282,11 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   end
 
   test "a revoked key is never active again", c do
-    policy(c, %{
-      "keys" => [
-        %{"kms" => @sign, "status" => "revoked"},
-        %{"kms" => @sign_next, "status" => "active"}
-      ]
-    })
-
     FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+    policy(c, %{"keys" => [active(@sign), active(@sign_next)]})
     {:ok, 1} = run(c.env, @now)
+    policy(c, %{"keys" => [revoked(c.sign), active(@sign_next)]})
+    {:ok, 2} = run(c.env, DateTime.add(@now, 1, :day))
 
     policy(c, %{
       "keys" => [
@@ -261,7 +295,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       ]
     })
 
-    assert {:error, msg} = run(c.env, DateTime.add(@now, 1, :day))
+    assert {:error, msg} = run(c.env, DateTime.add(@now, 2, :day))
     assert msg =~ "revoked"
     assert msg =~ c.sign.keyid
   end
@@ -289,18 +323,21 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
     c = %{
       c
       | fake: fake,
+        inter: inter,
         env:
-          Map.merge(
-            c.env,
+          c.env
+          |> Map.merge(
             Map.new(
               ~w(KEYLIST_METADATA_URL KEYLIST_STORAGE_URL KEYLIST_KMS_URL),
               &{&1, fake.base_url}
             )
           )
+          |> Map.put("KEYLIST_ALLOW_SOFTWARE", "1")
     }
 
     policy(c, %{"protection_level" => "SOFTWARE"})
-    assert {:ok, 1} = run(c.env, @now)
+    assert {{:ok, 1}, _out, err} = run_io(c.env, @now)
+    assert err =~ "warning: protection_level SOFTWARE"
     assert {:ok, _, [_]} = verify(latest(c), inter)
 
     FakeGcp.add_kms_key(fake, @sign_next, :p256)
@@ -332,7 +369,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
        c do
     policy(c)
     {:ok, 1} = run(c.env, @now)
-    next = FakeGcp.add_kms_key(c.fake, @inter_next, :p256)
+    next = c.next
     policy(c, %{"intermediate" => [@inter_next], "previous_intermediate" => [@inter]})
     assert {:ok, 2} = run(c.env, DateTime.add(@now, 1, :day))
     assert {:ok, _, [_]} = verify(latest(c), next)
@@ -342,7 +379,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   test "rotation: both intermediate keys sign a dual-signed list", c do
     policy(c)
     {:ok, 1} = run(c.env, @now)
-    next = FakeGcp.add_kms_key(c.fake, @inter_next, :p256)
+    next = c.next
     policy(c, %{"intermediate" => [@inter, @inter_next]})
     assert {:ok, 2} = run(c.env, DateTime.add(@now, 1, :day))
     assert {:ok, _, [_]} = verify(latest(c), next)
@@ -352,7 +389,6 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   test "without previous_intermediate the old key's list does not verify", c do
     policy(c)
     {:ok, 1} = run(c.env, @now)
-    FakeGcp.add_kms_key(c.fake, @inter_next, :p256)
     policy(c, %{"intermediate" => [@inter_next]})
 
     assert {:error, "the newest published list does not verify" <> _} =
@@ -434,7 +470,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   test "build/4 is pure and refuses an empty or a too-long validity" do
     key = p256_key()
     keys = [%{name: @sign, keyid: key.keyid, entry: entry(key), status: "active"}]
-    base = %{"root_keyids" => ["aa"], "validity_days" => 30, "allow_first_list" => true}
+    base = %{"root_keyids" => [@root_hex], "validity_days" => 30, "allow_first_list" => true}
     assert {:ok, payload, 1} = Keylist.build(base, nil, keys, @now)
     assert {:ok, ^payload, 1} = Keylist.build(base, nil, keys, @now)
     latest = %{"version" => 41, "keys" => %{key.keyid => %{"status" => "active"}}}
@@ -494,6 +530,267 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
     assert msg =~ "KEYLIST_POLICY_BUCKET"
   end
 
+  describe "revoked keys are named by keyid and never read from KMS" do
+    test "a revoked key whose KMS version no longer answers still re-signs", c do
+      s2 = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+      policy(c, %{"keys" => [active(@sign), active(@sign_next)]})
+      {:ok, 1} = run(c.env, @now)
+      # Disabled, then destroyed: KMS refuses its public key from now on.
+      FakeGcp.fail(c.fake, @sign <> "/publicKey", List.duplicate({:status, 400}, 5))
+      policy(c, %{"keys" => [revoked(c.sign), active(@sign_next)]})
+      assert {:ok, 2} = run(c.env, DateTime.add(@now, 7, :day))
+      assert {:ok, 3} = run(c.env, DateTime.add(@now, 14, :day))
+      {:ok, payload, _} = verify(latest(c), c.inter)
+      doc = JSON.decode!(payload)
+      assert doc["keys"][c.sign.keyid] == Map.put(entry(c.sign), "status", "revoked")
+      assert doc["keys"][s2.keyid]["status"] == "active"
+    end
+
+    test "a revoked entry needs the keyid of a key the newest list has", c do
+      policy(c, %{"keys" => [active(@sign), revoked(p256_key())]})
+      assert {:error, msg} = run(c.env, @now)
+      assert msg =~ "not in the newest list"
+
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+
+      for {keys, why} <- [
+            {[active(@sign_next), revoked(p256_key())], "not in the newest list"},
+            {[active(@sign_next), %{"kms" => @sign, "status" => "revoked"}], "by keyid"},
+            {[active(@sign_next), %{"keyid" => c.sign.keyid, "status" => "active"}], "by kms"},
+            {[active(@sign_next), %{"keyid" => "AB", "status" => "revoked"}], "keyid"}
+          ] do
+        policy(c, %{"keys" => keys})
+        assert {:error, msg} = run(c.env, DateTime.add(@now, 1, :day))
+        assert msg =~ why, "#{why}: #{msg}"
+      end
+    end
+  end
+
+  describe "recovery" do
+    test "min_version raises the next version; a lower one changes nothing", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      policy(c, %{"min_version" => 5000})
+      assert {:ok, 5000} = run(c.env, DateTime.add(@now, 1, :day))
+      assert {:ok, 5001} = run(c.env, DateTime.add(@now, 2, :day))
+      policy(c, %{"min_version" => 3})
+      assert {:ok, 5002} = run(c.env, DateTime.add(@now, 3, :day))
+    end
+
+    test "after a compromised intermediate key: its pinned public key checks the newest list, and clients accept the next",
+         c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      # Disabled at once: KMS no longer gives the compromised key's public key.
+      FakeGcp.fail(c.fake, @inter <> "/publicKey", List.duplicate({:status, 400}, 5))
+      floor = 1_000_000 + 1_000
+      pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, c.inter.public, :not_encrypted}])
+      recovery = %{"intermediate" => [@inter_next], "root_keyids" => [@root_hex, c.next.keyid]}
+
+      policy(c, Map.put(recovery, "min_version", floor))
+
+      assert {:error, "the newest published list does not verify" <> _} =
+               run(c.env, DateTime.add(@now, 1, :day))
+
+      policy(
+        c,
+        Map.merge(recovery, %{"min_version" => floor, "previous_intermediate_public" => [pem]})
+      )
+
+      assert {{:ok, ^floor}, _out, err} = run_io(c.env, DateTime.add(@now, 1, :day))
+      assert err =~ "previous_intermediate_public #{c.inter.keyid}"
+      assert {:error, _} = verify(latest(c), c.inter)
+
+      root = recovery_root(c.next, floor)
+      assert {:ok, list} = SigningKeys.verify(latest(c), root)
+      assert list.version >= Root.min_signing_keys_version(root)
+      assert Map.keys(SigningKeys.usable_keys(list, root)) == [c.sign.keyid]
+    end
+
+    test "after a break-glass list signed by the offline intermediate key: the job takes over",
+         c do
+      off = key()
+      local = p256_key()
+
+      bg =
+        list_envelope(
+          %{
+            version: 5000,
+            issued: @now,
+            expires: DateTime.add(@now, 30, :day),
+            keys: [{local, "active"}, {c.sign, "revoked"}]
+          },
+          [off]
+        )
+
+      FakeGcp.put_object(c.fake, "lists", "signing/5000.json", bg)
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", bg)
+      s_new = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+
+      policy(c, %{
+        "intermediate" => [@inter_next],
+        "previous_intermediate_public" => [entry(off)],
+        "keys" => [active(@sign_next), revoked(local), revoked(c.sign)],
+        "root_keyids" => [@root_hex, c.next.keyid, off.keyid],
+        "allow_first_list" => false
+      })
+
+      assert {{:ok, 5001}, _out, err} = run_io(c.env, DateTime.add(@now, 2, :day))
+      assert err =~ "previous_intermediate_public #{off.keyid}"
+      assert length(FakeGcp.sign_calls(c.fake)) == 1
+
+      root = recovery_root(c.next, 0)
+      assert {:ok, list} = SigningKeys.verify(latest(c), root)
+      assert Map.keys(SigningKeys.usable_keys(list, root)) == [s_new.keyid]
+      assert list.keys[local.keyid].status == "revoked"
+      assert list.keys[c.sign.keyid].status == "revoked"
+    end
+
+    test "a pinned public key never signs and never becomes a signing key", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      pinned = p256_key()
+
+      policy(c, %{
+        "previous_intermediate_public" => [
+          :public_key.pem_encode([{:SubjectPublicKeyInfo, pinned.public, :not_encrypted}])
+        ]
+      })
+
+      assert {:ok, 2} = run(c.env, DateTime.add(@now, 1, :day))
+      assert {:error, _} = verify(latest(c), pinned)
+      assert length(FakeGcp.sign_calls(c.fake)) == 2
+    end
+  end
+
+  describe "writes" do
+    test "latest.json is uploaded with Cache-Control no-store; numbered lists keep the default",
+         c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+
+      assert %{"cacheControl" => "no-store", "name" => "signing/latest.json"} =
+               FakeGcp.object_metadata(c.fake, "lists", "signing/latest.json")
+
+      meta = FakeGcp.object_metadata(c.fake, "lists", "signing/1.json")
+      assert meta["name"] == "signing/1.json"
+      refute Map.has_key?(meta, "cacheControl")
+    end
+
+    test "latest.json changed while the job ran: refused, the other writer's bytes stay", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      FakeGcp.fail(c.fake, ":asymmetricSign", [:drip])
+      task = Task.async(fn -> run(c.env, DateTime.add(@now, 7, :day)) end)
+      Process.sleep(500)
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", "another writer")
+      assert {:error, msg} = Task.await(task, 15_000)
+      assert msg =~ "changed"
+      assert latest(c) == "another writer"
+    end
+
+    test "a write against a stale generation is refused", c do
+      {:ok, ep} = Keylist.endpoints(c.env)
+      {:ok, token} = Keylist.token(ep)
+      FakeGcp.put_object(c.fake, "lists", "x.json", "old")
+
+      assert {:error, msg} =
+               Keylist.write(ep, token, "lists", "x.json", "new", {:generation, "999999"})
+
+      assert msg =~ "changed"
+      assert {:ok, "old"} = FakeGcp.get_object(c.fake, "lists", "x.json")
+    end
+
+    test "a numbered list one ahead of latest.json is checked, promoted, then the next is built",
+         c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+      {:ok, 2} = run(c.env, DateTime.add(@now, 7, :day))
+      two = latest(c)
+      # The run that wrote signing/2.json stopped before latest.json.
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", one)
+
+      assert {{:ok, 3}, out, _err} = run_io(c.env, DateTime.add(@now, 14, :day))
+      assert out =~ "promoted signing/2.json"
+      assert {:ok, ^two} = FakeGcp.get_object(c.fake, "lists", "signing/2.json")
+      {:ok, payload, _} = verify(latest(c), c.inter)
+      assert JSON.decode!(payload)["version"] == 3
+    end
+
+    test "a numbered list ahead of latest.json that fails a check is not promoted", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+
+      at = fn v, keys ->
+        %{version: v, issued: @now, expires: DateTime.add(@now, 30, :day), keys: keys}
+      end
+
+      for {body, why} <- [
+            {"taken", "signing/2.json"},
+            {list_envelope(at.(2, []), [c.inter]), "missing"},
+            {list_envelope(at.(7, [{c.sign, "active"}]), [c.inter]), "version"},
+            {list_envelope(at.(2, [{c.sign, "active"}]), [p256_key()]), "does not verify"},
+            {list_envelope(
+               %{at.(2, [{c.sign, "active"}]) | expires: DateTime.add(@now, 40, :day)},
+               [c.inter]
+             ), "35 days"}
+          ] do
+        FakeGcp.put_object(c.fake, "lists", "signing/2.json", body)
+        FakeGcp.put_object(c.fake, "lists", "signing/latest.json", one)
+        assert {:error, msg} = run(c.env, DateTime.add(@now, 7, :day))
+        assert msg =~ why, "#{why}: #{msg}"
+        assert latest(c) == one
+        assert {:error, :not_found} = FakeGcp.get_object(c.fake, "lists", "signing/3.json")
+      end
+    end
+
+    test "two numbered lists ahead of latest.json: one promotion at most, then refused", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+      {:ok, 2} = run(c.env, DateTime.add(@now, 7, :day))
+      two = latest(c)
+      {:ok, 3} = run(c.env, DateTime.add(@now, 14, :day))
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", one)
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 21, :day))
+      assert msg =~ "signing/3.json exists"
+      assert latest(c) == two
+    end
+  end
+
+  describe "policy guards" do
+    test "each intermediate key must be in root_keyids; root_keyids are 64 lowercase hex", c do
+      for {roots, why} <- [
+            {[@root_hex], "#{c.inter.keyid} is not in root_keyids"},
+            {[String.upcase(c.inter.keyid)], "64 lowercase hex"},
+            {["aa", c.inter.keyid], "64 lowercase hex"}
+          ] do
+        policy(c, %{"root_keyids" => roots})
+        assert {:error, msg} = run(c.env, @now)
+        assert msg =~ why, "#{why}: #{msg}"
+      end
+
+      assert {:error, :not_found} = FakeGcp.get_object(c.fake, "lists", "signing/1.json")
+    end
+
+    test "protection_level SOFTWARE needs KEYLIST_ALLOW_SOFTWARE=1 in the job's env", c do
+      policy(c, %{"protection_level" => "SOFTWARE"})
+      assert {:error, "usage: " <> msg} = run(c.env, @now)
+      assert msg =~ "KEYLIST_ALLOW_SOFTWARE=1"
+
+      assert {:error, msg} = Keylist.endpoints(Map.put(c.env, "KEYLIST_ALLOW_SOFTWARE", "yes"))
+      assert msg =~ "KEYLIST_ALLOW_SOFTWARE"
+      # The env alone changes nothing for an HSM policy.
+      policy(c)
+      assert {{:ok, 1}, _, err} = run_io(Map.put(c.env, "KEYLIST_ALLOW_SOFTWARE", "1"), @now)
+      refute err =~ "SOFTWARE"
+    end
+  end
+
   describe "the script's exit codes" do
     @describetag timeout: 120_000
 
@@ -513,6 +810,10 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       policy(c, %{"validity_days" => 31})
       assert %{code: 1, out: out} = script(c.env)
       assert out =~ "refused: validity_days must be 1..30\n"
+
+      policy(c, %{"protection_level" => "SOFTWARE"})
+      assert %{code: 64, out: out} = script(c.env)
+      assert out =~ "usage: protection_level SOFTWARE needs KEYLIST_ALLOW_SOFTWARE=1"
 
       policy(c)
       FakeGcp.put_object(c.fake, "lists", "signing/latest.json", "{")

@@ -5,18 +5,21 @@
 #   elixir ops/precompiled-keylist/keylist.exs
 #
 # Env: KEYLIST_POLICY_BUCKET and KEYLIST_LISTS_BUCKET (required),
-# KEYLIST_POLICY_OBJECT (default signing-keys.json). Tests only:
+# KEYLIST_POLICY_OBJECT (default signing-keys.json), KEYLIST_ALLOW_SOFTWARE=1
+# (a staging job only: lets the policy name SOFTWARE keys). Tests only:
 # KEYLIST_METADATA_URL, KEYLIST_STORAGE_URL, KEYLIST_KMS_URL, each accepted
 # only as http://127.0.0.1:<port>. KEYLIST_LIB=1 loads the module without
 # running it.
 #
 # It reads the policy and the newest published list (signing/latest.json),
-# verifies that list under the policy's intermediate and previous
-# intermediate keys, builds the next list, has each intermediate key version
-# sign it in Cloud KMS, verifies every signature, then writes
-# signing/<version>.json (never overwritten) and signing/latest.json. Its
-# token comes from the metadata server. It prints keyids, versions and
-# statuses; never a token.
+# verifies that list under the policy's intermediate, previous intermediate
+# and pinned previous intermediate keys, promotes a numbered list one ahead
+# of latest.json that a stopped run left behind, builds the next list, has
+# each intermediate key version sign it in Cloud KMS, verifies every
+# signature, then writes signing/<version>.json (never overwritten) and
+# signing/latest.json (only over the generation it read). Its token comes
+# from the metadata server. It prints keyids, versions and statuses; never a
+# token. See README.md beside it for the policy.
 #
 # Exit codes: 0 a list written, 1 refused, 2 the newest published list does
 # not verify (alert), 64 usage.
@@ -26,14 +29,18 @@ defmodule Keylist do
   @max_bytes 65_536
   @max_keys 32
   @max_days 30
+  @max_list_seconds 35 * 86_400
   @max_signatures 16
   @max_sig_bytes 72
-  @spki_header Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
+  @max_version 9_223_372_036_854_775_807
+  @p256_header Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
+  @ed25519_header Base.decode16!("302A300506032B6570032100")
   @segment "[A-Za-z0-9_-]+"
   @kms_name Regex.compile!(
               "\\Aprojects/#{@segment}/locations/#{@segment}/keyRings/#{@segment}" <>
                 "/cryptoKeys/#{@segment}/cryptoKeyVersions/[0-9]+\\z"
             )
+  @keyid ~r/\A[0-9a-f]{64}\z/
   @bucket ~r/\A[a-z0-9][a-z0-9_.-]{1,220}[a-z0-9]\z/
   @object ~r/\A[A-Za-z0-9_.\/-]{1,256}\z/
   @loopback ~r/\Ahttp:\/\/127\.0\.0\.1:[0-9]{1,5}\z/
@@ -42,10 +49,12 @@ defmodule Keylist do
     {"KEYLIST_STORAGE_URL", :storage, "https://storage.googleapis.com"},
     {"KEYLIST_KMS_URL", :kms, "https://cloudkms.googleapis.com"}
   ]
-  @fields ~w(intermediate previous_intermediate keys root_keyids validity_days allow_first_list protection_level)
+  @fields ~w(intermediate previous_intermediate previous_intermediate_public keys root_keyids
+             validity_days allow_first_list protection_level min_version)
   @levels ~w(HSM SOFTWARE)
   @statuses ~w(active revoked)
   @backoffs [1_000, 4_000]
+  @latest "signing/latest.json"
   @no_first "no published list (signing/latest.json); allow_first_list is for the first list only"
 
   def main(argv) do
@@ -68,6 +77,8 @@ defmodule Keylist do
     System.halt(0)
   end
 
+  defp finish({:error, "usage: " <> why}), do: usage(why)
+
   defp finish({:error, "the newest published list does not verify" <> _ = why}) do
     IO.puts(:stderr, why)
     System.halt(2)
@@ -83,35 +94,45 @@ defmodule Keylist do
          :ok <- start_http(),
          {:ok, token} <- token(ep),
          {:ok, policy} <- read_policy(ep, token),
+         :ok <- software(ep, policy),
          {:ok, inter} <- public_keys(ep, token, policy, policy["intermediate"]),
+         :ok <- in_root(inter, policy),
          {:ok, prev} <- public_keys(ep, token, policy, policy["previous_intermediate"]),
-         {:ok, latest} <- read_latest(ep, token, policy, inter ++ prev),
-         {:ok, keys} <- signing_keys(ep, token, policy),
-         ids = Enum.map(inter ++ prev, & &1.keyid),
+         verifiers = inter ++ prev ++ policy.pinned,
+         {:ok, latest, gen} <- read_latest(ep, token, policy, verifiers),
+         {:ok, latest, gen} <- promote(ep, token, policy, verifiers, latest, gen),
+         {:ok, keys} <- signing_keys(ep, token, policy, latest),
+         ids = Enum.map(verifiers, & &1.keyid),
          {:ok, payload, version} <-
            build(Map.put(policy, :intermediate_keyids, ids), latest, keys, now),
          {:ok, signatures} <- sign_all(ep, token, inter, payload),
          body = encode(%{"payload" => b64url(payload), "signatures" => signatures}),
          true <-
            byte_size(body) <= @max_bytes || {:error, "the list envelope exceeds 65,536 bytes"},
-         :ok <- write(ep, token, ep.lists_bucket, "signing/#{version}.json", body, :create_only),
-         :ok <- write(ep, token, ep.lists_bucket, "signing/latest.json", body, :replace) do
+         {:ok, _} <-
+           write(ep, token, ep.lists_bucket, "signing/#{version}.json", body, :create_only),
+         {:ok, _} <-
+           write(ep, token, ep.lists_bucket, @latest, body, {:generation, gen},
+             cache_control: "no-store"
+           ) do
       for k <- Enum.sort_by(keys, & &1.keyid), do: IO.puts("listed #{k.keyid} #{k.status}")
       {:ok, version}
     end
   end
 
-  @doc "Buckets, policy object and API base URLs from `env`."
+  @doc "Buckets, policy object, API base URLs and the SOFTWARE switch from `env`."
   def endpoints(env) do
     with {:ok, policy_bucket} <- bucket(env, "KEYLIST_POLICY_BUCKET"),
          {:ok, lists_bucket} <- bucket(env, "KEYLIST_LISTS_BUCKET"),
          {:ok, object} <- policy_object(env),
+         {:ok, software} <- allow_software(env),
          {:ok, urls} <- urls(env) do
       {:ok,
        Map.merge(urls, %{
          policy_bucket: policy_bucket,
          lists_bucket: lists_bucket,
-         policy_object: object
+         policy_object: object,
+         allow_software: software
        })}
     end
   end
@@ -129,11 +150,18 @@ defmodule Keylist do
   end
 
   defp policy_object(env) do
-    case Map.get(env, "KEYLIST_POLICY_OBJECT", "signing-keys.json") do
-      o ->
-        if o =~ @object and not String.contains?(o, ".."),
-          do: {:ok, o},
-          else: {:error, "KEYLIST_POLICY_OBJECT is not an object name"}
+    o = Map.get(env, "KEYLIST_POLICY_OBJECT", "signing-keys.json")
+
+    if o =~ @object and not String.contains?(o, ".."),
+      do: {:ok, o},
+      else: {:error, "KEYLIST_POLICY_OBJECT is not an object name"}
+  end
+
+  defp allow_software(env) do
+    case Map.get(env, "KEYLIST_ALLOW_SOFTWARE") do
+      nil -> {:ok, false}
+      "1" -> {:ok, true}
+      _ -> {:error, "KEYLIST_ALLOW_SOFTWARE must be 1 or unset"}
     end
   end
 
@@ -153,18 +181,30 @@ defmodule Keylist do
     end)
   end
 
+  # The policy alone cannot lower the tier: the job's own env must agree.
+  defp software(ep, %{"protection_level" => "SOFTWARE"}) do
+    if ep.allow_software do
+      IO.puts(:stderr, "warning: protection_level SOFTWARE: keys outside an HSM, staging only")
+      :ok
+    else
+      {:error, "usage: protection_level SOFTWARE needs KEYLIST_ALLOW_SOFTWARE=1"}
+    end
+  end
+
+  defp software(_ep, _policy), do: :ok
+
   @doc "The job's access token, from the metadata server."
   def token(ep) do
     url = ep.metadata <> "/computeMetadata/v1/instance/service-accounts/default/token"
 
     case request(:get, url, [{~c"metadata-flavor", ~c"Google"}]) do
-      {:ok, 200, body} ->
+      {:ok, 200, body, _} ->
         case decode(body) do
           {:ok, %{"access_token" => t}} when is_binary(t) and t != "" -> {:ok, t}
           _ -> {:error, "the metadata server gave no token"}
         end
 
-      {:ok, status, _} ->
+      {:ok, status, _, _} ->
         {:error, "the metadata server gave no token: HTTP #{status}"}
 
       {:error, why} ->
@@ -173,7 +213,7 @@ defmodule Keylist do
   end
 
   defp read_policy(ep, token) do
-    with {:ok, bytes} <-
+    with {:ok, bytes, _gen} <-
            get_object(ep, token, ep.policy_bucket, ep.policy_object) |> found("the policy"),
          true <- byte_size(bytes) <= @max_bytes || {:error, "the policy exceeds 65,536 bytes"},
          {:ok, doc} <- decode(bytes) |> or_error("the policy is not JSON") do
@@ -192,8 +232,10 @@ defmodule Keylist do
       Map.merge(
         %{
           "previous_intermediate" => [],
+          "previous_intermediate_public" => [],
           "allow_first_list" => false,
-          "protection_level" => "HSM"
+          "protection_level" => "HSM",
+          "min_version" => 0
         },
         p
       )
@@ -201,18 +243,20 @@ defmodule Keylist do
     with [] <- Map.keys(p) -- @fields,
          :ok <- names(p["intermediate"], "intermediate", 1),
          :ok <- names(p["previous_intermediate"], "previous_intermediate", 0),
+         {:ok, pinned} <- pinned(p["previous_intermediate_public"]),
          :ok <- policy_keys(p["keys"]),
-         true <-
-           (is_list(p["root_keyids"]) and p["root_keyids"] != [] and
-              Enum.all?(p["root_keyids"], &is_binary/1)) ||
-             {:error, "root_keyids must list the keyids the newest root names"},
+         :ok <- root_keyids(p["root_keyids"]),
          true <- valid_days?(p["validity_days"]) || {:error, "validity_days must be 1..30"},
          true <-
            is_boolean(p["allow_first_list"]) || {:error, "allow_first_list must be true or false"},
          true <-
            p["protection_level"] in @levels ||
-             {:error, "protection_level must be HSM or SOFTWARE"} do
-      {:ok, p}
+             {:error, "protection_level must be HSM or SOFTWARE"},
+         true <-
+           (is_integer(p["min_version"]) and p["min_version"] >= 0 and
+              p["min_version"] <= @max_version) ||
+             {:error, "min_version must be a non-negative integer"} do
+      {:ok, Map.put(p, :pinned, pinned)}
     else
       [field | _] -> {:error, "the policy has an unknown field: #{field}"}
       {:error, _} = e -> e
@@ -240,29 +284,129 @@ defmodule Keylist do
     end
   end
 
-  defp names(_list, field, _min), do: {:error, "#{field} must be a list of KMS key version names"}
+  defp names(_list, field, _min),
+    do: {:error, "#{field} must be a list of KMS key version names"}
+
+  # Public keys of intermediate keys KMS no longer serves (a compromised or
+  # offline one): they verify the newest published list and nothing else.
+  defp pinned(list) when is_list(list) and length(list) <= @max_signatures do
+    Enum.reduce_while(list, {:ok, []}, fn entry, {:ok, acc} ->
+      case pinned_key(entry) do
+        {:ok, k} ->
+          {:cont, {:ok, acc ++ [k]}}
+
+        :error ->
+          {:halt,
+           {:error, "previous_intermediate_public: an entry is not a P-256 or Ed25519 public key"}}
+      end
+    end)
+  end
+
+  defp pinned(_list),
+    do: {:error, "previous_intermediate_public must be a list of at most 16 public keys"}
+
+  defp pinned_key(pem) when is_binary(pem) do
+    case :public_key.pem_decode(pem) do
+      [{:SubjectPublicKeyInfo, <<@ed25519_header::binary, raw::binary-size(32)>>, _}] ->
+        verifier(%{"type" => "ed25519", "public" => b64url(raw)})
+
+      [{:SubjectPublicKeyInfo, der, _}] ->
+        verifier(%{"type" => "ecdsa-p256-sha256", "public" => b64url(der)})
+
+      _ ->
+        :error
+    end
+  rescue
+    _ -> :error
+  end
+
+  defp pinned_key(%{} = entry), do: verifier(entry)
+  defp pinned_key(_entry), do: :error
+
+  # A document key entry as a verifier, keyid by the conventions of both types.
+  defp verifier(%{"type" => "ecdsa-p256-sha256", "public" => pub}) when is_binary(pub) do
+    case Base.url_decode64(pub, padding: false) do
+      {:ok, <<@p256_header::binary, 4, _::binary-size(64)>> = der} ->
+        {:ok, %{keyid: hex(sha256(der)), alg: :p256, pub: binary_part(der, 26, 65)}}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp verifier(%{"type" => "ed25519", "public" => pub}) when is_binary(pub) do
+    case Base.url_decode64(pub, padding: false) do
+      {:ok, <<_::binary-size(32)>> = raw} ->
+        {:ok, %{keyid: hex(sha256(raw)), alg: :ed25519, pub: raw}}
+
+      _ ->
+        :error
+    end
+  end
+
+  defp verifier(_entry), do: :error
 
   defp policy_keys(keys) when is_list(keys) do
     cond do
-      length(keys) > @max_keys ->
-        {:error, "more than 32 keys"}
-
-      bad = Enum.find(keys, &(not (is_map(&1) and map_size(&1) == 2 and kms_name?(&1["kms"])))) ->
-        {:error, "keys: #{inspect(bad)} is not a KMS key version name with a status"}
-
-      bad = Enum.find(keys, &(&1["status"] not in @statuses)) ->
-        {:error, "#{bad["kms"]}: status must be active or revoked"}
-
-      length(Enum.uniq_by(keys, & &1["kms"])) != length(keys) ->
-        dup = keys |> Enum.map(& &1["kms"]) |> then(&(&1 -- Enum.uniq(&1))) |> hd()
-        {:error, "#{dup} is listed twice"}
-
-      true ->
-        :ok
+      length(keys) > @max_keys -> {:error, "more than 32 keys"}
+      true -> Enum.reduce_while(keys, :ok, &policy_key/2) |> unique(keys)
     end
   end
 
   defp policy_keys(_keys), do: {:error, "keys must be a list"}
+
+  # Active keys are read from KMS by name; revoked ones are named by keyid
+  # and copied from the newest list, since KMS stops serving a disabled key.
+  defp policy_key(%{"kms" => name, "status" => "active"} = k, :ok) when map_size(k) == 2 do
+    if kms_name?(name),
+      do: {:cont, :ok},
+      else: {:halt, {:error, "keys: #{inspect(name)} is not a KMS key version name"}}
+  end
+
+  defp policy_key(%{"keyid" => id, "status" => "revoked"} = k, :ok) when map_size(k) == 2 do
+    if is_binary(id) and id =~ @keyid,
+      do: {:cont, :ok},
+      else: {:halt, {:error, "keys: a revoked keyid must be 64 lowercase hex"}}
+  end
+
+  defp policy_key(%{"kms" => name, "status" => "revoked"}, :ok),
+    do: {:halt, {:error, "#{inspect(name)}: a revoked key is named by keyid, not read from KMS"}}
+
+  defp policy_key(%{"keyid" => id, "status" => "active"}, :ok),
+    do: {:halt, {:error, "#{inspect(id)}: an active key is named by kms"}}
+
+  defp policy_key(%{"status" => s} = k, :ok) when s not in @statuses,
+    do: {:halt, {:error, "#{inspect(k["kms"] || k["keyid"])}: status must be active or revoked"}}
+
+  defp policy_key(k, :ok),
+    do: {:halt, {:error, "keys: #{inspect(k)} is not a KMS key version name with a status"}}
+
+  defp unique(:ok, keys) do
+    names = for k <- keys, do: k["kms"] || k["keyid"]
+
+    case names -- Enum.uniq(names) do
+      [] -> :ok
+      [dup | _] -> {:error, "#{dup} is listed twice"}
+    end
+  end
+
+  defp unique(error, _keys), do: error
+
+  defp root_keyids([_ | _] = ids) do
+    if Enum.all?(ids, &(is_binary(&1) and &1 =~ @keyid)),
+      do: :ok,
+      else: {:error, "root_keyids must be keyids of 64 lowercase hex"}
+  end
+
+  defp root_keyids(_ids),
+    do: {:error, "root_keyids must list the keyids the newest root names"}
+
+  defp in_root(inter, policy) do
+    case Enum.find(inter, &(&1.keyid not in policy["root_keyids"])) do
+      nil -> :ok
+      k -> {:error, "intermediate key #{k.keyid} is not in root_keyids"}
+    end
+  end
 
   defp kms_name?(name), do: is_binary(name) and name =~ @kms_name
 
@@ -277,17 +421,35 @@ defmodule Keylist do
     end)
   end
 
-  defp signing_keys(ep, token, policy) do
-    with {:ok, found} <- public_keys(ep, token, policy, Enum.map(policy["keys"], & &1["kms"])) do
-      {:ok,
-       Enum.zip_with(found, policy["keys"], fn k, %{"status" => s} ->
-         %{name: k.name, keyid: k.keyid, entry: k.entry, status: s}
-       end)}
+  defp signing_keys(ep, token, policy, latest) do
+    old = if latest, do: latest["keys"], else: %{}
+
+    Enum.reduce_while(policy["keys"], {:ok, []}, fn k, {:ok, acc} ->
+      case signing_key(ep, token, policy, old, k) do
+        {:ok, key} -> {:cont, {:ok, acc ++ [key]}}
+        {:error, _} = e -> {:halt, e}
+      end
+    end)
+  end
+
+  defp signing_key(ep, token, policy, _old, %{"kms" => name, "status" => s}) do
+    with {:ok, k} <- public_key(ep, token, name, policy["protection_level"]) do
+      {:ok, %{name: name, keyid: k.keyid, entry: k.entry, status: s}}
+    end
+  end
+
+  defp signing_key(_ep, _token, _policy, old, %{"keyid" => id, "status" => "revoked"}) do
+    with %{"type" => type, "public" => pub} = e when is_map(e) <- Map.get(old, id),
+         {:ok, %{keyid: ^id}} <- verifier(e) do
+      {:ok, %{name: nil, keyid: id, entry: %{"type" => type, "public" => pub}, status: "revoked"}}
+    else
+      nil -> {:error, "#{id} is revoked in the policy but not in the newest list"}
+      _ -> {:error, "#{id}: the newest list's entry is not a valid key of that keyid"}
     end
   end
 
   defp public_key(ep, token, name, level) do
-    with {:ok, 200, body} <-
+    with {:ok, 200, body, _} <-
            request(:get, "#{ep.kms}/v1/#{name}/publicKey", auth(token))
            |> http("#{name}: publicKey"),
          {:ok, %{"pem" => pem} = reply} when is_binary(pem) <-
@@ -299,9 +461,9 @@ defmodule Keylist do
              {:error, "#{name} is not EC_SIGN_P256_SHA256 at #{level}"},
          true <- crc_ok?(pem, reply["pemCrc32c"], true) || {:error, "#{name}: PEM CRC32C differs"},
          {:ok, der, point} <- spki(pem) |> or_error("#{name}: not a P-256 public key") do
-      keyid = hex(:crypto.hash(:sha256, der))
+      keyid = hex(sha256(der))
       entry = %{"type" => "ecdsa-p256-sha256", "public" => b64url(der)}
-      {:ok, %{name: name, keyid: keyid, der: der, point: point, entry: entry}}
+      {:ok, %{name: name, keyid: keyid, alg: :p256, pub: point, entry: entry}}
     else
       {:error, why} when is_binary(why) -> {:error, why}
       _ -> {:error, "#{name}: malformed publicKey reply"}
@@ -310,10 +472,7 @@ defmodule Keylist do
 
   defp spki(pem) do
     case :public_key.pem_decode(pem) do
-      [
-        {:SubjectPublicKeyInfo, <<@spki_header::binary, 4, _::binary-size(64)>> = der,
-         :not_encrypted}
-      ] ->
+      [{:SubjectPublicKeyInfo, <<@p256_header::binary, 4, _::binary-size(64)>> = der, _}] ->
         {:ok, der, binary_part(der, 26, 65)}
 
       _ ->
@@ -324,14 +483,17 @@ defmodule Keylist do
   end
 
   defp read_latest(ep, token, policy, verifiers) do
-    case get_object(ep, token, ep.lists_bucket, "signing/latest.json") do
+    case get_object(ep, token, ep.lists_bucket, @latest) do
       {:error, :not_found} ->
-        if policy["allow_first_list"], do: {:ok, nil}, else: {:error, @no_first}
+        if policy["allow_first_list"], do: {:ok, nil, "0"}, else: {:error, @no_first}
 
       {:error, _} = e ->
         e
 
-      {:ok, bytes} ->
+      {:ok, _bytes, nil} ->
+        {:error, "reading #{@latest}: no generation in the reply"}
+
+      {:ok, bytes, gen} ->
         if policy["allow_first_list"],
           do:
             IO.puts(
@@ -340,13 +502,110 @@ defmodule Keylist do
             )
 
         case verify_list(bytes, verifiers) do
-          {:ok, doc} -> {:ok, doc}
-          {:error, why} -> {:error, "the newest published list does not verify: #{why}"}
+          {:ok, doc, signers} ->
+            log_pinned(signers, policy.pinned, @latest)
+            {:ok, doc, gen}
+
+          {:error, why} ->
+            {:error, "the newest published list does not verify: #{why}"}
         end
     end
   end
 
-  @doc "The payload of a list envelope one of `verifiers` signed over the list prefix."
+  defp log_pinned(signers, pinned, what) do
+    for %{keyid: id} <- pinned,
+        id in signers,
+        do: IO.puts(:stderr, "warning: used previous_intermediate_public #{id} to verify #{what}")
+  end
+
+  # A run that stopped between its two writes left signing/<n + 1>.json
+  # ahead of latest.json at n: checked as the job checks any list, it
+  # becomes latest.json. One step only; anything else stays refused.
+  defp promote(_ep, _token, _policy, _verifiers, nil, gen), do: {:ok, nil, gen}
+
+  defp promote(ep, token, policy, verifiers, latest, gen) do
+    next = latest["version"] + 1
+    name = "signing/#{next}.json"
+
+    case get_object(ep, token, ep.lists_bucket, name) do
+      {:error, :not_found} ->
+        {:ok, latest, gen}
+
+      {:error, _} = e ->
+        e
+
+      {:ok, bytes, _} ->
+        with {:ok, doc, signers} <-
+               verify_list(bytes, verifiers) |> prefix("it does not verify: "),
+             :ok <- successor(latest, doc, next),
+             {:ok, new_gen} <-
+               write(ep, token, ep.lists_bucket, @latest, bytes, {:generation, gen},
+                 cache_control: "no-store"
+               ) do
+          log_pinned(signers, policy.pinned, name)
+          IO.puts("promoted #{name} to #{@latest}")
+          {:ok, doc, new_gen}
+        else
+          {:error, why} -> {:error, "#{name} exists and cannot be promoted: #{why}"}
+        end
+    end
+  end
+
+  defp prefix({:error, why}, text), do: {:error, text <> why}
+  defp prefix(ok, _text), do: ok
+
+  defp successor(latest, doc, next) do
+    keys = for {id, e} <- doc["keys"], do: %{keyid: id, status: e["status"]}
+
+    with true <-
+           doc["version"] == next || {:error, "its version is #{doc["version"]}, not #{next}"},
+         {:ok, issued} <- instant(doc["issued"]),
+         {:ok, expires} <- instant(doc["expires"]),
+         seconds = DateTime.diff(expires, issued),
+         true <-
+           (seconds > 0 and seconds <= @max_list_seconds) ||
+             {:error, "it lasts more than 35 days"},
+         true <-
+           Enum.all?(keys, &(&1.status in @statuses)) ||
+             {:error, "a key's status is not active or revoked"},
+         :ok <- transition(latest["keys"], keys, "it") do
+      :ok
+    end
+  end
+
+  defp instant(s) when is_binary(s) do
+    case DateTime.from_iso8601(s) do
+      {:ok, dt, _} -> {:ok, dt}
+      _ -> {:error, "its dates are malformed"}
+    end
+  end
+
+  defp instant(_s), do: {:error, "its dates are malformed"}
+
+  # The rules between a list and the next: no revoked key active again, no
+  # key dropped.
+  defp transition(old, keys, what) do
+    ids = Enum.map(keys, & &1.keyid)
+
+    again =
+      Enum.find(keys, &(&1.status == "active" and get_in(old, [&1.keyid, "status"]) == "revoked"))
+
+    cond do
+      again ->
+        {:error, "a key the newest list marks revoked is active again: #{again.keyid}"}
+
+      dropped = Enum.min(Map.keys(old) -- ids, fn -> nil end) ->
+        {:error, "a key the newest list has is missing from #{what}: #{dropped}"}
+
+      true ->
+        :ok
+    end
+  end
+
+  @doc """
+  The payload of a list envelope that one of `verifiers` signed over the list
+  prefix, and the keyids whose signatures verified.
+  """
   def verify_list(bytes, verifiers) do
     by_id = Map.new(verifiers, &{&1.keyid, &1})
 
@@ -355,16 +614,16 @@ defmodule Keylist do
            decode(bytes) |> or_error("malformed envelope"),
          true <- length(sigs) <= @max_signatures || {:error, "more than 16 signatures"},
          {:ok, payload} <- Base.url_decode64(p, padding: false) |> or_error("malformed payload"),
-         [_ | _] <-
+         [_ | _] = signers <-
            signed_by(@list_prefix <> payload, sigs, by_id) ||
              {:error, "no signature by an intermediate key"},
          {:ok, %{"version" => v, "keys" => keys} = doc}
-         when is_integer(v) and v >= 0 and is_map(keys) <-
+         when is_integer(v) and v >= 0 and v < @max_version and is_map(keys) <-
            decode(payload) |> or_error("malformed payload"),
          true <-
            Enum.all?(keys, fn {id, e} -> is_binary(id) and is_map(e) end) ||
              {:error, "malformed keys"} do
-      {:ok, doc}
+      {:ok, doc, signers}
     else
       {:error, why} -> {:error, why}
       _ -> {:error, "malformed list"}
@@ -377,25 +636,31 @@ defmodule Keylist do
           is_binary(id) and is_binary(s),
           k = Map.get(by_id, id),
           k != nil,
-          {:ok, der} <- [Base.url_decode64(s, padding: false)],
-          ecdsa_ok?(msg, der, k.point),
+          {:ok, sig} <- [Base.url_decode64(s, padding: false)],
+          sig_ok?(msg, sig, k),
           uniq: true,
           do: id
 
     if ids == [], do: nil, else: ids
   end
 
-  defp ecdsa_ok?(msg, der, point) do
+  defp sig_ok?(msg, der, %{alg: :p256, pub: point}) do
     byte_size(der) <= @max_sig_bytes and
       :crypto.verify(:ecdsa, :sha256, msg, der, [point, :secp256r1])
   rescue
     _ -> false
   end
 
+  defp sig_ok?(msg, sig, %{alg: :ed25519, pub: raw}) do
+    byte_size(sig) == 64 and :crypto.verify(:eddsa, :none, msg, sig, [raw, :ed25519])
+  rescue
+    _ -> false
+  end
+
   @doc """
   The next list's payload and version from the policy, the newest list's
-  payload (nil: none) and the policy keys (`%{name, keyid, entry, status}`).
-  Pure.
+  payload (nil: none) and the policy keys (`%{name, keyid, entry, status}`;
+  `name` nil for a key copied from the newest list). Pure.
   """
   def build(policy, latest, keys, now) do
     now = DateTime.truncate(now, :second)
@@ -424,13 +689,6 @@ defmodule Keylist do
       fn ->
         first(
           keys,
-          &MapSet.member?(root, &1.keyid),
-          &"the root names #{&1.keyid}; it cannot be a signing key"
-        )
-      end,
-      fn ->
-        first(
-          keys,
           &(MapSet.member?(inter_ids, &1.keyid) or MapSet.member?(inter_names, &1.name)),
           &"#{&1.keyid} is an intermediate key; it cannot be a signing key"
         )
@@ -438,21 +696,17 @@ defmodule Keylist do
       fn ->
         first(
           keys,
-          &(&1.status == "active" and get_in(old, [&1.keyid, "status"]) == "revoked"),
-          &"a key the newest list marks revoked is active again: #{&1.keyid}"
+          &MapSet.member?(root, &1.keyid),
+          &"the root names #{&1.keyid}; it cannot be a signing key"
         )
       end,
-      fn ->
-        first(
-          Enum.sort(Map.keys(old) -- ids),
-          &"a key the newest list has is missing from the policy: #{&1}"
-        )
-      end,
+      fn -> transition(old, keys, "the policy") end,
       fn -> Enum.any?(keys, &(&1.status == "active")) || "the policy has no active key" end
     ]
 
     with :ok <- run_checks(checks) do
-      version = if latest, do: latest["version"] + 1, else: 1
+      newest = if latest, do: latest["version"] + 1, else: 1
+      version = max(newest, policy["min_version"] || 0)
       payload = payload(version, now, DateTime.add(now, days * 86_400, :second), keys)
 
       if byte_size(payload) <= @max_bytes,
@@ -466,6 +720,7 @@ defmodule Keylist do
       case check.() do
         true -> {:cont, :ok}
         :ok -> {:cont, :ok}
+        {:error, why} -> {:halt, {:error, why}}
         why -> {:halt, {:error, why}}
       end
     end)
@@ -510,7 +765,7 @@ defmodule Keylist do
 
   defp sign_all(ep, token, inter, payload) do
     msg = @list_prefix <> payload
-    digest = :crypto.hash(:sha256, msg)
+    digest = sha256(msg)
 
     Enum.reduce_while(inter, {:ok, []}, fn k, {:ok, acc} ->
       case sign(ep, token, k, msg, digest) do
@@ -529,8 +784,9 @@ defmodule Keylist do
 
     url = "#{ep.kms}/v1/#{k.name}:asymmetricSign"
 
-    with {:ok, 200, reply} <-
-           request(:post, url, auth(token), body) |> http("#{k.name}: asymmetricSign"),
+    with {:ok, 200, reply, _} <-
+           request(:post, url, auth(token), {~c"application/json", body})
+           |> http("#{k.name}: asymmetricSign"),
          {:ok, %{"signature" => s64} = r} when is_binary(s64) <-
            decode(reply) |> or_error("#{k.name}: malformed asymmetricSign reply"),
          true <-
@@ -543,7 +799,7 @@ defmodule Keylist do
            crc_ok?(der, r["signatureCrc32c"], false) ||
              {:error, "#{k.name}: signature CRC32C differs"},
          true <-
-           ecdsa_ok?(msg, der, k.point) ||
+           sig_ok?(msg, der, k) ||
              {:error, "#{k.name}: the signature does not verify under its public key"} do
       {:ok, %{"keyid" => k.keyid, "sig" => b64url(der)}}
     else
@@ -552,27 +808,52 @@ defmodule Keylist do
     end
   end
 
-  @doc "Uploads `body` as `bucket/name`; `:create_only` never replaces another object."
-  def write(ep, token, bucket, name, body, mode) do
-    query =
-      "uploadType=media&name=#{enc(name)}" <>
-        if(mode == :create_only, do: "&ifGenerationMatch=0", else: "")
+  @doc """
+  Uploads `body` as `bucket/name` (a multipart upload, so it can carry
+  `opts[:cache_control]`): `:create_only` never replaces an object,
+  `{:generation, g}` replaces only generation `g` ("0": none yet). The new
+  generation, or an error.
+  """
+  def write(ep, token, bucket, name, body, mode, opts \\ []) do
+    boundary = "keylist-" <> hex(:crypto.strong_rand_bytes(16))
 
-    url = "#{ep.storage}/upload/storage/v1/b/#{bucket}/o?#{query}"
-    headers = auth(token)
+    meta =
+      %{"name" => name, "contentType" => "application/json"}
+      |> then(&if(c = opts[:cache_control], do: Map.put(&1, "cacheControl", c), else: &1))
 
-    case request(:post, url, headers, body) do
-      {:ok, 200, _} ->
-        :ok
+    multipart = [
+      "--#{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n",
+      encode(meta),
+      "\r\n--#{boundary}\r\nContent-Type: application/json\r\n\r\n",
+      body,
+      "\r\n--#{boundary}--\r\n"
+    ]
 
-      # A retried create may find its own first try's bytes.
-      {:ok, 412, _} when mode == :create_only ->
-        case get_object(ep, token, bucket, name) do
-          {:ok, ^body} -> :ok
-          _ -> {:error, "#{name} exists"}
+    match =
+      case mode do
+        :create_only -> "&ifGenerationMatch=0"
+        {:generation, g} -> "&ifGenerationMatch=#{enc(g)}"
+      end
+
+    url = "#{ep.storage}/upload/storage/v1/b/#{bucket}/o?uploadType=multipart#{match}"
+    type = String.to_charlist("multipart/related; boundary=#{boundary}")
+
+    case request(:post, url, auth(token), {type, IO.iodata_to_binary(multipart)}) do
+      {:ok, 200, reply, _} ->
+        case decode(reply) do
+          {:ok, %{"generation" => g}} when is_binary(g) -> {:ok, g}
+          _ -> {:error, "writing #{name}: no generation in the reply"}
         end
 
-      {:ok, status, _} ->
+      # A retried write may find its own first try's bytes.
+      {:ok, 412, _, _} ->
+        case {get_object(ep, token, bucket, name), mode} do
+          {{:ok, ^body, g}, _} -> {:ok, g}
+          {_, :create_only} -> {:error, "#{name} exists"}
+          _ -> {:error, "#{name} changed while the job ran"}
+        end
+
+      {:ok, status, _, _} ->
         {:error, "writing #{name}: HTTP #{status}"}
 
       {:error, why} ->
@@ -581,20 +862,25 @@ defmodule Keylist do
   end
 
   defp get_object(ep, token, bucket, name) do
-    case request(
-           :get,
-           "#{ep.storage}/storage/v1/b/#{bucket}/o/#{enc(name)}?alt=media",
-           auth(token)
-         ) do
-      {:ok, 200, body} -> {:ok, body}
-      {:ok, 404, _} -> {:error, :not_found}
-      {:ok, status, _} -> {:error, "reading #{name}: HTTP #{status}"}
+    url = "#{ep.storage}/storage/v1/b/#{bucket}/o/#{enc(name)}?alt=media"
+
+    case request(:get, url, auth(token)) do
+      {:ok, 200, body, headers} -> {:ok, body, header(headers, ~c"x-goog-generation")}
+      {:ok, 404, _, _} -> {:error, :not_found}
+      {:ok, status, _, _} -> {:error, "reading #{name}: HTTP #{status}"}
       {:error, why} -> {:error, "reading #{name}: #{why}"}
     end
   end
 
-  defp http({:ok, 200, _} = ok, _what), do: ok
-  defp http({:ok, status, _}, what), do: {:error, "#{what}: HTTP #{status}"}
+  defp header(headers, name) do
+    case List.keyfind(headers, name, 0) do
+      {_, value} -> to_string(value)
+      nil -> nil
+    end
+  end
+
+  defp http({:ok, 200, _, _} = ok, _what), do: ok
+  defp http({:ok, status, _, _}, what), do: {:error, "#{what}: HTTP #{status}"}
   defp http({:error, why}, what), do: {:error, "#{what}: #{why}"}
 
   defp auth(token), do: [{~c"authorization", String.to_charlist("Bearer " <> token)}]
@@ -617,7 +903,7 @@ defmodule Keylist do
 
   defp attempt(fun, backoffs) do
     case {fun.(), backoffs} do
-      {{:ok, status, _}, [pause | rest]} when status == 429 or status >= 500 ->
+      {{:ok, status, _, _}, [pause | rest]} when status == 429 or status >= 500 ->
         Process.sleep(pause)
         attempt(fun, rest)
 
@@ -632,13 +918,14 @@ defmodule Keylist do
 
   defp once(method, url, headers, body) do
     req =
-      if method == :post,
-        do: {String.to_charlist(url), headers, ~c"application/json", body},
-        else: {String.to_charlist(url), headers}
+      case body do
+        {type, bytes} -> {String.to_charlist(url), headers, type, bytes}
+        nil -> {String.to_charlist(url), headers}
+      end
 
     with {:ok, opts} <- http_options(url) do
       case :httpc.request(method, req, opts, body_format: :binary) do
-        {:ok, {{_, status, _}, _headers, reply}} -> {:ok, status, reply}
+        {:ok, {{_, status, _}, reply_headers, reply}} -> {:ok, status, reply, reply_headers}
         {:error, _} -> {:error, "transport error"}
       end
     end
@@ -654,7 +941,9 @@ defmodule Keylist do
        ssl: [
          verify: :verify_peer,
          cacerts: :public_key.cacerts_get(),
-         customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
+         customize_hostname_check: [
+           match_fun: :public_key.pkix_verify_hostname_match_fun(:https)
+         ]
        ]
      ]}
   rescue
@@ -682,6 +971,8 @@ defmodule Keylist do
   defp encode(term), do: IO.iodata_to_binary(:json.encode(term))
 
   defp b64url(bin), do: Base.url_encode64(bin, padding: false)
+
+  defp sha256(bin), do: :crypto.hash(:sha256, bin)
 
   defp hex(bin), do: Base.encode16(bin, case: :lower)
 
