@@ -1944,12 +1944,14 @@ within an hour and every fresh client at once. So the order is fixed:
 **A compromised intermediate key.** There is no transition root naming
 both keys:
 
-1. Disable the old key at once.
+1. Disable the old key at once, and pause the job's scheduler.
 2. Close the path the attacker used before you make a new key: read the
    cloud project's audit and admin logs for how the old key was used,
-   check its IAM, and point the job at a reviewed image by digest. Then
-   create the new intermediate key as a new key with a fresh grant to the
-   job, not as a new version under the grant the attacker may hold.
+   remove the job's grants on the old key, check the project's IAM, and
+   point the job at a reviewed image by digest. If the cause is unknown,
+   give the job a new service account, with every grant the old one had.
+   Then create the new intermediate key as a new key with a fresh grant to
+   the job, not as a new version under the grant the attacker may hold.
 3. Sign a root that names only the new key. Set `min_signing_keys_version`
    above the last honest list and, where possible, above every version the
    old key could have signed (the highest the audit log and the archive
@@ -1963,7 +1965,8 @@ both keys:
 5. Set the policy: `intermediate` the new key, `previous_intermediate_public`
    the old key's public key, `min_version` the root's floor, `root_keyids`
    the new root's keyids. Run the job, and deploy the root. Remove
-   `previous_intermediate_public` once the job has written a list.
+   `previous_intermediate_public` once the job has written a list, then
+   resume the scheduler.
 
 Warm clients miss for up to an hour, between the new root and the new list.
 That is accepted: a compromised key must not count for one more list. The
