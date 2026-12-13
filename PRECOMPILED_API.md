@@ -1889,8 +1889,10 @@ Portal.Precompiled.SigningKeys.store(File.read!("<list>"), root, DateTime.utc_no
 
 Pass the root whose intermediate role names the key that signed the list.
 When that is a root not yet served, pass that root: a store against the
-served root refuses a list its intermediate keys do not sign. The stored
-list is served once that root is.
+served root refuses a list its intermediate keys do not sign. The portal
+records the root a list was stored under, and the routine fetch under the
+older served root never refuses it. The stored list is served once that
+root is, with no second store.
 
 ### Rotating a signing key
 

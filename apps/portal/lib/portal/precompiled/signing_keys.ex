@@ -22,7 +22,9 @@ defmodule Portal.Precompiled.SigningKeys do
   they do not sign, of its version or higher, refused (`refused_at`); rows
   are never deleted, and `health/2` names refused and unsigned rows. So a
   row stored without a signature, whatever its version, never blocks an
-  honest list.
+  honest list. A row stored under a tiered root newer than the one a store
+  checks under (a list stored ahead for a root about to ship) is left
+  alone, and counts once that root is served.
 
   While the served root still has the legacy shape (a batch role, no
   intermediate role), a list is stored and served after every check but the
@@ -179,33 +181,43 @@ defmodule Portal.Precompiled.SigningKeys do
       if Root.shape(root) == :tiered, do: refuse_unsigned(list.version, root)
 
       # Refusals stand whatever the answer; only a failed insert undoes them.
-      case against(list, counted_row(root)) do
+      case against(list, counted_row(root), verified_under(root)) do
         {:error, {:not_stored, why}} -> Portal.Repo.rollback(why)
         answer -> answer
       end
     end
   end
 
+  defp verified_under(%{"version" => v} = root) when is_integer(v),
+    do: if(Root.shape(root) == :tiered, do: v)
+
+  defp verified_under(_root), do: nil
+
+  defp ahead?(%{root_version: v}, root), do: is_integer(v) and v > root["version"]
+
   defp unwrap({:ok, result}), do: result
   defp unwrap({:error, why}) when is_binary(why), do: {:error, why}
   defp unwrap({:error, other}), do: {:error, "signing key list not stored: #{one_line(other)}"}
 
-  defp against(list, nil), do: insert(list)
+  defp against(list, nil, under), do: insert(list, under)
 
-  defp against(list, %{version: v}) when list.version < v,
+  defp against(list, %{version: v}, _under) when list.version < v,
     do: {:error, "signing key list version #{list.version} is older than #{v}"}
 
-  defp against(list, %{version: v, payload: p}) when list.version == v and p == list.payload,
-    do: {:ok, :unchanged}
+  defp against(list, %{version: v, payload: p}, _under)
+       when list.version == v and p == list.payload,
+       do: {:ok, :unchanged}
 
-  defp against(list, %{version: v}) when list.version == v,
+  defp against(list, %{version: v}, _under) when list.version == v,
     do: {:error, "signing key list version #{v} conflicts with the stored one"}
 
-  defp against(list, _row), do: insert(list)
+  defp against(list, _row, under), do: insert(list, under)
 
   # Called only with a list the tiered root's intermediate keys sign.
   defp refuse_unsigned(version, root) do
-    for row <- rows_from(version), not match?({:ok, _}, verify(row.body, root)) do
+    for row <- rows_from(version),
+        not ahead?(row, root),
+        not match?({:ok, _}, verify(row.body, root)) do
       Logger.warning(
         "precompiled signing key list version #{row.version} refused: the served root's " <>
           "intermediate keys do not sign it"
@@ -250,14 +262,15 @@ defmodule Portal.Precompiled.SigningKeys do
   defp after?(a, b), do: DateTime.compare(a, b) == :gt
   defp iso(dt), do: DateTime.to_iso8601(dt)
 
-  defp insert(list) do
+  defp insert(list, root_version) do
     SigningKeyList
     |> Ash.Changeset.for_create(:create, %{
       version: list.version,
       issued_at: list.issued,
       expires_at: list.expires,
       body: list.body,
-      payload: list.payload
+      payload: list.payload,
+      root_version: root_version
     })
     |> Ash.create(domain: Portal.Precompiled)
     |> case do
@@ -363,15 +376,21 @@ defmodule Portal.Precompiled.SigningKeys do
       unsigned =
         for row <- rows_from(newer),
             not match?({:ok, _}, verify(row.body, root)),
-            do:
-              {:warning,
-               "stored signing key list version #{row.version} does not verify under root " <>
-                 "version #{root_version}'s intermediate keys"}
+            do: {:warning, unsigned_text(row, root, root_version)}
 
       refused ++ unsigned
     else
       []
     end
+  end
+
+  defp unsigned_text(row, root, root_version) do
+    if ahead?(row, root),
+      do:
+        "stored signing key list version #{row.version} waits for root version #{row.root_version}",
+      else:
+        "stored signing key list version #{row.version} does not verify under root " <>
+          "version #{root_version}'s intermediate keys"
   end
 
   defp counted_version(root) do

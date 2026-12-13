@@ -5,7 +5,9 @@ defmodule Portal.Precompiled.SigningKeyList do
   Rows are never deleted. Under a tiered served root, a row its intermediate
   keys do not sign gets `refused_at` once a list they sign arrives with a
   version at most the row's; a refused row never counts again. Versions are
-  unique among the rows not refused.
+  unique among the rows not refused. `root_version` is the tiered root a row
+  was verified under when stored; a store under an older root never refuses
+  it.
   """
   use Ash.Resource, domain: Portal.Precompiled, data_layer: AshPostgres.DataLayer
 
@@ -19,7 +21,7 @@ defmodule Portal.Precompiled.SigningKeyList do
     defaults([:read])
 
     create :create do
-      accept([:version, :issued_at, :expires_at, :body, :payload])
+      accept([:version, :issued_at, :expires_at, :body, :payload, :root_version])
     end
 
     update :refuse do
@@ -41,6 +43,7 @@ defmodule Portal.Precompiled.SigningKeyList do
     attribute(:body, :binary, allow_nil?: false, public?: true)
     attribute(:payload, :binary, allow_nil?: false, public?: true)
     attribute(:refused_at, :utc_datetime_usec, allow_nil?: true, public?: true)
+    attribute(:root_version, :integer, allow_nil?: true, public?: true)
     create_timestamp(:inserted_at)
   end
 end

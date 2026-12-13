@@ -325,6 +325,64 @@ defmodule Portal.Precompiled.SigningKeysTest do
           do: row.version
     end
 
+    defp tiered_root(c, version, intermediate) do
+      env =
+        tiered_root_envelope(
+          %{
+            version: version,
+            expires: DateTime.add(c.now, 300, :day),
+            root: [c.ra, c.rb],
+            root_threshold: 2,
+            intermediate: [intermediate],
+            min: 1
+          },
+          [c.ra, c.rb]
+        )
+
+      {:ok, root, _} = Portal.Precompiled.Root.verify_self(env)
+      root
+    end
+
+    test "a list stored for a root not yet served survives the routine fetch and counts once that root is",
+         c do
+      i_off = key()
+      next = tiered_root(c, 2, i_off)
+      honest = list_envelope(spec(c), [c.i1])
+      bg = list_envelope(spec(c, %{version: 4, keys: [{p256_key(), "active"}]}), [i_off])
+      {:ok, :stored} = SigningKeys.store(honest, c.root, c.now)
+      assert {:ok, :stored} = SigningKeys.store(bg, next, c.now)
+
+      # The 15-minute fetch: the unchanged list, then a newer one.
+      assert {:ok, :unchanged} = SigningKeys.store(honest, c.root, c.now)
+      warnings = for {:warning, w} <- SigningKeys.health(c.root, 1), do: w
+      assert ["stored signing key list version 4 waits for root version 2"] = warnings
+
+      newer = list_envelope(spec(c, %{version: 5}), [c.i1])
+      assert {:ok, :stored} = SigningKeys.store(newer, c.root, c.now)
+      assert refused_versions() == []
+      assert {:ok, %SigningKeyList{body: ^newer}} = SigningKeys.served(c.root, c.now)
+
+      # Root version 2 is deployed: no second store.
+      assert {:ok, %SigningKeyList{body: ^bg}} = SigningKeys.served(next, c.now)
+    end
+
+    test "a row stored under a root of the served version, or a legacy one, is refused as before",
+         c do
+      legacy = put_in(legacy_root(c)["version"], 2)
+
+      {:ok, :stored} =
+        SigningKeys.store(list_envelope(spec(c, %{version: 8}), [p256_key()]), legacy, c.now)
+
+      other = p256_key()
+      same = tiered_root(c, 1, other)
+
+      {:ok, :stored} =
+        SigningKeys.store(list_envelope(spec(c, %{version: 9}), [other]), same, c.now)
+
+      assert {:ok, :stored} = SigningKeys.store(list_envelope(spec(c), [c.i1]), c.root, c.now)
+      assert Enum.sort(refused_versions()) == [8, 9]
+    end
+
     test "a list pinned at 2^63 - 1 in migration mode gives way to the first honest list", c do
       bogus = list_envelope(spec(c, %{version: @max_version}), [p256_key()])
       assert {:ok, :stored} = SigningKeys.store(bogus, legacy_root(c), c.now)
