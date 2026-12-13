@@ -2033,7 +2033,7 @@ without checking it against the lists before it.
 | `PRECOMPILED_BREAK_GLASS` | `YYYY-MM-DD`; must be today's UTC date for the local key in `:prod`. Health is red while it is set |
 | `PRECOMPILED_KMS_KEYS` | the Cloud KMS signing keys: a comma list of `<key version resource name>=<keyid>` |
 | `PRECOMPILED_KMS_CREDENTIAL` | the service-account credential file; default `$CREDENTIALS_DIRECTORY/precompiled-kms` (systemd `LoadCredential=precompiled-kms:<file>`) |
-| `PRECOMPILED_SIGNING_KEYS_URL` | the https URL of the published list |
+| `PRECOMPILED_SIGNING_KEYS_URL` | the https URL of the published list. Under a tiered root Health warns while it is unset or no fetch has succeeded for an hour |
 | `PRECOMPILED_ROOTS_DIR` | outside `:prod`: serve roots from this directory |
 
 Clients trust your chain only if they are configured with its version 1 as
