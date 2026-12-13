@@ -84,8 +84,14 @@ good. Plan new signing key versions with that in mind.
 
 ### Recovery
 
-- **A compromised intermediate key.** Disable its version, make a new one, and
-  sign a recovery root that names only the new key and raises
+- **A compromised intermediate key.** Disable its version at once and pause
+  the scheduler. Close the path the attacker used before you make a new key:
+  read the project's audit and admin logs for how the old key was used,
+  remove this job's grants on the old key, point the job at a reviewed image
+  by digest, and check the IAM (a new service account if the cause is
+  unknown). Then create the new intermediate key as a **new key** with a
+  fresh grant to the job, never a new version under the grant the attacker
+  may hold. Sign a recovery root that names only the new key and raises
   `min_signing_keys_version` above anything the old key could have signed.
   Then:
   1. Restore `signing/latest.json` from object versioning to the last list the
@@ -93,9 +99,10 @@ good. Plan new signing key versions with that in mind.
      signed after the compromise).
   2. Move aside every numbered list above that one (see below); a recovery run
      never promotes and stops at the first it finds.
-  3. Set `intermediate` to the new version, `previous_intermediate_public` to
-     the old key's public key (KMS no longer serves it), `min_version` to the
-     root's floor, and `root_keyids` to the recovery root's keyids. Run the job.
+  3. Set `intermediate` to the new key's version, `previous_intermediate_public`
+     to the old key's public key (KMS no longer serves it), `min_version` to the
+     root's floor, and `root_keyids` to the recovery root's keyids. Run the job,
+     then resume the scheduler.
 - **After a break-glass list** (signed offline by the offline intermediate key,
   with a local signing key): with a new KMS setup, set `intermediate` to the new
   version, `previous_intermediate_public` to the offline key's entry, list the
