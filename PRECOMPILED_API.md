@@ -164,11 +164,32 @@ manifest lists, so no verifying client ever asks for them.
 
 ### GET /api/precompiled/root.json
 
-Returns the newest signed root document: which keys may sign batches and
-roots, and the thresholds. The same bytes as `roots/{version}.json` of the
-highest version. See Trust.
+Returns the newest signed root document: which keys may sign roots, the
+signing key list and offline documents, and the thresholds. The same bytes
+as `roots/{version}.json` of the highest version. See Trust, "Root shapes".
 
-Response: a signed envelope wrapping:
+Response: a signed envelope wrapping a root of the tiered shape (an
+`intermediate` role, signed over `precompiled-root\n` and the payload):
+
+```json
+{
+  "version": 3,
+  "issued": "2027-01-01T00:00:00Z",
+  "expires": "2028-01-01T00:00:00Z",
+  "min_signing_keys_version": 1,
+  "keys": {
+    "<keyid>": {"type": "ed25519", "public": "<base64url>"},
+    "<intermediate keyid>": {"type": "ecdsa-p256-sha256", "public": "<base64url DER SPKI>"}
+  },
+  "roles": {
+    "root": {"keyids": ["<root keyid A>", "<root keyid B>", "<root keyid C>"], "threshold": 2},
+    "intermediate": {"keyids": ["<intermediate keyid>"], "threshold": 1}
+  }
+}
+```
+
+or of the legacy shape (roots 1 and 2: a `batch` role that names the batch
+keys directly, signed over the payload alone):
 
 ```json
 {
@@ -1660,11 +1681,12 @@ both report tables.
 
 ## Trust
 
-A manifest or file is only as trustworthy as the chain that names it: `root.json`
-says which key may sign a batch; a batch, signed by that key, names the SHA256
-of every package's manifest bytes; `manifests/{package}.json` serves exactly
-those bytes, so a client can hash what it downloaded and compare it to the
-batch entry instead of trusting the connection; `files/{sha256}` is
+A manifest or file is only as trustworthy as the chain that names it:
+`root.json` names the key that signs the signing key list; the list names
+the keys that may sign a batch; a batch names the SHA256 of every
+package's manifest bytes; `manifests/{package}.json` serves exactly those
+bytes, so a client can hash what it downloaded and compare it to the batch
+entry instead of trusting the connection; `files/{sha256}` is
 content-addressed, so each file is its own proof once its manifest entry is
 trusted. The reference client,
 [elixir_precompiled](https://github.com/TomHoenderdos/elixir_precompiled),
@@ -1672,28 +1694,90 @@ verifies this chain. A client that skips it can still use
 `manifests/{package}.json` directly — once a batch exists it is served from
 the same stored bytes, just without the batch to check them against.
 
+### Trust chain
+
+```
+root.json          root keys, kept offline; a new root needs their threshold
+   │ the intermediate role names the key that signs
+   ▼
+keys/signing.json  the signing key list, signed for 30 days, re-signed weekly
+   │ names the active keys that sign
+   ▼
+batch.json         signed every 15 minutes, valid 24 hours
+   │ names the SHA256 of
+   ▼
+manifests/{package}.json, then files/{sha256}
+```
+
+Four kinds of key, each signing one kind of document only:
+
+| Key | Signs | Where it is kept here |
+| --- | --- | --- |
+| root keys (Ed25519) | roots | offline, in separate places; never on a portal host |
+| intermediate key | the signing key list | a P-256 key in a hardware security module (Cloud KMS), in a cloud project apart from the portal; a scheduled job outside the portal hosts asks it for a signature |
+| signing keys | batches | P-256 keys in a hardware security module (Cloud KMS); the portal host asks for a signature and never holds the key |
+| offline key (Ed25519) | a bundle's `offline.json` | offline, like the root keys |
+
 - **Envelope** — every signed document (`root.json`, `roots/{version}.json`,
-  `batch.json`, `batches/{sequence}.json`, a bundle's `offline.json`) is
-  `{"payload": base64url(bytes), "signatures": [{"keyid": hex, "sig": base64url}]}`,
-  Ed25519 over the raw payload bytes. A client verifies the signature before
-  decoding the payload.
-- **Keys and thresholds** — a root lists the Ed25519 keys allowed to sign each
-  role and how many signatures each needs (`roles.<role>.threshold`). A client
-  accepts a document only when it carries at least that many valid signatures
-  from distinct keys of the role. The `keyid` is the lowercase hex SHA256 of
-  the key's 32 public bytes.
-- **Roles** — the `root` role signs roots and nothing else; its keys are
-  kept offline, never on a portal host. The `batch` role signs batches; its
-  key is online on the host that signs batches every 15 minutes. No key is
-  in two roles. While a new batch key is introduced, each batch carries the
-  old and the new key's signature.
-- **Offline role** — `roles.offline`, when present, names the keys that may
-  sign a bundle's `offline.json` (see Offline bundles). A client that does
-  not know the role ignores it. It appears only in a root the `root` role
-  signs, and is replaced the same way. `offline.json` is never served over
-  https. An offline document never expires: a stolen offline key is
-  revoked only by a new root that replaces the role, which a device learns
-  only when it adopts that root (see Offline bundles).
+  `keys/signing.json`, `batch.json`, `batches/{sequence}.json`, a bundle's
+  `offline.json`) is
+  `{"payload": base64url(bytes), "signatures": [{"keyid": hex, "sig": base64url}]}`.
+  A client verifies the signatures before it decodes the payload.
+- **Prefixes** — a signature covers a prefix that names the kind of
+  document, then the payload bytes (the base64url-decoded `payload`). The
+  prefixes are exact ASCII, each ending in its only newline:
+
+  | Document | Prefix |
+  | --- | --- |
+  | a root | `precompiled-root\n` |
+  | the signing key list | `precompiled-signing-keys\n` |
+  | a batch (`batch.json`, `batches/{sequence}.json`, a bundle's `batch.json`) | `precompiled-batch\n` |
+  | a bundle's `offline.json` | `precompiled-offline\n` |
+
+  A client verifies with the prefix of the document it asked for, so a
+  signature made for one kind never counts for another. Roots of the legacy
+  shape (below) are signed with no prefix.
+- **Key types** — `ed25519`: `public` is the 32 raw key bytes, the signature
+  64 bytes. `ecdsa-p256-sha256`: `public` is the DER SubjectPublicKeyInfo,
+  exactly 91 bytes, the signature the DER `Ecdsa-Sig-Value` Cloud KMS
+  returns, at most 72 bytes (most are 70 or 71, so a fixed length would
+  refuse most of them). Both are base64url without padding. The `keyid` is
+  the lowercase hex SHA256 of the public bytes (the 32 raw bytes, or the 91
+  DER bytes). A key of any other type, length or shape never counts.
+- **Thresholds and limits** — a role lists its keyids and how many
+  signatures it needs (`roles.<role>.threshold`), counted once per distinct
+  keyid. An envelope with more than 16 signature entries is refused before
+  any is checked. A root or list envelope is at most 65,536 bytes, a batch
+  or offline document at most 8 MiB, and a root or list names at most 32
+  keys.
+
+### Root shapes
+
+A root has one of two shapes:
+
+- **Tiered** — roles `root`, `intermediate` and optional `offline`, and no
+  `batch` role. `issued` is required; a root lives at most 400 days.
+  `min_signing_keys_version` is a non-negative integer (0 when absent) and
+  is never lowered from one root to the next. No keyid is in two roles; a
+  client drops such a key from every role but `root`. Keys may be of either
+  type. The `root.json` section above shows one.
+
+- **Legacy** — roots 1 and 2 of this deployment: roles `root`, `batch` and
+  optional `offline`, Ed25519 keys only, signed over the payload with no
+  prefix. The `batch` role names the keys that sign batches directly, with
+  no list. Clients before 1.0 read this shape only; the 1.0 client reads
+  the tiered shape only.
+
+The signature rule follows the era of the chain, never "try both": a
+legacy root counts unprefixed signatures only. The first tiered root after
+a legacy one carries both: prefixed signatures to its own `root`
+threshold, and unprefixed ones to its own and the previous root's `root`
+thresholds, so that a client before 1.0 can still follow it. Every later
+root counts prefixed signatures only. A legacy root after a tiered one is
+refused, and so is a root with both a `batch` and an `intermediate` role.
+A client before 1.0 that adopts the first tiered root finds no `batch` role
+in it and refuses every batch from then on, so it compiles from source.
+
 - **Rotation** — root version N+1 must verify under its own `root` role and
   under version N's, to each one's threshold. A client that adopted version
   N fetches `root.json`; when that is more than one version ahead it walks
@@ -1703,17 +1787,34 @@ the same stored bytes, just without the batch to check them against.
 - **Expiry** — a root lives one year from its `issued` time and is re-signed
   every six months; the reference client refuses a root that lives more
   than 400 days, or is issued more than 300 seconds ahead of its clock. A
-  batch expires 24 hours after it is issued, and a new one is signed every
-  15 minutes. A client should refuse an expired document, and the reference
-  client also refuses a batch issued more than 24 hours ago.
-- **Sequence** — a batch's `sequence` increases by exactly one each time a new
-  batch is signed. A client that has already seen a higher sequence under
-  the same batch role should refuse a lower one; a new batch role starts a
-  new count.
-- **A stolen batch key** — the next root names a new batch key; clients
-  follow it at their next root check (hourly in the reference client) or
-  at the first batch that no longer verifies. A stolen root key, or a lost
-  pair of root keys, needs a client release with a new anchor.
+  signing key list is signed for 30 days and re-signed every week; a
+  client refuses one that lives more than 35 days. A batch expires 24 hours
+  after it is issued, and a new one is signed every 15 minutes. A client
+  should refuse an expired document, and the reference client also refuses
+  a batch issued more than 24 hours ago.
+- **Sequence** — a batch's `sequence` increases by exactly one each time a
+  new batch is signed. A client that has already seen a higher sequence
+  should refuse a lower one. The reference client ties that floor to the
+  keys that signed the batch which set it: it binds while one of them is
+  still `active` in the list, so revoking a stolen key also frees a floor
+  that key pushed ahead.
+- **A stolen signing key** — the next list marks it `revoked` (see
+  "Rotating a signing key"). Online clients take that list within an hour
+  and then refuse every batch only that key signed. No root key and no
+  client release is needed.
+- **A stolen intermediate key** — a new root names another intermediate key
+  and raises `min_signing_keys_version` (see "Replacing the intermediate
+  key"). Online clients follow it within an hour.
+- **A stolen root key** — below the root threshold it signs nothing alone,
+  and the other root keys sign a root that drops it. Root keys at the
+  threshold need a client release with a new anchor.
+- **Offline role** — `roles.offline`, when present, names the keys that may
+  sign a bundle's `offline.json` (see Offline bundles). A client that does
+  not know the role ignores it. It appears only in a root the `root` role
+  signs, and is replaced the same way. `offline.json` is never served over
+  https. An offline document never expires: a stolen offline key is
+  revoked only by a new root that replaces the role, which a device learns
+  only when it adopts that root (see Offline bundles).
 - **Manifests are stored bytes** — a manifest entry in a batch names the
   SHA256 of the manifest JSON as it existed when that batch was built; the
   manifest endpoint serves those same stored bytes (not a fresh render) for
@@ -1730,19 +1831,150 @@ the same stored bytes, just without the batch to check them against.
   against the newest batch stops being told to fetch the withdrawn bytes from
   the moment that batch is signed.
 
+### Signing key list
+
+The list (format: `GET /api/precompiled/keys/signing.json` above) names the
+keys that may sign batches. The root's `intermediate` role signs it over
+`precompiled-signing-keys\n`. The rules are the ones the Hex registry uses
+for its own key list: a key signs batches only while the list marks it
+`active`; a `revoked` key stays listed and is never `active` again; a keyid
+the root names in any role never signs a batch; `version` rises with every
+new payload; a root's `min_signing_keys_version` refuses every list below it.
+
+- **Who signs it** — a job outside the portal hosts
+  ([`ops/precompiled-keylist/`](ops/precompiled-keylist/README.md)) signs a
+  new list every week, valid for 30 days, and on demand after a key change.
+  It reads its input from a policy object only the owner writes, and writes
+  the list to a public bucket that the portal can read but not write.
+- **The portal** — fetches the list from `PRECOMPILED_SIGNING_KEYS_URL`
+  (https only) every 15 minutes, checks it by the client's rules and under
+  the served root's intermediate role, stores each new version byte for
+  byte, and serves the newest that the served root signs (else `503`). While
+  the served root still has the legacy shape, a list is stored after every
+  check but the signature, as that root names no key to check it against;
+  no client reads a list then.
+- **Batches** — the portal signs a batch only with keys `active` in the list
+  it serves, and only while that list expires after the batch. It verifies
+  each signature against the list's key for its keyid, then the whole
+  envelope as a client would, and checks again, inside the transaction that
+  stores the batch, that the list has not changed meanwhile. A refusal
+  stores nothing, and the last good batch keeps serving.
+- **Clients** — check the list with the root, at most once an hour and once
+  more when a batch fails to verify. A stored list counts only while the
+  intermediate keys of the root in use verify it.
+- **Audit** — `ops/precompiled-batch-archive.exs`, run off the portal hosts
+  every hour, checks the served list under the committed root and compares
+  its `active` keys with `apps/portal/priv/precompiled/signing-keys.expected`
+  (one keyid per line). It reports a batch not signed by an `active` key, a
+  list version that drops below one it kept, two lists with one version, and
+  a version that jumps by more than 2 (expected only after a recovery run).
+  Under a tiered root it fails closed ("cannot check") without the expected
+  file.
+
+**Signing a list without the job.** `ops/precompiled-root.exs sign-list`
+signs a list with a local intermediate key file, read from stdin only, and
+refuses what the job refuses. It needs `--previous`, the newest published
+list, so that the rules between two lists are checked (no revoked key
+`active` again, no key dropped). `--first` replaces it only for the very
+first list of a chain, while every committed root's
+`min_signing_keys_version` is still 0. It writes a list only when its one
+signature meets the root's intermediate threshold; there is no step that
+adds a second signature to a list. The portal takes its output from
+`PRECOMPILED_SIGNING_KEYS_URL`, or directly over rpc:
+
+```elixir
+{:ok, root, _payload} = Portal.Precompiled.Root.verify_self(File.read!("<root that names the intermediate key>"))
+Portal.Precompiled.SigningKeys.store(File.read!("<list>"), root, DateTime.utc_now())
+```
+
+Pass the root whose intermediate role names the key that signed the list.
+When that is a root not yet served, pass that root: a store against the
+served root refuses a list its intermediate keys do not sign. The stored
+list is served once that root is.
+
+### Rotating a signing key
+
+No root key and no client release; online clients follow within an hour.
+The portal names its signing keys in `PRECOMPILED_KMS_KEYS`, a comma list
+of `<key version resource name>=<keyid>`. It takes each key's public half
+from the list by that keyid and verifies every signature with it, so a
+wrong pairing stores nothing.
+
+1. Create the new key (a new version of the Cloud KMS signing key). Read
+   its public key; `elixir ops/precompiled-root.exs pem-keyid --pem FILE`
+   prints its keyid. Add the keyid to `signing-keys.expected` (the archive
+   reports it missing until the list names it).
+2. Set the policy to the old and the new key, both `active`; run the job.
+   Wait until `keys/signing.json` serves the new version.
+3. Configure the portal with both keys. Batches now carry both signatures.
+4. Configure the portal with the new key only.
+5. Set the policy to the old key `revoked` (by its keyid) and the new one
+   `active`; run the job. Within an hour of fetching that list, online
+   clients refuse every batch only the old key signed. Once the portal
+   serves it, remove the old keyid from `signing-keys.expected`.
+6. Disable the old key version and schedule its destruction.
+
+Keep this order. The portal refuses to sign with a configured key that the
+list it serves does not mark `active`: a list that revokes a key still
+configured stops every batch until the configuration changes, and a key the
+list does not name yet cannot sign. A revoked key is never `active` again;
+a replacement is always a new key. A revoked key stays in the list, so each
+revocation uses one of the 32 places for good.
+
+### Replacing the intermediate key
+
+A root that names only a new intermediate key, published while the served
+list is still signed by the old one, makes every warm client refuse the list
+within an hour and every fresh client at once. So the order is fixed:
+
+1. Create the new intermediate key. Sign root N+1 that names the old and the
+   new key in its `intermediate` role, threshold 1. Commit and deploy it.
+2. Set the job's policy: `intermediate` the new key, `previous_intermediate`
+   the old one. Run the job. It checks the newest list under either key
+   and signs the new list with the new key.
+3. Wait until the portal serves that list, and one hour more (the clients'
+   hourly check).
+4. Sign root N+2 that names only the new key and sets
+   `min_signing_keys_version` to that list's version. Commit and deploy it.
+   Clear `previous_intermediate`. Disable the old key and schedule its
+   destruction.
+
+**A compromised intermediate key.** Skip step 1:
+
+1. Disable the old key at once.
+2. Sign a root that names only the new key. Set `min_signing_keys_version`
+   above the last honest list and, where possible, above every version the
+   old key could have signed (the highest the audit log and the archive
+   show, plus a margin). The scripts refuse a floor of 2^53 or more, and
+   the job refuses a `min_version` more than 10,000,000 above the newest
+   list. A higher list the old key signed does no harm: a client counts a
+   stored list only while the intermediate keys of its root verify it.
+3. Restore the bucket's `signing/latest.json` from object versioning to the
+   last list the archive verified as honest, and move aside every numbered
+   list above it.
+4. Set the policy: `intermediate` the new key, `previous_intermediate_public`
+   the old key's public key, `min_version` the root's floor, `root_keyids`
+   the new root's keyids. Run the job, and deploy the root. Remove
+   `previous_intermediate_public` once the job has written a list.
+
+Warm clients miss for up to an hour, between the new root and the new list.
+That is accepted: a compromised key must not count for one more list. The
+job's README has the recovery details and its exit codes.
+
 ### A trust chain of your own
 
-A deployment other than this one, or a local portal, needs root documents
-that name its own batch key. Make version 1 with `ops/precompiled-root.exs`,
-whose root key you keep offline:
+A deployment other than this one, or a local portal, needs its own chain: a
+root key, an intermediate key, a signing key and a signing key list. Keep
+the root and intermediate keys offline:
 
 ```bash
 elixir ops/precompiled-root.exs keygen --out /secure/root.key          # outside every repository
-mix portal.precompiled.keygen --out /path/to/batch-key-dir              # batch.key; prints its public key
+elixir ops/precompiled-root.exs keygen --out /secure/intermediate.key  # prints its keyid and public key
 mkdir roots
 elixir ops/precompiled-root.exs draft --genesis --dir roots --version 1 \
-  --root-key=<root public> --root-threshold 1 --batch-key=<batch public> --batch-threshold 1 \
-  --out genesis.payload
+  --root-key=<root public> --root-threshold 1 \
+  --intermediate-key=<intermediate public> --intermediate-threshold 1 \
+  --min-signing-keys-version 0 --out genesis.payload
 elixir ops/precompiled-root.exs sign --genesis --dir roots --payload genesis.payload \
   --key /secure/root.key --out roots/1.json --confirm <first 16 hex of the printed sha256>
 elixir ops/precompiled-root.exs verify --dir roots
@@ -1750,9 +1982,49 @@ elixir ops/precompiled-root.exs verify --dir roots
 
 Serve it by committing `roots/` as `apps/portal/priv/precompiled/roots/` in
 your deployment's repository; a local portal outside production may read it
-from `PRECOMPILED_ROOTS_DIR` instead. Point `PRECOMPILED_SIGNING_KEY` at
-`batch.key`. Clients trust it only if they are configured with its version 1
-as their root (`config :precompiled, root: ...`).
+from `PRECOMPILED_ROOTS_DIR` instead.
+
+For development, the portal signs batches with a local key file
+(`Signer.Local`). Make one; the call prints only its keyid and public key:
+
+```bash
+mix run --no-start -e 'IO.inspect(Portal.Precompiled.Signer.Local.generate_file!("/path/to/signing.key", :p256))'
+```
+
+It writes the key mode 0600 and refuses a path that exists. If the call
+crashes half way, a directory `.signing.key.<hex>` beside the path may
+remain with a 0600 copy of the key: remove it.
+
+Then sign the first list. `keys.json` names the signing key:
+
+```bash
+echo '[{"type": "ecdsa-p256-sha256", "public": "<public printed above>", "status": "active"}]' > keys.json
+elixir ops/precompiled-root.exs sign-list --dir roots --keys keys.json --version 1 --first \
+  --key - --out signing-1.json < /secure/intermediate.key
+```
+
+Publish `signing-1.json` at an https URL and point
+`PRECOMPILED_SIGNING_KEYS_URL` at it (the portal fetches it every 15
+minutes; plain http is refused), or store it over rpc as in "Signing a list
+without the job". Sign the next list before 30 days pass, with
+`--previous signing-1.json` and a higher `--version`.
+
+Once you publish a list, give your next root a `min_signing_keys_version`
+of at least 1. `sign-list --first` is refused only when a committed root
+has a floor above 0; on a chain whose floors are all 0 it would sign a list
+without checking it against the lists before it.
+
+| Env | Meaning |
+| --- | --- |
+| `PRECOMPILED_LOCAL_SIGNING_KEY` | a `Signer.Local` key file (P-256 or Ed25519). Outside `:prod` it signs batches. In `:prod` only on the day `PRECOMPILED_BREAK_GLASS` names; it is a break-glass path, not a way to run |
+| `PRECOMPILED_BREAK_GLASS` | `YYYY-MM-DD`; must be today's UTC date for the local key in `:prod`. Health is red while it is set |
+| `PRECOMPILED_KMS_KEYS` | the Cloud KMS signing keys: a comma list of `<key version resource name>=<keyid>` |
+| `PRECOMPILED_KMS_CREDENTIAL` | the service-account credential file; default `$CREDENTIALS_DIRECTORY/precompiled-kms` (systemd `LoadCredential=precompiled-kms:<file>`) |
+| `PRECOMPILED_SIGNING_KEYS_URL` | the https URL of the published list |
+| `PRECOMPILED_ROOTS_DIR` | outside `:prod`: serve roots from this directory |
+
+Clients trust your chain only if they are configured with its version 1 as
+their root (`config :precompiled, root: ...`).
 
 ## Offline bundles
 
@@ -1826,8 +2098,9 @@ least the highest offline sequence it has seen.
   only, so whoever can write the device's data partition can reset it.
 - **Delegation** — the `offline` role is only as strong as the `root` role
   that delegates it. The root keys are offline and no key is in two roles,
-  so the online batch key cannot sign a root that delegates the offline
-  role. A holder of the batch key can still sign a batch, build a bundle
+  so no online key (a batch signing key, or the intermediate key) can sign
+  a root that delegates the offline role. Whoever can have a batch signed
+  can still build a bundle
   around it as the portal does, and have it signed by the honest offline
   signer: the batch is the signer's only input, so a bundle built from a
   compromised portal gets an offline document that never expires.
