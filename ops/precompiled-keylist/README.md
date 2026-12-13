@@ -73,7 +73,7 @@ only. Unknown fields are refused.
 | `previous_intermediate_public` | public keys (a PEM `SubjectPublicKeyInfo`, P-256 or Ed25519, or a key entry `{"type", "public"}` as in a root) of intermediate keys KMS no longer serves: a disabled compromised key, or the offline key that signed a break-glass list. They only verify the newest published list, never sign, never become signing keys. Remove them once the job has written a list |
 | `keys` | every signing key: an active one as `{"kms": <key version>, "status": "active"}`, a revoked one as `{"keyid": <64 hex>, "status": "revoked"}` (copied from the newest list, so a disabled or destroyed version does not stop the job). A key is never active again once revoked (use a new key version) |
 | `root_keyids` | every keyid the newest committed root names, 64 lowercase hex, copied at each root change |
-| `validity_days` | 1 to 30 |
+| `validity_days` | 7 to 30. Below 7 is a usage error (exit 64): the portal signs no batch in a list's last 24 h, so a short list stops signing early, and a weekly run needs a list that outlives the next run |
 | `min_version` | the next list's version is at least this (default 0). Set it to the recovery root's `min_signing_keys_version` after a compromised intermediate key. At most 2^53 - 1 and at most 10,000,000 above the newest list's version (else exit 64): a version clients adopt can never be lowered |
 | `allow_first_list` | `true` only for the very first list, when no `signing/latest.json` exists. Remove it after; the job warns while it is set |
 | `protection_level` | `HSM` (the default; leave it out in production) or `SOFTWARE` for a staging chain, which the job also needs `KEYLIST_ALLOW_SOFTWARE=1` for |

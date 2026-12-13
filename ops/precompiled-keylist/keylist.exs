@@ -28,6 +28,7 @@ defmodule Keylist do
   @list_prefix "precompiled-signing-keys\n"
   @max_bytes 65_536
   @max_keys 32
+  @min_days 7
   @max_days 30
   @max_list_seconds 35 * 86_400
   @max_signatures 16
@@ -265,7 +266,7 @@ defmodule Keylist do
          {:ok, pinned} <- pinned(p["previous_intermediate_public"]),
          :ok <- policy_keys(p["keys"]),
          :ok <- root_keyids(p["root_keyids"]),
-         true <- valid_days?(p["validity_days"]) || {:error, "validity_days must be 1..30"},
+         :ok <- days(p["validity_days"]),
          true <-
            is_boolean(p["allow_first_list"]) || {:error, "allow_first_list must be true or false"},
          true <-
@@ -429,7 +430,14 @@ defmodule Keylist do
 
   defp kms_name?(name), do: is_binary(name) and name =~ @kms_name
 
-  defp valid_days?(days), do: is_integer(days) and days >= 1 and days <= @max_days
+  # The portal signs no batch in a list's last 24 h; a week covers the weekly run.
+  defp days(d) when is_integer(d) and d < @min_days,
+    do:
+      {:error,
+       "usage: validity_days must be at least 7: the portal signs no batch in a list's last 24 h"}
+
+  defp days(d) when is_integer(d) and d <= @max_days, do: :ok
+  defp days(_d), do: {:error, "validity_days must be 7..30"}
 
   defp public_keys(ep, token, policy, names) do
     Enum.reduce_while(names, {:ok, []}, fn name, {:ok, acc} ->
@@ -766,7 +774,7 @@ defmodule Keylist do
     ids = Enum.map(keys, & &1.keyid)
 
     checks = [
-      fn -> valid_days?(days) || "validity_days must be 1..30" end,
+      fn -> days(days) end,
       fn -> length(keys) <= @max_keys || "more than 32 keys" end,
       fn -> (latest != nil or policy["allow_first_list"] == true) || @no_first end,
       fn -> first(ids -- Enum.uniq(ids), &"#{&1} is listed twice") end,

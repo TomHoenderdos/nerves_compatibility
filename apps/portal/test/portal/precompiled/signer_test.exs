@@ -306,6 +306,18 @@ defmodule Portal.Precompiled.SignerTest do
     assert {:ok, _, [_]} = Envelope.verify(env, Envelope.prefix(:batch), %{lk.keyid => pk}, 1)
   end
 
+  test "ready?: no batch in the served list's last 24 h, the reason for the keylist job's 7-day floor",
+       c do
+    # A list of validity_days 1, issued a minute ago: every client accepts it.
+    tiered!(c, [{c.s1, "active"}], list_expires: DateTime.add(DateTime.utc_now(), 86_340))
+
+    assert {:error, {:refused, "signing key list expires before this batch"}} = Signer.ready?()
+
+    Signer.reset_node_state()
+    tiered!(c, [{c.s1, "active"}], list_expires: DateTime.add(DateTime.utc_now(), 7, :day))
+    assert :ok = Signer.ready?()
+  end
+
   test "ready?: a node that would refuse says so before any render", c do
     assert {:error, _} = Signer.ready?()
     tiered!(c, [{c.s1, "active"}])

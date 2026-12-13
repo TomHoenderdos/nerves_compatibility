@@ -233,6 +233,7 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
            }, "intermediate"},
           {%{"validity_days" => 31}, "validity"},
           {%{"validity_days" => 0}, "validity"},
+          {%{"validity_days" => 6}, "at least 7"},
           {%{
              "keys" => [
                %{"kms" => @sign, "status" => "active"},
@@ -476,8 +477,15 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
     latest = %{"version" => 41, "keys" => %{key.keyid => %{"status" => "active"}}}
     assert {:ok, _, 42} = Keylist.build(base, latest, keys, @now)
 
-    assert {:error, "validity_days must be 1..30"} =
+    assert {:error, "validity_days must be 7..30"} =
              Keylist.build(%{base | "validity_days" => 45}, nil, keys, @now)
+
+    # The portal signs no batch in a list's last 24 h.
+    assert {:error, "usage: validity_days must be at least 7" <> _} =
+             short = Keylist.build(%{base | "validity_days" => 6}, nil, keys, @now)
+
+    assert Keylist.exit_code(short) == 64
+    assert {:ok, _, 1} = Keylist.build(%{base | "validity_days" => 7}, nil, keys, @now)
 
     assert {:error, "no published list" <> _} =
              Keylist.build(%{base | "allow_first_list" => false}, nil, keys, @now)
@@ -1091,7 +1099,11 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
 
       policy(c, %{"validity_days" => 31})
       assert %{code: 1, out: out} = script(c.env)
-      assert out =~ "refused: validity_days must be 1..30\n"
+      assert out =~ "refused: validity_days must be 7..30\n"
+
+      policy(c, %{"validity_days" => 1})
+      assert %{code: 64, out: out} = script(c.env)
+      assert out =~ "usage: validity_days must be at least 7"
 
       policy(c, %{"protection_level" => "SOFTWARE"})
       assert %{code: 64, out: out} = script(c.env)
