@@ -29,8 +29,9 @@
 # that changed while the run id did not is a warning (the archive reads both
 # from one origin, so it can raise suspicion, never clear it). State in
 # <archive>/runs.json. It runs after the findings are logged and printed:
-# at most 100 lookups and 5 minutes a run; an unread package is compared
-# again on the next run.
+# at most 100 lookups and 5 minutes a run, the least recently tried
+# package first, so a stalled lookup goes to the back; an unread package
+# with a run id is compared again on the next run.
 #
 # `fetch` keeps the batch as <archive>/<sequence>.json and a verified list as
 # <archive>/lists/<version>.json (never replacing other bytes) and appends
@@ -63,6 +64,7 @@ defmodule PrecompiledBatchArchive do
   @max_signatures 16
   @max_package_fetches 100
   @max_run_id_bytes 128
+  @max_json_int 9_007_199_254_740_991
   @fetch_seconds 60
   @heuristic_seconds 300
   @line ~r/\A(\S+) seq=(\d+) /
@@ -473,26 +475,42 @@ defmodule PrecompiledBatchArchive do
 
   defp run_id?(_id), do: false
 
+  # runs.json: name => [sha, run id or null] or [sha, run, last attempt in unix seconds].
   def load_runs(archive) do
+    for {name, [sha, run | rest]} <- runs_doc(archive),
+        length(rest) <= 1,
+        package?(name),
+        hex64?(sha),
+        into: %{},
+        do: {name, {sha, if(run_id?(run), do: run)}}
+  end
+
+  @doc false
+  def load_tried(archive) do
+    for {name, [_sha, _run, at]} <- runs_doc(archive),
+        package?(name),
+        is_integer(at) and at >= 0 and at <= @max_json_int,
+        into: %{},
+        do: {name, at}
+  end
+
+  defp runs_doc(archive) do
     with {:ok, bytes} <- read_capped(Path.join(archive, "runs.json"), @max_bytes),
          {:ok, %{} = m} <- PrecompiledRoot.decode(bytes) do
-      for {name, [sha, run]} <- m,
-          package?(name),
-          hex64?(sha),
-          into: %{},
-          do: {name, {sha, if(run_id?(run), do: run)}}
+      m
     else
       _ -> %{}
     end
   end
 
-  def save_runs(archive, state) do
+  def save_runs(archive, state, tried \\ %{}) do
     File.mkdir_p!(archive)
     path = Path.join(archive, "runs.json")
 
     doc =
       Map.new(state, fn {name, {sha, run}} ->
-        {name, [sha, if(run == nil, do: :null, else: run)]}
+        entry = [sha, if(run == nil, do: :null, else: run)]
+        {name, if(tried[name], do: entry ++ [tried[name]], else: entry)}
       end)
 
     File.write!(path <> ".tmp", PrecompiledRoot.encode(doc))
@@ -500,39 +518,44 @@ defmodule PrecompiledBatchArchive do
   end
 
   @doc false
-  # Changed packages first, then those with no run id yet: at most 100 GETs,
-  # none after `deadline`. An unread package keeps its old entry to compare next run.
+  # Packages to look up, the least recently tried first (then changed before
+  # unknown): at most 100 GETs, none after `deadline`. A stalled one goes to the
+  # back. An unread package keeps its old entry only while that has a run id.
   def heuristic(nil, _archive, _api, _deadline), do: []
   def heuristic(_manifests, _archive, nil, _deadline), do: []
 
   def heuristic(manifests, archive, api, deadline) do
     before = load_runs(archive)
+    tried = load_tried(archive)
+    at = System.os_time(:second)
 
-    {changed, unknown} =
+    queue =
       manifests
-      |> Enum.sort()
       |> Enum.reject(fn {n, sha} -> match?({^sha, run} when run != nil, before[n]) end)
-      |> Enum.split_with(fn {n, sha} -> before[n] != nil and elem(before[n], 0) != sha end)
-
-    fetched =
-      (changed ++ unknown)
+      |> Enum.sort_by(fn {n, sha} ->
+        changed = before[n] != nil and elem(before[n], 0) != sha
+        {Map.get(tried, n, 0), not changed, n}
+      end)
       |> Enum.take(@max_package_fetches)
-      |> Enum.reduce_while(%{}, fn {n, _sha}, acc ->
+
+    {fetched, attempted} =
+      Enum.reduce_while(queue, {%{}, []}, fn {n, _sha}, {acc, names} ->
         if System.monotonic_time(:millisecond) >= deadline,
-          do: {:halt, acc},
-          else: {:cont, lookup(acc, n, fetch_run_id(api, n, deadline))}
+          do: {:halt, {acc, names}},
+          else: {:cont, {lookup(acc, n, fetch_run_id(api, n, deadline)), [n | names]}}
       end)
 
     now =
       Map.new(manifests, fn {n, sha} ->
         cond do
           Map.has_key?(fetched, n) -> {n, {sha, fetched[n]}}
-          before[n] != nil -> {n, before[n]}
+          match?({_, run} when run != nil, before[n]) -> {n, before[n]}
           true -> {n, {sha, nil}}
         end
       end)
 
-    save_runs(archive, now)
+    tried = tried |> Map.take(Map.keys(manifests)) |> Map.merge(Map.new(attempted, &{&1, at}))
+    save_runs(archive, now, tried)
     run_id_warnings(before, now)
   end
 

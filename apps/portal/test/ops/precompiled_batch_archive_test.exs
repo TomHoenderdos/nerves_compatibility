@@ -689,7 +689,7 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
                PrecompiledBatchArchive.heuristic(manifests, archive, "http://127.0.0.1:9", past)
 
       assert PrecompiledBatchArchive.load_runs(archive) ==
-               %{"jason" => {@sha_a, "r7"}, "plug" => {@sha_a, nil}, "new" => {@sha_a, nil}}
+               %{"jason" => {@sha_a, "r7"}, "plug" => {@sha_b, nil}, "new" => {@sha_a, nil}}
     end
   end
 
@@ -724,6 +724,38 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
       File.write!(Path.join(archive, "runs.json"), "not json")
       assert PrecompiledBatchArchive.load_runs(archive) == %{}
       assert PrecompiledBatchArchive.load_runs(Path.join(dir, "none")) == %{}
+    end
+
+    test "attempt times round-trip, and a damaged one reads as never tried", %{dir: dir} do
+      archive = Path.join(dir, "archive")
+
+      :ok =
+        PrecompiledBatchArchive.save_runs(archive, %{"jason" => {@sha_a, "r7"}}, %{
+          "jason" => 1_800_000_000
+        })
+
+      assert PrecompiledBatchArchive.load_tried(archive) == %{"jason" => 1_800_000_000}
+      assert PrecompiledBatchArchive.load_runs(archive) == %{"jason" => {@sha_a, "r7"}}
+
+      for bad <- [-1, 9_007_199_254_740_992, "1", 1.5] do
+        File.write!(
+          Path.join(archive, "runs.json"),
+          JSON.encode!(%{"jason" => [@sha_a, "r7", bad]})
+        )
+
+        assert PrecompiledBatchArchive.load_tried(archive) == %{}
+        assert PrecompiledBatchArchive.load_runs(archive) == %{"jason" => {@sha_a, "r7"}}
+      end
+
+      File.write!(Path.join(archive, "runs.json"), JSON.encode!(%{"../x" => [@sha_a, "r7", 5]}))
+      assert PrecompiledBatchArchive.load_tried(archive) == %{}
+
+      File.write!(
+        Path.join(archive, "runs.json"),
+        JSON.encode!(%{"jason" => [@sha_a, "r7", 5, 6]})
+      )
+
+      assert PrecompiledBatchArchive.load_runs(archive) == %{}
     end
 
     test "the heuristic: no warning for a new package or an unknown run id", _c do
@@ -1037,6 +1069,60 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
 
       assert System.monotonic_time(:millisecond) - t0 < 2_000
       assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, "r7"}}
+    end
+
+    test "a stalled lookup goes to the back of the queue: a later changed package is reached",
+         c do
+      :ok =
+        PrecompiledBatchArchive.save_runs(c.archive, %{
+          "aaa" => {@sha_a, "r1"},
+          "zzz" => {@sha_a, "r9"}
+        })
+
+      serve(c, %{
+        "/api/packages/aaa" => {:slow, 1_500, package_doc("r2")},
+        "/api/packages/zzz" =>
+          JSON.encode!(%{
+            "packages" => %{"zzz" => %{"systems" => %{"rpi4" => %{"run_id" => "r9"}}}}
+          })
+      })
+
+      manifests = %{"aaa" => @sha_b, "zzz" => @sha_b}
+      api = c.base <> "/api/packages"
+      soon = fn -> System.monotonic_time(:millisecond) + 300 end
+
+      assert [] = PrecompiledBatchArchive.heuristic(manifests, c.archive, api, soon.())
+      refute "/api/packages/zzz" in requests(c)
+
+      assert ["warning: zzz manifest changed" <> _] =
+               PrecompiledBatchArchive.heuristic(manifests, c.archive, api, soon.())
+
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{
+               "aaa" => {@sha_a, "r1"},
+               "zzz" => {@sha_b, "r9"}
+             }
+    end
+
+    test "failing lookups without a run id neither stick nor starve a changed package", c do
+      fails = for n <- 100..199, into: %{}, do: {"f#{n}", {@sha_a, nil}}
+      :ok = PrecompiledBatchArchive.save_runs(c.archive, Map.put(fails, "zz", {@sha_a, "r1"}))
+
+      serve(c, %{
+        "/api/packages/zz" =>
+          JSON.encode!(%{"packages" => %{"zz" => %{"systems" => %{"a" => %{"run_id" => "r1"}}}}})
+      })
+
+      manifests = for {n, _} <- fails, into: %{"zz" => @sha_b}, do: {n, @sha_b}
+      api = c.base <> "/api/packages"
+      later = fn -> System.monotonic_time(:millisecond) + 60_000 end
+
+      assert [] = PrecompiledBatchArchive.heuristic(manifests, c.archive, api, later.())
+      runs = PrecompiledBatchArchive.load_runs(c.archive)
+      assert runs["f100"] == {@sha_b, nil}
+      assert runs["zz"] == {@sha_a, "r1"}
+
+      assert ["warning: zz manifest changed" <> _] =
+               PrecompiledBatchArchive.heuristic(manifests, c.archive, api, later.())
     end
 
     test "a non-200 answer is read whole within the request timeout (residual)", c do
