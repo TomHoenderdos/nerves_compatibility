@@ -172,15 +172,25 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
 
   defmodule Origin do
     @moduledoc false
-    # Serves whatever path => body the agent holds, and records each request path.
+    # Serves whatever path => body (or {status, body}) the agent holds, records each
+    # request path, and for a package request the archive log's line count at that moment.
     @behaviour Plug
     def init(agent), do: agent
 
     def call(conn, agent) do
-      Agent.update(agent, &Map.update!(&1, :requests, fn r -> r ++ [conn.request_path] end))
+      path = conn.request_path
+      Agent.update(agent, &Map.update!(&1, :requests, fn r -> r ++ [path] end))
+      log = Agent.get(agent, &Map.get(&1, :log))
 
-      case Agent.get(agent, &Map.get(&1.paths, conn.request_path)) do
+      if log && String.starts_with?(path, "/api/packages/") do
+        lines = with {:ok, t} <- File.read(log), do: length(String.split(t, "\n", trim: true))
+        Agent.update(agent, &Map.update(&1, :log_at, [lines], fn l -> l ++ [lines] end))
+      end
+
+      case Agent.get(agent, &Map.get(&1.paths, path)) do
         nil -> Plug.Conn.send_resp(conn, 404, "")
+        {:slow, ms, body} -> Process.sleep(ms) && Plug.Conn.send_resp(conn, 200, body)
+        {status, body} -> Plug.Conn.send_resp(conn, status, body)
         body -> Plug.Conn.send_resp(conn, 200, body)
       end
     end
@@ -613,6 +623,76 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
     end
   end
 
+  describe "fix round 1" do
+    test "a legacy batch padded past 16 entries is reported, whoever signs entry 18", c do
+      stranger = key()
+      %{"signatures" => [good]} = env = batch(10, @t0, [c.k1]) |> JSON.decode!()
+      %{"signatures" => [hidden]} = batch(10, @t0, [stranger]) |> JSON.decode!()
+      junk = for n <- 1..15, do: %{"keyid" => "k#{n}", "sig" => "AA"}
+      bytes = JSON.encode!(%{env | "signatures" => [good | junk] ++ [hidden]})
+      fs = PrecompiledBatchArchive.findings(snap(bytes, @t0, c.v1), c.committed, nil)
+      assert Enum.any?(fs, &(&1 =~ "batch.json carries 17 signature entries, more than 16"))
+
+      sixteen = JSON.encode!(%{env | "signatures" => [good | Enum.take(junk, 15)]})
+
+      refute Enum.any?(
+               PrecompiledBatchArchive.findings(snap(sixteen, @t0, c.v1), c.committed, nil),
+               &(&1 =~ "more than 16")
+             )
+    end
+
+    test "the intermediate key co-signing a batch is reported even when named as expected", c do
+      fx = tiered_fixture!(c)
+      both = fx.payload |> sign_kind([fx.s1, fx.i1], :batch) |> JSON.encode!()
+      snap = %{batch: both, root: nil, list: fx.list, now: c.now}
+
+      assert [f] =
+               PrecompiledBatchArchive.findings(
+                 snap,
+                 fx.committed,
+                 nil,
+                 [fx.i1.keyid],
+                 fx.expected
+               )
+
+      assert f =~ "batch signed also by keyid #{fx.i1.keyid}"
+    end
+
+    test "a kept list version jumping more than 2 is reported", %{dir: dir} do
+      archive = Path.join(dir, "archive")
+      assert [] = PrecompiledBatchArchive.store_list(archive, 2, "v2")
+      assert [] = PrecompiledBatchArchive.store_list(archive, 3, "v3")
+      assert [] = PrecompiledBatchArchive.store_list(archive, 5, "v5")
+      assert [f] = PrecompiledBatchArchive.store_list(archive, 8, "v8")
+      assert f =~ "signing key list version jumped from 5 to 8"
+      assert f =~ "recovery"
+      assert [f] = PrecompiledBatchArchive.store_list(archive, 1_000_000_000, "big")
+      assert f =~ "jumped from 8 to 1000000000"
+      # Kept: the same list served again is not a new jump.
+      assert [] = PrecompiledBatchArchive.store_list(archive, 1_000_000_000, "big")
+    end
+
+    test "the heuristic keeps the old entry until a lookup succeeds, and stops at its deadline",
+         %{dir: dir} do
+      archive = Path.join(dir, "archive")
+
+      :ok =
+        PrecompiledBatchArchive.save_runs(archive, %{
+          "jason" => {@sha_a, "r7"},
+          "plug" => {@sha_a, nil}
+        })
+
+      past = System.monotonic_time(:millisecond) - 1
+      manifests = %{"jason" => @sha_b, "plug" => @sha_b, "new" => @sha_a}
+
+      assert [] =
+               PrecompiledBatchArchive.heuristic(manifests, archive, "http://127.0.0.1:9", past)
+
+      assert PrecompiledBatchArchive.load_runs(archive) ==
+               %{"jason" => {@sha_a, "r7"}, "plug" => {@sha_a, nil}, "new" => {@sha_a, nil}}
+    end
+  end
+
   describe "expected keys and stored state" do
     test "the expected file: one keyid per line, # comments", %{dir: dir} do
       path = Path.join(dir, "signing-keys.expected")
@@ -874,6 +954,103 @@ defmodule Portal.Ops.PrecompiledBatchArchiveTest do
       assert {1, _, err} = run_fetch(c, fx)
       assert err =~ "cannot check"
       assert err =~ "signing-keys.expected"
+    end
+
+    test "a failed package lookup keeps the baseline for the next run", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+      :ok = PrecompiledBatchArchive.save_runs(c.archive, %{"jason" => {@sha_a, "r7"}})
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/keys/signing.json" => fx.list,
+        "/p/batch.json" => signed_batch(fx, 10, c.now, %{"jason" => @sha_b})
+      })
+
+      assert {0, _, ""} = run_fetch(c, fx)
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, "r7"}}
+
+      serve(c, %{"/api/packages/jason" => package_doc("r7")})
+      assert {0, _, err} = run_fetch(c, fx)
+      assert err =~ "warning: jason manifest changed"
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_b, "r7"}}
+    end
+
+    test "findings are logged and printed before any package lookup", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.extra.keyid}\n")
+      :ok = PrecompiledBatchArchive.save_runs(c.archive, %{"jason" => {@sha_a, "r7"}})
+      Agent.update(c.agent, &Map.put(&1, :log, Path.join(c.archive, "log")))
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/keys/signing.json" => fx.list,
+        "/p/batch.json" => signed_batch(fx, 10, c.now, %{"jason" => @sha_b}),
+        "/api/packages/jason" => package_doc("r7")
+      })
+
+      assert {1, _, err} = run_fetch(c, fx)
+      assert Agent.get(c.agent, & &1.log_at) == [1]
+      {finding, _} = :binary.match(err, "FINDING: signing key list active keys differ")
+      {warning, _} = :binary.match(err, "warning: jason manifest changed")
+      assert finding < warning
+
+      assert [first, second] =
+               c.archive |> Path.join("log") |> File.read!() |> String.split("\n", trim: true)
+
+      assert first =~ "FINDINGS signing key list active keys differ"
+      assert second =~ "seq=10 "
+      assert second =~ "warning: jason manifest changed"
+      assert %{sequence: 10} = PrecompiledBatchArchive.last_state(c.archive)
+    end
+
+    test "no package request starts after the heuristic's deadline", c do
+      :ok = PrecompiledBatchArchive.save_runs(c.archive, %{"jason" => {@sha_a, "r7"}})
+      serve(c, %{"/api/packages/jason" => package_doc("r7")})
+      past = System.monotonic_time(:millisecond) - 1
+
+      assert [] =
+               PrecompiledBatchArchive.heuristic(
+                 %{"jason" => @sha_b},
+                 c.archive,
+                 c.base <> "/api/packages",
+                 past
+               )
+
+      assert requests(c) == []
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, "r7"}}
+    end
+
+    test "a slow package answer stops at the heuristic's deadline", c do
+      :ok = PrecompiledBatchArchive.save_runs(c.archive, %{"jason" => {@sha_a, "r7"}})
+      serve(c, %{"/api/packages/jason" => {:slow, 3_000, package_doc("r8")}})
+      deadline = System.monotonic_time(:millisecond) + 300
+      t0 = System.monotonic_time(:millisecond)
+
+      assert [] =
+               PrecompiledBatchArchive.heuristic(
+                 %{"jason" => @sha_b},
+                 c.archive,
+                 c.base <> "/api/packages",
+                 deadline
+               )
+
+      assert System.monotonic_time(:millisecond) - t0 < 2_000
+      assert PrecompiledBatchArchive.load_runs(c.archive) == %{"jason" => {@sha_a, "r7"}}
+    end
+
+    test "a non-200 answer is read whole within the request timeout (residual)", c do
+      fx = tiered_fixture!(c)
+      File.write!(Path.join(c.dir, "signing-keys.expected"), "#{fx.s1.keyid}\n")
+
+      serve(c, %{
+        "/p/root.json" => fx.root,
+        "/p/batch.json" => fx.batch,
+        "/p/keys/signing.json" => {404, String.duplicate("x", 200_000)}
+      })
+
+      assert {1, _, err} = run_fetch(c, fx)
+      assert err =~ "keys/signing.json answered 404"
     end
 
     test "a malformed package name is never fetched, and an unverified batch feeds no state", c do

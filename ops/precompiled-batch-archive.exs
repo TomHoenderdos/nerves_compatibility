@@ -28,11 +28,16 @@
 # since the last run, GET <URL>/<name> and compare its newest run id; a sha
 # that changed while the run id did not is a warning (the archive reads both
 # from one origin, so it can raise suspicion, never clear it). State in
-# <archive>/runs.json.
+# <archive>/runs.json. It runs after the findings are logged and printed:
+# at most 100 lookups and 5 minutes a run; an unread package is compared
+# again on the next run.
 #
 # `fetch` keeps the batch as <archive>/<sequence>.json and a verified list as
 # <archive>/lists/<version>.json (never replacing other bytes) and appends
-# one line to <archive>/log. It detects; it prevents nothing.
+# one line to <archive>/log (a second one for the heuristic's warnings).
+# A kept list version more than 2 above the newest kept one is a finding.
+# Each request gets 60 s; a 200 body stops at its cap, any other answer is
+# read whole within those 60 s. It detects; it prevents nothing.
 # Exit 0 clean (warnings on stderr), 1 with findings (one line each on
 # stderr), 64 usage.
 
@@ -59,6 +64,7 @@ defmodule PrecompiledBatchArchive do
   @max_package_fetches 100
   @max_run_id_bytes 128
   @fetch_seconds 60
+  @heuristic_seconds 300
   @line ~r/\A(\S+) seq=(\d+) /
   @package ~r/\A[a-z][a-z0-9_]*\z/
   @hex64 ~r/\A[0-9a-f]{64}\z/
@@ -158,12 +164,22 @@ defmodule PrecompiledBatchArchive do
               do:
                 "batch signed also by keyid #{safe_id(id)}, which root v#{v}'s batch role does not name"
 
+        # A pre-1.0 client has no signature cap: padding must not hide a signer.
+        padded =
+          if length(sigs) > @max_signatures,
+            do: [
+              "batch.json carries #{length(sigs)} signature entries, more than #{@max_signatures}; " <>
+                "signers past the #{@max_signatures + 1}th are not listed"
+            ],
+            else: []
+
         case PrecompiledRoot.verify(env, keys, t) do
           {:ok, payload} ->
-            {unexpected, payload}
+            {padded ++ unexpected, payload}
 
           _ ->
-            {["batch.json does not verify under root v#{v}'s batch role" | unexpected], nil}
+            {["batch.json does not verify under root v#{v}'s batch role" | padded ++ unexpected],
+             nil}
         end
 
       _ ->
@@ -483,11 +499,13 @@ defmodule PrecompiledBatchArchive do
     File.rename!(path <> ".tmp", path)
   end
 
-  # Changed packages first, then those with no run id yet, at most 100 GETs a run.
-  defp heuristic(nil, _archive, _api), do: []
-  defp heuristic(_manifests, _archive, nil), do: []
+  @doc false
+  # Changed packages first, then those with no run id yet: at most 100 GETs,
+  # none after `deadline`. An unread package keeps its old entry to compare next run.
+  def heuristic(nil, _archive, _api, _deadline), do: []
+  def heuristic(_manifests, _archive, nil, _deadline), do: []
 
-  defp heuristic(manifests, archive, api) do
+  def heuristic(manifests, archive, api, deadline) do
     before = load_runs(archive)
 
     {changed, unknown} =
@@ -499,13 +517,17 @@ defmodule PrecompiledBatchArchive do
     fetched =
       (changed ++ unknown)
       |> Enum.take(@max_package_fetches)
-      |> Map.new(fn {n, _sha} -> {n, fetch_run_id(api, n)} end)
+      |> Enum.reduce_while(%{}, fn {n, _sha}, acc ->
+        if System.monotonic_time(:millisecond) >= deadline,
+          do: {:halt, acc},
+          else: {:cont, lookup(acc, n, fetch_run_id(api, n, deadline))}
+      end)
 
     now =
       Map.new(manifests, fn {n, sha} ->
         cond do
           Map.has_key?(fetched, n) -> {n, {sha, fetched[n]}}
-          match?({^sha, _}, before[n]) -> {n, before[n]}
+          before[n] != nil -> {n, before[n]}
           true -> {n, {sha, nil}}
         end
       end)
@@ -514,10 +536,13 @@ defmodule PrecompiledBatchArchive do
     run_id_warnings(before, now)
   end
 
-  defp fetch_run_id(api, name) do
-    case http_get(api <> "/" <> name, @max_package_bytes) do
-      {:ok, body} -> run_id_of(body, name)
-      _ -> nil
+  defp lookup(acc, name, {:ok, run}), do: Map.put(acc, name, run)
+  defp lookup(acc, _name, :error), do: acc
+
+  defp fetch_run_id(api, name, deadline) do
+    case http_get(api <> "/" <> name, @max_package_bytes, deadline) do
+      {:ok, body} -> {:ok, run_id_of(body, name)}
+      _ -> :error
     end
   end
 
@@ -534,7 +559,7 @@ defmodule PrecompiledBatchArchive do
     end
   end
 
-  # A verified list, kept by version; findings for a conflict or a rollback.
+  # A verified list, kept by version; findings for a conflict, a rollback or a jump.
   def store_list(archive, version, bytes) do
     dir = Path.join(archive, "lists")
     File.mkdir_p!(dir)
@@ -555,7 +580,17 @@ defmodule PrecompiledBatchArchive do
         ],
         else: []
 
+    # The weekly job adds 1, a skipped stale list 2.
+    jumped =
+      if newest != nil and version > newest + 2,
+        do: [
+          "signing key list version jumped from #{newest} to #{version}: expected after an " <>
+            "owner recovery run, otherwise the intermediate key signed outside the weekly job"
+        ],
+        else: []
+
     older ++
+      jumped ++
       case File.read(path) do
         {:ok, ^bytes} ->
           []
@@ -570,12 +605,22 @@ defmodule PrecompiledBatchArchive do
   end
 
   def log(archive, now, seq, bytes, findings, warnings \\ []) do
-    File.mkdir_p!(archive)
     verdict = if findings == [], do: "clean", else: "FINDINGS " <> Enum.join(findings, " | ")
+    append_log(archive, now, seq, bytes, Enum.join([verdict | warnings], " | "))
+  end
+
+  # The heuristic's warnings, on a line of their own after the run's verdict.
+  def log_warnings(_archive, _now, _seq, _bytes, []), do: :ok
+
+  def log_warnings(archive, now, seq, bytes, warnings),
+    do: append_log(archive, now, seq, bytes, "WARNINGS " <> Enum.join(warnings, " | "))
+
+  defp append_log(archive, now, seq, bytes, text) do
+    File.mkdir_p!(archive)
 
     line =
       "#{PrecompiledRoot.iso(now)} seq=#{seq} sha256=#{PrecompiledRoot.sha256(bytes)} " <>
-        one_line(Enum.join([verdict | warnings], " | ")) <> "\n"
+        one_line(text) <> "\n"
 
     File.write!(Path.join(archive, "log"), line, [:append])
   end
@@ -667,9 +712,14 @@ defmodule PrecompiledBatchArchive do
         end
 
       fs = result.findings ++ stored ++ listed
-      warnings = heuristic(result.manifests, archive, api)
-      log(archive, now, seq || 0, batch, fs, warnings)
-      report(fs, warnings)
+      # Findings first: a slow package API must not hold them back.
+      log(archive, now, seq || 0, batch, fs)
+      code = report(fs)
+      deadline = System.monotonic_time(:millisecond) + @heuristic_seconds * 1000
+      warnings = heuristic(result.manifests, archive, api, deadline)
+      log_warnings(archive, now, seq || 0, batch, warnings)
+      Enum.each(warnings, &IO.puts(:stderr, one_line(&1)))
+      code
     else
       {:error, why} -> report(["cannot check: " <> why])
     end
@@ -764,8 +814,11 @@ defmodule PrecompiledBatchArchive do
     end
   end
 
-  # Streams the body and stops at `max` bytes: a hostile origin cannot fill memory.
-  defp http_get(url, max) do
+  # Streams a 200/206 body and stops at `max` bytes: a hostile origin cannot fill
+  # memory with it. httpc reads any other answer whole, bounded only by the
+  # request's time (it has no option to cap it); the archive then reports the status.
+  # At most 60 s a request, and none past `until` (monotonic ms) when given.
+  defp http_get(url, max, until \\ nil) do
     {:ok, _} = Application.ensure_all_started(:inets)
     {:ok, _} = Application.ensure_all_started(:ssl)
 
@@ -776,14 +829,15 @@ defmodule PrecompiledBatchArchive do
       customize_hostname_check: [match_fun: :public_key.pkix_verify_hostname_match_fun(:https)]
     ]
 
-    deadline = System.monotonic_time(:millisecond) + @fetch_seconds * 1000
+    own = System.monotonic_time(:millisecond) + @fetch_seconds * 1000
+    deadline = if until, do: min(own, until), else: own
 
     case :httpc.request(
            :get,
            {String.to_charlist(url), []},
            [
              ssl: ssl,
-             timeout: @fetch_seconds * 1000,
+             timeout: max(deadline - System.monotonic_time(:millisecond), 1),
              connect_timeout: 10_000,
              autoredirect: false
            ],
@@ -821,20 +875,16 @@ defmodule PrecompiledBatchArchive do
     after
       wait ->
         :httpc.cancel_request(ref)
-        {:error, "#{url}: no full answer in #{@fetch_seconds} s"}
+        {:error, "#{url}: no full answer in time"}
     end
   end
 
-  defp report(findings, warnings \\ [])
-
-  defp report([], warnings) do
-    Enum.each(warnings, &IO.puts(:stderr, one_line(&1)))
+  defp report([]) do
     IO.puts("clean")
     0
   end
 
-  defp report(findings, warnings) do
-    Enum.each(warnings, &IO.puts(:stderr, one_line(&1)))
+  defp report(findings) do
     Enum.each(findings, &IO.puts(:stderr, "FINDING: " <> one_line(&1)))
     1
   end
