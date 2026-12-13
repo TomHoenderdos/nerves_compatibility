@@ -16,19 +16,22 @@ One run:
    versions, read from Cloud KMS, and of `previous_intermediate_public`. A list
    that does not verify stops the job (exit 2). A pinned key that verified it is
    logged.
-3. If `signing/<n + 1>.json` exists while `latest.json` is at `n` (a run that
-   stopped between its two writes), checks it as any list (it verifies, has
-   version `n + 1`, lasts at most 35 days, revokes nothing back to active, drops
-   no key), copies it to `latest.json`, and goes on from it. One step at most;
-   anything else is refused.
-4. Reads each active key's public key from Cloud KMS. Every KMS key, intermediate
+3. Reads each active key's public key from Cloud KMS. Every KMS key, intermediate
    and signing, must be `EC_SIGN_P256_SHA256` at the policy's protection level.
    Each `intermediate` keyid must be in `root_keyids`. A revoked key is not read
    from KMS: its entry is copied from the verified newest list.
-5. Refuses when a key the newest list marks `revoked` is `active` again, a key
+4. Refuses when a key the newest list marks `revoked` is `active` again, a key
    the newest list has is missing from the policy, no key is `active`, a key is
    an intermediate key or named by the root (`root_keyids`), a key is listed
    twice, or there are more than 32 keys.
+5. If `signing/<n + 1>.json` exists while `latest.json` is at `n` (a run that
+   stopped between its two writes), promotes it to `latest.json` and goes on
+   from it, only when it is what this run would have written: signed by
+   exactly the `intermediate` keys (no pinned, previous or other key),
+   version `n + 1`, the key set this policy builds, issued no earlier than the
+   newest list, at most 35 days long and not expired, and this is not a
+   recovery run (`min_version` above `n + 1`). Anything else is the exit-2
+   alert, naming the object. One step at most.
 6. Builds the next list: `version` = the larger of newest + 1 and
    `min_version`, `issued` = now, `expires` = now + `validity_days`, keys sorted
    by keyid. No KMS resource name appears in it.
@@ -64,7 +67,7 @@ only. Unknown fields are refused.
 | `keys` | every signing key: an active one as `{"kms": <key version>, "status": "active"}`, a revoked one as `{"keyid": <64 hex>, "status": "revoked"}` (copied from the newest list, so a disabled or destroyed version does not stop the job). A key is never active again once revoked (use a new key version) |
 | `root_keyids` | every keyid the newest committed root names, 64 lowercase hex, copied at each root change |
 | `validity_days` | 1 to 30 |
-| `min_version` | the next list's version is at least this (default 0). Set it to the recovery root's `min_signing_keys_version` after a compromised intermediate key |
+| `min_version` | the next list's version is at least this (default 0). Set it to the recovery root's `min_signing_keys_version` after a compromised intermediate key. At most 2^53 - 1 and at most 10,000,000 above the newest list's version (else exit 64): a version clients adopt can never be lowered |
 | `allow_first_list` | `true` only for the very first list, when no `signing/latest.json` exists. Remove it after; the job warns while it is set |
 | `protection_level` | `HSM` (the default; leave it out in production) or `SOFTWARE` for a staging chain, which the job also needs `KEYLIST_ALLOW_SOFTWARE=1` for |
 
@@ -76,10 +79,16 @@ good. Plan new signing key versions with that in mind.
 
 - **A compromised intermediate key.** Disable its version, make a new one, and
   sign a recovery root that names only the new key and raises
-  `min_signing_keys_version` above anything the old key could have signed. Set
-  `intermediate` to the new version, `previous_intermediate_public` to the old
-  key's public key (KMS no longer serves it), `min_version` to the root's
-  floor, and `root_keyids` to the recovery root's keyids. Run the job.
+  `min_signing_keys_version` above anything the old key could have signed.
+  Then:
+  1. Restore `signing/latest.json` from object versioning to the last list the
+     archive verified as honest (the job must never build on a list the old key
+     signed after the compromise).
+  2. Move aside every numbered list above that one (see below); a recovery run
+     never promotes and stops at the first it finds.
+  3. Set `intermediate` to the new version, `previous_intermediate_public` to
+     the old key's public key (KMS no longer serves it), `min_version` to the
+     root's floor, and `root_keyids` to the recovery root's keyids. Run the job.
 - **After a break-glass list** (signed offline by the offline intermediate key,
   with a local signing key): with a new KMS setup, set `intermediate` to the new
   version, `previous_intermediate_public` to the offline key's entry, list the
@@ -103,10 +112,13 @@ good. Plan new signing key versions with that in mind.
 | --- | --- |
 | 0 | a list was written |
 | 1 | refused (one line on stderr, `refused: ...`); nothing was written, or `signing/<version>.json` was written and `latest.json` was not (the next run promotes it) |
-| 2 | the newest published list does not verify under the policy's intermediate keys: alert, investigate before anything else |
+| 2 | alert, investigate before anything else: the newest published list does not verify under the policy's intermediate keys, or a numbered list above it is not one this job's stopped run would have left (`signing/<n>.json exists and cannot be promoted: ...`) |
 | 64 | usage: missing or malformed env, arguments given, or a SOFTWARE policy without `KEYLIST_ALLOW_SOFTWARE=1` |
 
-Never delete a numbered list.
+Never delete an honest numbered list. A numbered list the job refuses to
+promote is not the job's own: copy it to a quarantine name outside `signing/`,
+delete it (object versioning keeps it too), and investigate before the next
+run.
 
 ## Deploy (owner)
 

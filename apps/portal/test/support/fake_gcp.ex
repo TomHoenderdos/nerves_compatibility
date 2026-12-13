@@ -112,6 +112,18 @@ defmodule Portal.Test.FakeGcp do
     end)
   end
 
+  @doc "Deletes `bucket/name`, as the owner moving a planted object aside would."
+  @spec delete_object(t(), String.t(), String.t()) :: :ok
+  def delete_object(%{agent: agent}, bucket, name) do
+    Agent.update(agent, fn s ->
+      %{
+        s
+        | objects: Map.delete(s.objects, {bucket, name}),
+          metadata: Map.delete(s.metadata, {bucket, name})
+      }
+    end)
+  end
+
   @spec get_object(t(), String.t(), String.t()) :: {:ok, binary()} | {:error, :not_found}
   def get_object(%{agent: agent}, bucket, name) do
     case Agent.get(agent, &Map.get(&1.objects, {bucket, name})) do

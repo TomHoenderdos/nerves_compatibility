@@ -569,6 +569,90 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
   end
 
   describe "recovery" do
+    test "a recovery run never promotes: a numbered list ahead of latest.json is an alert until moved aside",
+         c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+      {:ok, 2} = run(c.env, DateTime.add(@now, 7, :day))
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", one)
+      policy(c, %{"min_version" => 5000})
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 8, :day))
+      assert msg =~ "signing/2.json exists and cannot be promoted"
+      assert msg =~ "recovery"
+      assert Keylist.exit_code({:error, msg}) == 2
+      assert latest(c) == one
+      FakeGcp.delete_object(c.fake, "lists", "signing/2.json")
+      assert {:ok, 5000} = run(c.env, DateTime.add(@now, 8, :day))
+    end
+
+    test "after an attacker's newest list: restore the honest list, then the job writes the floor from the honest keys",
+         c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      honest = latest(c)
+      junk = for _ <- 1..31, do: {p256_key(), "active"}
+
+      evil =
+        list_envelope(
+          %{
+            version: 999_000,
+            issued: DateTime.add(@now, 1, :day),
+            expires: DateTime.add(@now, 31, :day),
+            keys: [{c.sign, "active"} | junk]
+          },
+          [c.inter]
+        )
+
+      FakeGcp.put_object(c.fake, "lists", "signing/999000.json", evil)
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", evil)
+      FakeGcp.fail(c.fake, @inter <> "/publicKey", List.duplicate({:status, 400}, 5))
+      floor = 999_000 + 1_000
+      pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, c.inter.public, :not_encrypted}])
+
+      policy(c, %{
+        "intermediate" => [@inter_next],
+        "previous_intermediate_public" => [pem],
+        "min_version" => floor,
+        "root_keyids" => [@root_hex, c.next.keyid]
+      })
+
+      # The attacker's list cannot be carried forward: its keys are not the policy's.
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 2, :day))
+      assert msg =~ "missing"
+
+      # The owner restores latest.json from object versioning to the last honest list.
+      FakeGcp.put_object(c.fake, "lists", "signing/latest.json", honest)
+      assert {:ok, ^floor} = run(c.env, DateTime.add(@now, 2, :day))
+
+      root = recovery_root(c.next, floor)
+      assert {:ok, list} = SigningKeys.verify(latest(c), root)
+      assert list.version >= Root.min_signing_keys_version(root)
+      assert Map.keys(list.keys) == [c.sign.keyid]
+      assert Map.keys(SigningKeys.usable_keys(list, root)) == [c.sign.keyid]
+    end
+
+    test "min_version is at most 2^53 - 1 and at most 10^7 above the newest list (usage)", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+
+      for {min, why} <- [
+            {9_007_199_254_740_992, "9007199254740991"},
+            {9_223_372_036_854_775_807, "9007199254740991"},
+            {10_000_002, "10000002"}
+          ] do
+        policy(c, %{"min_version" => min})
+        assert {:error, "usage: " <> msg} = error = run(c.env, DateTime.add(@now, 1, :day))
+        assert msg =~ why, "#{why}: #{msg}"
+        assert Keylist.exit_code(error) == 64
+      end
+
+      assert {:error, "usage: " <> msg} = run(c.env, DateTime.add(@now, 1, :day))
+      assert msg =~ "the newest list's version 1"
+      policy(c, %{"min_version" => 10_000_001})
+      assert {:ok, 10_000_001} = run(c.env, DateTime.add(@now, 1, :day))
+    end
+
     test "min_version raises the next version; a lower one changes nothing", c do
       policy(c)
       {:ok, 1} = run(c.env, @now)
@@ -729,23 +813,84 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
         %{version: v, issued: @now, expires: DateTime.add(@now, 30, :day), keys: keys}
       end
 
+      # A key the policy pins: it may verify latest.json, never a promoted list.
+      pinned = p256_key()
+      pem = :public_key.pem_encode([{:SubjectPublicKeyInfo, pinned.public, :not_encrypted}])
+      policy(c, %{"previous_intermediate_public" => [pem]})
+      honest = [{c.sign, "active"}]
+      attacker = [{c.sign, "active"}, {p256_key(), "active"}]
+
       for {body, why} <- [
-            {"taken", "signing/2.json"},
-            {list_envelope(at.(2, []), [c.inter]), "missing"},
-            {list_envelope(at.(7, [{c.sign, "active"}]), [c.inter]), "version"},
-            {list_envelope(at.(2, [{c.sign, "active"}]), [p256_key()]), "does not verify"},
+            {"taken", "signing/2.json exists and cannot be promoted: it does not verify"},
+            {list_envelope(at.(2, []), [c.inter]), "keys"},
+            {list_envelope(at.(7, honest), [c.inter]), "version"},
+            {list_envelope(at.(2, honest), [p256_key()]), "does not verify"},
+            {list_envelope(%{at.(2, honest) | expires: DateTime.add(@now, 40, :day)}, [c.inter]),
+             "35 days"},
+            # Signed by the pinned key, with an attacker's key active.
+            {list_envelope(at.(2, attacker), [pinned]), "exactly the intermediate keys"},
+            {list_envelope(at.(2, honest), [pinned]), "exactly the intermediate keys"},
+            {list_envelope(at.(2, honest), [c.inter, p256_key()]),
+             "exactly the intermediate keys"},
+            {list_envelope(at.(2, attacker), [c.inter]), "keys"},
+            # Another intermediate key named as an active signing key.
+            {list_envelope(at.(2, [{c.sign, "active"}, {c.next, "active"}]), [c.inter]), "keys"},
             {list_envelope(
-               %{at.(2, [{c.sign, "active"}]) | expires: DateTime.add(@now, 40, :day)},
+               %{
+                 at.(2, honest)
+                 | issued: DateTime.add(@now, -400, :day),
+                   expires: DateTime.add(@now, -370, :day)
+               },
                [c.inter]
-             ), "35 days"}
+             ), "issued"},
+            {list_envelope(
+               %{at.(2, honest) | issued: DateTime.add(@now, -1, :day)},
+               [c.inter]
+             ), "issued"},
+            {list_envelope(
+               %{at.(2, honest) | expires: DateTime.add(@now, 6, :day)},
+               [c.inter]
+             ), "expired"}
           ] do
         FakeGcp.put_object(c.fake, "lists", "signing/2.json", body)
         FakeGcp.put_object(c.fake, "lists", "signing/latest.json", one)
         assert {:error, msg} = run(c.env, DateTime.add(@now, 7, :day))
         assert msg =~ why, "#{why}: #{msg}"
+        assert msg =~ "signing/2.json"
+        assert Keylist.exit_code({:error, msg}) == 2, msg
         assert latest(c) == one
         assert {:error, :not_found} = FakeGcp.get_object(c.fake, "lists", "signing/3.json")
       end
+    end
+
+    test "the policy's own checks run before anything is promoted", c do
+      policy(c)
+      {:ok, 1} = run(c.env, @now)
+      one = latest(c)
+      # A bad policy (a key the root names) and a planted list that matches it.
+      bad = FakeGcp.add_kms_key(c.fake, @sign_next, :p256)
+
+      planted =
+        list_envelope(
+          %{
+            version: 2,
+            issued: @now,
+            expires: DateTime.add(@now, 30, :day),
+            keys: [{c.sign, "active"}, {bad, "active"}]
+          },
+          [c.inter]
+        )
+
+      FakeGcp.put_object(c.fake, "lists", "signing/2.json", planted)
+
+      policy(c, %{
+        "keys" => [active(@sign), active(@sign_next)],
+        "root_keyids" => [@root_hex, c.inter.keyid, bad.keyid]
+      })
+
+      assert {:error, msg} = run(c.env, DateTime.add(@now, 1, :day))
+      assert msg =~ "the root names #{bad.keyid}"
+      assert latest(c) == one
     end
 
     test "two numbered lists ahead of latest.json: one promotion at most, then refused", c do
@@ -816,6 +961,11 @@ defmodule Portal.Ops.PrecompiledKeylistTest do
       assert out =~ "usage: protection_level SOFTWARE needs KEYLIST_ALLOW_SOFTWARE=1"
 
       policy(c)
+      FakeGcp.put_object(c.fake, "lists", "signing/2.json", "planted")
+      assert %{code: 2, out: out} = script(c.env)
+      assert out =~ "signing/2.json exists and cannot be promoted: it does not verify"
+      FakeGcp.delete_object(c.fake, "lists", "signing/2.json")
+
       FakeGcp.put_object(c.fake, "lists", "signing/latest.json", "{")
       assert %{code: 2, out: out} = script(c.env)
       assert out =~ "\nthe newest published list does not verify: malformed envelope\n"

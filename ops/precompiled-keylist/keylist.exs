@@ -33,6 +33,9 @@ defmodule Keylist do
   @max_signatures 16
   @max_sig_bytes 72
   @max_version 9_223_372_036_854_775_807
+  # Above 2^53 - 1 JSON tools lose precision; a typo must not pin clients.
+  @max_min_version 9_007_199_254_740_991
+  @max_min_step 10_000_000
   @p256_header Base.decode16!("3059301306072A8648CE3D020106082A8648CE3D030107034200")
   @ed25519_header Base.decode16!("302A300506032B6570032100")
   @segment "[A-Za-z0-9_-]+"
@@ -79,14 +82,25 @@ defmodule Keylist do
 
   defp finish({:error, "usage: " <> why}), do: usage(why)
 
-  defp finish({:error, "the newest published list does not verify" <> _ = why}) do
-    IO.puts(:stderr, why)
-    System.halt(2)
+  defp finish({:error, why} = result) do
+    case exit_code(result) do
+      2 -> IO.puts(:stderr, why)
+      _ -> IO.puts(:stderr, "refused: " <> why)
+    end
+
+    System.halt(exit_code(result))
   end
 
-  defp finish({:error, why}) do
-    IO.puts(:stderr, "refused: " <> why)
-    System.halt(1)
+  @doc "The exit code of `run/2`'s result: 0, 1 refused, 2 alert, 64 usage."
+  def exit_code({:ok, _}), do: 0
+  def exit_code({:error, "usage: " <> _}), do: 64
+
+  def exit_code({:error, why}) do
+    # An object in the bucket no run of this job would have written.
+    if String.starts_with?(why, "the newest published list does not verify") or
+         why =~ ~r/\Asigning\/[0-9]+\.json exists and cannot be promoted: /,
+       do: 2,
+       else: 1
   end
 
   def run(env, now) do
@@ -100,11 +114,13 @@ defmodule Keylist do
          {:ok, prev} <- public_keys(ep, token, policy, policy["previous_intermediate"]),
          verifiers = inter ++ prev ++ policy.pinned,
          {:ok, latest, gen} <- read_latest(ep, token, policy, verifiers),
-         {:ok, latest, gen} <- promote(ep, token, policy, verifiers, latest, gen),
          {:ok, keys} <- signing_keys(ep, token, policy, latest),
-         ids = Enum.map(verifiers, & &1.keyid),
-         {:ok, payload, version} <-
-           build(Map.put(policy, :intermediate_keyids, ids), latest, keys, now),
+         policy = Map.put(policy, :intermediate_keyids, Enum.map(verifiers, & &1.keyid)),
+         # The policy's own checks, before anything is promoted.
+         {:ok, _, _} <- build(policy, latest, keys, now),
+         {:ok, latest, gen} <-
+           promote(ep, token, policy, {inter, verifiers}, keys, latest, gen, now),
+         {:ok, payload, version} <- build(policy, latest, keys, now),
          {:ok, signatures} <- sign_all(ep, token, inter, payload),
          body = encode(%{"payload" => b64url(payload), "signatures" => signatures}),
          true <-
@@ -521,9 +537,9 @@ defmodule Keylist do
   # A run that stopped between its two writes left signing/<n + 1>.json
   # ahead of latest.json at n: checked as the job checks any list, it
   # becomes latest.json. One step only; anything else stays refused.
-  defp promote(_ep, _token, _policy, _verifiers, nil, gen), do: {:ok, nil, gen}
+  defp promote(_ep, _token, _policy, _verifiers, _keys, nil, gen, _now), do: {:ok, nil, gen}
 
-  defp promote(ep, token, policy, verifiers, latest, gen) do
+  defp promote(ep, token, policy, {inter, verifiers}, keys, latest, gen, now) do
     next = latest["version"] + 1
     name = "signing/#{next}.json"
 
@@ -535,40 +551,77 @@ defmodule Keylist do
         e
 
       {:ok, bytes, _} ->
-        with {:ok, doc, signers} <-
+        with :ok <- not_recovery(policy, next),
+             {:ok, doc, _signers} <-
                verify_list(bytes, verifiers) |> prefix("it does not verify: "),
-             :ok <- successor(latest, doc, next),
-             {:ok, new_gen} <-
-               write(ep, token, ep.lists_bucket, @latest, bytes, {:generation, gen},
-                 cache_control: "no-store"
-               ) do
-          log_pinned(signers, policy.pinned, name)
-          IO.puts("promoted #{name} to #{@latest}")
-          {:ok, doc, new_gen}
+             :ok <- signed_by_exactly(bytes, doc, inter),
+             :ok <- successor(latest, doc, next, now),
+             :ok <- same_keys(doc, keys) do
+          with {:ok, new_gen} <-
+                 write(ep, token, ep.lists_bucket, @latest, bytes, {:generation, gen},
+                   cache_control: "no-store"
+                 ) do
+            IO.puts("promoted #{name} to #{@latest}")
+            {:ok, doc, new_gen}
+          end
         else
           {:error, why} -> {:error, "#{name} exists and cannot be promoted: #{why}"}
         end
     end
   end
 
+  # A recovery run starts from a list the owner restored; whatever lies
+  # above it is not trusted.
+  defp not_recovery(policy, next) do
+    if policy["min_version"] > next,
+      do:
+        {:error, "this is a recovery run (min_version #{policy["min_version"]}); move it aside"},
+      else: :ok
+  end
+
+  # The job's own stopped run signed with every current intermediate key and
+  # nothing else; a pinned or previous key never vouches for a promotion.
+  defp signed_by_exactly(bytes, _doc, inter) do
+    want = inter |> Enum.map(& &1.keyid) |> Enum.sort()
+    by_id = Map.new(inter, &{&1.keyid, &1})
+
+    with {:ok, %{"payload" => p, "signatures" => sigs}} <- decode(bytes),
+         {:ok, payload} <- Base.url_decode64(p, padding: false),
+         named = for(%{"keyid" => id} <- sigs, do: id),
+         true <- length(named) == length(sigs) and Enum.sort(named) == want,
+         verified = signed_by(@list_prefix <> payload, sigs, by_id) || [],
+         true <- Enum.sort(verified) == want do
+      :ok
+    else
+      _ -> {:error, "it is not signed by exactly the intermediate keys"}
+    end
+  end
+
+  defp same_keys(doc, keys) do
+    expected = Map.new(keys, &{&1.keyid, Map.put(&1.entry, "status", &1.status)})
+
+    if doc["keys"] == expected,
+      do: :ok,
+      else: {:error, "its keys are not the ones this policy lists"}
+  end
+
   defp prefix({:error, why}, text), do: {:error, text <> why}
   defp prefix(ok, _text), do: ok
 
-  defp successor(latest, doc, next) do
-    keys = for {id, e} <- doc["keys"], do: %{keyid: id, status: e["status"]}
-
+  defp successor(latest, doc, next, now) do
     with true <-
            doc["version"] == next || {:error, "its version is #{doc["version"]}, not #{next}"},
          {:ok, issued} <- instant(doc["issued"]),
          {:ok, expires} <- instant(doc["expires"]),
+         {:ok, newest_issued} <- instant(latest["issued"]),
          seconds = DateTime.diff(expires, issued),
          true <-
            (seconds > 0 and seconds <= @max_list_seconds) ||
              {:error, "it lasts more than 35 days"},
          true <-
-           Enum.all?(keys, &(&1.status in @statuses)) ||
-             {:error, "a key's status is not active or revoked"},
-         :ok <- transition(latest["keys"], keys, "it") do
+           DateTime.compare(issued, newest_issued) != :lt ||
+             {:error, "it was issued before the newest list"},
+         true <- DateTime.compare(expires, now) == :gt || {:error, "it has expired"} do
       :ok
     end
   end
@@ -701,7 +754,18 @@ defmodule Keylist do
         )
       end,
       fn -> transition(old, keys, "the policy") end,
-      fn -> Enum.any?(keys, &(&1.status == "active")) || "the policy has no active key" end
+      fn -> Enum.any?(keys, &(&1.status == "active")) || "the policy has no active key" end,
+      fn ->
+        (policy["min_version"] || 0) <= @max_min_version ||
+          "usage: min_version must be at most #{@max_min_version}"
+      end,
+      fn ->
+        base = if latest, do: latest["version"], else: 0
+        min = policy["min_version"] || 0
+
+        min <= base + @max_min_step ||
+          "usage: min_version #{min} is more than 10,000,000 above the newest list's version #{base}"
+      end
     ]
 
     with :ok <- run_checks(checks) do
