@@ -245,8 +245,8 @@ Response: a signed envelope, signed by the root's `intermediate` role over
 ```json
 {
   "version": 12,
-  "issued": "2026-12-21T03:00:00Z",
-  "expires": "2027-01-20T03:00:00Z",
+  "issued": "2030-01-01T03:00:00Z",
+  "expires": "2030-01-31T03:00:00Z",
   "keys": {
     "<keyid A>": {"type": "ecdsa-p256-sha256", "public": "<base64url DER SPKI>", "status": "active"},
     "<keyid B>": {"type": "ecdsa-p256-sha256", "public": "<base64url DER SPKI>", "status": "revoked"}
