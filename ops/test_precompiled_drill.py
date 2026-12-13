@@ -37,6 +37,10 @@ if not fixture.exists():
     sys.exit(0)
 status, _, body = fixture.read_bytes().partition(b"\\n")
 Path(out).write_bytes(body)
+if status == b"000":
+    print("curl: (7) fake transport error", file=sys.stderr)
+    print("000", end="")
+    sys.exit(7)
 print(status.decode(), end="")
 """
 
@@ -146,6 +150,28 @@ class DrillTest(unittest.TestCase):
             self.assertEqual(result.returncode, 64, args)
             self.assertIn("usage:", result.stderr)
             self.assertEqual(calls, [], args)
+
+    def test_plain_http_only_on_loopback(self):
+        for url in ("http://portal.invalid/api/precompiled", "http://10.0.0.1/api",
+                    "http://127.0.0.1.invalid/api", "http://localhost.invalid:80/api"):
+            result, calls, _ = self.run_drill(url)
+            self.assertEqual(result.returncode, 64, url)
+            self.assertIn("plain http", result.stderr, url)
+            self.assertEqual(calls, [], url)
+        for url in ("http://127.0.0.1:8765", "http://localhost:4001/api/precompiled", "http://[::1]:8765"):
+            result, calls, _ = self.run_drill(url, root=legacy_root(), signing=("503", "{}"),
+                                              batch_doc=batch([LEGACY_BATCH], sig_len=64))
+            self.assertEqual(result.returncode, 0, url + result.stderr)
+            self.assertEqual(len(calls), 3, url)
+
+    def test_curl_ignores_the_users_curlrc_and_reports_transport_errors(self):
+        result, calls, _ = self.run_drill(BASE, root=("000", ""), signing=("503", "{}"),
+                                          batch_doc=batch([LEGACY_BATCH]))
+        for call in calls:
+            self.assertEqual(call.split()[0], "-q")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("root: unavailable (HTTP 000)", result.stdout)
+        self.assertIn("fake transport error", result.stderr)
 
     def test_legacy_root_no_list_batch_by_the_batch_role(self):
         result, calls, leftovers = self.run_drill(

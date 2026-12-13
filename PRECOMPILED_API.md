@@ -1911,7 +1911,8 @@ wrong pairing stores nothing.
 5. Set the policy to the old key `revoked` (by its keyid) and the new one
    `active`; run the job. Within an hour of fetching that list, online
    clients refuse every batch only the old key signed. Once the portal
-   serves it, remove the old keyid from `signing-keys.expected`.
+   serves it, remove the old keyid from `signing-keys.expected` (the
+   archive reports it as an expected key missing until that change lands).
 6. Disable the old key version and schedule its destruction.
 
 Keep this order. The portal refuses to sign with a configured key that the
@@ -1930,8 +1931,9 @@ within an hour and every fresh client at once. So the order is fixed:
 1. Create the new intermediate key. Sign root N+1 that names the old and the
    new key in its `intermediate` role, threshold 1. Commit and deploy it.
 2. Set the job's policy: `intermediate` the new key, `previous_intermediate`
-   the old one. Run the job. It checks the newest list under either key
-   and signs the new list with the new key.
+   the old one, `root_keyids` every keyid root N+1 names (the job refuses
+   an intermediate key the root does not name). Run the job. It checks the
+   newest list under either key and signs the new list with the new key.
 3. Wait until the portal serves that list, and one hour more (the clients'
    hourly check).
 4. Sign root N+2 that names only the new key and sets
@@ -1939,20 +1941,26 @@ within an hour and every fresh client at once. So the order is fixed:
    Clear `previous_intermediate`. Disable the old key and schedule its
    destruction.
 
-**A compromised intermediate key.** Skip step 1:
+**A compromised intermediate key.** There is no transition root naming
+both keys:
 
 1. Disable the old key at once.
-2. Sign a root that names only the new key. Set `min_signing_keys_version`
+2. Close the path the attacker used before you make a new key: read the
+   cloud project's audit and admin logs for how the old key was used,
+   check its IAM, and point the job at a reviewed image by digest. Then
+   create the new intermediate key as a new key with a fresh grant to the
+   job, not as a new version under the grant the attacker may hold.
+3. Sign a root that names only the new key. Set `min_signing_keys_version`
    above the last honest list and, where possible, above every version the
    old key could have signed (the highest the audit log and the archive
    show, plus a margin). The scripts refuse a floor of 2^53 or more, and
    the job refuses a `min_version` more than 10,000,000 above the newest
    list. A higher list the old key signed does no harm: a client counts a
    stored list only while the intermediate keys of its root verify it.
-3. Restore the bucket's `signing/latest.json` from object versioning to the
+4. Restore the bucket's `signing/latest.json` from object versioning to the
    last list the archive verified as honest, and move aside every numbered
    list above it.
-4. Set the policy: `intermediate` the new key, `previous_intermediate_public`
+5. Set the policy: `intermediate` the new key, `previous_intermediate_public`
    the old key's public key, `min_version` the root's floor, `root_keyids`
    the new root's keyids. Run the job, and deploy the root. Remove
    `previous_intermediate_public` once the job has written a list.

@@ -12,7 +12,8 @@
 # intermediate role), when the root's batch role names it. Exit 1 when a
 # signer is not accepted, or root or batch is missing; 64 on usage.
 # Signatures are NOT verified here: ops/precompiled-batch-archive.exs does.
-# Takes no credentials; fetched bytes are only parsed as JSON, never run.
+# Takes no credentials and ignores ~/.curlrc; plain http only to loopback (a
+# local mirror). Fetched bytes are only parsed as JSON, never run.
 set -euo pipefail
 
 usage() {
@@ -22,8 +23,14 @@ usage() {
 
 [ "$#" -eq 1 ] || usage
 base="${1%/}"
-url_shape='^https?://[A-Za-z0-9.:_-]+(/[A-Za-z0-9._~/-]*)?$'
+url_shape='^https?://([A-Za-z0-9.:_-]+|\[[0-9A-Fa-f:]+\](:[0-9]+)?)(/[A-Za-z0-9._~/-]*)?$'
 [[ $base =~ $url_shape ]] || usage
+# Plain http only to this machine (a local mirror); anything else could be spoofed in transit.
+loopback='^http://(127\.0\.0\.1|localhost|\[::1\])(:[0-9]+)?(/|$)'
+if [[ $base == http://* && ! $base =~ $loopback ]]; then
+  echo "plain http is refused except on loopback; use https" >&2
+  usage
+fi
 
 command -v curl >/dev/null || { echo "curl is required" >&2; exit 64; }
 command -v python3 >/dev/null || { echo "python3 is required" >&2; exit 64; }
@@ -34,9 +41,13 @@ trap 'rm -rf -- "$dir"' EXIT
 # NAME PATH MAX_BYTES: body to $dir/NAME, HTTP status to $dir/NAME.status ("000" on a transport error).
 fetch() {
   local status
-  status=$(curl -sS --proto '=https,http' --max-time 30 --max-filesize "$3" \
+  # -q first: no ~/.curlrc (redirects, netrc or headers from local config).
+  status=$(curl -q -sS --proto '=https,http' --max-time 30 --max-filesize "$3" \
     -o "$dir/$1" -w '%{http_code}' "$base/$2" 2>"$dir/$1.err") || status=000
   printf '%s' "$status" >"$dir/$1.status"
+  if [ "$status" = 000 ]; then
+    echo "$2: $(LC_ALL=C tr -cd '[:print:]\n' <"$dir/$1.err" | head -c 300)" >&2
+  fi
   [ -e "$dir/$1" ] || : >"$dir/$1"
 }
 
