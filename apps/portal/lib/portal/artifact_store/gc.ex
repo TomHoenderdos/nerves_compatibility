@@ -343,8 +343,9 @@ defmodule Portal.ArtifactStore.Gc do
 
   # Every dotfile and the blobs older than the cutoff, into a file this run
   # removes (a crashed run's goes as a staging leftover). The list path is the
-  # store joined with a random suffix.
-  # sobelow_skip ["Traversal.FileModule"]
+  # store joined with a random suffix; `find` is a PATH lookup, run without a
+  # shell, and its only variable argument is an integer.
+  # sobelow_skip ["Traversal.FileModule", "CI.System"]
   defp listing(state) do
     with true <- File.dir?(state.root) || {:error, :not_a_directory},
          find when is_binary(find) <- System.find_executable("find") || {:error, :no_find} do
