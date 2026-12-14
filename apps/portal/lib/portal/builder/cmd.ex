@@ -1,14 +1,10 @@
 defmodule Portal.Builder.Cmd do
   @moduledoc """
-  A command with a deadline. `System.cmd/3` waits for its command however
-  long it takes, and a docker CLI talking to a daemon that is stuck on a
-  container waits with it: a `docker kill` of a hung gVisor sandbox once
-  held a build job's process for thirteen hours. Here the command's OS
-  process is SIGKILLed at the deadline and the caller gets `{:error,
-  :timeout}`.
+  A command with a deadline, for docker CLI calls. `System.cmd/3` waits forever,
+  and a docker CLI blocked on a hung gVisor sandbox can wait for hours. Here the
+  OS process is SIGKILLed at the deadline and the caller gets `{:error, :timeout}`.
   """
 
-  # What an answer keeps of a command's output.
   @output_bytes 65_536
 
   @doc """
@@ -47,7 +43,6 @@ defmodule Portal.Builder.Cmd do
   @spec kill(port()) :: :ok
   def kill(port) do
     case Port.info(port, :os_pid) do
-      # A pid this BEAM spawned; `kill` itself returns at once.
       {:os_pid, pid} ->
         System.cmd("kill", ["-KILL", Integer.to_string(pid)], stderr_to_stdout: true)
 

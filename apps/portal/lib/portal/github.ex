@@ -9,15 +9,8 @@ defmodule Portal.GitHub do
 
   @github_url "https://github.com"
   @api_url "https://api.github.com"
-  # No OAuth scope is requested. GitHub grants unscoped tokens read-only access
-  # to public information, which covers both authenticated calls this module
-  # makes: `GET /user` (we read only `login`) and `GET /repos/:owner/:repo` (we
-  # read only the `permissions` block describing the caller's own access).
-  # Verified against a zero-scope token: both return exactly what we need.
-  #
-  # The previous `read:user public_repo` grant is deliberately gone.
-  # `public_repo` is read *and write* to every public repository the maintainer
-  # can touch — an unreasonable ask for a flow that only ever reads.
+  # No OAuth scope: an unscoped token can read `GET /user` and the caller's own
+  # `permissions` on a repo. `public_repo` would grant write to every public repo.
   @scope ""
   @writable_permissions ~w(admin maintain push)
 
@@ -96,8 +89,7 @@ defmodule Portal.GitHub do
   """
   def scope, do: @scope
 
-  # `scope` is optional in the device flow. Omit the key entirely rather than
-  # sending an empty value, so the consent screen reads as public data only.
+  # Omit an empty `scope` so the consent screen reads as public data only.
   defp device_flow_params(client_id) do
     case scope() do
       "" -> %{client_id: client_id}
@@ -254,20 +246,15 @@ defmodule Portal.GitHub do
 
   defp repo_from_parts(_parts), do: :error
 
-  # Reads the authenticated user's own access off the repository record rather
-  # than `/collaborators/:login/permission`. That endpoint answers "what access
-  # does user X have", so GitHub gates it behind *push access of the caller* and
-  # returns 403 "Must have push access to view collaborator permission" for the
-  # exact population we need to reject cleanly. `GET /repos/:owner/:repo`
-  # answers "what access do *I* have", which is the only question we ask.
+  # Not `/collaborators/:login/permission`: GitHub answers that only to callers
+  # with push access, so it 403s exactly the users we must reject cleanly.
   defp repo_permission(repo, _login, access_token) do
     case github_get("/repos/#{repo.owner}/#{repo.repo}", access_token) do
       {:ok, %{status: 200, body: %{"permissions" => permissions}}} when is_map(permissions) ->
         {:ok, permissions}
 
-      # A repo readable without a `permissions` block means the token was not
-      # accepted as an identity for it. Fail loudly instead of silently
-      # rejecting a real maintainer.
+      # No `permissions` block: the token was not accepted as an identity. Fail
+      # loudly rather than silently reject a real maintainer.
       {:ok, %{status: 200, body: body}} ->
         Logger.warning("GitHub repo response had no permissions block: #{inspect(body)}")
         {:error, :github_api_unavailable}

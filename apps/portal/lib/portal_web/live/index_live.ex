@@ -7,16 +7,10 @@ defmodule PortalWeb.IndexLive do
   alias Portal.Catalog.Browse
   alias Portal.Catalog.Verdict
 
-  # The catalog was ~2,500 packages. Streaming all of them rendered a 3.6 MB
-  # document, and because the search form is `phx-change`, every keystroke sent
-  # a full stream reset of the same 3.6 MB back down the socket. A page at a
-  # time keeps both the first paint and each search cheap.
+  # The whole catalog was a 3.6 MB document re-sent on every keystroke.
   @page_size 60
 
-  # The `verdict` and `kind` URL params, mapped to the atoms
-  # `Portal.Catalog.Browse.filters()` takes. Never `String.to_atom/1` on user
-  # input: an unlisted value (a typo, an old link, a bot's fuzzing) falls
-  # through `Map.get/2`'s default to `nil`, the same as no filter at all.
+  # Whitelists, never `String.to_atom/1` on user input; unknown means no filter.
   @verdict_params %{"compatible" => :compatible, "issues" => :issues, "assumed" => :assumed}
   @kind_params %{
     "c" => :c,
@@ -41,22 +35,12 @@ defmodule PortalWeb.IndexLive do
        "Search every Hex package built against Nerves systems and see, per system, " <>
          "whether it produces working firmware."
      )
-     # Independent of the search box and the current filter selection: how
-     # many packages each verdict chip would match overall (with an empty
-     # search and no kind filter), so every chip's count is visible at once.
-     # `Browse.verdict_counts/0` derives them from the same cached buckets
-     # the filter reads, so a count always agrees with what clicking it shows.
+     # Same cached buckets the filter reads, so a count matches what a click shows.
      |> assign(:verdict_counts, Browse.verdict_counts())}
   end
 
-  # The search term and the verdict/kind filters live in the URL so a
-  # filtered list can be linked, and so that returning from a package page
-  # lands back on the search and filters that found it rather than on the
-  # unfiltered catalog.
-  #
-  # This is the only source of `q`/`verdict`/`kind`: the form and the chip
-  # links patch the URL and let the patch come back through here, so typed,
-  # clicked and pasted-link filtering all take exactly the same path.
+  # The URL is the only source of `q`/`verdict`/`kind`, so typed, clicked and
+  # linked filters take the same path and back navigation keeps them.
   @impl true
   def handle_params(params, _uri, socket) do
     filters = %{
@@ -67,27 +51,14 @@ defmodule PortalWeb.IndexLive do
     {:noreply, search(socket, params["q"] || "", filters)}
   end
 
-  # `replace: true`, not a new history entry. The form is `phx-change`, so this
-  # fires per keystroke (debounced 200ms) -- pushing would bury the page the
-  # user arrived from under one entry per letter typed, and make the back
-  # button spell the query out backwards.
-  #
-  # Replacing still leaves `?q=` in the address bar to copy, and still restores
-  # the search when the browser comes back to this entry from a package page,
-  # which is what "shareable" needs. The cost is that back no longer undoes a
-  # search in place; it leaves the page. The active filters ride along
-  # unchanged, same as a chip click keeps the current search term.
+  # `replace: true`: it fires per keystroke, and one history entry per letter
+  # would bury the page the user came from.
   @impl true
   def handle_event("search", %{"q" => q}, socket) do
     {:noreply, push_patch(socket, to: filter_path(q, socket.assigns.filters), replace: true)}
   end
 
-  # One page from Postgres per click; see `Portal.Catalog.Browse`.
-  #
-  # Paging by offset means a package added ahead of the window between two
-  # clicks shifts it by one, so the last card already shown comes back. That
-  # repeat is idempotent, because the stream keys on the package name. A
-  # placeholder whose build lands keeps its name, and so its position.
+  # Offset paging can repeat a card; harmless, since the stream keys on the name.
   def handle_event("load_more", _params, socket) do
     shown = socket.assigns.shown_count
     {next, count} = entries(socket.assigns.q, shown, socket.assigns.filters)
@@ -110,9 +81,6 @@ defmodule PortalWeb.IndexLive do
     |> stream(:packages, page, reset: true)
   end
 
-  # The URL for `q` and `filters` together: whichever of `q=`, `verdict=` and
-  # `kind=` are non-blank, in that order, so a chip click keeps the current
-  # search and the other filter, and a search keeps the current filters.
   defp filter_path(q, filters) do
     params =
       [q: blank(q), verdict: filters.verdict, kind: filters.kind]
@@ -302,19 +270,8 @@ defmodule PortalWeb.IndexLive do
     """
   end
 
-  # One ledger row, in one of four shapes (`row_shape/1`):
-  #
-  #   * `:grid`, a built package: its board grid, "Builds" score and verdict.
-  #   * `:placeholder`, a name with a queued or failed first build and no
-  #     catalog row: only a status pill, since it has no run to grid.
-  #   * `:assumed`, a pure-Elixir or registry-assessed package: a "no native
-  #     code" line in the grid's place, since there is no Nerves board to
-  #     build it for.
-  #   * `:tooling`, Nerves tooling (`Portal.Catalog.ToolingSkip`), never
-  #     built: one "not checked" line, and no kind.
-  #
-  # The pill is the card's `Portal.Catalog.Verdict`, the same rule the
-  # verdict filter sorts by.
+  # One ledger row in a `row_shape/1` shape: `:grid`, `:placeholder`,
+  # `:assumed` or `:tooling`.
   attr :id, :string, required: true
   attr :item, :map, required: true
 
@@ -374,8 +331,6 @@ defmodule PortalWeb.IndexLive do
 
   # -- filter chips ------------------------------------------------------------
 
-  # id, label, and the chip's overall count (independent of @q and the
-  # current filter selection -- see `verdict_counts/0`).
   @verdict_chip_defs [
     {nil, "All", :all},
     {:compatible, "Compatible", :compatible},
@@ -419,16 +374,12 @@ defmodule PortalWeb.IndexLive do
 
   # -- row helpers -------------------------------------------------------------
 
-  # A placeholder's pill comes from its `summary_status` ("queued" or
-  # "error"): it has no run, so there is no verdict or board grid to read.
   defp placeholder_status(%{summary_status: "error"}), do: "fail"
   defp placeholder_status(_item), do: "unknown"
 
   defp placeholder_label(%{summary_status: "error"}), do: "build failed"
   defp placeholder_label(_item), do: "in queue"
 
-  # The row's layout comes from the package's basis, so a package with no
-  # boards to build never draws an empty grid, whatever its verdict.
   defp row_shape(%{placeholder?: true}), do: :placeholder
 
   defp row_shape(item) do
@@ -441,15 +392,12 @@ defmodule PortalWeb.IndexLive do
     end
   end
 
-  # A package with no results yet has nothing checked: the pill says so.
   defp pill_verdict(:none), do: :not_checked
   defp pill_verdict(verdict), do: verdict
 
   defp format_checked(nil), do: nil
   defp format_checked(%DateTime{} = dt), do: Calendar.strftime(dt, "%-d %b")
 
-  # Thousands separators for the package count in the aside ("23,600 Hex
-  # packages"), with no dependency pulled in just for this.
   defp delimit(n) when is_integer(n) do
     n
     |> Integer.to_string()

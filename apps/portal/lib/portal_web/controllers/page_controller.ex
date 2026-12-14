@@ -1,15 +1,11 @@
 defmodule PortalWeb.PageController do
   use PortalWeb, :controller
-  # Only `hex_package_search/2` is part of the JSON API. `PortalWeb.ApiSpec`
-  # asks for the operations of `/api` routes alone, so the HTML actions here
-  # need no `operation` of their own.
+  # Only `hex_package_search/2` is in the JSON API and needs an `operation`.
   use OpenApiSpex.ControllerSpecs
 
   alias PortalWeb.Plugs.RateLimit
 
-  # Each of these costs something per request: a password hash, a device
-  # flow against hex.pm or GitHub, or a row an admin must review. Budgets are
-  # in `Portal.RateLimiter`. A limited form comes back with a flash.
+  # Each costs a password hash, a device flow or a row an admin must review.
   plug RateLimit,
        [bucket: :auth, html: {__MODULE__, :rate_limited_auth}]
        when action in [:create_session, :create_account]
@@ -26,10 +22,8 @@ defmodule PortalWeb.PageController do
        [bucket: :scan_request, html: {__MODULE__, :rate_limited_request_scan}]
        when action in [:anonymous_request]
 
-  # The hex search counts inside its action, which alone knows whether a
-  # request is free (too short to search) or a cache hit. `packages: []`
-  # keeps the scan form's typeahead quiet: it reads `body.packages` without
-  # looking at the status.
+  # Counted in the action, which alone knows free requests and cache hits.
+  # `packages: []`: the typeahead reads `body.packages`, not the status.
   @hex_search_limit RateLimit.init(bucket: :hex_search, json: %{packages: []})
   @hex_search_global_limit RateLimit.init(
                              bucket: :hex_search_global,
@@ -83,8 +77,7 @@ defmodule PortalWeb.PageController do
     end
   end
 
-  # Redirects rather than renders: a refreshed rendered POST would queue the
-  # sweep again.
+  # Redirect, so a refresh does not queue it again.
   def admin_toolchain_sweep(conn, _params) do
     case require_admin(conn) do
       {:ok, conn, _user} ->
@@ -106,7 +99,6 @@ defmodule PortalWeb.PageController do
   defp put_toolchain_sweep_flash(conn, {:error, reason}),
     do: put_flash(conn, :error, PortalWeb.AdminMessages.error(reason))
 
-  # Redirects like the toolchain sweep, so a refresh does not queue it again.
   def admin_repair_file_modes(conn, _params) do
     case require_admin(conn) do
       {:ok, conn, _user} ->
@@ -128,7 +120,6 @@ defmodule PortalWeb.PageController do
   defp put_repair_file_modes_flash(conn, {:error, reason}),
     do: put_flash(conn, :error, PortalWeb.AdminMessages.error(reason))
 
-  # Redirects like the file mode repair, so a refresh does not queue it again.
   def admin_system_abi_backfill(conn, _params) do
     case require_admin(conn) do
       {:ok, conn, _user} ->
@@ -196,9 +187,7 @@ defmodule PortalWeb.PageController do
   def create_session(conn, %{"username" => username, "password" => password}) do
     case Portal.Accounts.authenticate_user(username, password) do
       {:ok, user} ->
-        # The password alone no longer produces a session. A confirmed TOTP
-        # means the user is parked under `:pending_user_id`, which grants
-        # nothing, until they clear `/login/totp`.
+        # With TOTP, park under `:pending_user_id` until `/login/totp`.
         if Portal.Accounts.Mfa.second_factor_required?(user) do
           conn
           |> PortalWeb.UserAuth.start_pending(user)
@@ -275,16 +264,8 @@ defmodule PortalWeb.PageController do
     end
   end
 
-  # Clearing the cookie ends the session for the next request, not for a
-  # LiveView already connected on it: that keeps working on the user it
-  # mounted with. The disconnect makes those sockets reconnect, and without
-  # this session's cookie the reconnect is refused and the page reloads.
-  # A session from before live socket ids has none to disconnect.
-  #
-  # Sign-out ends this browser's session only, on purpose: the user's other
-  # browsers stay signed in. It does not revoke, so a copy of this cookie
-  # taken earlier stays valid until the user's sessions are next revoked;
-  # "Sign out everywhere" at `/settings/security` is the revoke.
+  # Disconnect live sockets, which outlive the cookie. This browser only, on
+  # purpose; "Sign out everywhere" is the revoke.
   def logout(conn, _params) do
     if live_socket_id = get_session(conn, :live_socket_id) do
       PortalWeb.Endpoint.broadcast(live_socket_id, "disconnect", %{})
@@ -316,10 +297,7 @@ defmodule PortalWeb.PageController do
          PortalWeb.ApiSchemas.HexSearchRateLimited}
     ]
 
-  # A query too short to search costs nothing and counts against nothing.
-  # Otherwise the client's own budget comes first; a cached answer costs
-  # hex.pm nothing, so only a miss also counts against the budget shared by
-  # every client, which is what protects hex.pm's per-address quota.
+  # Only a cache miss spends the global budget that protects hex.pm's quota.
   def hex_package_search(conn, %{"query" => query}) when is_binary(query) do
     if String.length(String.trim(query)) < 2 do
       json(conn, %{packages: []})
@@ -361,8 +339,6 @@ defmodule PortalWeb.PageController do
   end
 
   @doc false
-  # `PortalWeb.Plugs.RateLimit` renderers: the form the request came from,
-  # with the reason as a flash. The conn already carries the 429 status.
   def rate_limited_auth(conn, message) do
     template = if action_name(conn) == :create_account, do: :register, else: :login
 
@@ -530,8 +506,7 @@ defmodule PortalWeb.PageController do
         |> put_flash(:error, "Enter at least one Hex package name.")
         |> render_request_scan()
 
-      # Each name may cost a CDN request, so the list is bounded before any
-      # lookup runs.
+      # Each name may cost a CDN request: bound the list first.
       length(packages) > @max_anonymous_packages ->
         conn
         |> put_flash(:error, "Request at most #{@max_anonymous_packages} packages at a time.")
@@ -542,11 +517,7 @@ defmodule PortalWeb.PageController do
     end
   end
 
-  # A name that only looks like a package -- a typo, something from another
-  # ecosystem -- used to become a pending request an admin had to read and
-  # reject by hand, and a public package page in the meantime. The whole
-  # submission is refused, as for a malformed name, so nobody ends up with half
-  # their list requested and the other half silently dropped.
+  # An unknown name refuses the whole submission, so nothing is silently dropped.
   defp submit_anonymous_requests(conn, packages) do
     case unknown_hex_packages(packages) do
       {:ok, []} ->
@@ -587,8 +558,6 @@ defmodule PortalWeb.PageController do
     end
   end
 
-  # Sequential, and stops at the first lookup that fails: one unreachable answer
-  # already decides the outcome, so asking about the rest only adds waiting.
   defp unknown_hex_packages(packages) do
     lookup = Application.get_env(:portal, :hex_package_lookup, Portal.HexPackageLookup)
 
@@ -651,8 +620,7 @@ defmodule PortalWeb.PageController do
     )
   end
 
-  # `PortalWeb.Plugs.RequireLogin` resolves this from the `:user_id` session and
-  # halts otherwise, so settings actions never read a user id from params.
+  # Never a user id from params.
   defp settings_user(conn), do: conn.assigns.current_user
 
   defp apply_settings_changes(user, params) do
@@ -676,9 +644,6 @@ defmodule PortalWeb.PageController do
     end
   end
 
-  # A password change signs out every session on the account
-  # (`Portal.Accounts.change_password/3`), which would include this one. The
-  # person who just proved the current password stays signed in here.
   defp keep_session_after_password_change(conn, before, updated) do
     if updated.sessions_valid_after != before.sessions_valid_after,
       do: PortalWeb.UserAuth.restamp_session(conn, updated),
@@ -695,8 +660,6 @@ defmodule PortalWeb.PageController do
   defp maybe_change_password(user, current_password, new_password),
     do: Portal.Accounts.change_password(user, current_password, new_password)
 
-  # One template per admin section, each loading only what it shows. The
-  # section's id doubles as the active tab.
   defp render_admin(conn, user, section) do
     conn
     |> render(
@@ -741,11 +704,7 @@ defmodule PortalWeb.PageController do
     ]
   end
 
-  # These admin actions carry the same privilege as the Oban dashboard behind
-  # `PortalWeb.Plugs.RequireAdmin`, so they answer to the same policy rather
-  # than a copy of it. They are routed through `:browser` and not `:admin`
-  # because they render this controller's own admin page, which the plug's
-  # scope has no alias for.
+  # The same policy as the `:admin` pipeline, not a copy.
   defp require_admin(conn), do: PortalWeb.Plugs.RequireAdmin.authorise(conn)
 
   defp current_user(conn), do: PortalWeb.UserAuth.current_user(conn)

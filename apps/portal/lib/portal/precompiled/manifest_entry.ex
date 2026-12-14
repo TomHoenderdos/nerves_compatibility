@@ -2,7 +2,7 @@ defmodule Portal.Precompiled.ManifestEntry do
   @moduledoc """
   One entry of a format-3 manifest's `builds` list (`PRECOMPILED_API.md`,
   "Manifest"): its kind, read from its own fields as a client reads it, and
-  the writer's invariants (manifest format 3 design, 2.3).
+  the writer's invariants.
 
   A format-3 version has one list. A client sorts its entries into tiers by
   their own fields, so a field the writer leaves out or adds moves a build

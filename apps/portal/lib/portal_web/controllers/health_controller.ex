@@ -1,18 +1,12 @@
 defmodule PortalWeb.HealthController do
   @moduledoc """
-  `GET /health`: which build and which colour answers, and whether it holds
-  the builder port. `ops/blue-green.sh` polls it on the idle colour's port and
-  then through Apache; it switches only when `sha` is the commit it built. No
-  database call, so a slow database cannot fail a switch.
+  `GET /health`: which build and colour answers, and whether it holds the
+  builder port. `ops/blue-green.sh` switches only when `sha` is the commit it
+  built. No database call, so a slow database cannot fail a switch.
 
-  `sha` is read at runtime from a `BUILD_SHA` file at the release root
-  (`:code.root_dir/0`), written by `ops/build-release.sh` right after it
-  copies the release into place, and cached in `:persistent_term` after the
-  first read. It is deliberately not compiled in: the host reuses `_build`
-  across deploys, and a compile-time value here makes `mix release
-  --overwrite` refuse to start on any deploy whose commit doesn't also touch
-  this file, with "different value set for key :build_sha during runtime
-  compared to compile time".
+  `sha` is read at runtime from the release's `BUILD_SHA` file and cached in
+  `:persistent_term`. Not compiled in: the host reuses `_build`, and a
+  compile-time value makes `mix release --overwrite` refuse to start.
   """
   use PortalWeb, :controller
 
@@ -37,7 +31,7 @@ defmodule PortalWeb.HealthController do
 
   @doc false
   @spec build_sha(Path.t()) :: String.t() | nil
-  # root_dir is :code.root_dir/0, the release's own root, never request input.
+  # root_dir is the release's own root, never request input.
   # sobelow_skip ["Traversal.FileModule"]
   def build_sha(root_dir) do
     case File.read(Path.join(root_dir, "BUILD_SHA")) do

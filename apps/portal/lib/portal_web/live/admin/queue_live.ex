@@ -3,24 +3,15 @@ defmodule PortalWeb.Admin.QueueLive do
   Admin Queue tab: queue a package by hand, review anonymous submissions and
   reorder the build queue, each list a Cinder table with bulk actions.
 
-  The page follows the queue live: `Portal.ScanRequests` announces every new
-  request and status change on `Portal.AdminEvents`' `:queue` topic, and both
-  tables refetch through their own queries, at most once per throttle
-  window, so a bulk rebuild that touches thousands of rows costs two
-  refreshes, not thousands.
+  Tables follow `Portal.AdminEvents`' `:queue` topic, throttled, so a bulk
+  rebuild of thousands of rows costs a few refreshes. Each click and bulk
+  action re-checks the admin against a freshly loaded user
+  (`PortalWeb.Admin.LiveAuth`).
 
-  Each click and each bulk action re-runs the admin policy against a freshly
-  loaded user, as the controller actions this replaces did on every request:
-  an admin demoted or stripped of their passkey while the page is open is
-  refused on the next click, not when the socket happens to reconnect.
-
-  A bulk action's per-row work (`Portal.Admin.bulk_approve/2` and friends,
-  each a hex.pm lookup per selected row) runs under `Portal.TaskSupervisor`,
-  off this process, so a slow or down hex.pm freezes neither this admin's
-  tab nor anyone else's: `as_admin_bulk/4` re-checks the admin, starts the
-  task and returns at once, which Cinder reports through `on_success` as a
-  "working" flash; the task reports the finished summary itself, straight to
-  this process, once it is done.
+  Bulk work (`Portal.Admin.bulk_approve/2` and friends, a hex.pm lookup per
+  row) runs under `Portal.TaskSupervisor`, so a slow hex.pm freezes no admin's
+  tab. Cinder's `on_success` shows a "working" flash at once; the task sends
+  the summary to this process when done.
   """
   use PortalWeb, :live_view
 
@@ -37,7 +28,7 @@ defmodule PortalWeb.Admin.QueueLive do
 
   @tables ["approvals", "queue"]
 
-  # What the rows show, and no more: `error_log` alone can be 16 KB a row.
+  # `error_log` alone can be 16 KB a row.
   @row_fields [:id, :package_name, :source, :status, :subject, :inserted_at]
 
   @impl true
@@ -48,9 +39,6 @@ defmodule PortalWeb.Admin.QueueLive do
     login_method = session["login_method"]
     started_at = session["session_started_at"]
 
-    # Oldest first, as the controller page listed both. Cinder takes the
-    # query's sort as the table's default and drops it once a header sort is
-    # chosen.
     oldest_first =
       ScanRequest
       |> Ash.Query.select(@row_fields)
@@ -67,8 +55,7 @@ defmodule PortalWeb.Admin.QueueLive do
        approvals_query:
          Ash.Query.filter(oldest_first, source == :anonymous_manual and status == :pending),
        queue_query: Ash.Query.filter(oldest_first, status in [:accepted, :queued]),
-       # Built once, here: each closes over the session the page was opened
-       # with, so it can re-check the admin when the bulk bar calls it.
+       # Closes over the session so the bulk bar can re-check the admin.
        bulk: %{
          approve: as_admin_bulk(&Portal.Admin.bulk_approve/2, user_id, login_method, started_at),
          reject: as_admin_bulk(&Portal.Admin.bulk_reject/2, user_id, login_method, started_at),
@@ -145,15 +132,10 @@ defmodule PortalWeb.Admin.QueueLive do
   def handle_info({:admin_refresh, :queue}, socket),
     do: {:noreply, Cinder.refresh_tables(socket, @tables)}
 
-  # Cinder's `on_success` fires the instant `as_admin_bulk/4` starts the
-  # task, not when the task finishes -- see its moduledoc. `count` is what
-  # Cinder itself counted off the selection, before the function ran.
+  # Fires when the task starts, not when it finishes.
   def handle_info({:bulk_done, %{count: count, result: :working}}, socket),
     do: {:noreply, put_flash(socket, :info, "Working on #{pluralize(count, "request")}…")}
 
-  # The real summary, sent straight to this process by the task once it
-  # finishes -- same texts a synchronous bulk action gave before the work
-  # moved off this process (see `bulk_message/2`).
   def handle_info({:bulk_async_result, {:ok, %{ok: ok, failed: failed}}}, socket) do
     {kind, message} = bulk_message(ok, failed)
     {:noreply, socket |> put_flash(kind, message) |> Cinder.refresh_tables(@tables)}
@@ -168,8 +150,6 @@ defmodule PortalWeb.Admin.QueueLive do
   def handle_info({:bulk_failed, %{reason: reason}}, socket),
     do: {:noreply, put_flash(socket, :error, AdminMessages.error(reason))}
 
-  # Only the queue table syncs its state to the URL (see the template), so
-  # only it sends this.
   def handle_info({:table_state_change, _table_id, encoded_state}, socket),
     do: table_state_change(socket, encoded_state)
 
@@ -191,20 +171,8 @@ defmodule PortalWeb.Admin.QueueLive do
   defp queued_message(request, true), do: "Queued a forced rebuild of #{request.package_name}."
   defp queued_message(request, false), do: "Queued #{request.package_name}."
 
-  # Cinder calls a bulk action as `fun.(query, opts)`, with the actor it was
-  # rendered with. That actor is a snapshot from the mount, so the admin is
-  # re-checked here, synchronously, before anything else happens: a refusal
-  # comes back as `{:error, {:refused, refusal}}` and Cinder hands it to
-  # `{:bulk_failed, _}`, which redirects the way a click would, having
-  # started no work and changed nothing.
-  #
-  # Once the actor checks out, the freshly loaded user goes in its place and
-  # `bulk_fun` -- `Portal.Admin.bulk_approve/2` and friends, each a per-row
-  # hex.pm lookup -- runs under `Portal.TaskSupervisor` instead of inline
-  # here: this function returns at once, so a slow or down hex.pm never
-  # blocks the socket that is about to render the "working" flash. The task
-  # reports its result straight to this process; `handle_info/2` above turns
-  # both messages into the flash the admin sees.
+  # Cinder's actor is a mount-time snapshot, so re-check the admin before any
+  # work starts, then run the work off this process with the fresh user.
   defp as_admin_bulk(bulk_fun, user_id, login_method, started_at) do
     LiveAuth.as_admin_bulk(
       fn query, opts -> start_bulk_task(bulk_fun, query, opts) end,
@@ -225,12 +193,7 @@ defmodule PortalWeb.Admin.QueueLive do
     {:ok, :working}
   end
 
-  # `bulk_fun` already rescues per row (`Portal.Admin.each_request/3`), but a
-  # crash above that loop -- the read of the query itself, say -- must still
-  # reach the page as a message rather than leave its "working" flash
-  # standing forever with the task simply gone. `catch` covers an `exit` or
-  # `throw` the same way: either would otherwise kill this task silently,
-  # with nothing left to tell the page it is gone.
+  # Any crash must still reach the page, or its "working" flash stays forever.
   defp run_bulk(bulk_fun, query, opts) do
     bulk_fun.(query, opts)
   rescue
@@ -464,8 +427,6 @@ defmodule PortalWeb.Admin.QueueLive do
     """
   end
 
-  # Who the request was verified as: an owner, a repository or an admin is
-  # checked; an anonymous request is not.
   defp verification_pill(source) when source in [:hex_owner, :github_repo, :admin_manual],
     do: "n-pill--pass"
 

@@ -1,122 +1,53 @@
 defmodule Compatibility.CompileInputs do
   @moduledoc """
-  A build's `compile_inputs` (compile-time inputs spec): the environment
-  variables and config a compile read that a client must check on its own
-  side, shared by the worker that writes them and the portal that stores
-  and publishes them.
+  A build's `compile_inputs`: the environment and config a compile read that
+  a client must check on its own side. The worker writes them; the portal
+  validates, stores and publishes them. `PRECOMPILED_API.md` documents each
+  kind and how a client compares it.
 
-  Each item is exactly one of:
+  Each item is exactly one of these shapes (`validate/1` refuses extra keys):
 
-    * `%{"kind" => "env", "name", "value", "set_by" => "host"}`: the value
-      came from the builder's environment; a client compares its own.
-    * `%{"kind" => "env", "name", "value", "set_by" => "build", "inputs" =>
-      "recorded" | "unknown"}`: an earlier write in the same build set it.
-      With its writer's inputs recorded a client does not compare it;
-      `"unknown"` is a miss.
-    * `%{"kind" => "env_all"}`: the compile read the whole environment.
-    * `%{"kind" => "config_unrecorded"}`: compile-time config reads were
-      not all recorded.
-    * `%{"kind" => "config_order", "app", "path" => [key], "reader",
-      "default", "seen"}`: an unset key `reader` read outside its tree;
-      `default` is `app`'s `.app` env default at the locked version, `seen`
-      what the read returned. A client predicts its own compile order and
-      compares.
-    * `%{"kind" => "platform_define", "regex", "matched"}`: a rebar3
-      `platform_define` in the closure whose regex the OTP major alone does
-      not decide. `regex` is the regex string rebar3 hands `re:run/3`
-      (escapes resolved), `matched` (a boolean) whether it matched the
-      builder's `rebar_utils:get_arch/0` string. A client computes its own
-      arch string the same way and compares.
-    * `%{"kind" => "endian", "value" => "little" | "big"}`: the closure read
-      the byte order at compile time (`System.endianness/0`,
-      `:erlang.system_info(:endian)`); `value` is the builder's. A client
-      compares its own `System.endianness/0`. Judge revision 13 and later.
-    * `%{"kind" => "os_type", "family" => "unix" | "win32", "name"}`: the
-      closure read the OS type at compile time (`:os.type/0`); `family` and
-      `name` are the builder's. A client compares its own `:os.type/0`, both
-      elements. Without `name`, every read was one whose caller uses the
-      family alone (Elixir's `File.rm_rf/1`), and a client compares the
-      family. Judge revision 17 and later.
-    * `%{"kind" => "env", "name", "value" => segments, "set_by" =>
-      "nerves"}`: a firmware build's read of a variable whose value holds
-      where the Nerves toolchain or system lives on the builder
-      (`CROSSCOMPILE`): `segments` is the value cut at every
-      `NERVES_TOOLCHAIN` and `NERVES_SYSTEM` path (`split/2`), each cut a
-      `%{"root" => name}` and the rest literal strings. A client cuts its
-      own value of the variable at its own two paths the same way and
-      compares the lists: equal means the values differ only in where the
-      Nerves artifacts sit, which the firmware build-root rule keeps out of
-      the published beams. Judge revision 19 and later.
-    * `%{"kind" => "mix_target", "value"}`: a firmware build's compile read
-      `Mix.target/0`; `value` is the target it was built for. A client
-      compares its own. Judge revision 19 and later.
-    * `%{"kind" => "config_all", "app", "entries" => [%{"key", "value"}]}`:
-      the closure read `app`'s whole env at compile time
-      (`application:get_all_env/1`); `entries` are every key the project's
-      config sets for `app`, sorted by key and each once, each value a
-      recorded value, at most 128 of them. An empty list is an app the
-      config leaves alone. A client compares its own config for `app`,
-      the whole map: the same keys with the same values, nothing more.
-    * `%{"kind" => "probe", "of" => "module", "name", "answer" => "absent",
-      "definers" => [name]}`: the closure asked at compile time whether the
-      module `name` (as its atom renders, `Elixir.Poison`, `cowboy_websocket`)
-      is there, and nothing in the build defines it. `definers` are the Hex
-      package and application names known to define it (the declared ones
-      the worker found, and every one the portal's module index shows), sorted
-      and each once, at most 64. A client misses when its project can supply
-      the module: a dependency named in `definers`, a dependency outside the
-      build's closure whose sources define it, or the module on its code path.
-      With `"declared" => [package]` (S10 round 3), each a definer: the
-      packages that a closure member declares as optional dependencies,
-      whose own tarball defines the module in their own namespace, not as a
-      protocol implementation (the review gate, worker and portal both).
-      A client decides such an item by those packages' presence and the
-      other definers (the module index of every Hex package and our builds'
-      lists), with no module list of its other dependencies.
-    * `%{"kind" => "probe", "of" => "app", "name", "answer" => "absent"}`: the
-      same for an application that is no package of the build. A client
-      misses when a dependency of its project is that application, or the
-      application is on its code path.
-    * `%{"kind" => "probe", "of" => "otp_app", "name", "answer" => "absent"}`:
-      the same for an installed OTP or Elixir application that no closure
-      application lists, so the builder's pruned path never held it. A client
-      misses when the application is installed on its side.
-    * `%{"kind" => "system_info", "key", "value"}` (B1, host-native builds):
-      a native build tool's own read of `:erlang.system_info(key)` that picks
-      the downloaded NIF archive (rustler_precompiled's and cc_precompiler's
-      target triple, the NIF version): `key` is `system_architecture`,
-      `nif_version` or `wordsize`, `value` what the traced compile's VM
-      returned, as a string (1 to 128 printable ASCII bytes, no space). A
-      client compares `to_string(:erlang.system_info(key))` of its own VM,
-      byte for byte; a device misses.
+    * `env`, `set_by: "host"`: `name`, `value` from the builder's env.
+    * `env`, `set_by: "build"`, `inputs: "recorded" | "unknown"`: set by an
+      earlier write in the same build; only `"unknown"` needs a check.
+    * `env`, `set_by: "nerves"`: `value` is `split/2` segments, cut at the
+      `NERVES_TOOLCHAIN`/`NERVES_SYSTEM` paths so builder paths compare equal.
+    * `env_all`, `config_unrecorded`: no other keys.
+    * `config_order`: `app`, `path: [key]`, `reader`, `default`, `seen`.
+    * `config_all`: `app`, `entries` (`%{"key", "value"}`, sorted, unique,
+      at most 128).
+    * `platform_define`: `regex` (as rebar3 hands `re:run/3`), `matched`.
+    * `endian`: `value` `little | big`.
+    * `os_type`: `family` `unix | win32`, optional `name`; without `name` a
+      client compares the family only.
+    * `mix_target`: `value`.
+    * `probe` of `module`: `name`, `answer: "absent"`, `definers` (sorted,
+      unique, at most 64), optional `declared` (1 to 8, each a definer).
+    * `probe` of `app` / `otp_app`: `name`, `answer: "absent"`.
+    * `system_info`: `key` in `system_info_keys/0`, `value` 1 to 128
+      printable ASCII bytes.
 
-  An env item's `value` is a recorded value (`Compatibility.RecordedValue`: base64url ETF
-  of `:error` or `{:ok, binary}`) or `"unrecordable"`, which matches nothing.
+  An env or config `value` is a `Compatibility.RecordedValue` or
+  `"unrecordable"`, which matches nothing.
   """
 
   alias Compatibility.RecordedValue
 
   @unrecordable "unrecordable"
-  # 128 `env`, 96 `config_order`, 32 of every other kind and 64 `probe`
-  # items, as the worker caps them.
+  # The sum of the worker's per-kind caps.
   @max_items 320
   @max_name_bytes 256
   @max_regex_bytes 1024
   @os_families ["unix", "win32"]
-  # An `:os.type/0` name as it renders: `linux`, `darwin`, `freebsd`, `nt`.
   @os_name ~r/\A[a-z][a-z0-9_]{0,63}\z/
   @nerves_roots ["NERVES_TOOLCHAIN", "NERVES_SYSTEM"]
   @max_segment_bytes 4096
   @max_segments 64
-  # The share of `@max_items` the worker gives `config_order` items, next to
-  # 128 `env` items and 32 of every other kind.
   @max_config_order_items 96
   @max_config_all_entries 128
   @max_probe_items 64
   @max_declared 8
   @probe_kinds ["module", "app", "otp_app"]
-  # A module as its atom renders (`Elixir.Jason.Encoder`, `cowboy_websocket`)
-  # and an application name.
   @module_name ~r/\A[A-Za-z_][A-Za-z0-9_.@]{0,254}\z/
   @app_name ~r/\A[a-z][a-z0-9_]{0,254}\z/
   @system_info_keys ["system_architecture", "nif_version", "wordsize"]
@@ -239,8 +170,6 @@ defmodule Compatibility.CompileInputs do
 
   defp item?(_item), do: false
 
-  # A `config_all` item's entries: a list of `%{"key", "value"}`, each key a
-  # name, each value a recorded one, strictly sorted by key (so each once).
   defp entries?(entries) when is_list(entries) and length(entries) <= @max_config_all_entries do
     keys = for %{"key" => key} <- entries, do: key
 
@@ -255,15 +184,11 @@ defmodule Compatibility.CompileInputs do
 
   defp entry?(_entry), do: false
 
-  # A probe item's definers: package or application names, strictly sorted
-  # (so each once), at most `@max_probe_items`.
   defp definers?(definers) when is_list(definers) and length(definers) <= @max_probe_items,
     do: Enum.all?(definers, &app_name?/1) and definers == Enum.sort(Enum.uniq(definers))
 
   defp definers?(_definers), do: false
 
-  # S10 round 3: a module probe's declared packages, which decide it by
-  # their presence: 1 to 8 package names, strictly sorted, each a definer.
   defp declared?(declared, definers) when is_list(declared) and declared != [] do
     length(declared) <= @max_declared and declared == Enum.sort(Enum.uniq(declared)) and
       Enum.all?(declared, &(app_name?(&1) and &1 in definers))
@@ -358,8 +283,7 @@ defmodule Compatibility.CompileInputs do
   defp push_literal(acc, ""), do: acc
   defp push_literal(acc, literal), do: [literal | acc]
 
-  # One canonical split (`split/2`): at least one root, every literal a
-  # non-empty, NUL-free UTF-8 string, no two literals next to each other.
+  # Only the canonical `split/2` form, so two equal values compare equal.
   defp segments?(segments) when is_list(segments) and length(segments) in 1..@max_segments do
     Enum.all?(segments, &segment?/1) and Enum.any?(segments, &is_map/1) and
       not Enum.any?(Enum.chunk_every(segments, 2, 1, :discard), fn [a, b] ->

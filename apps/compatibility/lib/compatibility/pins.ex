@@ -1,8 +1,7 @@
 defmodule Compatibility.Pins do
   @moduledoc """
   A pin set: a package version's exact dependency closure from a project's
-  `mix.lock`, which a pinned build compiles the package against
-  (lock-driven builds spec, sections 1 and 3).
+  `mix.lock`, which a pinned build compiles the package against.
 
   The set is JSON-shaped, as the portal sends it in `NCC_INPUT.pins` and
   stores it on `Portal.Catalog.PinnedBuild`:

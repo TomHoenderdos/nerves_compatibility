@@ -1,74 +1,40 @@
 defmodule NccWorker.Portability.ReviewedScripts do
   @moduledoc """
   The rebar3 releases whose `rebar.config.script` was reviewed for a
-  differential build (`NccWorker.Portability.Differential`, review N1 and
-  N2): a plain-arguments read Mix's evaluation of such a script makes takes
-  the differential route only when every scripted release of the run's lock
-  is one of these, by Hex name, version and outer checksum (the sha256 of
-  the whole Hex tarball, which the lock and the registry carry; review R5),
-  so every byte is pinned: every script file and the `rebar.config` they
-  read. A per-script sha256 would add nothing to that. The read cannot be
-  told apart by release (the trace names no script), so one release that is
-  not on the list refuses the read. Which releases are scripted at all comes
-  from the tarball's member table (`script_members/1`; review N5: an
-  in-memory extract drops a link member). The table names members, not
-  every directory a path implies: a `rebar.config.script/a` member with no
-  `rebar.config.script` entry of its own reads as no script here, and it is
-  the check of the unpacked tree (`NccWorker.Portability.script_releases/1`,
-  an `lstat` of `deps/<app>/rebar.config.script`, which then finds a
-  directory) that makes that release unverified (review R10). Mix's
-  evaluation of a directory fails and keeps `rebar.config` anyway. Nothing
+  differential build (`NccWorker.Portability.Differential`). A
+  plain-arguments read made by Mix's evaluation of such a script takes the
+  differential route only when every scripted release in the lock is listed
+  here, by Hex name, version and outer checksum. The outer checksum pins
+  every byte (scripts and `rebar.config`), so no per-script hash is needed.
+  The trace names no script, so one unlisted release refuses the read.
+
+  Which releases are scripted comes from the tarball's member table
+  (`script_members/1`): an in-memory extract drops link members. A
+  `rebar.config.script` that unpacks as a directory is caught by the
+  unpacked-tree check (`NccWorker.Portability.script_releases/1`). Nothing
   here runs a script.
 
-  Each entry was read whole. What a Mix user's plain arguments can reach
-  (`[<install>/bin/mix, Task | Args]`, `["--no-halt", "+iex", "-S", "mix" |
-  ...]`, or any other shape), and what else the script does:
+  Each entry was read whole, for what a Mix user's plain arguments can
+  reach and what else the script does:
 
-    * gproc in these eight versions, and no other: 0.3.1, 0.5.0, 0.6.1,
-      0.8.0, 0.9.1, 1.0.0, 1.2.0 and 1.3.0 (review R6;
-      `rebar.config.script` in two versions, the
-      0.8.0 one adding a shell config under `GPROC_DIST=true`;
-      `priv/check_edown.script` in two versions that differ in a git URL
-      alone; `priv/remove_deps.script`; from 1.2.0 a
-      `src/gproc.app.src.script` rebar3 evaluates in its own VM).
-      `check_edown.script` binds `Args` to the plain arguments without their
-      first (`[_|A] -> A; _ -> []`, never failing) and tests only
-      `lists:member("doc", Args)`. Without `"doc"` it removes `edown` from
-      `deps` (`remove_deps.script`, a filter of `deps` alone); with it, it
-      asks `code:lib_dir(edown)` and either adds a git `edown` to `deps` or
-      prints and keeps the config. Either way only `deps` differs. A rebar3
-      dependency's `deps` never reaches its own compile: Mix takes a Hex
-      dependency's children from the lock, and `rebar3 bare compile` fetches
-      and builds nothing (S2 review, question 2). `erl_opts`, the defines,
-      `debug_info`, docs and every other key are the same for every
-      argument list; the script calls nothing that changes the VM (no
-      `putenv`, compiler option, application env or code path). Its env
-      reads (`REBAR_DEPS`, `GPROC_DIST`) are traced compile inputs.
-    * ts_chatterbox 0.11.0 and 0.16.0 (one script): reads no argument. It
-      tests `erlang:function_exported(rebar3, main, 1)`, false in every Mix
-      VM (Mix runs rebar3 as a program, never loads it), and then rewrites
-      `deps` alone.
-    * tls_certificate_check 1.36.0: reads no argument. Under Mix
-      (`'Elixir.Mix'` loaded) it keeps the config, but for
-      `project_plugins` by OTP release, which Mix drops
-      (`Mix.Rebar.dependency_config/1`); otherwise only `deps` and
-      `erl_opts` under rebar 2, which no Mix VM takes.
-    * setup 2.1.0 and 2.2.1 (one script): binds `IsRebar3Bare` to
-      `re:run(init:get_plain_arguments(), "rebar3bare")` and never uses
-      it; the config depends only on the `TGT` env var (a traced compile
-      input) and changes `edoc_opts` alone. Should `re:run/2` raise on an
-      argument it cannot take as iodata, `file:script/2` returns an error
-      and Mix keeps the config it handed the script, which is the script's
-      own result whenever `TGT` is unset.
-    * exometer_core 1.7.1 and 2.0.0 (one script): reads no argument. Its
-      env reads (`EXOMETER_CORE_CONFIG_PREPROCESS`, `..._POSTPROCESS`,
-      `REBAR_DEPS`) are traced compile inputs, and the scripts they would
-      run are reads outside the tree, which refuse.
+    * gproc (the eight versions in `table/0`): `check_edown.script` tests
+      only `lists:member("doc", Args)` and changes only `deps`, which never
+      reaches a rebar3 dependency's compile (Mix takes children from the
+      lock; `rebar3 bare compile` fetches nothing). No VM changes; its env
+      reads are traced compile inputs.
+    * ts_chatterbox 0.11.0, 0.16.0: no argument read; tests
+      `function_exported(rebar3, main, 1)`, false under Mix; rewrites `deps`.
+    * tls_certificate_check 1.36.0: no argument read; under Mix it changes
+      only `project_plugins`, which Mix drops.
+    * setup 2.1.0, 2.2.1: binds an argument match it never uses; the config
+      depends only on the traced `TGT` env var.
+    * exometer_core 1.7.1, 2.0.0: no argument read; its env reads are traced
+      inputs, and the scripts they name are reads outside the tree, which
+      refuse.
 
-  Not on the list (seen behind production rows, each two rows or fewer):
-  pure_erlsha2 2.2.2 (its `check_edown.script` starts crypto, public_key,
-  ssl and inets under `"doc"`, an effect on the VM), chumak 1.3.0,
-  oidcc_cowboy 2.0.0, jsx 2.8.3, yamerl 0.10.0, folsom 1.1.0.
+  Not listed: pure_erlsha2 2.2.2 (starts crypto, ssl and inets under
+  `"doc"`, an effect on the VM), chumak 1.3.0, oidcc_cowboy 2.0.0, jsx
+  2.8.3, yamerl 0.10.0, folsom 1.1.0.
   """
 
   alias NccWorker.Portability.Rebar

@@ -2,76 +2,50 @@ defmodule Portal.Precompiled.PluginWatch do
   @moduledoc """
   Serves a build that ran a rebar3 plugin only while every release Hex has
   of that plugin package, and of each plugin dependency the build ran, was
-  reviewed (`Compatibility.RebarPlugins.reviewed?/2`; review S5 S1).
+  reviewed (`Compatibility.RebarPlugins.reviewed?/2`).
 
   ## Why
 
   rebar3 installs a dependency's `plugins` from Hex at whatever release its
-  own registry cache resolves, with their dependencies, and no lock names
-  them. The worker lets a build run only a pinned release
-  (`NccWorker.Portability.RebarPlugins`), which guards our build. A user who
-  compiles from source runs whatever release their rebar3 resolves: when a
-  plugin publishes a release nobody reviewed, which could change what a
-  compile produces, a build made with a reviewed one may no longer be what
-  that user compiles. Such builds are withheld until the release is reviewed
+  registry cache resolves, and no lock names them. The worker pins the
+  release our build runs (`NccWorker.Portability.RebarPlugins`), but a user
+  compiling from source runs whatever their rebar3 resolves. When a plugin
+  publishes an unreviewed release, our build may no longer match what that
+  user compiles, so such builds are withheld until the release is reviewed
   and pinned.
 
   ## How
 
-    * Every build records the plugin releases it ran
-      (`compile_observations.rebar3_plugins`); ingest copies them by run id,
-      with the catalog package the build is of, into `rebar3_plugin_runs`
-      (`record/3`), so an earlier build kept on a row is found by its own
-      run, and a truncated observation map loses nothing.
-    * `Portal.Workers.UpdateCheck` reads the whole registry every hour and
-      writes, for each reviewed package, the releases Hex has that the review
-      does not cover into `rebar3_plugin_watch` (`refresh/1`): any such
-      release, the newest, a prerelease or a backport alike. A package the
-      registry read does not list keeps what it had.
-    * The guard fails closed (review S5 R4): while the newest refresh is
-      older than `max_age_hours/0`, or there was none (the update check
-      switched off with `NCC_UPDATE_CHECK=0`, the registry unreachable),
-      every build that ran any plugin is withheld.
+    * Ingest copies each build's plugin releases
+      (`compile_observations.rebar3_plugins`) by run id into
+      `rebar3_plugin_runs` (`record/3`), so earlier builds are found by their
+      own run.
+    * `Portal.Workers.UpdateCheck` reads the whole registry hourly and writes
+      every release of a reviewed package that the review does not cover into
+      `rebar3_plugin_watch` (`refresh/1`).
+    * The guard fails closed: while the newest refresh is older than
+      `max_age_hours/0`, or there was none, every build that ran any plugin is
+      withheld.
     * Every selector of published files leaves out a toolchain, pinned or
-      host-native build whose run ran a watched package (`served_clause/1` in
-      SQL, `withheld_runs/1` in Elixir). The watch entries of the plugin
-      packages a package's runs ran, and the staleness while it has any
-      record, are part of that package's manifest fingerprint
-      (`fingerprint_sql/0`; review S5 N8): a change renders again only the
-      packages that ran a plugin it touches. Deterministic siblings are
-      served only beside their build.
+      host-native build whose run ran a watched package (`served_clause/1`,
+      `withheld_runs/1`). The watch entries are part of the manifest
+      fingerprint (`fingerprint_sql/0`), so a change renders only the
+      packages it touches.
 
-  A build with no record that may have run a plugin, and that no requeue
-  rebuilds, gets the withholding mark for its run (`mark_unrecorded/1`;
-  review S5 S1): an earlier build a rebuild with another lock kept (its own
-  run id stays served), a host-native build and a pinned host build. It may
-  have run one when its compile fetched a plugin over TLS (the
-  `pubkey_os_cacerts` mark in its `os_type_reads`), when it predates
-  `os_type_reads` and its closure has a release whose config can run
-  `rebar3_hex`, the one plugin a build judged before S5 could run
-  (`Portal.Precompiled.PluginWatch.Declared`), or,
-  for an earlier build of unknown origin, when its row's own build ran one.
-  An earlier build keeps that fact from the build it was (`entry_fact/1`).
-  The ingest marks its own row in its transaction (an earlier build at the
-  push, a host-native or pinned host build when it lands), and the update
-  check sweeps every hour, also while it is switched off, for what an older
-  release wrote. A failed sweep is logged and emits
-  `[:portal, :plugin_watch, :mark_unrecorded, :exception]` (review S5 final
-  N1); the builds it would mark stay served until a sweep succeeds. Only
-  rows an older release wrote depend on it, and withholding every build the
-  sweep could not rule out while it fails would hide every legacy earlier
-  build and pinned host build (2,096 and 496 on 2026-11-21) to protect the
-  2 it marks.
+  A build with no record that may have run a plugin gets the withholding
+  mark for its run (`mark_unrecorded/1`): its compile fetched over TLS (the
+  `pubkey_os_cacerts` mark in `os_type_reads`), or it predates
+  `os_type_reads` and its closure can run `rebar3_hex`
+  (`Portal.Precompiled.PluginWatch.Declared`). Ingest marks its own row in
+  its transaction; the update check sweeps hourly for rows older releases
+  wrote. A failed sweep is logged and emits
+  `[:portal, :plugin_watch, :mark_unrecorded, :exception]`; its builds stay
+  served until a sweep succeeds, because withholding everything it could
+  not rule out would hide thousands of legacy builds to protect a handful.
 
-  Reviewing a new release: the S5 design note's "Reviewing a new plugin
-  release". Once a release that adds it to `Compatibility.RebarPlugins`
-  deploys, the next update check clears the watch and the builds are served
+  Once a release that adds a reviewed version to `Compatibility.RebarPlugins`
+  deploys, the next update check clears the watch and the builds serve
   again; nothing is rebuilt.
-
-  A current toolchain row made before builds recorded their plugins records
-  none, so the watch cannot see it: such a build ran at most a `rebar3_hex`
-  release (the only plugin the judge let through before), and the S5 requeue
-  rebuilds it.
   """
 
   require Logger
@@ -79,18 +53,13 @@ defmodule Portal.Precompiled.PluginWatch do
   alias Compatibility.RebarPlugins
   alias Portal.Precompiled.PluginWatch.Declared
 
-  # The oldest refresh the guard trusts (review S5 R4): the update check runs
-  # hourly, so six missed runs.
+  # The update check runs hourly, so six missed runs.
   @max_age_hours 6
 
-  # The SQL of `stale_sql/0` and of the record row predicate, literal and
-  # fixed at compile time.
   @stale_sql "NOT EXISTS (SELECT 1 FROM rebar3_plugin_watch_state st " <>
                "WHERE st.key = 'refreshed' AND st.checked_at > " <>
                "(now() AT TIME ZONE 'utc') - interval '#{@max_age_hours} hours')"
 
-  # Whether the record row aliased `bp` withholds its run: the mark, a
-  # watched package, or any plugin while the watch is stale (review S5 R4).
   @withholds "(bp.package = '*' OR #{@stale_sql} OR EXISTS (SELECT 1 FROM " <>
                "rebar3_plugin_watch pw WHERE pw.package = bp.package))"
 
@@ -104,47 +73,36 @@ defmodule Portal.Precompiled.PluginWatch do
   @sha ~r/\A[0-9a-f]{64}\z/
   # The worker's bound (`NccWorker.Portability.RebarPlugins.max_releases/0`).
   @max_releases 64
-  # The record of a run that ran plugin releases this cannot list: withheld
-  # whatever the watch holds (`served_clause/1`).
+  # Withheld whatever the watch holds.
   @unrecorded {"*", "unrecorded", nil}
 
   # The worker's cap on `os_type_reads` (`NccWorker.Portability`'s `@caps`):
   # a full list may have dropped the mark.
   @max_os_type_reads 50
 
-  # SQL, literal and fixed at compile time. `@mark_of` takes the expression
-  # of a build's `compile_observations` for `$X`: whether its compile
-  # fetched a plugin over TLS.
+  # A compile that fetched over TLS may have fetched a plugin.
   @mark_of "EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN " <>
              "jsonb_typeof($X->'os_type_reads') = 'array' THEN $X->'os_type_reads' " <>
              "ELSE '[]'::jsonb END) o WHERE o->>'module' = 'pubkey_os_cacerts')"
 
-  # Whether `os_type_reads` can show the mark's absence: recorded, under
-  # the cap.
   @reads_known "(CASE WHEN jsonb_typeof($X->'os_type_reads') = 'array' " <>
                  "THEN jsonb_array_length($X->'os_type_reads') < #{@max_os_type_reads} " <>
                  "ELSE false END)"
 
-  # Whether the closure of package `$N` version `$V` with lock `$L` holds a
-  # release of `Declared` (`$1` names, `$2` versions).
   @declared_in "(EXISTS (SELECT 1 FROM unnest($1::text[], $2::text[]) AS d(name, version) " <>
                  "WHERE d.name = $N AND d.version = $V) OR EXISTS (SELECT 1 FROM " <>
                  "jsonb_each(CASE WHEN jsonb_typeof($L) = 'object' THEN $L ELSE '{}'::jsonb END) dl " <>
                  "JOIN unnest($1::text[], $2::text[]) AS d(name, version) " <>
                  "ON d.name = dl.key AND d.version = dl.value->>'version'))"
 
-  # A build row with observations `$X` and closure `$N`/`$V`/`$L` that has no
-  # record and may have run a plugin.
   @unrecorded_row "(NOT (coalesce($X, '{}'::jsonb) ? 'rebar3_plugins') AND (" <>
                     @mark_of <> " OR (NOT " <> @reads_known <> " AND " <> @declared_in <> ")))"
 
   @insert "INSERT INTO rebar3_plugin_runs (run_id, package, version, sha256, package_id) "
   @unmarked "AND NOT EXISTS (SELECT 1 FROM rebar3_plugin_runs x WHERE x.run_id = $R) "
 
-  # An earlier build `e` of row `r` of package `p`, by its own fact
-  # (`entry_fact/1`) or, without one, by its row's build and its closure.
-  # Rows of every variant and config_variant alike: each earlier build is
-  # served under its own run id whatever its row's identity.
+  # Every variant and config_variant alike: each earlier build is served
+  # under its own run id.
   @earlier_sql @insert <>
                  "SELECT DISTINCT e->>'run_id', '*', 'unrecorded', NULL, r.package_id " <>
                  "FROM catalog_toolchain_builds r JOIN catalog_packages p ON p.id = r.package_id " <>
@@ -168,8 +126,7 @@ defmodule Portal.Precompiled.PluginWatch do
   @earlier_all_sql @earlier_sql <> "ON CONFLICT DO NOTHING"
   @earlier_row_sql @earlier_sql <> "AND r.id = $3 ON CONFLICT DO NOTHING"
 
-  # A passing host-native build, and a passing pinned build the host built
-  # (a firmware target's records no observations: stream S8's).
+  # Pinned builds only of host targets: a firmware target records no observations.
   @host_native_base @insert <>
                       "SELECT DISTINCT h.run_id, '*', 'unrecorded', NULL, h.package_id " <>
                       "FROM catalog_host_native_builds h JOIN catalog_packages p ON p.id = h.package_id " <>
@@ -255,8 +212,6 @@ defmodule Portal.Precompiled.PluginWatch do
     record(package_id, run_id, %{"rebar3_plugins" => plugins})
   end
 
-  # The worker's entry shape whole (`NccWorker.FirmwarePlugins`), as ingest
-  # keeps it, and the reviewed release with its reviewed checksum.
   defp pinned?(%{"name" => name, "version" => version, "sha256" => sha, "owners" => owners})
        when is_binary(name) and is_binary(version) and is_binary(sha) and is_list(owners),
        do: Enum.all?(owners, &is_binary/1) and get_in(RebarPlugins.pins(), [name, version]) == sha

@@ -151,14 +151,8 @@ defmodule NccWorker.BuildSelection do
   defp static_scan(%{beam_count: 0}), do: {:skip, "no compiled beams"}
   defp static_scan(_scan), do: {:skip, "beam scan incomplete"}
 
-  # Item 1 (rule 2 only, behind `makefile_rule2: true`): a native build file
-  # Mix never runs does not count, and with `native_clean: true` (design S24
-  # A2: the trace shows no native step ran for the package,
-  # `NccWorker.Portability`) no native heuristic does, when the trace's manager for the package
-  # (`manager:`, from its closure line) is "mix" or "rebar3" and is the one
-  # its `tarball:`'s `build_tools` and its files give
-  # (`NativeBuild.manager/2`; no tarball, no declassification). Anything else is
-  # `dep_target_agnostic?/2`'s verdict, as before.
+  # Rule 2 applies only when the trace's manager is mix or rebar3 and matches
+  # the tarball's (`NativeBuild.manager/2`); otherwise rule 1 decides.
   defp target_agnostic(project, package, opts) do
     deps = Path.join(project, "deps")
     trace = Keyword.get(opts, :manager)
@@ -175,12 +169,8 @@ defmodule NccWorker.BuildSelection do
     end
   end
 
-  # Design S24 A2 as ruled after fix round 1: the passing trace's
-  # `native_clean` (exactly `true`) counts only for a reviewed native
-  # release (`NccWorker.Portability.ReviewedNative`), the tarball judged
-  # being one of its pinned releases. `reviewed_native:` replaces the
-  # reviews (tests). Every other package keeps its native heuristics, as on
-  # main.
+  # A clean trace counts only for a reviewed native release
+  # (`NccWorker.Portability.ReviewedNative`); `reviewed_native:` is for tests.
   defp trace_cleared?(package, opts) do
     Keyword.get(opts, :native_clean) == true and
       ReviewedNative.tarball?(
@@ -203,8 +193,6 @@ defmodule NccWorker.BuildSelection do
     end
   end
 
-  # `built` is `static_rules/4`'s `built_priv:`; `portable?/4` (rule 1)
-  # always passes `[]`.
   defp portable_priv(_project, _package, %{footprint: %{priv: %{file_count: 0}}}, _opts, _built),
     do: :ok
 
@@ -275,10 +263,7 @@ defmodule NccWorker.BuildSelection do
 
   defp pure_beams?(_), do: false
 
-  # The package's own Nerves check. A missing source is left to
-  # `BuildCache.dep_target_agnostic?/2`, the next check, which refuses it as
-  # target-specific; a grep that fails on a source that is there cannot be
-  # judged. Neither is reported as a mention of Nerves.
+  # A missing source is left to the next check, which refuses it.
   defp nerves_check(dir) do
     case nerves_mention(dir) do
       :found -> {:skip, "nerves-specific source"}
@@ -288,11 +273,7 @@ defmodule NccWorker.BuildSelection do
     end
   end
 
-  # Whether the Elixir and Erlang sources under `dir` mention Nerves, by
-  # their contents only. A missing `dir` is answered before grep runs, because
-  # grep implementations disagree on it: GNU grep exits 2 for a missing path,
-  # BSD grep can exit 1 when `--include` filters it out. Any other grep
-  # failure is `:error`.
+  # Checked before grep: GNU and BSD grep disagree on a missing path.
   defp nerves_mention(dir) do
     if File.dir?(dir), do: grep_nerves(dir), else: :missing
   end

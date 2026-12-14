@@ -16,26 +16,14 @@ defmodule NccWorker.Argus do
   @default_timeout_seconds 300
   @default_analyses ["default", "exposure"]
 
-  # The generated wrapper application, from `Project.new_project/2`. It is
-  # rewritten for every package and is not the package under analysis.
   @wrapper_app "nerves_compatibility_test"
 
   # stderr goes to a file so stdout stays the JSON document argus prints.
   # `timeout` exits 124 on expiry and 137 when it had to SIGKILL.
   @script ~s(exec timeout -k 10 "$@" 2>"$ARGUS_STDERR_FILE")
 
-  # Machine-readable, for the three ways `run/6` skips without trying to
-  # analyze anything, plus "no_beams" from `analyze/6` below: "disabled" (no
-  # argus config -- the admin turned it off), "host_compile_failed" (the host
-  # build this would have read beams from never passed), "not_requested"
-  # (the configured scope is "firmware" and this package is pure Elixir) and
-  # "no_beams" (the package's ebin has no `.beam` to analyze, e.g. a
-  # pure-metadata package). `nil` for every non-skipped result.
-  #
-  # One more reason is set outside this module entirely: `"deps_get_failed"`,
-  # written straight onto `Argus.skipped()` by `NccWorker.Worker` when the
-  # package's own `deps.get` failed deterministically before a host compile,
-  # and therefore this module, ever ran -- see `Worker.deps_get_outcome/5`.
+  # "disabled", "host_compile_failed", "not_requested", "no_beams", or
+  # "deps_get_failed" (set by `NccWorker.Worker`); nil when not skipped.
   @type skip_reason :: String.t() | nil
 
   @type result :: %{
@@ -77,9 +65,7 @@ defmodule NccWorker.Argus do
   def run(_project, _package, %{scope: "firmware"}, :pure_elixir, _host, _opts),
     do: %{skipped() | reason: "not_requested"}
 
-  # The executable is fixed (`sh` running the pinned escript at `@bin`) and every
-  # argument goes through argv, never a shell string; package code runs only
-  # inside the disposable container, which is the boundary.
+  # Fixed executable, argv only, inside the disposable container.
   # sobelow_skip ["CI.System"]
   def run(project, package, config, _selection, _host, opts) do
     cmd = Keyword.get(opts, :cmd, &System.cmd/3)
@@ -139,10 +125,7 @@ defmodule NccWorker.Argus do
       not File.dir?(ebin) ->
         %{status: :error, error: "no host beams for #{package}"}
 
-      # A pure-metadata package (e.g. nerves_pack 0.7.1/0.7.2) publishes an
-      # ebin with only its `.app` file: argus itself would exit 2 "no beams"
-      # for that, which is correct but not an error -- there is nothing to
-      # find, so this is a skip and argus is never run for it.
+      # A pure-metadata package has nothing to find: a skip, not an error.
       not has_beam?(ebin) ->
         %{skipped() | reason: "no_beams"}
 
@@ -179,14 +162,8 @@ defmodule NccWorker.Argus do
 
   defp flowlog_dir(project), do: Path.join(project, ".argus-flowlog")
 
-  # argus solves its rules in FlowLog engines (0.22 on), shipped as a prebuilt
-  # bundle of about 120 MB that it would otherwise download from GitHub on
-  # every run, in a fresh container. The image downloads it once, into
-  # `@flowlog_seed`. argus runs an engine only from a cache root the running
-  # user owns and no one else can write, and builds run under whatever uid
-  # the host passes (`--user`), so the image's copy cannot be used in place:
-  # each run copies it into its own project, owned by that uid. Without a
-  # seed argus, offline, reports that it has no engines, as an `:error`.
+  # argus runs engines only from a cache its own uid owns, and builds run
+  # under the host's `--user`, so each run copies the image's seed.
   defp seed_flowlog(nil, _project), do: :ok
 
   # Copies the image's own directory into the disposable run project.
@@ -208,9 +185,7 @@ defmodule NccWorker.Argus do
     end
   end
 
-  # argus prints the full report and then exits 3 when any one analysis
-  # degraded (an engine timeout, a points-to budget). The other analyses'
-  # findings are still valid, so they are kept and the degradation noted.
+  # Exit 3: one analysis degraded; the other findings are still valid.
   defp outcome(3, stdout, _timeout, stderr_file, package) do
     case findings(stdout, package) do
       {:ok, found} -> Map.put(found, :error, "degraded" <> last_line(stderr_file))
@@ -239,9 +214,7 @@ defmodule NccWorker.Argus do
     end
   end
 
-  # The reason lands in result.json, whose encoder raises on invalid UTF-8 --
-  # which would turn an advisory failure into a worker crash -- and in a
-  # database column, so it is made valid and kept short.
+  # Invalid UTF-8 would crash the result.json encoder, so sanitize and cap.
   # `file` is the fixed `.argus-stderr` name inside the generated worker project.
   # sobelow_skip ["Traversal.FileModule"]
   defp last_line(file) do

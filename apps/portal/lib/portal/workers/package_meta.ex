@@ -18,9 +18,7 @@ defmodule Portal.Workers.PackageMeta do
   use Oban.Worker,
     queue: :intake,
     max_attempts: 5,
-    # A package's links and owners change on the order of years. Deduplicating
-    # for a day means the sweep, a re-ingestion, and a manual re-run inside the
-    # same day collapse into one hex.pm request per package.
+    # Links and owners change over years: one hex.pm request a package a day.
     unique: [keys: [:package], period: 86_400]
 
   require Ash.Query
@@ -47,9 +45,7 @@ defmodule Portal.Workers.PackageMeta do
         {:error, reason} -> {:error, reason}
       end
     else
-      # Nothing a retry can fix. A package we have never ingested has no row to
-      # update, and one hex.pm does not have (renamed, retired) will not appear
-      # on the next attempt either.
+      # Nothing a retry can fix.
       {:error, reason} when reason in [:no_such_package, :unknown_package] ->
         Logger.info("PackageMeta skipping #{name}: #{inspect(reason)}")
         {:cancel, reason}
@@ -70,6 +66,5 @@ defmodule Portal.Workers.PackageMeta do
     end
   end
 
-  # Injectable so tests never reach hex.pm.
   defp hex_pm, do: Application.get_env(:portal, :hex_pm, Portal.HexPm)
 end

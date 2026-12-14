@@ -1,18 +1,13 @@
 defmodule NccAgent.NervesCache do
   @moduledoc """
-  The agent's side of the shared Nerves cache (isolation design, section 1).
+  The agent's side of the shared Nerves cache.
 
-  A build mounts `<data>/nerves-cache` read-only at `/nerves-cache`. Inside
-  the container the worker lays out its own per-run symlink farm over it
-  (`NccWorker.NervesCache`) and reports what it had to extract itself as
-  `result.json` `nerves_cache.misses`. Which of those misses are worth
-  caching is the portal's call, not the agent's
-  (`Portal.NervesCache.warm_pairs/2`: named by the run's lock, owned by the
-  `nerves` Hex user, at most four), and the portal answers the lease's
-  `complete` with them as `warm`. `warm/4` then runs a second, trusted
-  container in `warm_nerves` mode with the cache mounted read-write for
-  exactly those pairs. The agent has no allowlist of its own and never warms
-  anything the portal did not name; `pairs/1` only re-checks the shape.
+  A build mounts `<data>/nerves-cache` read-only and reports its misses in
+  `result.json`. The portal picks the pairs worth warming
+  (`Portal.NervesCache.warm_pairs/2`) and returns them from `complete`;
+  `warm/4` then runs a trusted `warm_nerves` container with the cache
+  read-write for exactly those pairs. The agent never warms anything the
+  portal did not name; `pairs/1` only re-checks the shape.
 
   `prepare_cache/1` makes sure the cache root and its `artifacts` are real
   directories before anything mounts or chowns them: a warm container has
@@ -28,8 +23,7 @@ defmodule NccAgent.NervesCache do
   @warm_pairs_per_run 4
   @warm_timeout_ms 2 * 60 * 60 * 1000
   @max_field_bytes 64
-  # The same shape `Portal.NervesCache.pair_tuple/1` accepts: an official
-  # Nerves system or toolchain package and a semantic version.
+  # Same shape as `Portal.NervesCache.pair_tuple/1`.
   @name ~r/\Anerves_(system|toolchain)_[a-z0-9_]+\z/
 
   @type pair :: %{name: String.t(), version: String.t()}
@@ -120,8 +114,7 @@ defmodule NccAgent.NervesCache do
       prepare_cache(config)
       write_input(claim, run_id, pairs, dirs.work)
 
-      # The warm container writes `staging/<run_id>` under the cache root and
-      # renames finished artifacts into `artifacts/`, so both must be its.
+      # The warm container writes `staging/` and renames into `artifacts/`.
       cache = Config.path(config, :nerves_cache)
       Fs.chown(config, Map.values(dirs), ["-R"])
       Fs.chown(config, [cache, Path.join(cache, "artifacts")], [])
@@ -171,8 +164,7 @@ defmodule NccAgent.NervesCache do
     }
   end
 
-  # The build's input with its package-specific parts dropped, as
-  # `Portal.Workers.WarmNerves` shapes a local warm.
+  # As `Portal.Workers.WarmNerves` shapes a local warm.
   # sobelow_skip ["Traversal.FileModule"]
   defp write_input(claim, run_id, pairs, work_dir) do
     input =

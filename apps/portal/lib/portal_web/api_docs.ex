@@ -149,7 +149,6 @@ defmodule PortalWeb.ApiDocs do
     end
   end
 
-  # A referenced object reads as its name; a referenced enum keeps its values.
   defp base_label(%Schema{type: :object} = schema, title, schemas) when is_binary(title),
     do: if(map_only?(schema), do: map_label(schema, schemas), else: title)
 
@@ -186,7 +185,6 @@ defmodule PortalWeb.ApiDocs do
   defp inspect_value(value) when is_binary(value), do: value
   defp inspect_value(value), do: to_string(value)
 
-  # The name a reader knows a schema by: its component title, for a `$ref`.
   defp title(%Reference{}, %Schema{title: title}), do: title
   defp title(module, %Schema{title: title}) when is_atom(module), do: title
   defp title(_schema, _resolved), do: nil

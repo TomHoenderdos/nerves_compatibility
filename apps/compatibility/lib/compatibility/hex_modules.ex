@@ -5,25 +5,16 @@ defmodule Compatibility.HexModules do
   modules) and the portal's module index (`Portal.Catalog.ModuleIndex`: the
   modules each popular package's latest release defines).
 
-  Every literal `defmodule`, `defprotocol` and `defimpl` name in the
-  tarball's `.ex` sources that Mix compiles (S10 review U9: `lib/` and the
-  dirs `mix.exs` names, not bundled examples; every source where a build
-  script or hook can compile more, re-review R5-2) (an implementation is
-  `Protocol.For`), parsed
-  without creating atoms, and the module of every `.erl` source, its file's
-  base name (S10 review S5: `compile:file` refuses a `-module` other than
-  the file's name, and `-module (x).`, `-module(?M).` or a `-module` in an
-  included `.hrl` defeat a regex on the form). A
-  module a macro defines is not found. Bounded: the tarball at
-  `Compatibility.StaticPriv.max_tarball_bytes/0` (or `:max_tarball`), its
-  contents at 64 MiB inflated, 5,000 source files and 64 MiB of parsed
-  Elixir source (an Erlang source is named by its file, not read).
-  Never raises.
+  Finds every literal `defmodule`, `defprotocol` and `defimpl` name
+  (`Protocol.For`) in the `.ex` sources Mix compiles, parsed without creating
+  atoms, and names each `.erl` source by its base name (`compile:file`
+  refuses a `-module` that differs, and a regex on the form is easy to
+  defeat). A module a macro defines is not found. Bounded in tarball size,
+  inflated size, file count and parsed source. Never raises.
   """
 
   @max_contents_bytes 64 * 1024 * 1024
-  # Elixir source parsed per tarball: aws 1.0.16 ships 45 MiB of generated
-  # Elixir in 442 files (the largest 1.7 MiB), parsed one file at a time.
+  # Room for generated SDKs (aws ships 45 MiB of Elixir).
   @max_source_bytes 64 * 1024 * 1024
   @max_files 5_000
 
@@ -126,19 +117,10 @@ defmodule Compatibility.HexModules do
     end
   end
 
-  # S10 review U9: only the dirs Mix or rebar3 compiles. Elixir sources:
-  # `lib/`, and every dir a string literal in `mix.exs` names (an
-  # `elixirc_paths` clause names its dirs so, in any env: a superset of
-  # what a dep compiles). Erlang, leex and yecc sources: `src/`, and every
-  # dir a literal in `mix.exs` or `rebar.config` names (`erlc_paths`,
-  # `src_dirs`). Bundled examples (`examples/x/deps/postgrex`) are no
-  # source. Every source is read (re-review R5-2) when the build can compile
-  # what those files do not name: a build script (`rebar.config.script`, a
-  # Makefile, `erlang.mk`: gpb's post-compile hook compiles
-  # `descr_src/gpb_compile_descr.erl` into its ebin), a rebar3 hook, a Mix
-  # compiler list or a compile alias, a computed path (`Path.join/2`,
-  # `Path.wildcard/1`, `filename:join`), or paths that are no string
-  # literals (a sigil, a charlist, an interpolation, an attribute).
+  # Only `lib/`, `src/` and dirs a string literal in `mix.exs` or
+  # `rebar.config` names, so bundled examples do not count. Every source is
+  # read when a build script, hook, compiler list or computed path can
+  # compile more than those name (gpb's hook compiles `descr_src/`).
   @build_scripts ["rebar.config.script", "Makefile", "makefile", "GNUmakefile", "erlang.mk"]
 
   defp compiled_dirs(files) do
@@ -172,10 +154,7 @@ defmodule Compatibility.HexModules do
     Enum.any?(dirs, &(path == &1 or String.starts_with?(path, &1 <> "/")))
   end
 
-  # A source file Mix would read: `.ex`, `.erl`, `.xrl`, `.yrl`, under no
-  # hidden directory and not hidden itself (Mix's `lib/**/*.ex` never
-  # matches macOS's `._x.ex` AppleDouble files). Only these count against
-  # the file cap: a package of icons is not a package of sources.
+  # Hidden paths are skipped as Mix skips them (macOS `._x.ex` files).
   defp source_file?({name, _body}) do
     path = List.to_string(name)
 
@@ -183,8 +162,6 @@ defmodule Compatibility.HexModules do
       not Enum.any?(Path.split(path), &String.starts_with?(&1, "."))
   end
 
-  # Only Elixir sources count against the parse cap: an Erlang source is
-  # named by its file and not read.
   defp source(name, body, used) do
     cond do
       String.ends_with?(name, ".ex") and used + byte_size(body) > @max_source_bytes ->
@@ -204,11 +181,8 @@ defmodule Compatibility.HexModules do
     end
   end
 
-  # A `.ex` file read here that does not parse makes the tarball unreadable
-  # (re-review R5-2: what a newer Elixir compiles, this one may not parse),
-  # unless it is an EEx template outside `lib/` (`<%`: phoenix's
-  # `priv/templates`, nerves_bootstrap's `templates/`), which nothing
-  # compiles as it is.
+  # An unparsable `.ex` makes the result unknown (a newer Elixir may parse
+  # it), except an EEx template outside `lib/`, which nothing compiles.
   defp elixir_source(name, body, used) do
     case elixir_modules(body) do
       {:ok, modules} ->
@@ -231,7 +205,6 @@ defmodule Compatibility.HexModules do
 
   defp app(_meta), do: nil
 
-  # No atom is created: every atom of the source comes back as {:atom, name}.
   defp elixir_modules(body) do
     with true <- String.valid?(body),
          {:ok, ast} <-
@@ -284,8 +257,6 @@ defmodule Compatibility.HexModules do
     end)
   end
 
-  # A literal alias, nested under the enclosing module unless it starts at
-  # `Elixir`; `__MODULE__` or anything dynamic names nothing.
   defp alias_name({:__aliases__, _, parts}, outer) do
     names = for {:atom, p} <- parts, do: p
 

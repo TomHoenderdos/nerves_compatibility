@@ -1,25 +1,15 @@
 defmodule NccWorker.Portability.Etf do
   @moduledoc """
-  A bounded reader for the external term format that creates no atoms, for
-  literal tables and attribute chunks of beams the worker did not write
+  A bounded external term format reader that creates no atoms, for literal
+  tables and attribute chunks of beams the worker did not write
   (`NccWorker.Portability.BuildRoot`). `binary_to_term(_, [:safe])` would
-  refuse almost every literal table, because their atoms do not exist in the
-  worker's VM; atoms come back here as `{:atom, name}` instead.
+  refuse almost every literal table, because its atoms do not exist in the
+  worker's VM; atoms come back as `{:atom, name}` instead (see `t:tree/0`).
 
-  The input is untrusted. Its size is capped (64 MiB, also after inflating a
-  compressed term), every length and count is checked against the remaining
-  input before anything is allocated, nesting is capped at 2,000 and the
-  number of terms at 4,000,000. Anything malformed, truncated or unknown
-  (including `LOCAL_EXT` and `ATOM_CACHE_REF`, which never appear in a beam)
-  is `{:error, reason}`; nothing raises out of `decode/1`.
-
-  Tree nodes: `{:atom, name}`, `{:int, n}` (small and 32-bit integers),
-  `:bignum`, `:float`, `{:string, binary}` (`BINARY_EXT`, and `STRING_EXT`
-  converted from Latin-1 to UTF-8), `{:bits, bytes}`, `{:list, items, tail}`
-  (`{:list, [], nil}` is `[]`, so it is also a proper list's tail),
-  `{:tuple, items}`, `{:map, [{key, value}]}`, `{:export, module, function,
-  arity}`, `{:fun, module, free_variables}`, and `{:pid, node}`,
-  `{:port, node}`, `{:ref, node}`.
+  The input is untrusted: size capped at 64 MiB (also after inflating),
+  every length checked against the remaining input before allocating,
+  nesting capped at 2,000 and terms at 4,000,000. Anything malformed or
+  unknown is `{:error, reason}`; `decode/1` never raises.
   """
 
   @max_bytes 64 * 1024 * 1024
@@ -101,9 +91,8 @@ defmodule NccWorker.Portability.Etf do
     end
   end
 
-  # `:finished` only says the input is used up; `inflateEnd/1` raises
-  # (caught in `stream/3`) unless the stream really ended, trailer included,
-  # so a truncated stream is an error.
+  # `:finished` only means the input is used up; `inflateEnd/1` raises on a
+  # truncated stream (caught in `stream/3`).
   defp inflate_loop(z, {:finished, out}, _cap, bound, acc, total, _empty) do
     :ok = :zlib.inflateEnd(z)
 
@@ -127,8 +116,7 @@ defmodule NccWorker.Portability.Etf do
     end
   catch
     :throw, {:etf, why} -> {:error, why}
-    # Defensive: every clause below is a match on the input, so nothing
-    # should raise; if something does, the term is still not judged.
+    # Defensive: nothing below should raise.
     _kind, _reason -> {:error, "malformed term"}
   end
 

@@ -1,85 +1,51 @@
 defmodule Portal.Reports.Requeue do
   @moduledoc """
   Turns a report's "not built" misses, and its `closure_mismatch` misses
-  against a build whose dependency closure has since moved on (`codes/0`),
-  into builds, when the portal would build them anyway.
+  against a build whose closure has since moved on (`codes/0`), into builds,
+  when the portal would build them anyway.
 
   A report is an anonymous trigger and a build runs third-party code, so a
   line is queued only for a package the catalog already has a run of: the
-  update check builds every new release of those, and only a package's owners
-  can publish one, so a report can only make something happen sooner, never
-  build a package an attacker published. The builds run in the usual sandbox
-  (gVisor, the egress filter, a read-only root, no capabilities) and must
+  update check builds every new release of those, and only a package's
+  owners can publish one, so a report can only make a build happen sooner,
+  never build a package an attacker published. The builds run in the usual
+  sandbox (gVisor, egress filter, read-only root, no capabilities) and must
   never be enabled on a builder without it.
 
-  Per line, in order; the first rule that applies is written to the line's
-  `requeue`:
+  Per line, in order; the first rule that applies is written to `requeue`:
 
-    1. The tuple: `(package, version, system, system_version)` for a report
-       with a Nerves system, `(package, version, toolchain)` for a host report
-       (`Portal.Toolchains.from_versions/2` of its Elixir and OTP), and
+    1. The tuple: `(package, version, system, system_version)` with a Nerves
+       system, `(package, version, toolchain)` for a host report;
        `skipped:unbuildable` for a device report without a system.
-    2. `skipped:unknown_package`: no run of the package that is not revoked.
-    3. `skipped:unbuildable`: no run of the last 30 days (revoked runs left
-       out) recorded that system
-       version, or no configured image builds that toolchain.
-       `skipped:superseded`: a newer version of that system was recorded in
-       the window. A build now produces the newer one, so the old tuple would
-       never be judged and every report naming it would rebuild it.
-    4. `skipped:not_on_hex`: Hex lists no such release (`Portal.HexDeps`).
-       Hex is asked only for lines that passed 1-3, once per package, and for
-       at most 20 packages a run; the lines of the packages past that are
-       left as they were, for `sweep/1`.
-    5. `skipped:old_version` (system tuples only): the version is neither the
-       package's latest tested version (`Build.latest_version_tested/1`) nor
-       Hex's newest release without a run yet (the highest listed version,
-       pre-releases included, as `Portal.HexPm.latest_version/1` picks it
-       for the update check). A report builds only the version the
-       catalog shows or is about to. An older release's build would no
-       longer become the package's public result (`latest_version` only
-       moves up, `Portal.Catalog.LatestRun`), and `Build.scope_args/3`
-       would build only its target, but nothing here decides which older
-       releases are worth a build. Toolchain builds never move
-       `latest_version` and are not checked.
-    6. `skipped:judged`: a pass, fail or skipped result already stands for
-       the tuple. An error or unknown one (a timeout, retries spent) does not.
-       For a `closure_mismatch` line (args `[dep, built_version,
-       lock_version]`: the build the client saw was compiled against `dep`
-       at `built_version`, the client's lock has `lock_version`), a standing
-       pass is stale and does not block when the package release's own Hex
-       requirement on `dep` admits `lock_version` (rule 4's lookup; a
-       transitive `dep`, which the release declares no requirement on, or a
-       requirement or version `Version` cannot read never does, since Hex
-       resolution might never pick `lock_version` and every report would
-       rebuild the tuple again), the tuple's newest result that is not
-       revoked is that pass, its recorded lock (the system result's
-       `deps_lock`, else its run's; a toolchain build's `deps_lock`, of the
-       `with`/`default` row this rule would rebuild) holds `dep` at
-       `built_version`, and `built_version` differs from `lock_version`. A
-       rebuild resolves the dependencies afresh from Hex and usually picks
-       up the newer one. A lock without `dep`, one that already holds
-       another version (the portal rebuilt since the client read its
-       manifest, which is what stops a client pinned to an older version
-       from rebuilding the tuple again and again) and malformed args leave
-       the pass judged. Any other newest result is decided as for every
-       other code.
-    7. `skipped:queued`: a build that covers the tuple is already waiting: a
-       full build of the package version, or a targets build naming the
-       system (a job or a remote lease); for a toolchain, its toolchain build.
+    2. `skipped:unknown_package`: no unrevoked run of the package.
+    3. `skipped:unbuildable`: no unrevoked run of the last 30 days recorded
+       that system version, or no image builds that toolchain.
+       `skipped:superseded`: a newer system version was recorded since; a
+       build now would produce that one, so the old tuple is never judged.
+    4. `skipped:not_on_hex`: Hex lists no such release. Hex is asked once per
+       package, for at most 20 packages a run; later lines wait for `sweep/1`.
+    5. `skipped:old_version` (system tuples only): neither the latest tested
+       version nor Hex's newest release without a run yet. A report builds
+       only the version the catalog shows or is about to.
+    6. `skipped:judged`: a pass, fail or skipped result stands for the tuple
+       (an error or unknown one does not). For `closure_mismatch` (args
+       `[dep, built_version, lock_version]`) a standing pass is stale, and
+       does not block, only when the release's own Hex requirement on `dep`
+       admits `lock_version` and its recorded lock holds `dep` at
+       `built_version`. A transitive or unreadable requirement never admits
+       it: a rebuild could record the old version again and every report
+       would queue another.
+    7. `skipped:queued`: a job or remote lease that covers the tuple waits.
     8. `skipped:cap`: the day's global, package or reporter budget is spent
-       (`Portal.Reports.Quotas`, on the UTC day; a report whose reporter key
-       retention cleared counts against one shared `reporter:none` budget).
-       The caps are reserved and the job inserted in one transaction, so a
-       line that queues nothing spends nothing: a unique conflict with a job
-       Oban already has is `skipped:queued`, and any other failure to insert
-       is `skipped:error` (logged). Once the global cap refuses, the run
-       stops: every later line would be refused too, and stays as it was
-       for the next day's sweep.
-    9. `queued`: a system build through `Portal.Builders.Routing.build_job/2`:
-       for the latest tested version, one forced target (the reported
-       system); for Hex's newest release, when it has no run yet, a plain
-       full build, the one the update check queues for a new release. Or a toolchain build of the `with`/`default`
-       variant. Either way `meta.report_id` names the report.
+       (`Portal.Reports.Quotas`; a cleared reporter key shares
+       `reporter:none`). Caps and job insert share one transaction, so a
+       line that queues nothing spends nothing; a unique conflict is
+       `skipped:queued`, any other insert failure `skipped:error`. Once the
+       global cap refuses, the run stops.
+    9. `queued`: a system build through `Portal.Builders.Routing.build_job/2`
+       (one forced target for the latest tested version, a full build for
+       Hex's newest release without a run), or a `with`/`default` toolchain
+       build. `meta.report_id` names the report.
 
   `sweep/1` decides again, once a day, the lines a cap refused and the ones
   nothing decided.
@@ -101,24 +67,18 @@ defmodule Portal.Reports.Requeue do
   # Only rows of a variant this release knows are its verdicts.
   @variants Enum.map(Portal.Catalog.ToolchainBuild.variants(), &Atom.to_string/1)
   @buildable_days 30
-  # Hex lookups one run makes at most; later packages wait for the sweep.
   @max_hex_packages 20
-  # Lines one sweep reads at most, in its order.
   @sweep_limit 500
-  # The lowest Oban priority, for system builds: a report makes a build
-  # happen sooner than the sweeps would, never ahead of them (`catalog_seed`
-  # and `backfill` builds also run at 9).
+  # The lowest Oban priority: a report makes a build happen sooner than the
+  # sweeps would, never ahead of them.
   @priority 9
-  # A toolchain build's is one above, so a user's report goes before any
-  # build queued at the lowest priority on the toolchain queues.
+  # One above, so a user's report goes before lowest-priority toolchain builds.
   @toolchain_priority 8
   @sweep_days 7
   # An undecided line is the sweep's only once its report's own job had time.
   @undecided_after 3_600
 
-  # $1 the oldest report retried, $2 the newest with undecided lines, $3 the
-  # codes, $4 the job states that still count as waiting. A cleared reporter
-  # key counts as one reporter (the empty string no key can equal).
+  # A cleared reporter key counts as one reporter.
   @sweep_sql """
   WITH candidates AS (
     SELECT l.id, l.package, l.version, l.report_id, l.reason_code, l.reason_args,
@@ -276,7 +236,6 @@ defmodule Portal.Reports.Requeue do
     )
   end
 
-  # Everything the database alone decides, before Hex is asked.
   defp precheck(report, line, known) do
     with {:ok, key} <- key(report, line),
          :ok <- known(known, line.package),
@@ -289,7 +248,6 @@ defmodule Portal.Reports.Requeue do
 
   defp decision({:ok, key}, line, report, hex, opts) do
     case Map.fetch(hex, line.package) do
-      # Past the run's Hex budget: left for the sweep.
       :error ->
         nil
 
@@ -341,7 +299,6 @@ defmodule Portal.Reports.Requeue do
     |> Map.new()
   end
 
-  # Packages with a run that is not revoked.
   defp known_packages(lines) do
     packages = lines |> Enum.map(& &1.package) |> Enum.uniq()
 
@@ -356,9 +313,6 @@ defmodule Portal.Reports.Requeue do
     |> MapSet.new()
   end
 
-  # The release versions Hex lists, each with its declared dependencies, for
-  # the packages of the lines that passed
-  # `precheck/3`, in line order, once each, the first `@max_hex_packages`.
   defp hex_versions(keyed, opts) do
     hex =
       Keyword.get_lazy(opts, :hex_deps, fn ->
@@ -404,8 +358,6 @@ defmodule Portal.Reports.Requeue do
   defp on_hex(versions, version),
     do: if(Map.has_key?(versions, version), do: :ok, else: {:skip, "not_on_hex"})
 
-  # Only the newest version of the system recorded in the window: what a
-  # build made now would produce.
   defp buildable({:system, _package, _version, system, sv}) do
     since = DateTime.add(DateTime.utc_now(), -@buildable_days * 86_400, :second)
 
@@ -435,9 +387,6 @@ defmodule Portal.Reports.Requeue do
       else: {:skip, "unbuildable"}
   end
 
-  # A `closure_mismatch` line whose tuple's newest result is a pass asks
-  # whether that pass is stale; any other newest result is decided as for
-  # every other code.
   defp not_judged(key, %{reason_code: "closure_mismatch"} = line, declared) do
     args = Map.get(line, :reason_args)
 
@@ -454,11 +403,8 @@ defmodule Portal.Reports.Requeue do
 
   defp not_judged(key, _line, _declared), do: not_judged(key)
 
-  # Whether the release's own requirement on `dep` admits the client's
-  # version, so that resolving afresh from Hex can pick it. A transitive
-  # dependency (no requirement of the release's own) or a requirement or
-  # version that cannot be read never admits it: a rebuild could record the
-  # old version again, and every later report would queue another.
+  # A transitive or unreadable requirement never admits: a rebuild could
+  # record the old version again, and every later report would queue another.
   defp admits?(declared, [dep, _built, wanted]) when is_binary(dep) and is_binary(wanted) do
     case Enum.find(declared, &(&1.package == dep)) do
       %{requirement: requirement} when is_binary(requirement) ->
@@ -475,9 +421,8 @@ defmodule Portal.Reports.Requeue do
 
   defp admits?(_declared, _args), do: false
 
-  # Built against `dep` at `built`, which the client's lock has moved past.
-  # A lock that already holds another version was rebuilt since the client
-  # read the manifest.
+  # A lock that holds another version was rebuilt since the client read the
+  # manifest.
   defp stale?(lock, [dep, built, wanted])
        when is_binary(dep) and is_binary(built) and is_binary(wanted) and built != wanted do
     match?(%{^dep => %{"version" => ^built}}, lock)
@@ -485,8 +430,6 @@ defmodule Portal.Reports.Requeue do
 
   defp stale?(_lock, _args), do: false
 
-  # The tuple's newest result that is not revoked (carried copies left out,
-  # as `not_judged/1` leaves them out), with the lock its build recorded.
   defp standing({:system, package, version, system, sv}) do
     Repo.one(
       from(sr in "catalog_system_results",
@@ -512,7 +455,6 @@ defmodule Portal.Reports.Requeue do
     )
   end
 
-  # The `with`/`default` row of the current builder: the one `job/2` rebuilds.
   defp standing({:toolchain, package, version, toolchain}) do
     Repo.one(
       from(t in "catalog_toolchain_builds",
@@ -577,16 +519,12 @@ defmodule Portal.Reports.Requeue do
     if job?, do: {:skip, "queued"}, else: :ok
   end
 
-  # A full build covers every system; a `targets` build only the systems it
-  # names (an `argus_only` one builds none).
   defp not_queued({:system, package, version, system, _sv}) do
     if build_waiting?(package, version, system) or lease_waiting?(package, version, system),
       do: {:skip, "queued"},
       else: :ok
   end
 
-  # A full build covers every system; a `targets` build only the systems it
-  # names (an `argus_only` one builds none).
   defp build_waiting?(package, version, system) do
     Repo.exists?(
       from(j in "oban_jobs",
@@ -605,10 +543,6 @@ defmodule Portal.Reports.Requeue do
     )
   end
 
-  # A lease carries what `Portal.Workers.RemoteBuild` resolved from the job's
-  # scope (`Build.scope_args/3`): no `mode` and no `systems_filter` is a full
-  # build, a `systems_filter` builds only those systems, and `mode`
-  # `argus_only` builds none.
   defp lease_waiting?(package, version, system) do
     Repo.exists?(
       from(l in "builder_leases",
@@ -626,11 +560,8 @@ defmodule Portal.Reports.Requeue do
     )
   end
 
-  # The caps and the job in one transaction. A refused cap rolls back the
-  # keys already reserved; a job Oban did not insert (an error, or a unique
-  # conflict with a job it already has) rolls back the caps, so a line that
-  # queued nothing spent nothing. A conflict means the build is already
-  # there: `skipped:queued`. Any other failure is logged and `skipped:error`.
+  # A job Oban did not insert rolls back the caps: a line that queued
+  # nothing spent nothing.
   defp reserve_and_queue(key, report, opts) do
     day = Keyword.get_lazy(opts, :today, &Date.utc_today/0)
     insert = Keyword.get(opts, :insert, &Oban.insert/1)
@@ -673,13 +604,9 @@ defmodule Portal.Reports.Requeue do
     end
   end
 
-  # A report whose reporter key was cleared (retention) shares one bucket.
   defp reporter_bucket(key) when is_binary(key), do: key
   defp reporter_bucket(nil), do: "none"
 
-  # `current/2` let through only the latest tested version (a forced target,
-  # which `Build.scope_args/3` honours for a version with a run) or a version
-  # with no run (a full build, which nothing needs to force).
   defp job({:system, package, version, system, _sv}, report) do
     args =
       if version == Build.latest_version_tested(package),
@@ -714,11 +641,7 @@ defmodule Portal.Reports.Requeue do
     )
   end
 
-  # Whether `version` is one the catalog shows or is about to: the latest
-  # tested version itself, or Hex's newest release (pre-releases included,
-  # as `Portal.HexPm.latest_version/1` and so the update check pick it) when
-  # it has no run yet. A newer version that is not Hex's newest would
-  # become the public result only until the update check builds Hex's.
+  # Hex's newest includes pre-releases, as the update check picks it.
   defp current({:toolchain, _package, _version, _toolchain}, _versions), do: :ok
 
   defp current({:system, package, version, _system, _sv}, versions) do
@@ -732,7 +655,6 @@ defmodule Portal.Reports.Requeue do
     end
   end
 
-  # Highest by Version order; a version Elixir cannot parse sorts lowest.
   defp newest(versions) do
     Enum.max(versions, fn a, b ->
       case {Version.parse(a), Version.parse(b)} do

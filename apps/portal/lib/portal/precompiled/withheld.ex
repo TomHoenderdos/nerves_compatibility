@@ -1,62 +1,38 @@
 defmodule Portal.Precompiled.Withheld do
   @moduledoc """
   Packages whose presence in a build's dependency closure keeps that build
-  from being served: the one rule every precompiled selector applies
+  from being served. Every precompiled selector applies this one rule
   (`Portal.Catalog.precompiled_manifest/1`,
-  `precompiled_manifest_with_absent/1`, `packages_with_precompiled_files/0`
-  and `published_sha256?/1`), so a build this rule withholds is in no
-  manifest, its package is in the batch's package list only through other
-  builds, and the file route serves none of its files.
+  `precompiled_manifest_with_absent/1`, `packages_with_precompiled_files/0`,
+  `published_sha256?/1`), so a withheld build is in no manifest and the file
+  route serves none of its files. The same predicate also leaves out a
+  withdrawn system result (`unpublished_at`). Beyond this rule the selectors
+  differ: the manifest also drops a build a client cannot match, which the
+  package list and file route still count.
 
-  The selectors do not agree beyond this rule. The manifest also leaves out
-  a build a client cannot match (no toolchain record, dependency lock,
-  package checksum or `compile_env`: runs from before those were recorded),
-  while the package list and the file route still count it: the batch
-  renders the package, leaves that build out of its manifest (and names no
-  manifest at all when every build of the package is such a build), and
-  `files/<sha256>` serves files that no manifest names.
+  A build is withheld when it has no recorded lock (an unknown closure), or
+  when its package or its `deps_lock` (a system result's own, else its run's)
+  names a listed package, unless it records its compile-time config reads
+  (`records_config_reads?/1`). A named config variant is served only beside
+  its served default (`config_variant_served?/2`).
 
-  A build is withheld when it has no recorded lock at all and so an unknown
-  closure, or when the package itself is on the list or its recorded
-  dependency lock (`deps_lock`; for a system result the result's own lock,
-  else the lock of the run that built it) names a package on the list, unless
-  it records its compile-time config reads (`records_config_reads?/1`). The same
-  selectors also leave out a system result whose files were withdrawn
-  (`Portal.Catalog.SystemResult`'s `unpublished_at`), in the same predicate.
-  A named config variant of a toolchain build is served only beside its
-  served default (`config_variant_served?/2`).
+  Why: some packages change what their dependents compile to through config
+  the user's project sets and our builds do not. Every new Phoenix 1.8 app
+  sets `config :phoenix_live_view, root_tag_attribute: "phx-r"`, read at
+  compile time, and LiveView's colocated hooks write asset files at compile
+  time that installing BEAMs never provides. kino is listed because a
+  `use Kino.JS` module writes its asset archive into kino's `priv` at
+  compile time; a firmware result publishes the beams without it and records
+  no config reads, so it is withheld. A toolchain or pinned build that
+  records its reads is judged by its own trace, which refuses such a write.
 
-  Why: some packages change what their dependents compile to through
-  application config the user's project sets and our builds do not. Every
-  new Phoenix 1.8 app sets `config :phoenix_live_view, root_tag_attribute:
-  "phx-r"`, which `Phoenix.LiveView.TagEngine` reads at compile time and
-  which changes the markup of every `~H` root tag, and LiveView's colocated
-  hooks, JS and CSS write asset files at compile time that installing BEAMs
-  never provides. A build whose closure has `phoenix_live_view` therefore
-  differs from what the user's own compile produces, and such a build is not
-  served unless it records the compile-time config reads its compile made
-  (see `withheld?/4`).
+  A foreign priv build (`Portal.Precompiled.ForeignPriv`) or relocated build
+  (`Portal.Precompiled.Relocated`) is withheld when its own package is
+  listed, whatever it records: listing a name is the lever for those builds.
+  kino on the list never withholds a foreign priv build.
 
-  kino is on the list for a second reason. A module with `use Kino.JS`
-  (kino_vega_lite, kino_maplibre, kino_db, ...) writes its asset archive
-  into kino's `priv` when its own package compiles, and its beams load that
-  archive from there at runtime. A firmware result publishes the writer's
-  beams only, without the archive, and never records its config reads, so
-  every firmware result whose closure has kino is withheld. A toolchain or
-  pinned build that records its config reads is judged by its own trace,
-  which refuses a write into another package's `priv`, and is not.
-
-  A foreign priv build (`Portal.Precompiled.ForeignPriv`: a writer whose
-  compile packed Kino.JS archives into kino's `priv`, listed with them) is
-  withheld when its own package is on the list, whatever it records (foreign
-  priv spec 4.4, item 4): putting a writer's name on the list is a lever for
-  its foreign builds. kino on the list never withholds one. So is a
-  relocated build (`Portal.Precompiled.Relocated`, S4): its own package's
-  name on the list withholds it whatever it records.
-
-  The same selectors apply a second, separate rule: a toolchain, pinned or
-  host-native build whose run ran a rebar3 plugin release that Hex now has
-  an unreviewed release of is left out (`Portal.Precompiled.PluginWatch`).
+  The selectors also apply a separate rule for unreviewed rebar3 plugin
+  releases (`Portal.Precompiled.PluginWatch`).
 
   Configured with `config :portal, #{inspect(__MODULE__)}, packages: [...]`.
   Without that key, or with anything but a list of strings, the default

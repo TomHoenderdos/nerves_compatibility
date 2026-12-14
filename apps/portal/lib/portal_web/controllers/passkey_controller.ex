@@ -13,7 +13,7 @@ defmodule PortalWeb.PasskeyController do
   alias Portal.Accounts.WebAuthn
   alias PortalWeb.{UserAuth, WebAuthnSession}
 
-  # Shares the password form's budget; see `Portal.RateLimiter`.
+  # Shares the password form's budget.
   plug PortalWeb.Plugs.RateLimit,
        [bucket: :auth] when action in [:login_challenge, :login_verify]
 
@@ -50,8 +50,7 @@ defmodule PortalWeb.PasskeyController do
   defp deny(conn, reason) do
     Logger.info("Passkey sign-in refused: #{inspect(reason)}")
 
-    # One message for every failure. Distinguishing "no such credential" from
-    # "bad signature" would tell an attacker which credential ids are real.
+    # One message for every failure, so credential ids cannot be probed.
     conn
     |> put_status(:unauthorized)
     |> json(%{error: "That passkey could not be verified. Try again, or use your password."})

@@ -1,113 +1,55 @@
 defmodule Portal.Precompiled.FirmwareRefusal do
   @moduledoc """
-  Withdraws a firmware target's builds that a newer run's refusal of that
-  target supersedes: a refusal for a baked build path (R2), or a firmware
-  judge refusal (`firmware_judge` "skipped", `NccWorker.FirmwareInputs`: a
-  compile-time probe, a rebar3 plugin or hook, or a dependency's taint by
-  one).
+  Withdraws a firmware target's older builds that a newer refusal of that
+  target supersedes. The precompiled selectors pick among every unrevoked run,
+  so without this an older, unjudged build of the same version and target
+  would go on being served. Ingest calls `withdraw_superseded/2` in its
+  transaction; so does `Portal.Precompiled.FirmwareBuildPathWithdrawal.undo/1`.
 
-  The worker judges every passing firmware target's files by the baked build
-  path rule (`NccWorker.FirmwareBuildRoot`) and writes the verdict as the
-  system's `build_root`; with the firmware judge on, it also writes
-  `firmware_judge`. A refused or unjudgeable build publishes nothing, but
-  the precompiled selectors pick per version and target among every
-  unrevoked run, so without this an older run's build of the same version
-  and target, judged by nobody, would go on being served.
+  ## Baked build path (R2)
 
-  ## R2
+  A refusal is a system result whose `build_root` status, or one of its
+  judged `variants`, is not `"pass"`, in an unrevoked run (for a carried copy,
+  an unrevoked building run). It withdraws every passing result with files of
+  the same package, version and `system_pkg` built strictly before it, by the
+  building run's `finished_at` (the carried-from run for a carried copy). A
+  build finished after the refusal serves again. A variant refusal withdraws
+  the whole row, since the variant's files are on it. Reason:
+  `SystemResult.superseded_by_refusal/0`, one timestamp per call.
 
-  A refusal is a system result with a `build_root` (stored by ingest, kept
-  by carried copies) whose own `status` is not `"pass"`, or one of whose
-  judged `variants` is not `"pass"`, in an unrevoked run (and, for a carried
-  copy, an unrevoked building run). It withdraws every passing result of the
-  same package, version and `system_pkg` that has files, is not withdrawn
-  yet, and was built strictly before it. Built means the `finished_at` of
-  the run that built it: the carried-from run for a carried copy
-  (`carried_from_run_id`), else its own. So:
+  ## Firmware judge
 
-    * an older run's build, and every carried copy of one, is withdrawn;
-    * an older build ingested after the refusal (a late remote lease) is
-      withdrawn by that ingest;
-    * a build finished after the refusal (a later judge, a fixed package)
-      is not, and serves the target again;
-    * a variant refusal withdraws the older result whole, its own build too:
-      the variant's files are on the same row.
+  A refusal is a system result or pinned firmware build whose `firmware_judge`
+  is "skipped" and that still stands (`RefusalScope.run_standing/1`,
+  `RefusalScope.pinned_standing/1`). It withdraws every passing build with
+  files of the same version that was built before it or is no judge pass
+  itself: only a judge pass serves over a refusal. Scope:
 
-  Its withdrawals carry `Portal.Catalog.SystemResult.superseded_by_refusal/0`
-  and the same timestamp for every row one call withdraws.
+    * classes `"probe"` or `"plugins_hooks"` (the package's own code): every
+      firmware target;
+    * a dependency's taint alone, with `taints` in its closure: only builds of
+      its target whose closure holds a tainting release (version and outer
+      `checksum`) or is not on record. A refusal without `taints` keeps its
+      whole target;
+    * classes exactly `["probe"]` with `causes` in its closure
+      (`RefusalScope.cause_exempt/4`): every build that is no judge pass, but
+      a judge pass of the same worker image only when one of its closures
+      holds a cause release or is not on record. A refusal without `causes`
+      keeps the whole scope.
 
-  ## The firmware judge (stream S8)
+  Reason: `SystemResult.judge_refusal/0`, timestamped with the newest
+  refusing build's `inserted_at`, the same hold `Portal.Precompiled.Holds`
+  gives a new build at ingest.
 
-  A refusal is a system result or pinned firmware build whose
-  `firmware_judge` is "skipped": a system result in a run not revoked or
-  revoked with its builder (`Portal.Precompiled.RefusalScope.run_standing/1`),
-  not a carried copy; a pinned build not revoked, revoked with its builder,
-  or built again after its revocation
-  (`Portal.Precompiled.RefusalScope.pinned_standing/1`). It withdraws every passing
-  build of the same package version that has files and is not withdrawn
-  yet, a system result or a pinned build, of the same target or, when its
-  classes include `"probe"` or `"plugins_hooks"` (the package's own code),
-  of any firmware target (review S10), that was built before it or is no
-  judge pass itself (review B1: a later build the judge did not run on, or
-  could not judge, does not serve over the refusal; only a judge pass
-  does).
+  ## Invariants
 
-  A refusal for a dependency's taint alone proves only that the tainting
-  dependency's release compiled into its closure (stream S12, F442: one
-  nerves_pack closure's refusal for nerves_motd 0.1.18 withdrew every closure
-  and every system release of rpi4). So when its verdict names the
-  dependencies (`taints`, `NccWorker.FirmwareJudge.taints/2`) and its own
-  closure holds each (its `deps_lock`, a system result's own or else its
-  run's), it takes only the builds of its target with a closure that holds
-  one of them at the same release (`version` and outer `checksum`) or is not
-  on record: a row's own build's, or one of its `published_variants`'
-  (review P2). A taint refusal stored before (no
-  `taints`) keeps its whole target. `Portal.Precompiled.Holds` holds new
-  builds by the same scope.
-
-  A refusal by a natively built dependency's source tree alone (stream S17,
-  nerves_motd 0.1.18: nerves_time_zones' make writes into its own source
-  dir) is wide only by the probes its trace kept for compile inputs, which
-  the same judge records as items on a pass. Its verdict names the cause
-  releases (`causes`, `NccWorker.FirmwareJudge.causes/2`), and with its
-  classes exactly `["probe"]` and each cause in its own closure at that
-  version, it is scoped by them (`RefusalScope.cause_exempt/4`): it still
-  takes every build of the version that is no judge pass, on every firmware
-  target, but a judge pass built before it only when that pass comes from
-  another worker image, or one of the closures it serves holds a cause
-  release (version and outer `checksum`) or is not on record. A judge pass
-  of the refusal's own image whose closures hold none is no older build of
-  the refused code: its own trace judged its own closure, and the refusal
-  says nothing the judge did not record on it. The same image is the same
-  judge code, not the same run settings (`NCC_INPUT`'s `firmware_inputs`):
-  a pass from a run with the inputs pass off kept no probe as an input, so a
-  probe would have refused it on its merits (review T8). A refusal with no
-  `causes` keeps the whole scope, every one stored before S17 included. Its withdrawals carry `SystemResult.judge_refusal/0` and, as
-  timestamp, the refusing build's `inserted_at` (the newest refusal's, when
-  several apply), the same hold `Portal.Precompiled.Holds` gives a new
-  build of the target at ingest.
-
-  A build either rule covers that is already withdrawn otherwise gets the
-  rule's hold in its `other_holds` instead (review R4), once: R2's with this
-  call's timestamp, the judge's with its newest refusal's. So it stays out
-  when its own withdrawal is undone (`Portal.Precompiled.Holds.undo/2`), and
-  a bare undo of that withdrawal fails on the hold set's check constraint.
-
-  Statuses, runs and logs never change: only `unpublished_at`,
-  `unpublished_reason` and `other_holds`, which are the audit trail. Nothing undoes it
-  automatically, also not a later revocation of the refusing run; putting a
-  result back is `Portal.Precompiled.Holds.undo/2`, which runs this sweep
-  again afterwards.
-
-  Ingest calls `withdraw_superseded/2` for the version it stored, in its
-  transaction, and so does `Portal.Precompiled.FirmwareBuildPathWithdrawal.undo/1`
-  for the versions it puts back. A release without this module stores no
-  `build_root`, so a refusal it ingested is lost for good: no sweep can see
-  it, only a new run of that version records it again. What a sweep does
-  find is an older build that such a release ingested after a refusal this
-  one stored (both hosts are not on the same release during a deploy), or a
-  result put back by hand; `withdraw_superseded/0` sweeps every version for
-  those:
+  A build already withdrawn for another reason gets the rule's hold in
+  `other_holds` instead, once, so it stays out when that withdrawal is undone.
+  Only `unpublished_at`, `unpublished_reason` and `other_holds` change; they
+  are the audit trail. Nothing undoes a withdrawal automatically, not even a
+  revocation of the refusing run: use `Portal.Precompiled.Holds.undo/2`.
+  `withdraw_superseded/0` sweeps every version, for builds an older release
+  ingested during a deploy or results put back by hand:
 
       bin/portal rpc 'Portal.Precompiled.FirmwareRefusal.withdraw_superseded() |> IO.inspect()'
   """
@@ -118,10 +60,8 @@ defmodule Portal.Precompiled.FirmwareRefusal do
 
   require Logger
 
-  # `$1`/`$2` scope it to a package and version (NULL: every one). `o` is the
-  # candidate, `f` the refusal; `ob`/`fb` their building runs when carried.
-  # The R2 candidates of `$1`/`$2`: `$WITHDRAWN` picks the served ones, or
-  # those already withdrawn otherwise that carry no R2 hold yet.
+  # `$1`/`$2`: package and version, NULL for every one. `o` is the candidate,
+  # `f` the refusal, `ob`/`fb` their building runs when carried.
   @r2_candidates """
     SELECT o.id
     FROM catalog_system_results o
@@ -157,9 +97,8 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   )
   """
 
-  # Review R4: an already withdrawn result gets the hold too (`other_holds`),
-  # once, so it stays out when its own withdrawal is undone, and a bare undo
-  # of that withdrawal fails (the hold set's check constraint).
+  # An already withdrawn result gets the hold too, so it stays out when its
+  # own withdrawal is undone.
   @hold_withdrawn_sql """
   UPDATE catalog_system_results s
   SET other_holds = coalesce(s.other_holds, '{}') ||
@@ -170,21 +109,13 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   )
   """
 
-  # A system result's closure: its own `deps_lock` (a target that kept its
-  # optional dependencies), else that of the run that built it. Each of its
-  # `published_variants` is served under its own (review P2).
+  # A target that kept its optional dependencies has its own `deps_lock`.
   @result_lock "coalesce(o.deps_lock, CASE WHEN o.carried_from_run_id IS NULL " <>
                  "THEN orun.deps_lock ELSE ob.deps_lock END)"
 
-  # The worker image that built a system result: its building run's.
   @result_image "CASE WHEN o.carried_from_run_id IS NULL " <>
                   "THEN orun.image_digest ELSE ob.image_digest END"
 
-  # The firmware judge's refusals of a package version (`$1`/`$2`, NULL:
-  # every one): each refusing build's target, whether it holds every target
-  # (`wide`), when it was built, its hold timestamp (`at`), for a taint
-  # alone the releases it is scoped to (`taint_lock`) and, for a source tree
-  # alone, its cause releases (`cause_lock`) and worker image (`image`).
   @refusals_cte """
   refusals AS (
     SELECT r.package_id, r.version_tested AS version, f.system_pkg AS target,
@@ -214,9 +145,6 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   )
   """
 
-  # The judge candidates and the newest refusal that applies to each (`at`):
-  # a system result, then a pinned build. `$WITHDRAWN` picks the served ones
-  # or the withdrawn ones (`o` the candidate).
   @judged_results """
     SELECT DISTINCT ON (o.id) o.id, f.at, o.unpublished_at, o.unpublished_reason, o.other_holds
     FROM catalog_system_results o
@@ -251,8 +179,6 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     ORDER BY o.id, f.at DESC
   """
 
-  # Whether the candidate `w` already carries the judge hold of its newest
-  # refusal, as its withdrawal or in `other_holds`.
   @judge_held "((w.unpublished_reason = $3 AND w.unpublished_at = w.at) OR " <>
                 "EXISTS (SELECT 1 FROM unnest(coalesce(w.other_holds, '{}')) h " <>
                 "WHERE h->>'reason' = $3 AND (h->>'at')::timestamp = w.at))"
@@ -307,7 +233,7 @@ defmodule Portal.Precompiled.FirmwareRefusal do
   def withdraw_superseded(package_id, version) when is_binary(package_id) and is_binary(version),
     do: run(Ecto.UUID.dump!(package_id), version)
 
-  # Both statements are module attributes, fixed at compile time.
+  # The statements are module attributes, fixed at compile time.
   # sobelow_skip ["SQL.Query"]
   defp run(package_id, version) do
     at = DateTime.utc_now()
@@ -315,8 +241,7 @@ defmodule Portal.Precompiled.FirmwareRefusal do
     r2_reason = SystemResult.superseded_by_refusal()
     iso = at |> DateTime.to_naive() |> NaiveDateTime.to_iso8601()
 
-    # The holds on rows already withdrawn first, then the withdrawals: a row
-    # this call withdraws is not held twice (review R4).
+    # Holds before withdrawals, so a row this call withdraws is not held twice.
     %{num_rows: _} =
       Repo.query!(@hold_withdrawn_sql, [package_id, version, at, r2_reason, iso])
 

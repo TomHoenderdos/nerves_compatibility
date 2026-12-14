@@ -3,46 +3,27 @@ defmodule Portal.Catalog.ManifestModeRepair do
   Copies each file's real mode from a run's footprint into the manifest its
   system results publish.
 
-  The worker's beam scan recorded `mode` 0644 for every archived file, while
-  the run footprint (`catalog_runs.footprint["per_system"][system]
-  ["file_manifest"]`) kept what `File.stat/1` saw. The precompiled manifests
-  are rendered from the beam scan's `footprint.file_manifest`, so executables
-  under `priv/` (port binaries, scripts) were published without their
-  executable bit and a client's `chmod` left them unrunnable on the device.
+  The beam scan recorded 0644 for every archived file, so executables under
+  `priv/` were published without their executable bit. The run footprint kept
+  the `File.stat/1` mode; this repair copies it over.
 
-  Every system result with a non-empty published `priv/` list is read, as long
-  as neither the run that carries it nor the run that built it is revoked. A
-  carried row (`carried_from_run_id`) reads the builder's footprint: the
-  carrying partial run's footprint covers only the systems it rebuilt.
+  Rules:
 
-  Each published `ebin/` and `priv/` entry is looked up by `path` and `sha256`:
+    * Skip a result whose carrying run or building run is revoked. A carried row
+      (`carried_from_run_id`) reads the builder's footprint.
+    * Match each `ebin/` and `priv/` entry by `path` and `sha256` in
+      `per_system[system_pkg].file_manifest`; when that is missing (footprints
+      keyed by target name), in every manifest of the footprint together. A key
+      whose modes disagree is left alone (`files_conflicting`).
+    * Rewrite a row only when the repaired mode publishes differently
+      (`Portal.Catalog.publish_mode/1`); 0644 vs 0664 is `results_cosmetic`,
+      sparing a rewrite of the TOASTed row.
+    * Update in chunks of 200, one transaction each, and only while the stored
+      manifest is still the one read, so a concurrent rewrite is never lost. A
+      second run changes nothing.
 
-    * in the footprint's `per_system[system_pkg].file_manifest`, or
-    * when the footprint has no entry for that system (runs whose footprint is
-      keyed by target name, `rpi4`), in every `per_system` manifest and the
-      top-level `file_manifest` together. A key whose entries disagree on the
-      mode is left alone and counted in `files_conflicting`.
-
-  A result with no footprint manifest to look in is skipped and counted.
-
-  A row is rewritten only when a repaired mode publishes differently
-  (`Portal.Catalog.publish_mode/1`): 0644 against 0664 is counted in
-  `results_cosmetic` and left as is, sparing a rewrite of the TOASTed row.
-  When a row is rewritten, every entry takes the footprint's raw mode.
-
-  It runs once, from the admin Maintenance page (`Portal.Workers.ManifestModeRepair`),
-  or by hand:
-
-      bin/portal eval 'Portal.Catalog.ManifestModeRepair.run(dry_run: true)'
-
-  ## Safety
-
-  One query collects the ids to look at, then they are read and updated in
-  chunks of 200, each chunk's updates in one transaction. An update only lands
-  while the stored manifest is still the one the repair read, so a concurrent
-  rewrite is never overwritten. A second run finds every mode already equal
-  and updates nothing. Clients see the repair with the next signed batch
-  (`Portal.Workers.PrecompiledBatch`, every 15 minutes).
+  Runs from the admin Maintenance page (`Portal.Workers.ManifestModeRepair`) or
+  by hand with `run(dry_run: true)`. Clients see it with the next signed batch.
   """
 
   require Logger
@@ -65,8 +46,7 @@ defmodule Portal.Catalog.ManifestModeRepair do
   LIMIT $1
   """
 
-  # The whole footprint only when the system's own entry is missing, for the
-  # fallback; otherwise just that entry.
+  # The whole footprint only when the system's own entry is missing.
   @rows_sql """
   SELECT sr.id,
          sr.beam_scan->'footprint'->'file_manifest',
@@ -249,8 +229,6 @@ defmodule Portal.Catalog.ManifestModeRepair do
     }
   end
 
-  # `{:own | :fallback, %{{path, sha256} => mode | :conflict}}`, or `:none`
-  # when there is no footprint manifest to look in.
   defp modes(%{} = own, _footprint), do: {:own, mode_map([own])}
 
   defp modes(_own, %{} = footprint) do
@@ -290,7 +268,6 @@ defmodule Portal.Catalog.ManifestModeRepair do
     end
   end
 
-  # `{entries, {[{old, new}], conflicts}}`
   defp repair_entries(entries, modes) do
     Enum.map_reduce(entries, {[], 0}, fn
       %{"path" => path, "sha256" => sha} = entry, {changed, conflicts} ->

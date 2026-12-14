@@ -2,171 +2,81 @@ defmodule NccWorker.Portability.Rebar do
   @moduledoc """
   Spec R1 "Other OS processes" and R0 for rebar3-built packages and closure
   dependencies. rebar3 compiles in its own VM, which the trace reaches only
-  through `ERL_AFLAGS`; hooks and plugins run programs no trace sees, and
-  `platform_define` is host dependence by definition when rebar compiles,
-  except one whose regex the OTP major alone decides (precompiled judge
-  refinements, item 3, branch by branch: `major_regex?/1`), which
-  decides the same on every host. Any other regex string is a compile
-  input (`check_sources/3`'s `{:inputs, items}`): `%{"kind" =>
-  "platform_define", "regex", "matched"}`, whether it matched the
-  builder's `arch/0`, for a client to recompute (judge round 2, change 3).
-  `provider_hooks` refuse too: providers come from plugins or run
-  arbitrary build steps.
+  through `ERL_AFLAGS`; hooks and plugins run programs no trace sees.
 
-  A hook counts only when `rebar3 bare compile` runs it: on `compile`,
-  `erlc_compile` or `app_compile`, the only commands whose hooks
-  `rebar_prv_compile` runs, and `rebar_hooks` matches the command exactly.
-  So `{pre_hooks, [{clean, "rm -rf ..."}]}` (hackney, yamerl, erlfmt,
-  covertool) does not refuse. A `pre_hooks`/`post_hooks` entry is
-  `{Command, Script}` or `{Arch, Command, Script}`, a `provider_hooks`
-  value `[{pre | post, [{Command, Provider}]}]`; any other shape counts
-  (fail closed), in a section and inside `overrides` alike.
+  Mix (`Mix.Tasks.Deps.Compile.do_rebar3/2`, Elixir 1.19 and 1.20) runs
+  `rebar3 bare compile` with `REBAR_PROFILE=prod`,
+  `REBAR_SKIP_PROJECT_PLUGINS=true` and `REBAR_CONFIG` set to the
+  `mix.rebar.config` it wrote (`rebar.config.script` evaluated, parent
+  `overrides` applied, `project_plugins` dropped). Only that run counts, so
+  the active sections are the top level and the `default` and `prod`
+  profiles. A hook or plugin key counts in an active section, and at any
+  depth inside `overrides` (fail closed).
 
-  One reviewed compile hook is let through (`reviewed_hooks/0`): quic's
-  `{"(linux|darwin|solaris)", compile, "sh c_src/build_nif.sh"}` and its
-  BSD twin, which run a script that exits 0 unless `QUIC_BUILD_NIF=1`
-  and otherwise writes only into quic's own tree (`c_src/build`,
-  `priv/quic_crypto_nif.so`). Only when the caller vouches for it
-  (`sources`' `reviewed:`, `allowed_hooks/3`): the script in the verified
-  tarball and on disk before the compile has a reviewed sha256, and the
-  build env left `QUIC_BUILD_NIF` unset. Only as an entry of the app's own
-  active sections; in `overrides`, or any other script, arch, command or
-  digest, it counts as before. quic itself stays native (`c_src`).
+  Rules, each fail closed (an unknown shape counts):
 
-  `plugins` refuse unless every entry is a reviewed plugin from Hex
-  (`@reviewed_plugins`: rebar3_hex, rebar3_ex_doc, rebar3_lint,
-  rebar3_proper, coveralls, covertool), as the bare atom or `{Name,
-  Requirement}` with a version or requirement string. rebar3 installs a
-  dependency's `plugins` before `bare compile`, from Hex at whatever release
-  its own registry cache resolves (no lock names it), and runs each one's
-  `init/1` (`rebar_plugins:top_level_install/1`, without provider
-  overrides) in the traced child VM, where what the plugin's code reads,
-  writes or fetches is judged like any compile code. What its `init/1`
-  does to rebar3's state no trace sees, so the release that ran, and every
-  dependency release it pulled, must be one reviewed to only register
-  providers: `NccWorker.Portability.RebarPlugins` pins them by version and
-  Hex outer checksum (`named_plugins/2` names what must be installed). A
-  git source, a `{pkg, Name}` source, or any other plugin still refuses.
+    * Hooks count only on `compile`, `erlc_compile`, `app_compile` and
+      `escriptize` (`rebar_prv_escriptize` runs its own hooks), so a
+      `clean` hook does not refuse. A namespaced command and a
+      `provider_hooks` entry on these commands count. A hook refuses even
+      for a natively built app: rebar3 runs it untraced.
+    * One reviewed hook passes (`reviewed_hooks/0`, `allowed_hooks/3`):
+      quic's `sh c_src/build_nif.sh`, only as an entry of the app's own
+      active sections, when the tarball and on-disk copies have a reviewed
+      sha256 and the build env leaves `QUIC_BUILD_NIF` unset.
+    * `plugins` refuse unless every entry is a reviewed Hex plugin
+      (`@reviewed_plugins`), bare or with a version requirement. Their
+      `init/1` changes rebar3 state no trace sees, so
+      `NccWorker.Portability.RebarPlugins` pins the releases by version and
+      Hex outer checksum (`named_plugins/2`).
+    * `platform_define` is decided when the OTP major alone decides its
+      regex (`major_regex?/1`). Any other regex string is a compile input,
+      `%{"kind" => "platform_define", "regex", "matched"}` against
+      `arch/0`, for the client to recompute. A non-string regex refuses.
+    * A dependency's `rebar.config.script` is evaluated by Mix in the
+      traced VM, so its reads are judged there; rebar3 reads only the
+      resulting `mix.rebar.config`, held to these rules. Without that file
+      a script refuses. A scripted parent's overrides are read from its own
+      `mix.rebar.config` (`parent_overrides/1`); without it, unjudged.
+    * What rebar3 evaluates itself refuses: an `.app.src.script` (except
+      `allowed_app_src_scripts/2`) and an `.app.src` whose `vsn` is not a
+      plain string or is a directive (`git`, `semver`, ...). Its result
+      lands in the published `.app`. Searched in `src` and every
+      `src_dirs` dir; an unreadable `src_dirs` makes every dir count.
 
-  A hook refuses whether or not the app is natively built (crc32cer's
-  `make nif`): rebar3 runs it untraced, and nothing compares a native
-  app's tree after the compile. `escriptize` counts as a compile command
-  (review S5 R1): `rebar_prv_escriptize` runs its own hooks, and a provider
-  hook on `compile` can run it. A hook whose command is namespaced
-  (`{{hex, publish}, Script}`), or any shape not understood, counts.
+  The judge (`check_sources/3`) reads config from the checksum-verified Hex
+  tarball (`tarball_sources/1`), never from `deps/<d>/`, which an untraced
+  hook can rewrite. Parent `overrides` come from the parent's tarball. The
+  `mix.rebar.config` rebar3 read is a second check; a missing one is
+  unjudged. `check/2` applies the rules to files on disk (tests only).
+  Config is read with `NccWorker.Portability.HexFiles.parse/1` (bounded, no
+  atoms); an unreadable config refuses.
 
-  A dependency's own `rebar.config.script` is not refused for existing.
-  Mix evaluates it (`Mix.Rebar.load_config/1`, from
-  `Mix.Dep.Loader.rebar_dep/4`) in the traced Mix VM when it loads the
-  dependencies, after the tracer started and outside every window, so what
-  its evaluation reads is judged like any other read there: a host read
-  refuses the build, an environment read is a `compile_inputs` item. rebar3
-  does not evaluate it again: `REBAR_CONFIG` points it at the
-  `mix.rebar.config` Mix wrote from the script's result, which is held to
-  the rules below, so a hook, plugin or `platform_define` the script adds
-  refuses there. Without that file (`check/2` on its own) a script still
-  refuses. A rebar3 parent's script is judged the same way: the overrides
-  it hands its children (`Mix.Dep.Loader.rebar_children/4`, the parent's
-  evaluated config's top-level `overrides`) are in the `mix.rebar.config`
-  Mix writes for the parent from that same evaluated config
-  (`Mix.Rebar.dependency_config/1` keeps `overrides`), so they are read
-  from there (`parent_overrides/1`, the parent's `mix_config:`). Without
-  that file, or with one that cannot be read, the parent stays
-  could-not-judge.
-
-  Only what rebar3 runs when Mix compiles the dependency counts. Mix
-  (`Mix.Tasks.Deps.Compile.do_rebar3/2`, Elixir 1.19 and 1.20) runs
-  `rebar3 bare compile --paths <deps>/ebin` with `REBAR_PROFILE=prod`,
-  `REBAR_SKIP_PROJECT_PLUGINS=true` and `REBAR_CONFIG` set to
-  `_build/<env>/lib/<d>/mix.rebar.config`, which it writes from the
-  dependency's config (`rebar.config.script` evaluated, a parent's
-  `overrides` applied, `project_plugins` dropped:
-  `Mix.Rebar.dependency_config/1`). So the active sections are the top
-  level and the `default` and `prod` profiles; `project_plugins` and every
-  other profile (`test`, `docs`, ...) are ignored. A hook or plugin key
-  counts only as a key of an active section; inside `overrides` it counts
-  at any depth (fail closed). `platform_define` counts at any depth of an
-  active section, unless the OTP major alone decides its regex
-  (precompiled judge refinements, item 3); it is then recorded, or
-  refuses when its regex is not a string.
-
-  The judge (`check_sources/3`) reads the dependency's `rebar.config` and
-  `rebar.config.script` from its checksum-verified Hex tarball
-  (`tarball_sources/1`), never from `deps/<d>/` after the build, which an
-  untraced hook can rewrite. A rebar3 parent's top-level `overrides`, which
-  Mix applies to its children (`Mix.Dep.Loader.rebar_dep/4`,
-  `Mix.Rebar.apply_overrides/3`), are read from the parent's tarball the
-  same way and checked as if they were the dependency's own `overrides`. As
-  a second check the `mix.rebar.config` rebar3 actually read is held to the
-  same rules; a missing one is could-not-judge. `check/2` applies the same
-  rules to the files on disk (tests, and nothing the judge trusts).
-
-  What rebar3 evaluates itself refuses (review S5 S2): an app's
-  `.app.src.script` (`rebar_app_utils`, `app_src_script`; but for a
-  reviewed one, `allowed_app_src_scripts/2`: jesse 1.8.2's, gproc 1.2.0's
-  and 1.3.0's) and a `.app.src`
-  whose `vsn` is not a plain string (`git`, `semver`, `{git, _}`, `{cmd,
-  Cmd}`, and the strings `"git"`, `"semver"`, `"hg"`, `"pkg"` and
-  `"git_subdir"`, which rebar3 takes as the same directives:
-  `rebar_utils:vcs_vsn/3` runs a command). rebar3 evaluates them in its own
-  VM, where the code has only OTP and rebar3 frames, so the trace drops what
-  it does, and the result goes into the `.app` it writes, a published file.
-  They are read from the verified tarball, in each dir rebar3 looks in
-  (`rebar_app_discover`: `<src dir>/*.app.src` and `*.app.src.script`, not
-  below): `src`, and every dir a `src_dirs` entry names anywhere in the
-  app's config, its parents' overrides and the `mix.rebar.config` rebar3
-  read (top level, `erl_opts`, any profile or override; fail closed). A
-  `src_dirs` value the rule cannot read makes every dir count. So a
-  template under `priv` (rebar3_erllambda's) is not read. An `.app.src` the
-  bounded parser cannot read (a `fun` in its `env`) refuses too, since its
-  `vsn` cannot be known. `check/2` reads the same files under `dest`.
-
-  Config files are anyone's text, so they are read with
-  `NccWorker.Portability.HexFiles.parse/1` (bounded, creates no atoms)
-  rather than `:file.consult/1`. A config that parser cannot read refuses.
-
-  Coverage: a child VM's trace counts only when it fired its sentinel, has no
-  problems, and recorded a successful `compile:file/2` return for every beam
-  in the dependency's `ebin`, with the sha256 of the beam it wrote, which
-  the beam must still have (review S5 R1): a beam written over after its
-  compile returned, or a return without a hash, taints. rebar3 ends with `erlang:halt/1`, which can
-  drop the collector's last queued line, the return of a compile. The tracer
-  records returns only, so which one was last cannot be checked: at most
-  one beam without a return per child, with the sentinel present and the
-  trace otherwise clean, is a `{:gap, module}` the judge records in
-  `trace_stats` rather than taint (a halt race must not taint a clean
-  dependency); the reads of that compile were still traced. Two or more are an `{:error, _}`, which taints.
-
-  `{:unjudged, _}` (could not be judged, never a gap or taint): a compile
-  that returned an error, a missing `ebin`, or an empty `ebin` with no child
-  trace at all, which proves nothing about what rebar3 ran.
+  Coverage (`coverage/2`): the child VM trace must have its sentinel, no
+  problems, and an ok `compile:file/2` return with the beam's sha256 for
+  every beam in `ebin`, which the beam must still have. rebar3 ends with
+  `erlang:halt/1`, which can drop the last return line, so one beam without
+  a return is a `{:gap, module}`, not taint; two or more taint.
+  `{:unjudged, _}`: a compile error, a missing `ebin`, or an empty `ebin`
+  with no child trace.
   """
 
   alias NccWorker.Portability.HexFiles
 
   @hook_keys ~w(pre_hooks post_hooks provider_hooks plugins)
-  # The plugins let through by name; the releases that may run are
-  # `NccWorker.Portability.RebarPlugins.pins/0`. None of them compiles
-  # ports, and design S24 A2's clearance of a package's `port_specs` and
-  # `port_env` (`BuildCache.dep_target_agnostic_rule2?/4`, `native:
-  # :trace`) depends on that: a port compiler (`pc`) here would make them
-  # live under Mix. Review that clearance before adding one; the guard test
-  # in `build_cache_test.exs` pins this list.
+  # Release pins live in `RebarPlugins.pins/0`. None compiles ports, and
+  # `BuildCache.dep_target_agnostic_rule2?/4`'s clearance of `port_specs`
+  # and `port_env` depends on that: review it before adding a port compiler.
   @reviewed_plugins ~w(rebar3_hex rebar3_ex_doc rebar3_lint rebar3_proper coveralls covertool)
-  # The commands `rebar3 bare compile` runs hooks for (`rebar_prv_compile`).
-  # And `escriptize`, the one other provider whose hooks `bare compile` can
-  # reach (review S5 R1): rebar3's `rebar_prv_escriptize` runs its own
-  # hooks, and a provider hook on `compile` can run it.
+  # `escriptize`: `rebar_prv_escriptize` runs its own hooks, and a compile
+  # provider hook can run it.
   @compile_commands ~w(compile erlc_compile app_compile escriptize)
-  # `REBAR_PROFILE=prod` on top of rebar3's default profile.
   @active_profiles ~w(default prod)
   @max_config_bytes 1024 * 1024
   @max_contents_bytes 64 * 1024 * 1024
   @config_files [~c"rebar.config", ~c"rebar.config.script"]
-  # The `vsn` strings rebar3 takes as a directive, not a version (review S5
-  # F1): its resource types and "semver" (`rebar_utils:vcs_vsn_cmd/3`). "git"
-  # writes the enclosing repo's `git describe` ("0.0.0" outside one), so a
-  # user whose project is a git repo compiles another `.app`.
+  # `vsn` strings rebar3 runs a command for (`rebar_utils:vcs_vsn_cmd/3`):
+  # "git" writes the user's own `git describe`, so the `.app` differs.
   @vsn_directives ~w(git semver hg pkg git_subdir)
 
   @typedoc """
@@ -185,12 +95,8 @@ defmodule NccWorker.Portability.Rebar do
           optional(:reviewed_scripts) => [String.t()]
         }
 
-  # Reviewed rebar3 compile hooks, by app: the `{Arch, compile, Script}`
-  # entries let through, the script file they run, the sha256 of every
-  # reviewed copy of it, and the variable that must be unset for it to do
-  # nothing. quic 2.1.4, 2.6.1 and 2.7.0 carry the same script (judge round
-  # 2, section 6): `[ "$QUIC_BUILD_NIF" = 1 ] || exit 0`, else a cmake
-  # build into `c_src/build` and `priv/quic_crypto_nif.so`.
+  # quic 2.1.4, 2.6.1 and 2.7.0 share this script: it exits 0 unless
+  # `QUIC_BUILD_NIF=1`, else it builds only into quic's own tree.
   @reviewed_hooks %{
     "quic" => %{
       hooks: [
@@ -203,28 +109,10 @@ defmodule NccWorker.Portability.Rebar do
     }
   }
 
-  # Reviewed `.app.src.script`s (coverage drop 2026-11-22, F8), by the Hex
-  # outer checksum of the one release each was read in: the script's path
-  # and the sha256 of the reviewed copy. jesse 1.8.2's
-  # `src/jesse.app.src.script` (read 2026-11-22) takes the `.app.src` term
-  # rebar3 binds to CONFIG and only prepends `{applications, Apps}`, where
-  # Apps is the `.app.src`'s own list for OTP 27 and later, with `jsx`
-  # added for OTP 21 to 26 and `jsx` and `rfc3339` below that. Its one
-  # input is `erlang:system_info(otp_release)` of the VM rebar3 runs in: no
-  # file, env, command, node or other host fact. A toolchain build is per
-  # OTP major and the client checks it, so the `.app` it writes is the one
-  # a user's rebar3 on that OTP major writes.
-  #
-  # gproc 1.2.0's and 1.3.0's `src/gproc.app.src.script` (byte-identical,
-  # read 2026-11-22, S2 review) binds `[{application, Name, Opts}]` to
-  # CONFIG and returns CONFIG unchanged unless `Opts`' vsn is "zomp"; only
-  # then does it consult a `zomp.meta` beside the app. Each release's
-  # `.app.src` vsn is its own plain version (pinned with it by the outer
-  # checksum) and neither tarball holds a `zomp.meta`, so that branch cannot
-  # run. It reads no env, argument, release, path or clock: the `.app`
-  # rebar3 writes is the one the plain `.app.src` gives, on every host.
-  #
-  # Any other release, script or copy counts as before.
+  # Reviewed `.app.src.script`s, by the Hex outer checksum of the release.
+  # jesse 1.8.2's reads only the OTP major, which the client checks.
+  # gproc's changes the config only for a "zomp" vsn, which neither
+  # release has, so its `.app` is the same on every host.
   @gproc_app_src_script %{
     "src/gproc.app.src.script" =>
       "35edb4115b4a43cff9ca220cb0402af1181e8633389aed86ec78259e84b4816c"
@@ -276,8 +164,7 @@ defmodule NccWorker.Portability.Rebar do
     check_sources(sources, [], mix_config)
   end
 
-  # The `.app.src` and `.app.src.script` files under `dest`, at any depth;
-  # `app_src/2` keeps those in a src dir.
+  # Paths under the dependency's own source dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp app_src_paths(dest) do
     Path.wildcard(Path.join(dest, "**/*.app.src")) ++
@@ -422,8 +309,6 @@ defmodule NccWorker.Portability.Rebar do
         do: name
   end
 
-  # Review S5 S2: what rebar3 evaluates itself (moduledoc), in the dirs it
-  # looks in (`dirs`, or `:any`).
   defp app_src(sources, dirs) do
     read? = fn path -> dirs == :any or Path.dirname(path) in dirs end
 
@@ -440,9 +325,6 @@ defmodule NccWorker.Portability.Rebar do
     end
   end
 
-  # The dirs rebar3 finds an `.app.src` in: `src` and every dir a
-  # `src_dirs` entry names anywhere in `terms`, or `:any` when one cannot be
-  # read (fail closed).
   defp src_dirs(terms) do
     terms
     |> src_dirs_values()
@@ -489,8 +371,7 @@ defmodule NccWorker.Portability.Rebar do
     end
   end
 
-  # The terms of the `mix.rebar.config` rebar3 read, for its `src_dirs`;
-  # none when it cannot be read (the config rules decide that case).
+  # An unreadable file gives none here; the config rules refuse it.
   defp mix_terms(path) when is_binary(path) do
     with {:ok, text} <- read_file(path),
          {:ok, terms} <- HexFiles.parse(text) do
@@ -517,8 +398,6 @@ defmodule NccWorker.Portability.Rebar do
   defp vsn_of({{:atom, "vsn"}, vsn}), do: [vsn]
   defp vsn_of(_prop), do: []
 
-  # One `vsn`, a non-empty string that names no resource type: rebar3
-  # takes it as it is.
   defp plain_vsn([vsn]) when is_list(vsn) and vsn != [] do
     if List.ascii_printable?(vsn) and List.to_string(vsn) not in @vsn_directives,
       do: :ok,
@@ -621,11 +500,8 @@ defmodule NccWorker.Portability.Rebar do
     end
   end
 
-  # Each parent's top-level `overrides`, as `overrides` entries of the
-  # child's own config. A scripted parent's are what its script evaluated
-  # to, read from the `mix.rebar.config` Mix wrote from that result
-  # (`mix_config:`), on top of its tarball's (fail closed); without that
-  # file they are unknowable.
+  # A scripted parent's evaluated overrides are checked on top of its
+  # tarball's (fail closed).
   defp parent_overrides(parents) do
     Enum.reduce_while(parents, {:ok, []}, fn parent, {:ok, acc} ->
       with {:ok, terms} <- parse_own(parent.config),
@@ -759,14 +635,12 @@ defmodule NccWorker.Portability.Rebar do
   defp config({:ok, terms}, reviewed) do
     sections = active_sections(terms)
 
-    # `overrides` of every active section, top level and profiles alike.
     overrides =
       for section <- sections,
           {{:atom, "overrides"}, value} <- List.wrap(section),
           do: value
 
     case Enum.find(@hook_keys, &(runs?(sections, &1, reviewed) or nested?(overrides, &1))) do
-      # The sections hold their `overrides` already.
       nil -> platform_define(sections)
       key -> {:refuse, "rebar3 build runs #{key}"}
     end
@@ -774,8 +648,6 @@ defmodule NccWorker.Portability.Rebar do
 
   defp config(:error, _reviewed), do: {:refuse, "rebar3 build config unreadable"}
 
-  # The top level and the bodies of the profiles active under Mix's rebar3
-  # call, each a list of `{key, value}` terms.
   defp active_sections(terms) do
     profiles =
       for {{:atom, "profiles"}, list} when is_list(list) <- terms,
@@ -785,8 +657,7 @@ defmodule NccWorker.Portability.Rebar do
     [terms | profiles]
   end
 
-  # A reviewed hook (`reviewed`) is let through here only: as an entry of
-  # an active section, never inside `overrides`.
+  # A reviewed hook passes only here, never inside `overrides`.
   defp runs?(sections, key, reviewed) do
     Enum.any?(sections, fn section ->
       Enum.any?(List.wrap(section), fn
@@ -803,9 +674,6 @@ defmodule NccWorker.Portability.Rebar do
     end)
   end
 
-  # Whether a hook or plugin key's value runs anything under Mix's
-  # `rebar3 bare compile`: plugins whenever there are any, hooks only on a
-  # compile command, any shape not understood always.
   defp counts?(_key, [], _reviewed), do: false
 
   defp counts?(hooks, value, reviewed) when hooks in ["pre_hooks", "post_hooks"],
@@ -850,8 +718,6 @@ defmodule NccWorker.Portability.Rebar do
 
   defp compile_provider_hooks?(_entry), do: true
 
-  # A reviewed plugin (`@reviewed_plugins`) from Hex: the bare name, or the
-  # name with a version or requirement string.
   defp hex_plugin?({:atom, name}), do: name in @reviewed_plugins
 
   defp hex_plugin?({{:atom, name}, requirement}) when name in @reviewed_plugins do
@@ -869,14 +735,8 @@ defmodule NccWorker.Portability.Rebar do
   defp proper_list?([_ | tail]), do: proper_list?(tail)
   defp proper_list?(_term), do: false
 
-  # Ignoring `project_plugins` and inactive profiles at the top level. Item 3
-  # (precompiled judge refinements): a `platform_define` whose regex the
-  # OTP major alone decides (`major_regex?/1`) is accepted. Judge round
-  # 2, change 3: any other regex string is recorded as a `platform_define`
-  # compile input, with whether it matched the builder's arch string
-  # (`arch/0`), which a client recomputes and compares; one `:re` cannot
-  # compile, or that is not ASCII, records `config_unrecorded`. A define
-  # whose regex is not a string, or that is not a define tuple, refuses.
+  # A regex `:re` cannot compile, or that is not ASCII, records
+  # `config_unrecorded` instead of a `platform_define` input.
   defp platform_define(sections) do
     searched =
       Enum.map(sections, fn
@@ -918,11 +778,9 @@ defmodule NccWorker.Portability.Rebar do
 
   @unrecorded %{"kind" => "config_unrecorded"}
 
-  # rebar3's own test (`rebar_utils:is_arch/1`): `re:run(get_arch(), Regex,
-  # [{capture, none}])`. Only ASCII, so the string rebar3 passes (a
-  # charlist from `rebar.config`) and this binary are the same pattern.
-  # The package's own pattern, which rebar3 runs in the same container,
-  # capped by `Compatibility.CompileInputs.regex?/1`, matched against `arch/0`.
+  # rebar3's own test (`rebar_utils:is_arch/1`); ASCII only, so rebar3's
+  # charlist and this binary are the same pattern. Capped by
+  # `Compatibility.CompileInputs.regex?/1`; rebar3 runs it here anyway.
   # sobelow_skip ["DOS.Regex"]
   defp arch_input(text) do
     with true <- ascii?(text),
@@ -979,23 +837,17 @@ defmodule NccWorker.Portability.Rebar do
   defp inactive?({{:atom, key}, _value}), do: key in ["profiles", "project_plugins"]
   defp inactive?(_term), do: false
 
-  # Every term in `term`, itself included, for which `fun` holds.
   defp collect(term, fun) do
     own = if fun.(term), do: [term], else: []
     own ++ Enum.flat_map(inner(term), &collect(&1, fun))
   end
 
-  # `rebar_utils:get_arch/0` is `<full OTP version>-<arch>-<wordsize>`, and
-  # the client checks only the OTP major. Atoms of digits, `R`, classes of
-  # digits and `( | )` groups of the same, each optionally quantified
-  # (`?`, `*`, `+`, `{n}`, `{n,}`, `{n,m}`), can only consume characters
-  # before the first `.` or `-`. The regex is split on its top-level `|`
-  # (`top_branches/1`) and each branch judged on its own (`branch/2`): it
-  # always matches, never matches, or may depend on the host. A regex any
-  # of whose branches always matches, or all of whose branches never
-  # match, decides the same on every host and patch of the build's major.
-  # The package's own pattern, which rebar3 runs in the same container; it
-  # is only compiled here, and `probe/3` matches it against a few bytes.
+  # The arch string starts with the full OTP version, and the client checks
+  # only the major. Digits, `R`, digit classes and `( | )` groups of them,
+  # optionally quantified, consume only what comes before the first `.` or
+  # `-`. A regex with a branch that always matches, or whose branches all
+  # never match, decides the same on every host and patch of the major.
+  # Only compiled here; `probe/3` matches it against a few bytes.
   # sobelow_skip ["DOS.Regex"]
   defp major_regex?(text) do
     with {:ok, _compiled} <- Regex.compile(text),
@@ -1008,12 +860,8 @@ defmodule NccWorker.Portability.Rebar do
     end
   end
 
-  # One top-level branch, anchored with `^`. Wholly in the grammar, it is
-  # evaluated against the major followed by `.` and by `-` (what can follow
-  # it): both match is `:always`, neither `:never`. Only a leading part in
-  # the grammar (`^20` of `^20\.3`) decides only when that part matches
-  # neither: the branch then never matches either, as anything it matches
-  # starts with a match of that part. Anything else is `:unknown`.
+  # A branch only partly in the grammar (`^20` of `^20\.3`) can decide only
+  # `:never`: anything it matches starts with a match of that part.
   defp branch("^" <> body = text, major) do
     case major_seq(body) do
       {:ok, ""} ->
@@ -1030,8 +878,7 @@ defmodule NccWorker.Portability.Rebar do
 
   defp branch(_text, _major), do: :unknown
 
-  # A prefix of the package's own pattern, matched only against the OTP
-  # major and one byte, in the disposable container.
+  # Matched only against the OTP major and one byte, in the disposable container.
   # sobelow_skip ["DOS.Regex"]
   defp probe(text, major, verdict) do
     case Regex.compile(text) do
@@ -1050,10 +897,8 @@ defmodule NccWorker.Portability.Rebar do
   defp prefix_only(false, false), do: :never
   defp prefix_only(_dot, _dash), do: :unknown
 
-  # The regex's top-level branches, split on `|` outside groups, classes
-  # and escapes. Anything that could hide a `|` from this scan or change
-  # how the pattern reads, `(?...)`, `(*...)`, `\Q`, `\E`, `\c`, a POSIX
-  # class inside `[...]`, or unbalanced parentheses, is `:error`.
+  # Anything that could hide a `|` from this scan or change how the pattern
+  # reads (`(?`, `(*`, `\Q`, `\E`, `\c`, `[:`, unbalanced parens) is `:error`.
   defp top_branches(text), do: split(text, 0, "", [])
 
   defp split("", 0, current, acc), do: {:ok, Enum.reverse([current | acc])}
@@ -1079,8 +924,7 @@ defmodule NccWorker.Portability.Rebar do
   defp split(<<c, rest::binary>>, depth, current, acc),
     do: split(rest, depth, current <> <<c>>, acc)
 
-  # The rest of a `[...]` class, its closing `]` included: a leading `^`
-  # and a leading `]` are literal, as in PCRE.
+  # A leading `]` is literal, as in PCRE.
   defp class_body("^]" <> rest), do: class_more(rest, "^]")
   defp class_body("^" <> rest), do: class_more(rest, "^")
   defp class_body("]" <> rest), do: class_more(rest, "]")
@@ -1107,8 +951,6 @@ defmodule NccWorker.Portability.Rebar do
 
   defp regex_text(_regex), do: :error
 
-  # The grammar: atoms, each optionally quantified, until something else,
-  # returning what is left.
   defp major_seq(<<c, rest::binary>>) when c in ?0..?9 or c == ?R, do: quantified(rest)
 
   defp major_seq("[" <> rest) do
@@ -1121,9 +963,7 @@ defmodule NccWorker.Portability.Rebar do
 
   defp major_seq(rest), do: {:ok, rest}
 
-  # One optional greedy quantifier after an atom. A lazy or possessive
-  # suffix, or a `{` that is not a quantifier, is left for the caller,
-  # which never reads it as part of the grammar.
+  # Greedy only: a lazy or possessive suffix is left outside the grammar.
   defp quantified(<<c, rest::binary>>) when c in [??, ?*, ?+], do: major_seq(rest)
 
   defp quantified("{" <> rest = text) do
@@ -1146,7 +986,6 @@ defmodule NccWorker.Portability.Rebar do
     end
   end
 
-  # Digits and digit ranges, at least one, up to `]`.
   defp major_class(<<d, ?-, e, rest::binary>>) when d in ?0..?9 and e in ?0..?9,
     do: major_class_more(rest)
 
@@ -1156,8 +995,7 @@ defmodule NccWorker.Portability.Rebar do
   defp major_class_more("]" <> rest), do: {:ok, rest}
   defp major_class_more(text), do: major_class(text)
 
-  # Whether `fun` holds for `term` or anything inside it (lists, tuples,
-  # maps). The parser bounds the nesting depth.
+  # Unbounded recursion is safe: the parser bounds the nesting depth.
   defp any_term?(term, fun) do
     fun.(term) or Enum.any?(inner(term), &any_term?(&1, fun))
   end
@@ -1190,7 +1028,6 @@ defmodule NccWorker.Portability.Rebar do
   defp covered(_beams, nil, _ebin), do: {:error, "rebar3 compile was not traced"}
 
   defp covered(beams, child, ebin) do
-    # The beam each module's last traced compile returned, by sha256.
     compiled =
       for %{"result" => "ok", "module" => m} = line <- child.compiles,
           into: %{},
@@ -1222,9 +1059,8 @@ defmodule NccWorker.Portability.Rebar do
     end
   end
 
-  # Review S5 R1: each traced beam must be, byte for byte, what its compile
-  # wrote when it returned (the tracer hashes the beam then), so anything
-  # that wrote over it later, a hook or any other writer, taints.
+  # A beam written over after its traced compile (by a hook or anything
+  # else) taints.
   defp changed_beam(beams, compiled, ebin) do
     Enum.find_value(beams, &beam_changed(&1, compiled[&1], ebin))
   end

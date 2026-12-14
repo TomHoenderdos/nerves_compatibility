@@ -46,8 +46,7 @@ defmodule Portal.Catalog.BulkSweep do
   end
 
   calculations do
-    # Lives on the sweep's Oban jobs and remote leases, not this row; see
-    # `Portal.BulkRebuild.status_many/1` for why.
+    # Counted from the sweep's Oban jobs and leases, not stored here.
     calculate :counts, :map, Portal.Catalog.Calculations.SweepCounts do
       public?(true)
     end

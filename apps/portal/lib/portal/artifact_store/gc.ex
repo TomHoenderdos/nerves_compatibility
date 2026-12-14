@@ -1,39 +1,29 @@
 defmodule Portal.ArtifactStore.Gc do
   @moduledoc """
-  Removes the blobs of this node's `Portal.ArtifactStore` that nothing
-  serves or reads. Run nightly by `Portal.Workers.ArtifactGc` on every node
-  that holds a store.
+  Removes the blobs of this node's `Portal.ArtifactStore` that nothing serves or reads.
+  Run nightly by `Portal.Workers.ArtifactGc` on every node that holds a store.
 
-  Ingestion stages every blob a build hands over, its dependencies' too, but
-  only the package's own files get a `catalog_artifact_memberships` row. The
-  file endpoint and the manifests start from memberships
-  (`Portal.Catalog.published_sha256?/1`), so a blob without one is never
-  served.
+  Ingestion stages every blob a build hands over, but only the package's own files get
+  a `catalog_artifact_memberships` row, and only blobs with one are ever served
+  (`Portal.Catalog.published_sha256?/1`).
 
   A blob goes when all of these hold:
 
     * its name is a sha256 and it is a regular file, not a symlink;
-    * its mtime is older than `min_age_days` (mtime means "last relied on":
-      `Portal.ArtifactStore.put/2` and every reuse path refresh it);
-    * no membership, `precompiled_manifest_refs` row or
-      `precompiled_system_tables` row names it.
+    * its mtime is older than `min_age_days` (mtime means "last relied on");
+    * no membership, `precompiled_manifest_refs` row or `precompiled_system_tables`
+      row names it.
 
-  Each one is renamed to `.gc-<sha>-<rand>` in the same directory and
-  `lstat`ed there: an mtime newer than the cutoff means a reuse refreshed it
-  just before the rename, and it is renamed back; otherwise it is unlinked.
-  A reuse that comes after the rename finds no blob and stores it again.
-  After each batch the `catalog_artifacts` rows of the removed blobs that
-  still have no membership and no file go too.
+  Each one is renamed to `.gc-<sha>-<rand>` and `lstat`ed there: an mtime newer than
+  the cutoff means a reuse refreshed it just before the rename, so it is renamed back;
+  otherwise it is unlinked. A reuse after the rename stores it again. The
+  `catalog_artifacts` rows of removed blobs that still have no membership and no file
+  go too. `.gc-*` leftovers of a crashed run and old staging files are cleaned up.
 
-  It also removes `.gc-*` leftovers of a crashed run (restored instead when
-  something names them or their mtime is fresh) and `ArtifactStore` staging
-  leftovers (`.<sha>-<hex>`) older than `min_age_days`.
-
-  The store can hold millions of files, so `find` writes their names to a
-  file on the store's own disk, which is read back line by line and checked
-  against the database in batches. A port would send every name to this
-  process at once, faster than they are checked. A run
-  stops once its time budget is spent; the next night continues.
+  `find` writes the names to a file on the store's disk, read back line by line and
+  checked in batches: the store can hold millions of files, more than a port's
+  messages could be checked. A run stops when its time budget is spent; the next night
+  continues.
   """
 
   require Logger

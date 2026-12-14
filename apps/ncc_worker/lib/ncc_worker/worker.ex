@@ -161,7 +161,7 @@ defmodule NccWorker.Worker do
   # A "toolchain" run's verdict (`toolchain_build/5`): one prod host compile,
   # traced (`NccWorker.HostTrace`), in a plain `mix new` project on a toolchain image, judged by
   # `NccWorker.BuildSelection.portable?/4` AND the compile-time trace
-  # (`NccWorker.Portability`, P1: it only adds refusals). `reason` is the
+  # (`NccWorker.Portability`, which only adds refusals). `reason` is the
   # combined skip reason for "skipped" (`combine/2`) and what failed for
   # "error", nil for "pass". `deps_lock`,
   # `package_checksum` and `compile_env` describe the build ("pass" and
@@ -169,7 +169,7 @@ defmodule NccWorker.Worker do
   # `_build/host/lib/<pkg>` for "pass" only, entries shaped like a beam scan's
   # `footprint.file_manifest`, and those files are archived by SHA256.
   @type toolchain_build :: %{
-          # Relocatable builds (S4, `NccWorker.Portability.Relocate`): only on
+          # Relocatable builds (`NccWorker.Portability.Relocate`): only on
           # a "pass" whose own beams bake the deps or build path, judged with
           # `judge.relocate`: the build's `deps` and `build` paths, the
           # second build's (`second`) and, per beam to rewrite,
@@ -179,7 +179,7 @@ defmodule NccWorker.Worker do
           # Beside `relocation` only: the build's files, which `file_manifest`
           # (then nil) would list for any other pass.
           optional(:relocated_file_manifest) => map(),
-          # S10 fix round 1: the modules the package's compile defined that
+          # The modules the package's compile defined that
           # its ebin does not hold (`NccWorker.Portability.DefinedModules`),
           # sorted; on a "pass" only, nil when they cannot be told.
           optional(:defined_modules) => [String.t()] | nil,
@@ -194,7 +194,7 @@ defmodule NccWorker.Worker do
           declared: [map()] | nil,
           compile_env: [map()] | nil,
           # 1 when `compile_env` also lists the compile-time config reads the
-          # trace observed across the package's closure (`ConfigReads`, R5);
+          # trace observed across the package's closure (`ConfigReads`);
           # nil when it is the `.app`'s own list alone.
           compile_env_rule: 1 | nil,
           # The compile-time inputs a client checks itself
@@ -207,7 +207,7 @@ defmodule NccWorker.Worker do
           # itself produces.
           config_variant: String.t(),
           # The verdict's rule: 2 is the static rules
-          # (`BuildSelection.static_rules/4`, precompiled portability spec R0)
+          # (`BuildSelection.static_rules/4`)
           # AND the compile-time trace; nil for an "error" build.
           portability_rule: 2 | nil,
           # What `portable?/4` (rule 1, the verdict before rule 2) alone said:
@@ -249,14 +249,14 @@ defmodule NccWorker.Worker do
           # `file_manifest` paths ("priv/<path>", sorted) of the files a
           # passing trace listed (`built_priv` of `NccWorker.Portability`'s
           # verdict: written by the package's own compile alone, and byte for
-          # byte the same in a second traced build, judge revision 21) that
+          # byte the same in a second traced build) that
           # the manifest ships; `[]` for none. The static rules took them
           # without a tarball entry (`Compatibility.StaticPriv.check/3`), and
           # the portal checks them against this list at ingest. nil on every
           # other status.
           built_priv: [String.t()] | nil,
           # The archives the package's own compile wrote into kino's build
-          # priv (foreign priv spec 3.6, `NccWorker.Portability.ForeignPriv`):
+          # priv (`NccWorker.Portability.ForeignPriv`):
           # entries `%{"app" => "kino", "path" => "priv/assets/<d>/<h>.tar.gz",
           # "sha256", "size", "mode", "module", "assets_path"}`, the path
           # relative to kino's build dir; `[]` for none. nil unless the
@@ -330,7 +330,7 @@ defmodule NccWorker.Worker do
           # `needs`) and `origins` (each downloaded native file's `path`,
           # `checksum_file`, `archive`, `archive_sha256`; `[]` for a
           # package that compiled its own), the last three nil unless it
-          # passed. B1: `system_architecture` (the VM's raw one) and
+          # passed. `system_architecture` (the VM's raw one) and
           # `selection` (`Compatibility.NifSelection`: `downloader`,
           # `archive`, `archive_sha256`, `nif`, `target`, `variant`, `url`;
           # nil unless it passed). `host_native_archives`, the archives'
@@ -546,12 +546,12 @@ defmodule NccWorker.Worker do
               # `%{status: "pass" | "skipped" | "unjudged", reason, classes}`.
               # "skipped" removed the system's `footprint.file_manifest`. With
               # the "taint" class also `taints`, the tainting dependencies'
-              # app names, which scope the portal's withdrawal (stream S12).
+              # app names, which scope the portal's withdrawal.
               # A "skipped" one that a dependency's source tree alone
               # refused, its classes ["probe"] from nothing but the probes
               # the trace kept, also `causes`, those releases, which scope
-              # the portal's withdrawal of older judge passes (stream S17,
-              # `NccWorker.FirmwareJudge.causes/2`).
+              # the portal's withdrawal of older judge passes
+              # (`NccWorker.FirmwareJudge.causes/2`).
               optional(:firmware_judge) => %{
                 required(:status) => String.t(),
                 required(:reason) => String.t() | nil,
@@ -574,7 +574,7 @@ defmodule NccWorker.Worker do
                 reason: String.t() | nil
               },
               # 1 on a `pure_elixir` result published with the trace's
-              # config reads in `compile_env` (R5), nil on one that is not;
+              # config reads in `compile_env`, nil on one that is not;
               # absent on firmware results and from `result.json` when nil.
               optional(:compile_env_rule) => 1 | nil,
               # On a published pure_elixir result, and on a passing firmware
@@ -621,9 +621,7 @@ defmodule NccWorker.Worker do
   # cache before one target builds alone to seed it. See build_all_systems/6.
   @seed_min_missing_shared 10
 
-  # The generated wrapper application, from `Project.new_project/2`. It is not a
-  # dependency of anything and is rewritten for every package, so caching its
-  # build would be both wrong and pointless.
+  # Not a dependency of anything and rewritten for every package: never cached.
   @wrapper_app "nerves_compatibility_test"
 
   @doc """
@@ -638,8 +636,7 @@ defmodule NccWorker.Worker do
   """
   @spec run(input()) :: {:ok, result()} | {:error, term()}
   def run(input) do
-    # The optional pass's 75-minute rule counts from here
-    # (`NccWorker.OptionalDepsTargets`).
+    # The optional pass's 75-minute rule counts from here.
     started_at = System.monotonic_time(:second)
     scope = RunScope.from_input(input)
 
@@ -650,8 +647,8 @@ defmodule NccWorker.Worker do
   end
 
   defp run_paths(input, scope, started_at, paths) do
-    # Before any `mix`, so the probe sees the network a build's
-    # `deps.get` would (isolation spec, section 3). Advisory.
+    # Before any `mix`, so the probe sees the network a build's `deps.get` would.
+    # Advisory.
     egress = EgressProbe.run(input[:egress_probe])
 
     with {:ok, nerves} <- prepare_nerves_cache(scope, input, paths),
@@ -665,10 +662,6 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # Runs `fun` under the memory sampler (`NccWorker.Resources`), which writes
-  # `<output_dir>/resources.json` as it goes, and puts its final report into
-  # an `{:ok, result}` as `resources`. `opts` go to the sampler; tests pass a
-  # fixture `meminfo_path`.
   @spec with_resources(String.t(), (-> {:ok, map()} | {:error, term()}), keyword()) ::
           {:ok, map()} | {:error, term()}
   def with_resources(output_dir, fun, opts \\ []) do
@@ -684,10 +677,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # Before any `mix` runs, like the Nerves cache: `/hex-cache` is read-only,
-  # so every `mix` this run starts must inherit a writable `HEX_HOME`
-  # (`NccWorker.HexCache`). A warm run sets its own empty one
-  # (`NccWorker.WarmNerves`) and reports nothing.
+  # `/hex-cache` is read-only, so every `mix` of the run must inherit a writable
+  # `HEX_HOME`: set before any `mix` runs.
   defp prepare_hex_cache(:warm_nerves, _paths), do: {:ok, nil}
 
   defp prepare_hex_cache(_scope, paths) do
@@ -697,7 +688,6 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # Every scope's project is `<work_dir>/proj`, the toolchain run's included.
   defp put_hex_cache({:ok, result}, layout, paths) when is_map(layout),
     do: {:ok, HexCache.put_report(result, layout, Path.join(paths.work_dir, "proj"))}
 
@@ -723,12 +713,8 @@ defmodule NccWorker.Worker do
   defp run_scope(_scope, input, paths, toolchain, nerves),
     do: input |> full_run(paths, toolchain) |> put_nerves_cache(nerves, paths)
 
-  # Before any `mix` runs, `detect_toolchain/1`'s included: every later
-  # invocation is a child of this process and inherits both variables, so
-  # Nerves never falls back to `~/.nerves` (`NccWorker.NervesCache`). Every
-  # mode sets them; only a full, targets or argus-only run reports. A
-  # system_abi run always gets the farm, NCC_NERVES_CACHE_RW=1 or not: it
-  # never writes the cache.
+  # Set before any `mix` runs, which inherits both variables, so Nerves never falls
+  # back to `~/.nerves`. A system_abi run never writes the cache, so it always gets the farm.
   defp prepare_nerves_cache(scope, input, paths) do
     kind = if scope == :warm_nerves, do: :warm, else: :build
     opts = [work_dir: paths.work_dir, run_id: input.run_id]
@@ -740,9 +726,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # At the end of the run, not after `deps.get`: Nerves 2 resolves artifacts
-  # when the nerves_bootstrap compile hook runs, which in a build is
-  # `mix firmware`.
+  # At the end of the run: Nerves 2 resolves artifacts in `mix firmware`, not `deps.get`.
   defp put_nerves_cache({:ok, result}, layout, paths),
     do: {:ok, NervesCache.put_report(result, layout, Path.join(paths.work_dir, "proj"))}
 
@@ -873,15 +857,8 @@ defmodule NccWorker.Worker do
     {:ok, result}
   end
 
-  # A pinned firmware build (`NCC_INPUT.pins` with no mode, `NccWorker.Pins`):
-  # the project of its one target at its exact release, the package and its
-  # pins written in before the one `deps.get`, and the lock checked, with the
-  # template round. A refused set builds nothing (`pinned_refused_result/3`);
-  # a reproduced one is evaluated as any firmware run, with no optional-deps
-  # pass (`run_optional_deps/5`). A retired release is built too, as on the
-  # toolchain path: the portal refuses the retirements that matter
-  # (`security`, `invalid`) before it queues a set, and a project may lock
-  # any other.
+  # A pinned firmware build (`NccWorker.Pins`). A retired release is built too: the
+  # portal refuses the retirements that matter (`security`, `invalid`) before it queues a set.
   defp prepare_project(%{input: %{pins: %{} = pins} = input, paths: paths} = context) do
     systems = Systems.select(input[:systems_filter])
 
@@ -926,15 +903,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # Wraps `Project.add_package/3` so a `deps.get` failure for the package
-  # under test -- not a Nerves system or toolchain dep, those are
-  # `Project.create/3`'s problem -- gets classified before it can reach the
-  # `with` above as a bare `{:error, _}`. `deps_get_verdict/3` turns a
-  # deterministic failure into `{:ok, result}` with every `with` clause below
-  # (LockPolicy, `evaluate_project/1`) short-circuited away, same effect as
-  # if a later verdict had already been reached; a transient one, or any
-  # other `add_package` error, passes through unchanged for the `with` to
-  # report as today (exit 10).
+  # A deterministic `deps.get` failure of the package under test becomes a verdict;
+  # anything else passes through as a worker error (exit 10).
   defp add_package(project_dir, input, systems, context) do
     case Project.add_package(project_dir, input.package, host_env(project_dir)) do
       {:error, {:deps_get_failed, output}} -> deps_get_verdict(context, systems, output)
@@ -943,13 +913,8 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # Classifies a `deps.get` failure for the package under test
-  # (`NccWorker.DepsGetClassifier`). Transient stays `{:error, {:deps_get_failed,
-  # output}}` so the caller's `with` reports it like any other internal
-  # failure (exit 10, retried). Deterministic becomes a normal verdict: every
-  # system this run would have built (respecting `systems_filter`) is
-  # recorded `status: "error"`, `error: "deps_get_failed"`, so the portal
-  # ingests it once instead of retrying something that will never change.
+  # Deterministic: every system is recorded `error`, so the portal ingests it once
+  # instead of retrying what will never change. Transient: exit 10, retried.
   @spec deps_get_verdict(map(), [Systems.t()], String.t()) ::
           {:ok, result()} | {:error, {:deps_get_failed, String.t()}}
   def deps_get_verdict(context, systems, output) do
@@ -996,16 +961,9 @@ defmodule NccWorker.Worker do
     }
   end
 
-  # An argus_only run only ever follows a same-version full run
-  # (`Portal.Workers.Build.scope_args/3` picks this mode only when
-  # `latest_version_tested(package)` already equals the requested version).
-  # A deterministic verdict here must not name a single system: ingestion's
-  # carry-forward (`Portal.Catalog.Ingestion.carry_candidates/4`) only
-  # copies systems the new run did NOT report, so naming them `status:
-  # :error` would overwrite that previous run's real statuses -- flipping a
-  # passing package to error from what is supposed to be an advisory sweep.
-  # No systems also means no per-system logs. Argus itself is marked
-  # skipped with a reason, the same vocabulary every other skip uses.
+  # An argus_only run must name no system: ingestion carries forward only the systems
+  # a run did not report, so an error here would overwrite the previous run's real
+  # statuses.
   defp deps_get_outcome(:argus_only, _systems, _output_dir, _log_tail_bytes, _output),
     do: {%{}, %{Argus.skipped() | reason: "deps_get_failed"}}
 
@@ -1032,8 +990,7 @@ defmodule NccWorker.Worker do
     end)
   end
 
-  # Same fixed `logs/<system name>.log` convention `build_all_systems/6` and
-  # `compile_host/4` use, so `Portal.Catalog.Ingestion.stage_logs/2` finds it.
+  # Fixed `logs/<system>.log` under the output mount, where ingestion finds it.
   # sobelow_skip ["Traversal.FileModule"]
   defp write_deps_get_log(output_dir, system_name, output) do
     log_file = Path.join([output_dir, "logs", "#{system_name}.log"])
@@ -1053,26 +1010,17 @@ defmodule NccWorker.Worker do
          release_info: release_info,
          package_version_hint: package_version_hint
        }) do
-    # Source-dir snapshot: taken after `mix deps.get` populated
-    # `deps/<pkg>/` but before any firmware or host compile runs.
-    # Compared with a second snapshot taken after all builds so we
-    # can flag packages that write artifacts back into source (bad
-    # news when switching MIX_TARGET between builds).
+    # Snapshot before any compile, to flag packages that write into their own source
+    # (which breaks switching MIX_TARGET between builds).
     pkg_source_dir = Path.join([project_dir, "deps", input.package.name])
 
     {:ok, source_before} = NccWorker.SourceScanner.snapshot(pkg_source_dir)
 
-    # Before the host compile, as in a toolchain run: the releases a
-    # `pure_elixir` build is judged against (`judge_releases/2`). This is the
-    # earliest point there is: the `deps.get` that wrote the lock is the one
-    # `Project.add_package/3` ran.
+    # Before the host compile: the releases a `pure_elixir` build is judged against.
     first_releases = Portability.lock_snapshot(project_dir)
 
-    # Item 5e: the closure's trees against their tarballs, before the host
-    # compile writes into them (leex and yecc output in `src/`). Nerves 2's
-    # `deps.get` compiles nothing; should one ever compile the closure again
-    # (Nerves 1's nerves_bootstrap did), this is too late and is `nil`,
-    # which the judge reads as could-not-judge, never as a refusal.
+    # The closure's trees against their tarballs, before the host compile writes into
+    # them. A `nil` reads as could-not-judge, never as a refusal.
     first_trees =
       Portability.first_tree_snapshot(project_dir, host_env(project_dir),
         releases: first_releases,
@@ -1084,9 +1032,8 @@ defmodule NccWorker.Worker do
 
     scope = RunScope.from_input(input)
 
-    # Classified on the closure without the package's optional dependencies,
-    # like the status: code the package never needs must not send it to
-    # firmware builds.
+    # Classified without the optional dependencies, like the status: code the package
+    # never needs must not send it to firmware builds.
     selection =
       BuildSelection.select(
         project_dir,
@@ -1096,16 +1043,12 @@ defmodule NccWorker.Worker do
         host_env(project_dir)
       )
 
-    # Read before the optional pass below can add its optional dependencies
-    # to the package's `.app`: the package metadata describes the package as
-    # it was checked.
+    # Read before the optional pass can add dependencies to the package's `.app`.
     runtime_apps =
       runtime_applications(project_dir, input)
 
     with {:ok, optional_deps} <-
            run_optional_deps(input, scope, selection, project_dir, paths) do
-      # The lock and tree snapshots matching the build the traced judge
-      # compile judges; neither is part of `result.json`.
       trees = judge_trees(first_trees, first_releases, optional_deps)
       {releases, optional_deps} = judge_releases(first_releases, optional_deps)
 
@@ -1207,8 +1150,6 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # The run's result from its systems and `context` (`finish_project/4`'s).
-  # Public for tests.
   @spec finish_result(map(), map()) :: {:ok, result()}
   def finish_result(system_results, %{
         input: input,
@@ -1231,8 +1172,7 @@ defmodule NccWorker.Worker do
     {:ok, source_after} = NccWorker.SourceScanner.snapshot(pkg_source_dir)
     source_changes = NccWorker.SourceScanner.diff(source_before, source_after)
 
-    # Advisory: argus reads the host beams once for every system. Its result
-    # never feeds a system status.
+    # Advisory: argus never feeds a system status.
     argus =
       Argus.run(
         project_dir,
@@ -1296,8 +1236,6 @@ defmodule NccWorker.Worker do
      |> put_pinned(input)}
   end
 
-  # A pinned firmware build echoes its request and carries the set's
-  # outcome, as a pinned toolchain build does.
   defp put_pinned(result, %{pins_outcome: %{} = outcome}) do
     result
     |> Map.put(:pins, outcome)
@@ -1307,11 +1245,7 @@ defmodule NccWorker.Worker do
   defp put_pinned(result, _input), do: result
 
   @doc false
-  # A pinned firmware build whose set Mix did not reproduce: every target it
-  # would have built is `skipped` with `error` "pins_not_reproduced" and the
-  # refusal in its log tail, nothing is compiled, and the result carries the
-  # outcome as `pins`. No `deps_lock`: nothing was built against one. Public
-  # for tests.
+  # No `deps_lock`: nothing was built against one.
   @spec pinned_refused_result(map(), [Systems.t()], map()) :: result()
   def pinned_refused_result(
         %{
@@ -1359,8 +1293,6 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # `host_portability` only for a run whose selection was `pure_elixir`: it
-  # says whether that system's files were published. Public for tests.
   @spec put_host_portability(map(), map()) :: map()
   def put_host_portability(result, %{"pure_elixir" => %{host_portability: hp}}),
     do: Map.put(result, :host_portability, hp)
@@ -1372,33 +1304,17 @@ defmodule NccWorker.Worker do
   defp put_optional_deps(result, optional_deps),
     do: Map.put(result, :optional_deps, optional_deps)
 
-  # The firmware world's echo, `"world:<name>"`: the portal keeps a world
-  # variant only from a run that says it built the world it asked for.
+  # The portal keeps a world variant only from a run that says it built the world
+  # it asked for.
   defp put_firmware_world(result, %{firmware_world: %{name: name}}),
     do: Map.put(result, :firmware_world, "world:" <> name)
 
   defp put_firmware_world(result, _optional_deps), do: result
 
-  # The package's optional dependencies, as a best-effort pass after its
-  # status is settled. A real application almost always has them in its lock
-  # (decimal next to jason), and the package compiles differently with them
-  # loadable, so files built without them match no such application in the
-  # precompiled API (see `NccWorker.DepsLock.unresolved_optional_deps/2`).
-  #
-  # A pure-Elixir package gets the pass here: its one set of published files
-  # is the host build, which this recompiles. A firmware package's files come
-  # from every target's build, so for it this only decides what to add
-  # (`{:per_target, deps, skipped}`) and `NccWorker.OptionalDepsTargets`
-  # recompiles each passing target after the firmware builds. Nothing here
-  # touches a status, the host result or the classification: whatever goes
-  # wrong, the project is put back and the package rebuilt without them.
-  #
-  # `nil` (no `optional_deps` key) for an argus-only run, which publishes
-  # nothing.
-  #
-  # A pinned build's set already holds the project's optional deps
-  # (`NccWorker.Pins`), so it gets no pass at all: `optional_deps.reason`
-  # "pinned", and `build_systems/5` never runs the per-target pass.
+  # Optional dependencies are a best-effort pass after the status is settled: real
+  # applications lock them (decimal next to jason) and the package compiles differently
+  # with them, so files built without them match no application. Nothing here changes a
+  # status. A pinned set already holds them, so it gets no pass.
   defp run_optional_deps(%{pins_outcome: %{}}, _scope, _selection, _project_dir, _paths),
     do: {:ok, pinned_info()}
 
@@ -1461,8 +1377,7 @@ defmodule NccWorker.Worker do
         {:error, {:restore_failed, _reason, _cause}} = error ->
           error
 
-        # Restored already, but the package's build may be gone with it:
-        # rebuilt without them, as on every other way out.
+        # Restored already, but the package's build may be gone: rebuild without them.
         {:error, reason} ->
           drop_optional_deps(project_dir, package_name, paths, snapshot, names, %{
             why: drop_why(reason),
@@ -1475,9 +1390,7 @@ defmodule NccWorker.Worker do
 
   defp build_with_optional_deps(project_dir, package_name, paths, snapshot, added) do
     with {:policy, :ok} <- {:policy, LockPolicy.validate(project_dir)},
-         # Right after the `deps.get` that fetched them and before the
-         # compile that builds them: the releases the build with them is
-         # judged against (`judge_releases/2`), its own optional deps included.
+         # The releases the build with them is judged against, taken before its compile.
          releases = Portability.lock_snapshot(project_dir),
          trees = Portability.tree_snapshot(project_dir, releases: releases),
          {:compile, %{status: :pass}} <-
@@ -1501,10 +1414,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The package was built and classified without them already, so the same
-  # build again only fails for a reason that has nothing to do with the
-  # package; it is a retryable worker error rather than a published build of
-  # files nobody checked.
+  # The same build already passed without them, so a failed rebuild is a retryable
+  # worker error, never a published build of files nobody checked.
   defp drop_optional_deps(project_dir, package_name, paths, snapshot, added, drop) do
     log_host(paths, drop_warning(added, drop.why, drop.detail))
 
@@ -1542,23 +1453,17 @@ defmodule NccWorker.Worker do
     )
   end
 
-  # Lines about the optional dependencies go into host.log as well as stderr,
-  # so whoever reads that log sees what was added or dropped and why.
-  # The log is the worker's own output mount.
+  # Also into host.log so its readers see what was added or dropped. The log is the
+  # worker's own output mount.
   # sobelow_skip ["Traversal.FileModule"]
   defp log_host(paths, line) do
     IO.puts(:stderr, line)
     File.write(Path.join(paths.logs_dir, "host.log"), line <> "\n", [:append])
   end
 
-  # The BEAMs a run publishes have their dependencies' macros expanded into
-  # them, so they are only reusable against the exact tree they were built
-  # with (`NccWorker.DepsLock`). An argus-only run publishes nothing, and a lock
-  # that cannot be read leaves the key out rather than failing a finished build.
-  #
-  # A firmware run's lock was read before its per-target optional pass
-  # (`run_lock`), so it is the lock the status build saw; any other run's is
-  # read here.
+  # Published BEAMs expand their dependencies' macros, so they are only reusable
+  # against the exact tree they were built with. An unreadable lock leaves the key out
+  # rather than failing a finished build.
   defp put_deps_lock(result, :argus_only, _run_lock, _project_dir, _package), do: result
 
   defp put_deps_lock(result, _scope, nil, project_dir, package) do
@@ -1581,10 +1486,7 @@ defmodule NccWorker.Worker do
   defp put_present(result, _key, nil), do: result
   defp put_present(result, key, value), do: Map.put(result, key, value)
 
-  # An argus-only run compiles on the host for argus and stops there: the
-  # targets it leaves out are carried over from the previous run at ingest.
-  # Returns the systems, the run's `optional_deps` and, for a firmware run,
-  # the lock read before its per-target pass (`nil` otherwise).
+  # An argus-only run builds no targets; ingest carries them over from the previous run.
   defp build_systems(:argus_only, _selection, _build, _pass, optional_deps),
     do: {:ok, %{}, optional_deps, nil}
 
@@ -1640,20 +1542,8 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # A pinned firmware build's targets (`NccWorker.Pins`): its set is the
-  # closure, so neither the per-target optional pass nor a firmware world
-  # runs; everything else a firmware run does to its targets is kept, the
-  # ABI facts, R2 on the files they publish and their compile inputs. The
-  # lock is read after the build, as `OptionalDepsTargets.run/1` reads it on
-  # the regular path, and is the published `deps` of every target. It is
-  # read before the build too: a build that changed it was not made against
-  # the lock it would publish, so every target is then an `error` with no
-  # files (`deps_lock_changed`). Its one target gets a deterministic sibling
-  # as any firmware target does (`put_deterministic/4`). Public for tests,
-  # which pass a stub `build` and `opts` `build_root_judge:`
-  # (`NccWorker.FirmwareBuildRoot.gate/3`'s `judge:`), `record_inputs:`
-  # (`NccWorker.FirmwareInputs.put/3`'s `record:`) and `deterministic:`
-  # (`NccWorker.FirmwareDeterministic.put/3`'s runners).
+  # A build that changed the lock was not made against the lock it would publish, so
+  # every target is then an `error` with no files (`deps_lock_changed`).
   @spec pinned_targets((-> {map(), map()}), map(), map(), keyword()) ::
           {:ok, map(), map(), map()} | {:error, term()}
   def pinned_targets(build, pass, info, opts \\ []) do
@@ -1704,10 +1594,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # R2 on the files each passing target publishes, once the optional pass
-  # has settled which builds those are (`NccWorker.FirmwareBuildRoot`): a
-  # build that bakes the build tree into what it runs is withheld, its
-  # status kept.
+  # A build that bakes the build tree into what it runs is withheld, its status kept.
   defp gate_build_root(systems, pass, envs, opts \\ []) do
     targets =
       for system <- pass.systems, env = envs[system.name], env != nil, into: %{} do
@@ -1725,9 +1612,7 @@ defmodule NccWorker.Worker do
     systems
   end
 
-  # The rebar3 plugin releases each passing target's build ran
-  # (`NccWorker.FirmwarePlugins`), read from its own deps dir before the
-  # compile-inputs trace lays the run's `deps/` there.
+  # Read before the compile-inputs trace lays the run's `deps/` over each target's.
   defp put_firmware_plugins(systems, pass, envs) do
     targets =
       for system <- pass.systems, env = envs[system.name], env != nil, into: %{} do
@@ -1737,10 +1622,8 @@ defmodule NccWorker.Worker do
     FirmwarePlugins.put(systems, %{project_dir: pass.project_dir, targets: targets})
   end
 
-  # The compile-time inputs of each passing target whose package reads the
-  # environment at compile time (`NccWorker.FirmwareInputs`), once R2 has
-  # settled which files each target publishes. A target's dirs left
-  # otherwise than its build left them fail the run.
+  # After the build-root gate. A target's dirs not left as its build left them fail
+  # the run.
   defp put_firmware_inputs(systems, pass, envs, opts \\ []) do
     targets =
       for system <- pass.systems, env = envs[system.name], env != nil, into: %{} do
@@ -1774,11 +1657,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The deterministic sibling of each passing target's own build
-  # (`NccWorker.FirmwareDeterministic`) when the run asks for siblings: last,
-  # once the optional pass, the world, R2 and the compile inputs have settled
-  # what each target publishes. A published build it could not put back as
-  # it was fails the run.
+  # Last, once every other pass has settled what each target publishes. A published
+  # build it could not put back fails the run.
   defp put_deterministic(systems, pass, envs, opts \\ []) do
     targets =
       for system <- pass.systems, env = envs[system.name], env != nil do
@@ -1807,9 +1687,6 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The sibling pass's own wall-clock budget,
-  # NCC_FIRMWARE_DETERMINISTIC_BUDGET_SEC (default 600): one compile of the
-  # package per target, which past it is skipped.
   defp deterministic_budget do
     case Integer.parse(System.get_env("NCC_FIRMWARE_DETERMINISTIC_BUDGET_SEC", "")) do
       {n, ""} when n >= 0 -> n
@@ -1817,8 +1694,6 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The firmware world sub-pass (`NccWorker.WorldTargets`), when the input
-  # asked for one: after the optional pass, on its budget and deadline.
   defp firmware_world(_params, out, %{firmware_world: nil}), do: {:ok, out.systems, nil}
 
   defp firmware_world(params, out, %{firmware_world: world} = pass) do
@@ -1849,9 +1724,7 @@ defmodule NccWorker.Worker do
     )
   end
 
-  # Each passing target's toolchain, OTP and rootfs library table
-  # (`NccWorker.SystemAbi`), advisory, once its status is settled and before
-  # the optional pass can touch the lock.
+  # Advisory; before the optional pass can touch the lock.
   defp put_system_abi(results, pass) do
     lock =
       case DepsLock.lock(pass.project_dir) do
@@ -1865,9 +1738,7 @@ defmodule NccWorker.Worker do
     )
   end
 
-  # The ABI pass's own wall-clock budget, NCC_SYSTEM_ABI_BUDGET_SEC (default
-  # 300): its extractions are advisory, and the time they take comes out of
-  # the optional pass's budget and the run's.
+  # Advisory: its time comes out of the optional pass's budget and the run's.
   defp system_abi_budget do
     case Integer.parse(System.get_env("NCC_SYSTEM_ABI_BUDGET_SEC", "")) do
       {n, ""} when n >= 0 -> n
@@ -1875,9 +1746,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The per-target pass's wall-clock budget, NCC_OPTIONAL_PASS_BUDGET_SEC
-  # (default 1200): with NCC_BUILD_CONCURRENCY=1 it could otherwise add
-  # targets x per-system timeout to a run `Portal.Builder` kills at 2 h.
+  # Without it, NCC_BUILD_CONCURRENCY=1 could add targets x per-system timeout to a
+  # run `Portal.Builder` kills at 2 h.
   defp optional_pass_budget do
     case Integer.parse(System.get_env("NCC_OPTIONAL_PASS_BUDGET_SEC", "")) do
       {n, ""} when n >= 0 -> n
@@ -1885,7 +1755,6 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # One line per target that tried, so host.log says where they were kept.
   defp log_target_pass(paths, systems) do
     for {name, %{optional_deps: info}} <- Enum.sort(systems) do
       line =
@@ -1903,32 +1772,16 @@ defmodule NccWorker.Worker do
     :ok
   end
 
-  # Nothing was built for the targets, so there is no firmware to measure.
   defp footprint_for(:argus_only, _selection, _project, _package, _systems),
     do: empty_footprint()
 
   defp footprint_for(_scope, selection, project, package, systems),
     do: package_footprint(selection, project, package, systems)
 
-  # The host compile's BEAMs are the package's files on every target, so they
-  # are scanned and archived like a firmware build's, and published as
-  # precompiled files that fit any system. A client on any OS takes them, so
-  # they are published only when rule 2 passes, as for a toolchain build: the
-  # static rules (`BuildSelection.static_rules/4`) AND the compile-time trace
-  # (`portability`, `full_run_portability/3`), combined by `combine/2`. A
-  # module body that reads `:os.type()` bakes this Linux build host into the
-  # beams, and the trace refuses it. The trace runs first: it recompiles the
-  # closure, so the files scanned, judged by the static rules and archived are
-  # the traced compile's own. `classify/4` judged the closure before the
-  # optional-dependency pass recompiled it, so the static rules run again on
-  # these beams: code an optional dependency compiles in (a NIF load, say) is
-  # judged before it is published.
-  # Otherwise the scan keeps no `file_manifest`, so nothing is archived or
-  # published. The status, the assumed-compatible verdict and the log tail's
-  # first sentence never change; `host_portability` says what was decided.
-  # A published result lists the trace's config reads in its `compile_env`
-  # and carries `compile_env_rule` 1 (`r5_compile_env/2`); a trace pass that
-  # names no config reads at all is withheld as could-not-judge.
+  # Host beams are published for every system and any client OS, so only when rule 2
+  # passes: the static rules AND the compile-time trace (`combine/2`). The trace runs first
+  # because it recompiles the closure; the static rules run again on these beams because
+  # the optional pass may have compiled new code in. Withholding changes no status.
   @doc false
   @spec pure_elixir_result(String.t(), String.t(), (String.t() -> Portability.verdict())) ::
           map()
@@ -1970,9 +1823,6 @@ defmodule NccWorker.Worker do
     }
   end
 
-  # `BeamScan.analyze_app_dir/1` without the normalization: the static rules
-  # read the raw `BeamScanner` result, the scan published is its normalized
-  # form.
   defp raw_scan(app_dir) do
     if File.dir?(app_dir),
       do: {:ok, BeamScanner.analyze(app_dir)},
@@ -1981,10 +1831,7 @@ defmodule NccWorker.Worker do
     error -> {:error, {:beam_scan_failed, Exception.message(error)}}
   end
 
-  # Rule 2 on the beams that would be published: the static rules on the
-  # final scan (an unreadable scan is incomplete, which they refuse), then
-  # `combine/2` with the trace, the same order of reasons a toolchain build
-  # gets.
+  # An unreadable scan is incomplete, which the static rules refuse.
   defp publication_gate(project_dir, package_name, raw_scan, verdict) do
     scan =
       case raw_scan do
@@ -2003,9 +1850,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # A `.app` that could not be read leaves `compile_env` nil, which no
-  # client matches, so its files are withheld here rather than published
-  # unmatched: a could-not-judge the package causes on every run.
+  # An unreadable `.app` leaves `compile_env` nil, which no client matches, so the
+  # files are withheld rather than published unmatched.
   defp require_app_env(%{status: :pass} = verdict, nil),
     do: cannot_judge(verdict, "compile_env unreadable: .app missing or unparsable")
 
@@ -2035,22 +1881,9 @@ defmodule NccWorker.Worker do
   defp apply_gate(scan, _gate), do: {scan, ""}
 
   @doc false
-  # The full run's compile-time trace for `pure_elixir_result/3`: the same
-  # traced judge compile a toolchain build gets (`run_portability/4`), with
-  # the same `opts` (`releases:`, `run_started_at:`), and `rebuild_timeout_sec:`
-  # (the per-system timeout), and `host_compile_sec:`, the host compile's
-  # time, recorded next to the trace's as a toolchain build records it. A
-  # traced compile that did not finish may have left `_build/host/lib`
-  # half-written, and the full run still reads it: the
-  # beam scan, `compile_env` and argus. So it is rebuilt untraced with
-  # `mix compile` alone, bounded like the optional pass's compiles: no
-  # `deps.get`, and no build cache store that could rewrite the candidates the
-  # host compile reported. Nothing on this path can fail the run: a raise, a
-  # throw or an exit in the trace is "portability could not be judged", one
-  # in the rebuild is logged, and either way the status stands and nothing is
-  # published. Public for tests, which inject `trace:` (`run_portability/4`'s
-  # shape), `compile:` (`OptionalDepsTargets.bounded_compile/4`'s),
-  # `timeout_ms:` and `cmd:` (`NccWorker.Tracer`'s judge compile command).
+  # An unfinished trace may leave `_build/host/lib` half-written, which the run still
+  # reads, so it is rebuilt untraced: no `deps.get`, no cache store. Nothing here fails the
+  # run; a crash is "portability could not be judged" and nothing is published.
   @spec full_run_portability(String.t(), map(), keyword()) ::
           (String.t() -> Portability.verdict())
   def full_run_portability(project_dir, paths, opts) do
@@ -2071,9 +1904,8 @@ defmodule NccWorker.Worker do
     kind, reason -> trace_failed("#{kind} #{inspect(reason, limit: 20)}")
   end
 
-  # Nothing says whether the traced compile started, so it is treated as
-  # one that did not finish, which says nothing about the package
-  # (transient, `NccWorker.Portability.run/3`).
+  # Unknown whether the traced compile started, so it counts as unfinished:
+  # transient, saying nothing about the package.
   defp trace_failed(why) do
     %{
       status: :skip,
@@ -2122,8 +1954,6 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The per-system timeout, cut to what is left of the run as the judge
-  # compile's is (`NccWorker.Tracer.timeout_sec/2`).
   defp rebuild_timeout(opts) do
     seconds = Keyword.get(opts, :rebuild_timeout_sec, @default_timeout_sec)
 
@@ -2136,27 +1966,9 @@ defmodule NccWorker.Worker do
     NccWorker.Tracer.timeout_sec(seconds * 1000, elapsed)
   end
 
-  # A toolchain run (`mode: "toolchain"`, `NccWorker.RunScope`) answers one
-  # question: are the package's own beams, built by this image's Elixir and
-  # OTP, the same on every OS and architecture? A plain `mix new` project
-  # gets the package and, unless the input's `optional_deps` is "exclude",
-  # its unresolved optional dependencies; then one host compile, traced
-  # (`NccWorker.HostTrace`), whose files are judged and archived. No
-  # firmware, no argus, no systems, no Hex metadata fetch, and no build
-  # cache: the trace must see every closure dependency compiled, so nothing
-  # is restored from the cache and nothing is stored for it.
-  # The first `deps.get` (in `add_package/3`) runs before the config
-  # variant's overlay is written (`toolchain_project/5`). That is safe: the
-  # overlay sets only `:phoenix` and `:phoenix_live_view` keys, which
-  # resolving and fetching dependencies never reads, so every variant locks
-  # what the default build locks. The overlay is written in
-  # `toolchain_project/5` so it precedes every compile, the traced one
-  # included, on each path into it.
-  # A pinned build (`NCC_INPUT.pins`, `NccWorker.Pins`) writes the package
-  # and its pins into `mix.exs` before the one `deps.get` and checks the lock
-  # it resolved; then the same project, compile and judge as any toolchain
-  # run, with nothing added. A refused set compiles nothing
-  # (`toolchain_compile/5`'s `{:pins_refused, _}`).
+  # No build cache: the trace must see every closure dependency compiled.
+  # The config overlay is written after the first `deps.get`: it sets only `:phoenix` and
+  # `:phoenix_live_view` keys, which resolution never reads, so every variant locks alike.
   defp toolchain_run(%{pins: %{} = pins} = input, paths, toolchain) do
     with {:ok, project_dir} <- Project.create_plain(paths.work_dir, @wrapper_app),
          {:ok, outcome} <-
@@ -2179,12 +1991,6 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # A toolchain run's project: `mix new`, the package and its `deps.get`,
-  # the package declared by its application when that has another name
-  # (`as_app/4`), and then the lock policy, on the lock that declaration
-  # fetched. Returns the input whose package carries the application.
-  # Public for tests, which inject `deps_get:` (`Project.run_deps_get/2`'s
-  # shape).
   @spec toolchain_setup(map(), map(), keyword()) :: {:ok, String.t(), map()} | {:error, term()}
   def toolchain_setup(input, paths, opts \\ []) do
     deps_get = Keyword.get(opts, :deps_get, &Project.run_deps_get/2)
@@ -2198,13 +2004,9 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # A Hex package whose application has another name (hpack_erl's is hpack,
-  # `Project.hex_app/2`) is declared as a user declares it,
-  # `{:hpack, "== v", hex: :hpack_erl}`, before anything compiles: under its
-  # Hex name Mix builds it and then stops at "could not find an app file".
-  # The input's package then carries the application as `app`, which the
-  # run builds and judges; the result still names the Hex package, with the
-  # application as its `app` (`put_app/2`).
+  # A Hex package whose application has another name (hpack_erl is hpack) is declared
+  # as users do, `{:hpack, "== v", hex: :hpack_erl}`: under its Hex name Mix stops at
+  # "could not find an app file".
   defp as_app(project_dir, %{package: %{name: name} = package} = input, paths, deps_get) do
     case Project.hex_app(project_dir, name) do
       nil ->
@@ -2221,9 +2023,6 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # The toolchain run once its project has the package and passed the lock
-  # policy: the compile (`toolchain_compile/5`) and the result. Public for
-  # tests, whose `opts` reach `toolchain_compile/5`.
   @spec toolchain_project(String.t(), map(), map(), map(), keyword()) ::
           {:ok, result()} | {:error, term()}
   def toolchain_project(project_dir, input, paths, toolchain, opts) do
@@ -2235,21 +2034,14 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The application the run builds and judges: the package's own name, or
-  # the one `as_app/3` declared it as. Everything under the project
-  # (`deps/`, `_build`, the lock's key) is the application's.
   defp package_app(%{app: app}) when is_binary(app), do: app
   defp package_app(%{name: name}), do: name
 
-  # The result's package names that application as `app` when it is not
-  # the Hex name: the judged build is `_build/host/lib/<app>` (its sibling's
-  # `_build/deterministic/lib/<app>`), which `NccWorker.FileArchiver`
-  # archives the files from. Under the Hex name it finds no file at all.
+  # `NccWorker.FileArchiver` archives from `_build/host/lib/<app>`, not the Hex name.
   defp put_app(%{name: name} = package, name), do: package
   defp put_app(package, app), do: Map.put(package, :app, app)
 
-  # A variant whose overlay cannot be written is a worker failure (exit 10):
-  # building it without the overlay would record it as the wrong variant.
+  # Without the overlay the build would be recorded as the wrong variant (exit 10).
   defp overlay(project_dir, config_variant) do
     case NccWorker.ConfigOverlay.write(project_dir, config_variant) do
       :ok -> :ok
@@ -2261,9 +2053,8 @@ defmodule NccWorker.Worker do
     log_tail_bytes = get_in(input, [:limits, :log_tail_bytes]) || @default_log_tail_bytes
 
     flags = judge_flags(input)
-    # Right after `deps.get` and before any compile: an untraced build step
-    # could rewrite the lock and a tarball together later, and a compile
-    # writes into the trees (item 5e).
+    # Before any compile: a later build step could rewrite the lock and a tarball
+    # together, and a compile writes into the trees.
     releases = Portability.lock_snapshot(project_dir)
 
     compile_opts =
@@ -2328,11 +2119,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The deterministic sibling (`NccWorker.Deterministic`), when the input asks
-  # for one: of a build that passed, judged on what that build was judged on.
-  # A world build that was not built, or any build that did not pass, gets a
-  # skipped one, so the result says the request was read. `nil` otherwise.
-  # Tests inject the sibling's trace as `deterministic_trace:`.
+  # A build that did not pass gets a skipped sibling, so the result shows the request
+  # was read.
   defp deterministic(input, compiled, build, project_dir, paths, toolchain, opts) do
     if Deterministic.requested?(input) do
       Deterministic.build(
@@ -2362,17 +2150,9 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # A host-native run (`mode: "host_native"`, `NccWorker.HostNative`): the
-  # toolchain run's project and its one traced host compile, judged as a
-  # build for this builder's own glibc Linux triple (`target: "host"`,
-  # `host_native: true`), with no optional dependency added (a toolchain
-  # run's "exclude"). A client takes a build only in an env whose closure of
-  # the package is exactly the build's `deps`, and the optional dependency
-  # of a NIF package is rustler (tokenizers, rustler_precompiled), which
-  # almost no application locks: a build with it misses for all of them,
-  # and a host-native build has no second variant. A builder whose
-  # triple is not the one the job names fails before anything runs (exit
-  # 10), so the job is retried on another builder.
+  # No optional dependency is added: for a NIF package it is rustler, which almost no
+  # application locks, so a build with it would match none. A builder of another triple
+  # fails (exit 10) so the job is retried on another builder.
   defp host_native_run(input, paths, toolchain) do
     with {:ok, triple} <- HostNative.own_triple(input),
          {:ok, project_dir} <- Project.create_plain(paths.work_dir, @wrapper_app),
@@ -2383,9 +2163,6 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # The host-native run once its project has the package and passed the
-  # lock policy. Public for tests, whose `opts` reach `toolchain_compile/5`
-  # and `HostNative.build/6` (`facts:`, `hex_home:`, `cache_dirs:`).
   @spec host_native_project(String.t(), map(), map(), map(), String.t(), keyword()) ::
           {:ok, result()} | {:error, term()}
   def host_native_project(project_dir, input, paths, toolchain, triple, opts) do
@@ -2443,13 +2220,9 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # What `toolchain_compile/5` is asked for: a world build's world, or the
-  # input's `optional_deps` as given.
   defp compile_request(%{optional_deps: "world", world: name, world_members: members}),
     do: {:world, name, members}
 
-  # A pinned build compiles what the set resolved, nothing added; one whose
-  # set Mix did not reproduce compiles nothing.
   defp compile_request(%{pins_outcome: %{"status" => "reproduced"}}), do: :pinned
 
   defp compile_request(%{pins_outcome: %{} = outcome}),
@@ -2457,8 +2230,6 @@ defmodule NccWorker.Worker do
 
   defp compile_request(input), do: input[:optional_deps]
 
-  # A closure Mix cannot build (`NccWorker.Gleam`) compiles nothing, whatever
-  # was asked; a pinned set Mix did not reproduce stays that refusal.
   defp not_mix_request({:pins_refused, _} = request, _project_dir, _package_name), do: request
 
   defp not_mix_request(request, project_dir, package_name) do
@@ -2471,8 +2242,6 @@ defmodule NccWorker.Worker do
   defp requested_optional_deps(%{optional_deps: "world", world: name}), do: "world:" <> name
   defp requested_optional_deps(input), do: input[:optional_deps]
 
-  # A world closure that could not be built compiled nothing: its build is
-  # skipped with no files, and nothing describes a lock it was not built in.
   defp compiled_build(%{world_skip: reason}, _project_dir, _package_name, toolchain, opts),
     do: world_skipped_build(toolchain, reason, opts)
 
@@ -2494,19 +2263,12 @@ defmodule NccWorker.Worker do
     do: put_deps_lock(result, :toolchain, nil, project_dir, package_name)
 
   @doc false
-  # The `toolchain_build` of a world build whose closure was not built
-  # (`toolchain_compile/5`): skipped, no files, no lock-derived fields. It
-  # carries the judge revision (`Portability.judge_revision/1`, `opts` the
-  # run's judge options) as a judged build does: the portal reopens a skipped
-  # row whose revision is older than the newest, so a nil one would be built
-  # again every week although the world fails the same way every time.
-  # Public for tests.
+  # Carries the judge revision: the portal reopens a skipped row with an older one,
+  # so a nil revision would rebuild every week although the world fails the same way.
   @spec world_skipped_build(map(), String.t(), keyword()) :: toolchain_build_verdict()
   def world_skipped_build(toolchain, reason, opts \\ []),
     do: unbuilt(toolchain, "world closure not built: " <> reason, opts)
 
-  # A toolchain build that compiled nothing: skipped with `reason`, no files
-  # and no lock-derived fields, the judge revision as a judged build's.
   defp unbuilt(toolchain, reason, opts) do
     %{
       status: "skipped",
@@ -2532,72 +2294,34 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # The judge flags of a toolchain run, the one keyword its trace
-  # (`toolchain_compile/5`), its deterministic sibling and every build it
-  # writes (`compiled_build/5`, so `Portability.judge_revision/1`) take, so
-  # a build never records other flags than its trace was judged with
-  # (design S24, I6). Public for tests.
+  # One flag set for the trace, the sibling and every build, so a build never records
+  # other flags than its trace was judged with.
   @spec judge_flags(map()) :: [makefile_rule2: boolean(), native_side: boolean()]
   def judge_flags(input),
     do: [makefile_rule2: makefile_rule2?(input), native_side: native_side?(input)]
 
-  # NCC_INPUT.judge.makefile_rule2 (precompiled judge refinements, item 1):
-  # off unless the portal sends exactly `true` (`Portal.Builder.judge_input/1`).
+  # Judge flags are off unless the portal sends exactly `true`
+  # (`Portal.Builder.judge_input/1`).
   defp makefile_rule2?(%{judge: %{makefile_rule2: true}}), do: true
   defp makefile_rule2?(_input), do: false
 
-  # NCC_INPUT.judge.foreign_priv (foreign priv spec 3.1, gate 1): off unless
-  # the portal sends exactly `true` (`Portal.Builder.judge_input/1`).
   defp foreign_priv?(%{judge: %{foreign_priv: true}}), do: true
   defp foreign_priv?(_input), do: false
 
-  # NCC_INPUT.judge.native_side (a natively built dependency's native side
-  # set apart from its beams, `NccWorker.Portability`, and rule 2's finer
-  # target and native-tool reading, `NccWorker.BuildCache`): off unless the
-  # portal sends exactly `true` (`Portal.Builder.judge_input/1`).
   defp native_side?(%{judge: %{native_side: true}}), do: true
   defp native_side?(_input), do: false
 
-  # NCC_INPUT.judge.relocate (S4, `NccWorker.Portability.Relocate`): off
-  # unless the portal sends exactly `true`.
   defp relocate?(%{judge: %{relocate: true}}), do: true
   defp relocate?(_input), do: false
 
-  # NCC_INPUT.judge.differential (differential builds,
-  # `NccWorker.Portability.Differential`): off unless the portal sends
-  # exactly `true` (`Portal.Builder.judge_input/1`).
   defp differential?(%{judge: %{differential: true}}), do: true
   defp differential?(_input), do: false
 
   @doc false
-  # The toolchain run's one compile (`NccWorker.HostTrace`). With "exclude"
-  # nothing is added. Otherwise the package's unresolved optional
-  # dependencies, read from the lock, are added before it, so the closure is
-  # compiled once, with them, the way an application that locks them
-  # compiles it. When they cannot be added, break the lock policy, or the
-  # compile with them fails, the project is put back, `_build/host` is
-  # removed and the compile runs without them; `optional_deps` says what was
-  # dropped and why, and is nil when that compile fails too.
-  #
-  # A host compile that is a worker error (processes left running, a
-  # `_build` that cannot be removed) or that raises, throws or exits is
-  # `{:error, _}`, a retryable worker failure (exit 10): it says nothing
-  # about the package, and no compile is tried after it.
-  #
-  # `opts`: `releases:`, the snapshot after the project's first `deps.get`;
-  # `run_started_at:`; `log_tail_bytes:`. Public for tests, which inject
-  # `host_trace:` (`HostTrace.compile/4`'s shape), `optional_deps:` (`fn
-  # project_dir, package -> {deps, skipped} end`) and `deps_get:`
-  # (`Project.add_optional_deps/5`'s); none of the three reaches the traced
-  # compile.
-  #
-  # `{:world, name, members}` is a world build (`NccWorker.WorldDeps`): the
-  # members are added at every depth of the closure until nothing changes,
-  # the lock snapshots are taken again after the last `deps.get`, and the
-  # one traced compile runs and is judged as any other. There is no
-  # fallback: when the fixpoint, the lock policy, the stray-dependency check
-  # or the compile fails, the result is `world_skip:` with the reason, no
-  # `host` or `verdict`, and `optional_deps` naming what was dropped.
+  # With optional dependencies the closure compiles once with them, as an application
+  # that locks them would; on failure the project is restored and compiled without them.
+  # A worker error or crash in the compile is `{:error, _}` (exit 10), with no retry.
+  # A world build has no fallback to a build without its members.
   @spec toolchain_compile(
           String.t(),
           String.t()
@@ -2632,17 +2356,11 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # A pinned build (`NccWorker.Pins`): the set is the closure, so the one
-  # traced compile adds nothing, as "exclude" does; `optional_deps.reason`
-  # says the closure was pinned. A set Mix did not reproduce compiles
-  # nothing at all.
   def toolchain_compile(_project_dir, {:pins_refused, reason}, _package_name, paths, _opts) do
     log_host(paths, "Pinned closure not reproduced, nothing is compiled: " <> reason)
     {:ok, %{pins_skip: reason, optional_deps: pinned_info()}}
   end
 
-  # A closure that is not a Mix build (`not_mix_request/3`): nothing is
-  # added or compiled, and the build is skipped with `reason`.
   def toolchain_compile(_project_dir, {:not_mix, reason}, _package_name, paths, _opts) do
     log_host(paths, "Not a Mix build, nothing is compiled: " <> reason)
     {:ok, %{not_mix: reason, optional_deps: nil}}
@@ -2781,8 +2499,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # What a verdict of this compile was judged on, for a later traced compile
-  # of the same closure to be judged on too (`NccWorker.Deterministic`).
+  # For the deterministic sibling to be judged on the same snapshots.
   defp judged_with(opts), do: Keyword.take(opts, [:releases, :trees])
 
   defp guarded_host_trace(trace, project_dir, package_name, paths, opts) do
@@ -2841,8 +2558,7 @@ defmodule NccWorker.Worker do
 
   defp compile_added(added, snapshot, project_dir, package_name, paths, opts) do
     with {:policy, :ok} <- {:policy, LockPolicy.validate(project_dir)},
-         # After the `deps.get` that fetched them, before their compile,
-         # which is the toolchain run's first.
+         # After the `deps.get` that fetched them, before their compile.
          releases = Portability.lock_snapshot(project_dir),
          with_opts =
            opts
@@ -2881,9 +2597,8 @@ defmodule NccWorker.Worker do
     )
   end
 
-  # From a clean `_build/host`: nothing the compile with them built may
-  # stay. HostTrace's own `deps.get` re-resolves the restored `mix.exs`.
-  # The run's own project dir.
+  # From a clean `_build/host`: nothing the compile with them built may stay.
+  # The path is the run's own project dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp compile_without(project_dir, package_name, paths, opts, snapshot, added, drop) do
     log_host(paths, drop_warning(added, drop.why, drop.detail))
@@ -2901,10 +2616,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # After a compile with them failed, the one without them may find the run
-  # used up: no verdict on the package, so a retryable worker failure. With
-  # no compile before it (a `deps.get` or lock-policy drop), the time it
-  # lacked is the package's own, as for a run's only compile.
+  # A compile without them that finds the run used up gives no verdict: retryable.
+  # With no compile before it, the time it lacked is the package's own.
   defp in_time(host, %{reason: "host_compile_failed"}) do
     if HostTrace.out_of_time?(host),
       do: {:error, {:no_time_left_without_optional_deps, host.error}},
@@ -2918,23 +2631,9 @@ defmodule NccWorker.Worker do
 
   defp passed_info(_compiled, _added, _dropped, _reason), do: nil
 
-  # The traced judge compile (`NccWorker.Portability.run/3`) of the full
-  # run's `pure_elixir` path (`full_run_portability/3`). A full run's host
-  # compile (`compile_host/4`) is untraced, so this recompiles the closure
-  # (`mix deps.get` compiles nothing under Nerves 2; the tree snapshot this
-  # judges against comes from before the host compile,
-  # `Portability.first_tree_snapshot/3`). It
-  # runs with the host compile's env and its own `HEX_HOME`, exactly as
-  # `compile_host/4` does, and judges dependency sources against the run's
-  # Hex cache (the one `package_tarball/2` reads). `opts`: `releases:`, the
-  # `Portability.lock_snapshot/1` matching the build being judged
-  # (`judge_releases/2`), and `run_started_at:`, the run's start (`input.started_at`),
-  # which bounds the compile by what is left of the run. It writes only under
-  # `<work>/trace` and `<out>/logs/host-trace.log` (`setup_paths/1` made
-  # `<out>/logs` at the run's start). A trace that fails is "portability
-  # could not be judged" and changes no host status; `Portability.run/3`
-  # never raises, but `HexHome` may, which the caller guards against
-  # (`full_run_portability/3`).
+  # The full run's host compile is untraced, so this recompiles the closure under the
+  # trace with the host compile's env. A failed trace changes no host status; `HexHome`
+  # may raise, which `full_run_portability/3` guards.
   defp run_portability(project_dir, package_name, paths, opts) do
     hex_home = HexHome.prepare(project_dir, "host")
 
@@ -2957,13 +2656,8 @@ defmodule NccWorker.Worker do
   end
 
   @doc false
-  # The lock snapshot the traced judge compile uses, and the optional-deps
-  # info without it (it is not part of `result.json`). A build published with
-  # its optional deps added is judged against the snapshot taken right after
-  # the `deps.get` that fetched them, before their compile
-  # (`build_with_optional_deps/5`); every other build, against `first`, taken
-  # after the project's first `deps.get` and before any compile. Public for
-  # tests.
+  # A build published with its optional deps is judged against the snapshot taken
+  # after the `deps.get` that fetched them; any other against `first`.
   @spec judge_releases(term(), term()) :: {term(), term()}
   def judge_releases(_first, %{added: [_ | _], lock_snapshot: releases} = info),
     do: {releases, Map.drop(info, [:lock_snapshot, :tree_snapshot])}
@@ -2974,12 +2668,8 @@ defmodule NccWorker.Worker do
   def judge_releases(first, info), do: {first, info}
 
   @doc false
-  # Item 5e: the tree snapshot matching `judge_releases/2`'s lock. With
-  # optional deps added (fetched after the first host compile), each app
-  # locked as before keeps its snapshot from before that compile
-  # (`Trees.merge/4`); the rest come from the snapshot taken before the
-  # compile with them. `nil` (no snapshot before the first compile,
-  # `Portability.first_tree_snapshot/3`) stays `nil`. Public for tests.
+  # Apps locked as before keep their snapshot from before the first compile
+  # (`Trees.merge/4`); the rest come from the later one.
   @spec judge_trees(map() | nil, term(), term()) :: map() | nil
   def judge_trees(nil, _first_releases, _info), do: nil
 
@@ -3004,8 +2694,6 @@ defmodule NccWorker.Worker do
   defp put_requested_toolchain(result, _requested), do: result
 
   @doc false
-  # The input's `optional_deps` request echoed back, which the portal checks
-  # against the variant the job was queued for. Public for tests.
   @spec put_requested_optional_deps(map(), term()) :: map()
   def put_requested_optional_deps(result, requested) when requested in ["include", "exclude"],
     do: Map.put(result, :requested_optional_deps, requested)
@@ -3074,9 +2762,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # A failed host compile's observations: the first compiler error its log
-  # names (`NccWorker.CompileError`), which the portal puts in the stored
-  # reason; nil when the log names none.
+  # The first compiler error, which the portal puts in the stored reason.
   defp compile_failure(host, project_dir) do
     case CompileError.first(host[:log_tail], project_dir) do
       nil -> nil
@@ -3093,12 +2779,8 @@ defmodule NccWorker.Worker do
       else: judge_finished_build(build, project_dir, package_name, portability, host_result, opts)
   end
 
-  # The traced compile did not run to its end (a crash, a timeout, a
-  # non-zero exit), so `_build/host/lib/<package>` may be half-written:
-  # neither the static rules nor rule 1 judge it, nothing is read from it
-  # (`compile_env` stays nil) and the build is skipped as "portability could
-  # not be judged", never an error. The lock-derived fields still describe
-  # what was built.
+  # An unfinished traced compile may leave the build half-written: nothing is read
+  # from it, and it is skipped as could-not-judge, never an error.
   defp unjudged_toolchain_build(build, project_dir, package_name, portability, host_result) do
     %{
       build
@@ -3136,7 +2818,7 @@ defmodule NccWorker.Worker do
         tarball: tarball,
         makefile_rule2: Keyword.get(opts, :makefile_rule2) == true,
         native_side: Keyword.get(opts, :native_side) == true,
-        # Design S24 A2: only a passing trace speaks for the build.
+        # Only a passing trace speaks for the build.
         native_clean: portability.status == :pass and portability[:native_clean] == true,
         manager: portability[:manager],
         built_priv: built_priv,
@@ -3186,17 +2868,14 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # S10 fix round 1: a pass's in-memory modules (`NccWorker.Portability.DefinedModules`),
-  # only when the judge could tell them: without a list the key is left
-  # out, and the result.json is the one it was before.
+  # Only when the judge could tell them; otherwise the key is left out.
   defp put_defined_modules(build, modules) when is_list(modules),
     do: Map.put(build, :defined_modules, modules)
 
   defp put_defined_modules(build, _modules), do: build
 
-  # A relocated pass (`NccWorker.Portability.Relocate`) lists its files under
-  # `relocated_file_manifest`, never `file_manifest`: a portal before S4
-  # reads only the latter, and stores such a pass with no files.
+  # Never under `file_manifest`, so a portal without relocation support stores such a
+  # pass with no files.
   defp relocated(build, %{} = record) do
     build
     |> Map.put(:relocation, record)
@@ -3206,12 +2885,8 @@ defmodule NccWorker.Worker do
 
   defp relocated(build, _record), do: build
 
-  # The priv files a passing trace says the package's own compile wrote
-  # (paths below `priv`), which the static rules then take without a
-  # tarball entry. Only a pass vouches for them; a verdict from before the
-  # trace listed them (or one made by hand) lists none. Whatever else the
-  # pass carries there goes to the rules as it is, which refuse a list that
-  # is not one of paths.
+  # Only a pass vouches for the priv files its compile wrote; the static rules refuse
+  # a list that is not one of paths.
   defp trace_built_priv(%{status: :pass} = verdict) do
     case Map.get(verdict, :built_priv) do
       nil -> []
@@ -3250,11 +2925,8 @@ defmodule NccWorker.Worker do
   defp rule1_reason({:skip, reason}), do: reason
 
   @doc false
-  # R5: a build whose trace passed lists the config reads it observed after
-  # the `.app`'s own `compile_env` (`ConfigReads.merge/2`) and says so
-  # (`compile_env_rule` 1); any other build keeps the `.app`'s list alone,
-  # and a `.app` that could not be read stays nil. Nothing is written into
-  # the `.app` itself. Public for tests.
+  # A passing trace's config reads go after the `.app`'s own `compile_env`
+  # (`compile_env_rule` 1). The `.app` itself is never written.
   @spec r5_compile_env([map()] | nil, Portability.verdict() | nil) :: {[map()] | nil, 1 | nil}
   def r5_compile_env(app_env, %{status: :pass, compile_env: items})
       when is_list(app_env) and is_list(items),
@@ -3262,10 +2934,8 @@ defmodule NccWorker.Worker do
 
   def r5_compile_env(app_env, _verdict), do: {app_env, nil}
 
-  # A pass names the config reads and the env reads its files depend on
-  # (`compile_env` and `compile_inputs`, `[]` for none). One that does not
-  # could have dropped them, so it is judged as a trace that could not be
-  # used: it never publishes.
+  # A pass that names no config or env reads could have dropped them, so it never
+  # publishes.
   defp require_compile_env(%{status: :pass, compile_env: items, compile_inputs: inputs} = verdict)
        when is_list(items) and is_list(inputs),
        do: verdict
@@ -3278,8 +2948,6 @@ defmodule NccWorker.Worker do
 
   defp require_compile_env(verdict), do: verdict
 
-  # A verdict turned into a could-not-judge for `problem`; it keeps what the
-  # trace observed and names the problem first.
   defp cannot_judge(verdict, problem) do
     observations = Map.get(verdict, :observations) || %{}
     problems = [problem | Map.get(observations, "problems", [])]
@@ -3297,8 +2965,7 @@ defmodule NccWorker.Worker do
     ])
   end
 
-  # The host compile's own wall time (its `deps.get` included) next to the
-  # traced judge compile's `wall_ms`, for the P1 benchmark (spec section 11).
+  # The host compile's wall time, next to the traced compile's `wall_ms`.
   defp with_host_time(observations, host_result) do
     seconds = host_result[:duration_sec]
     stats = Map.get(observations, "trace_stats") || %{}
@@ -3311,11 +2978,9 @@ defmodule NccWorker.Worker do
   defp put_host_time(verdict, _seconds), do: verdict
 
   @doc false
-  # Rule 2 is the static rules AND the trace. Reason precedence: both pass ->
-  # pass; a trace refusal wins over a static reason (the more precise one);
-  # when the trace could not judge, a static skip keeps its own reason (it
-  # is deterministic), and a static pass becomes "portability could not be
-  # judged". Public for tests.
+  # Rule 2 is the static rules AND the trace. A trace refusal wins over a static
+  # reason; when the trace could not judge, a static skip keeps its reason and a static
+  # pass becomes "portability could not be judged".
   @spec combine(:ok | {:skip, String.t()}, Portability.verdict()) :: :ok | {:skip, String.t()}
   def combine(:ok, %{status: :pass}), do: :ok
   def combine(:ok, %{reason: reason}) when is_binary(reason), do: {:skip, reason}
@@ -3327,11 +2992,8 @@ defmodule NccWorker.Worker do
     if PortabilityReasons.refusal?(reason), do: {:skip, reason}, else: {:skip, rule1_reason}
   end
 
-  # The package's own Hex tarball, the reference `BuildSelection.portable?/4`
-  # judges its priv files against. `deps.get` left it in the run's Hex cache
-  # (`NccWorker.HexCache`), whose `HEX_HOME` every `mix` here inherits, and
-  # it is used only while it is still the tarball the lock names: read once,
-  # its bytes are both what is checked against the lock and what is judged.
+  # Used only while it is still the tarball the lock names: read once, the same bytes
+  # are checked against the lock and judged.
   defp package_tarball(project_dir, package_name, home \\ nil) do
     with {:ok, release} <- DepsLock.package_release(project_dir, package_name),
          home when is_binary(home) and home != "" <- home || System.get_env("HEX_HOME"),
@@ -3343,8 +3005,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The raw `BeamScanner` result, which `portable?/4` reads. A missing or
-  # unreadable build reads as no beams, so it is skipped rather than passed.
+  # A missing or unreadable build reads as no beams, so it is skipped, not passed.
   defp scan_host_app(app_dir) do
     if File.dir?(app_dir), do: BeamScanner.analyze(app_dir), else: %{beam_count: 0}
   rescue
@@ -3398,9 +3059,6 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # A warm run fills the Nerves cache and builds no package; a system_abi
-  # run builds none either, and its pairs are checked before any cache is
-  # prepared.
   defp validate_package(input) do
     cond do
       RunScope.from_input(input) == :warm_nerves ->
@@ -3427,15 +3085,13 @@ defmodule NccWorker.Worker do
     work_dir = get_in(input, [:paths, :work_dir]) || "/work"
     output_dir = get_in(input, [:paths, :output_dir]) || "/out"
 
-    # Ensure output directories exist
     logs_dir = Path.join(output_dir, "logs")
     File.mkdir_p!(logs_dir)
 
     {:ok, %{work_dir: work_dir, output_dir: output_dir, logs_dir: logs_dir}}
   end
 
-  # A toolchain image has no nerves_bootstrap, so a toolchain run does not
-  # probe for it and records "absent".
+  # A toolchain image has no nerves_bootstrap.
   @doc false
   @spec detect_toolchain(RunScope.t()) :: {:ok, map()} | {:error, term()}
   def detect_toolchain(scope) do
@@ -3504,8 +3160,8 @@ defmodule NccWorker.Worker do
     if SeedGate.gate?(host_result) do
       {seed, rest} = SeedGate.split(systems)
 
-      # See `NccWorker.SeedGate`. Only the seed is prepared up front: a run that
-      # stops after it skips seven `mix deps.get`s as well as seven builds.
+      # Only the seed is prepared up front: a run that stops after it skips the other
+      # `deps.get`s too.
       seed_prepared = [{seed, prepare_system(project_dir, seed, output_dir, package_name)}]
       seed_results = build_batch(seed_prepared, 1, log_tail_bytes, package_name)
 
@@ -3540,29 +3196,10 @@ defmodule NccWorker.Worker do
   end
 
   defp build_all_systems(project_dir, systems, output_dir, _timeout, log_tail_bytes, package_name) do
-    # Two phases, deliberately.
-    #
-    # `mix deps.get` resolves against the one `mix.lock` in the project root and
-    # writes it back, so those runs stay serial: two targets fetching at the same
-    # time race on that file. They are cheap anyway, the hex cache is mounted and
-    # warm by the time we get here.
-    #
-    # The firmware builds are the expensive half and now share nothing. Each
-    # target already had its own `MIX_BUILD_PATH`; giving it its own
-    # `MIX_DEPS_PATH` too costs a little disk and unpack time, and keeps deps
-    # that compile inside their own source tree (anything on elixir_make) from
-    # clobbering each other across targets.
-    #
-    # Most of a dependency tree is target-independent and one build of it can
-    # serve every target (see `NccWorker.BuildCache`). But the run-local tier
-    # only gets those builds once a target finishes, and with every target
-    # starting at once on a cold cache none of them can use another's:
-    # phoenix_kit_ai compiled 67 shareable dependencies eight times over, an
-    # hour in all. So when enough of them are missing from both the shared
-    # root and the run-local tier, one target builds alone first and the rest
-    # restore from it (now from the run-local tier) just before they compile.
-    # On a warm shared cache that would only cost a wave of parallel firmware
-    # assembly, so it is skipped.
+    # `mix deps.get` writes the one root `mix.lock`, so fetches stay serial. Builds run
+    # in parallel, each with its own `MIX_DEPS_PATH`, so deps that compile in their source
+    # tree (elixir_make) do not clobber each other. On a cold cache one target builds alone
+    # first so the rest restore its target-independent deps (`split_seed/2`).
     concurrency = build_concurrency()
 
     prepared =
@@ -3580,8 +3217,7 @@ defmodule NccWorker.Worker do
     {results, prepared_envs(prepared)}
   end
 
-  # Each prepared system's build env, by name, for the optional-dependency
-  # pass to build exactly where the firmware build did.
+  # For the optional-dependency pass to build exactly where the firmware build did.
   defp prepared_envs(prepared),
     do: Map.new(prepared, fn {system, prep} -> {system.name, prep.env} end)
 
@@ -3616,14 +3252,8 @@ defmodule NccWorker.Worker do
     end)
   end
 
-  # How many targets may build at once. One is the historical serial behaviour
-  # and stays the default: the limit that matters is the CPU cap on the whole
-  # container, which the deployment knows about and this code does not.
-  #
-  # Capped at @max_build_concurrency, which is about the machine rather than
-  # correctness: targets share one project dir and one Hex cache, and past a
-  # handful of concurrent Buildroot builds the host stops being usable for
-  # anything else.
+  # Default 1: the CPU cap on the container is the deployment's to know. Capped
+  # because past a few concurrent Buildroot builds the host is unusable for anything else.
   defp build_concurrency do
     case Integer.parse(System.get_env("NCC_BUILD_CONCURRENCY", "1")) do
       {n, _} when n > 0 -> min(n, @max_build_concurrency)
@@ -3631,15 +3261,8 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # Serial phase: fetch this target's deps, restore whatever the build cache
-  # already has for them, and hand the rest to the parallel phase.
-  # `deps_duration` is carried across so the reported duration still covers the
-  # whole target, not just the part that ran concurrently.
-  #
-  # The cache work belongs here rather than alongside the compile because
-  # `BuildCache.plan/6` shells out to `mix deps.tree`, which writes a file into
-  # the project root: two targets doing that at once would race on it. This
-  # phase is serial by construction, so they cannot.
+  # Serial phase. The cache restore lives here because `BuildCache.plan/6` runs
+  # `mix deps.tree`, which writes into the project root and would race in parallel.
   @spec prepare_system(String.t(), map(), String.t(), String.t()) :: map()
   # output_dir is the worker output mount and system names come from Systems.select/1.
   # sobelow_skip ["Traversal.FileModule"]
@@ -3682,8 +3305,7 @@ defmodule NccWorker.Worker do
     }
   end
 
-  # One `mix deps.get` for a target, appended to its log; returns this
-  # attempt's output, which `TargetDepsGet` reads to decide on a retry.
+  # Returns the output, which `TargetDepsGet` reads to decide on a retry.
   # log_file is prepare_system/4's, under the worker output mount.
   # sobelow_skip ["Traversal.FileModule"]
   defp target_deps_get(project_dir, env, log_file) do
@@ -3694,12 +3316,8 @@ defmodule NccWorker.Worker do
     {output, code}
   end
 
-  # Fills `_build/<target>/lib` from the shared root and the run-local tier
-  # before anything compiles, and reports what it managed to fill in. The
-  # counts ride along in `phase_timings` because a cache whose hit rate nobody
-  # can see is a cache nobody can tell is broken: a key that is too specific
-  # still produces correct builds, just slow ones, and this is the only signal
-  # that separates the two.
+  # Counts go into `phase_timings`: a too-specific key still builds correctly, only
+  # slowly, and the hit rate is the only signal that tells the two apart.
   defp restore_cache(project_dir, deps_path, build_path, target, env, package_name) do
     plan =
       BuildCache.plan(project_dir, deps_path, build_path, target, env,
@@ -3711,11 +3329,8 @@ defmodule NccWorker.Worker do
     {plan, %{cache_restored: restored * 1.0, cache_candidates: total * 1.0}}
   end
 
-  # The restore in prepare_system/4 runs for every target before any of them
-  # has compiled, so it never sees what an earlier target in this same run
-  # stored into the run-local tier. Restoring again right before the compile
-  # picks that up. It only fills directories that are still missing, so
-  # nothing restored or built already is touched.
+  # Again right before the compile, to pick up what an earlier target of this run
+  # stored. It only fills directories that are still missing.
   defp restore_again(%{cache_plan: plan} = prep) do
     {restored, _total} = BuildCache.restore(plan)
 
@@ -3794,20 +3409,8 @@ defmodule NccWorker.Worker do
     }
   end
 
-  # The phase split is the point, not a nicety, but the labels no longer mean
-  # what they did. `mix deps.get` used to compile the whole tree by way of
-  # nerves_bootstrap; since it stopped doing that, `deps_sec` is fetch and unpack
-  # only and the tree compiles inside `mix firmware`. So `firmware_sec` is now
-  # compile cost plus image assembly.
-  #
-  # Compiling dominates in aggregate, which is what made the build cache worth
-  # its correctness risk, but the ratio is very target-dependent and the earlier
-  # "18 seconds of assembly" figure here was an x86_64-only measurement. Timing
-  # the gap between the last beam written and the .fw appearing gives assembly
-  # costs of 115 to 421 seconds on the ARM targets. For a small package that is
-  # most of the build: bencoding on rpi4 was 42s of compiling against 176s of
-  # assembly. Caching dep compiles therefore cannot help those builds much, and
-  # a flat firmware_sec hides which half a given package is paying for.
+  # `deps_sec` is fetch and unpack only; the tree compiles inside `mix firmware`, so
+  # `firmware_sec` is compile plus image assembly.
   @spec run_firmware(map(), integer(), String.t()) :: map()
   defp run_firmware(prep, log_tail_bytes, package_name) do
     %{
@@ -3820,10 +3423,6 @@ defmodule NccWorker.Worker do
 
     firmware_start = System.monotonic_time(:second)
 
-    # No second build pass. A determinism check used to rebuild the package with
-    # `mix release` and compare hashes, at 20-36 s a target, but nothing outside
-    # the worker ever read its verdict; its one visible effect was failing
-    # targets whose package it could not locate.
     case run_firmware_mix(project_dir, env, log_file) do
       :ok ->
         firmware_sec = System.monotonic_time(:second) - firmware_start
@@ -3880,10 +3479,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # The host compile's `.app` sits directly under `build_path/lib`, unlike a
-  # firmware target's release copy under `rel/*/lib/<package>-<vsn>`, because
-  # the host build never runs `mix release`. Same path shape `pure_elixir_result/3`
-  # reads for a pure-Elixir package's assumed-compatible result.
+  # The host build never runs `mix release`, so its `.app` is under `build_path/lib`.
   @doc false
   @spec host_compile_env(String.t(), String.t()) :: [map()] | nil
   def host_compile_env(build_path, package_name) do
@@ -3892,17 +3488,8 @@ defmodule NccWorker.Worker do
     )
   end
 
-  # Assembling a firmware image runs mksquashfs, which sets ownership on the
-  # rootfs entries it packs. The build container runs with --cap-drop=ALL, so
-  # those chowns come back "Operation not permitted" and the build dies partway
-  # through the image (nerves_system_x86_64 hits it on /var/www; systems whose
-  # overlay carries no such entry never notice). fakeroot fakes the ownership
-  # bookkeeping in userspace, so the image gets the uids it expects without
-  # granting CAP_CHOWN to a container that compiles untrusted package code.
-  #
-  # Absent fakeroot the plain command still runs, so an older image keeps its
-  # current behaviour rather than failing to start.
-  # The command a target's trace repeats (`FirmwareInputs.firmware_command/0`).
+  # mksquashfs chowns rootfs entries, which fails under --cap-drop=ALL; fakeroot fakes
+  # it without granting CAP_CHOWN to untrusted code. Without fakeroot the plain command runs.
   defp run_firmware_mix(project_dir, env, log_file) do
     case FirmwareInputs.firmware_command() do
       {nil, args} -> run_cmd("mix", args, project_dir, env, log_file)
@@ -3925,10 +3512,7 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # Shared with `Project.add_package/3`. Under Nerves 2 its `mix deps.get`
-  # compiles nothing; under Nerves 1 nerves_bootstrap compiled the whole tree
-  # there, and the shared env kept that compile in the build path this stage
-  # reads instead of a `_build/dev` nobody reads.
+  # Shared with `Project.add_package/3`.
   @spec host_env(String.t()) :: [{String.t(), String.t()}]
   defp host_env(project_dir), do: HostTrace.env(project_dir)
 
@@ -4104,16 +3688,9 @@ defmodule NccWorker.Worker do
     end
   end
 
-  # Mix writes `mix.lock` with quoted keys (`"jason": {:hex, ...}`), and the
-  # evaluator prints "found quoted keyword ... but the quotes are not required"
-  # for every one of them. That is the lock's own generated syntax, so the
-  # package being scanned can do nothing about it -- and the noise lands in the
-  # build log we store and show to whoever asked for the scan, one line per
-  # dependency. `with_diagnostics/1` collects the warnings instead of printing
-  # them; the evaluated value is unchanged. Mirrors `NccWorker.LockPolicy`.
-  # Intentional Mix lock evaluation inside the disposable build container, after deps.get
-  # has already executed package build code. Never call this on the portal host;
-  # container isolation, not this evaluator, is the boundary for package execution.
+  # `with_diagnostics/1` keeps Mix's quoted-key warnings out of the stored build log.
+  # Evaluated only inside the disposable container, after deps.get already ran package
+  # code; never call this on the portal host.
   # sobelow_skip ["RCE.CodeModule"]
   defp eval_lock(content) do
     {result, _diagnostics} = Code.with_diagnostics(fn -> Code.eval_string(content) end)

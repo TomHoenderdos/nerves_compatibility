@@ -1,29 +1,21 @@
 defmodule NccWorker.FirmwareJudge do
   @moduledoc """
-  The classes of a firmware target's trace verdict that withhold its files
-  (stream S8 phase 2). `NccWorker.FirmwareInputs` traces each passing
-  target's compile with the toolchain judge in target mode
-  (`NccWorker.Portability.target_inputs/3`), whose rules are the toolchain
-  build's own. A refusal in one of these channels withholds the target as
-  it withholds a toolchain build, because `mix firmware` ran the same code:
+  The classes of a firmware target's trace verdict that withhold its files.
+  `NccWorker.FirmwareInputs` traces each passing target's compile with the toolchain
+  judge in target mode, so a refusal in one of these channels withholds the target as
+  it withholds a toolchain build (`mix firmware` ran the same code):
 
-    * `"probe"`: a compile-time probe (`NccWorker.Portability.Probes`): of a
-      module the trace loaded, of an OTP application or a dependency outside
-      the closure, of whether a module is loaded, a call into a module the
-      trace loaded, a list of the loaded modules;
-    * `"plugins_hooks"`: a rebar3 rule (`NccWorker.Portability.Rebar`): its
-      plugins, hooks, `rebar.config.script` or `platform_define`, or a
-      plugin release that is not the reviewed one;
-    * `"taint"`: a closure dependency's taint whose own reason is one of
-      those two.
+    * `"probe"`: a compile-time probe (`NccWorker.Portability.Probes`);
+    * `"plugins_hooks"`: a rebar3 rule (`NccWorker.Portability.Rebar`): plugins, hooks,
+      `rebar.config.script`, `platform_define`, or an unreviewed plugin release;
+    * `"taint"`: a closure dependency's taint whose own reason is one of those two.
 
-  Any other refusal (a host read, native code, a baked build path) is no
-  class: on the target such a read may be the target's own, and it is not a
-  decided firmware channel.
+  Any other refusal (a host read, native code, a baked build path) is no class: on the
+  target such a read may be the target's own, and it is not a decided firmware channel.
 
-  A refusal whose wide class (`"probe"`) comes only from the probes its
-  trace kept for compile inputs, and whose reason is a natively built
-  dependency's source tree, names those releases (`causes/2`, stream S17).
+  A `"probe"` refusal that comes only from probes kept as compile inputs, and whose
+  reason is a natively built dependency's source tree, names those releases
+  (`causes/2`).
   """
 
   alias NccWorker.Portability

@@ -29,7 +29,6 @@ defmodule PortalWeb.CatalogApiController do
     SystemsTable
   }
 
-  # Shared by the operation specs below, which are evaluated at compile time.
   @package_param [in: :path, type: :string, required: true, description: "Hex package name."]
 
   @etag_header %{
@@ -160,9 +159,7 @@ defmodule PortalWeb.CatalogApiController do
       not_found: {"The package has no build a manifest can publish", "application/json", Error}
     ]
 
-  # Per-name manifests change with every batch, so shared caches (a CDN) must
-  # not store them: clients fetch by-sha manifests from content origins and
-  # only these from the source.
+  # Changes every batch, so no shared cache may store it.
   def precompiled_manifest(conn, %{"package" => raw_package}) do
     package = String.replace_suffix(raw_package, ".json", "")
 
@@ -186,11 +183,8 @@ defmodule PortalWeb.CatalogApiController do
     end
   end
 
-  # The bytes the newest batch signed over, when a batch exists
-  # (`Batches.manifests/1`). Before the first batch, or for a package the
-  # newest batch does not name, the live render stands in, without an etag; a
-  # client that verifies batches (elixir_precompiled) cannot use it, one that
-  # does not still can.
+  # The signed bytes; otherwise a live render without an etag, which a client
+  # that verifies batches cannot use.
   defp stored_manifest(package, stream) do
     with %{} = batch <- Batches.latest(stream),
          sha when is_binary(sha) <- Batches.manifests(batch)[package],
@@ -225,10 +219,9 @@ defmodule PortalWeb.CatalogApiController do
   def precompiled_manifest_by_sha(conn, %{"sha" => raw}),
     do: serve_by_sha(conn, raw, stream(conn))
 
-  # Only a sha some signed batch named (`ManifestRefs`), and only bytes that
-  # still hash to it: a CDN pins whatever this returns for a
-  # year, and the store also holds file blobs that only `files/` may serve.
-  # Every miss looks the same, so the route is no oracle for what the store holds.
+  # Only a sha a signed batch named, with bytes that still hash to it: a CDN
+  # pins the answer for a year, and the store also holds file blobs. Every
+  # miss looks the same, so the route is no oracle for the store.
   defp serve_by_sha(conn, raw, stream) do
     with sha when is_binary(sha) <- by_sha_name(raw),
          true <- ManifestRefs.named?(sha, Stream.format(stream)),
@@ -264,8 +257,7 @@ defmodule PortalWeb.CatalogApiController do
       not_found: {"No batch named a systems table with this digest", "application/json", Error}
     ]
 
-  # Only bytes a batch stored for this sha (`SystemAbi.store/2`) that still
-  # hash to it; every miss looks the same.
+  # As `serve_by_sha/3`: stored bytes that still hash to the sha.
   def precompiled_systems_by_sha(conn, %{"sha" => raw}) do
     with sha when is_binary(sha) <- by_sha_name(raw),
          {:ok, body} <- SystemAbi.stored(sha) do
@@ -302,8 +294,7 @@ defmodule PortalWeb.CatalogApiController do
         {"No batch named a release index document with this digest", "application/json", Error}
     ]
 
-  # Only bytes a batch stored for this sha (`ReleaseIndex.store_docs/1`)
-  # that still hash to it; every miss looks the same.
+  # As `serve_by_sha/3`: stored bytes that still hash to the sha.
   def precompiled_release_doc_by_sha(conn, %{"sha" => raw}) do
     with sha when is_binary(sha) <- by_sha_name(raw),
          {:ok, body} <- Portal.Catalog.ReleaseIndex.stored(sha) do
@@ -319,7 +310,6 @@ defmodule PortalWeb.CatalogApiController do
 
   defp stream(conn), do: conn.assigns[:precompiled_stream] || :official
 
-  # The digest is checked as 64 lowercase hex before anything looks it up.
   defp by_sha_name(raw) do
     sha = String.replace_suffix(raw, ".json", "")
     if sha != raw and Portal.ArtifactStore.valid_sha256?(sha), do: sha
@@ -480,8 +470,6 @@ defmodule PortalWeb.CatalogApiController do
     end
   end
 
-  # The tag is the sha of the bytes served: a client that cached the envelope
-  # gets a 304 for exactly as long as these bytes are the answer.
   defp serve_batch(conn, batch) do
     bytes = Batches.envelope(batch)
     PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.etag(bytes), :revalidate)
@@ -509,21 +497,15 @@ defmodule PortalWeb.CatalogApiController do
         {"The file's bytes", "application/octet-stream", %Schema{type: :string, format: :binary},
          headers: @etag_header},
       not_modified: @not_modified,
-      # `send_resp/3` with no content type: the body is the bare text below.
       not_found: %OpenApiSpex.Response{
         description: "No published file with that digest. The body is the text `Not Found`."
       }
     ]
 
-  # The request supplies only a validated digest; the path is derived from the
-  # configured blob store, never taken from request params or stored disk_path.
-  # `present?/1` also rejects a symlink before serving a worker-produced
-  # artifact, and is the same check the manifest applies to every file it lists.
-  # `published_sha256?/1` is the manifests' publication gate: a blob only a
-  # non-publishing or revoked remote builder uploaded is stored but not served.
-  # A package's priv files are published too, and one can be HTML or SVG: from
-  # this origin it must never render, so it is an attachment, under a CSP that
-  # sandboxes it and loads nothing, with sniffing off.
+  # The path comes from the blob store and a validated digest, never params.
+  # `present?/1` rejects symlinks; `published_sha256?/1` withholds blobs of
+  # non-publishing or revoked builders. A priv file may be HTML or SVG, so it
+  # is a sandboxed attachment with sniffing off.
   # sobelow_skip ["Traversal.SendFile"]
   def precompiled_file(conn, %{"sha256" => sha256}) do
     with true <- Portal.ArtifactStore.valid_sha256?(sha256),
@@ -550,9 +532,7 @@ defmodule PortalWeb.CatalogApiController do
   # An SVG for READMEs, outside `/api`.
   operation :badge, false
 
-  # Sobelow reports every SVG body. `svg/3` HTML-escapes the one request
-  # value, the name; status and colour are module constants, and `:browser`
-  # sets `PortalWeb.Plugs.ContentSecurityPolicy` on this route.
+  # `svg/3` escapes the name, the only request value; the route has the CSP.
   # sobelow_skip ["XSS.SendResp"]
   def badge(conn, %{"name" => raw_name}) do
     name = String.replace_suffix(raw_name, ".svg", "")
@@ -578,27 +558,14 @@ defmodule PortalWeb.CatalogApiController do
     put_resp_header(conn, "cache-control", "public, max-age=60")
   end
 
-  # The badge is the one endpoint meant to be embedded in someone else's
-  # README, so it is fetched by every reader of that page rather than by a
-  # client polling for fresh data. A minute of caching is pointless there: a
-  # package's status changes when it is rebuilt, which is days apart, and
-  # GitHub proxies badges through camo anyway.
-  #
-  # `stale-while-revalidate` is what keeps the badge from ever being the slow
-  # part of someone's README -- past the hour a cache serves the old SVG
-  # immediately and refreshes behind the request.
+  # Status changes days apart; `stale-while-revalidate` keeps the badge from
+  # ever being the slow part of someone's README.
   defp put_badge_cache_headers(conn) do
     put_resp_header(conn, "cache-control", "public, max-age=3600, stale-while-revalidate=86400")
   end
 
-  # Wording from issue #41: "nerves: passing" left readers guessing what had
-  # passed. "compatible" and "compatibility issues" say what was checked; the
-  # per-target breakdown is one click away on the package page.
-  #
-  # Only a fully clean run is "compatible". A partial pass is still an issue
-  # worth surfacing, even when the unfinished targets were skipped rather than
-  # failed. A run that skipped everything (Nerves tooling, retired releases,
-  # gleam) checked nothing, so it says so instead of claiming either verdict.
+  # Only a fully clean run is "compatible"; a run that skipped everything
+  # checked nothing and claims neither verdict.
   defp badge_status([]), do: {"unknown", @badge_grey}
 
   defp badge_status(results) do

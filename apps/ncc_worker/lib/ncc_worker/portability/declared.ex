@@ -2,7 +2,7 @@ defmodule NccWorker.Portability.Declared do
   @moduledoc """
   The dependencies the closure's members declare that the build lacks (an
   optional dependency left out of this variant), with the modules and the
-  application each one holds (`NccWorker.Portability.Probes`, fix round 2).
+  application each one holds (`NccWorker.Portability.Probes`).
 
   A package's probe of such a module is no false hit on the host: the client
   serves a build only to a project whose package closure equals the build's
@@ -11,36 +11,22 @@ defmodule NccWorker.Portability.Declared do
   Mix.install alike. A user who has the dependency is never served the build
   that lacks it.
 
-  The declarations are each member's verified Hex tarball's `requirements`
-  (`metadata.config`, read by `NccWorker.Portability.HexFiles.parse/1`), of
-  the `hexpm` repository only. A declared dependency's modules come from its
-  tarballs in the run's Hex cache, any version (the host puts there only
-  tarballs it checked against Hex.pm), read by `Compatibility.HexModules`.
-  A module a macro defines is not found, and a declared dependency with no
-  cached tarball
-  holds no known module: a probe of either refuses as before. Its
-  application, which the declaration names, is known either way.
+  Declarations are each member's verified Hex tarball `requirements`, of the
+  `hexpm` repository only. A declared dependency's modules come from its
+  tarballs in the run's Hex cache (the host puts only Hex.pm-checked ones
+  there), read by `Compatibility.HexModules`. A module a macro defines, or
+  one of a dependency with no cached tarball, is unknown, and a probe of it
+  refuses. Residual risk: a module name two packages define. Never raises.
 
-  The residual risk is a module name two packages define: a user with the
-  other one, undeclared, would find the module. Never raises.
-
-  `fetch/4` runs before the judge (`NccWorker.Portability.run/3`), only
-  when a probe this index decides was traced: it downloads the latest
-  release of every declared-absent dependency the run's Hex cache lacks,
-  with Hex itself (`mix hex.package fetch`, which checks it against the
-  signed registry), bounded in count and in time by the BEAM. What it
-  downloads is a run's miss like any other: the host checks it against
-  Hex.pm before it promotes it (`NccWorker.HexCache`). A failed, partial or
-  killed fetch leaves those modules unknown, so their probes are no
-  declared-absent ones. Since S10 such a probe is a `probe` compile input
-  with no known definer (`NccWorker.Portability.Probes`), which client 0.10
-  checks against the user's deps' own sources; a verdict a refusal of such
-  a probe still decides says nothing about the package and is a transient
-  could-not-judge, which the portal retries
-  (`NccWorker.Portability.settle_declared/1`, coverage drop 2026-11-22,
-  F7). `NCC_DECLARED_FETCH=0` turns the
-  download off (the ncc_worker test helper sets it: fixtures judge from the
-  Hex cache they lay out themselves).
+  `fetch/4` runs before the judge, only when a probe this index decides was
+  traced. It downloads missing declared-absent dependencies with
+  `mix hex.package fetch` (checked against the signed registry), bounded in
+  count and time; the host checks them against Hex.pm again before promotion
+  (`NccWorker.HexCache`). A failed fetch leaves those modules unknown: their
+  probes are `probe` compile inputs the client checks against the user's own
+  deps, and a verdict such a refusal still decides is a transient
+  could-not-judge the portal retries (`NccWorker.Portability.settle_declared/1`).
+  `NCC_DECLARED_FETCH=0` turns the download off (the test helper sets it).
   """
 
   alias NccWorker.Portability.{Context, HexFiles}
@@ -152,20 +138,9 @@ defmodule NccWorker.Portability.Declared do
       required_apps: %{}
     }
 
-  # Stream S15: the packages a declared-absent dependency D requires (a
-  # non-optional requirement of one of D's cached tarballs, newest
-  # @max_versions) that the build lacks too, each with D's declarers
-  # (`required_declarers`) and the application the requirement names
-  # (`required_apps`), and their modules past the review gate (`gate?/3`, the
-  # package's own tarballs, that application), by package
-  # (`required_gated`): websock_adapter declares plug_cowboy, which requires
-  # cowboy, whose cowboy_websocket websock_adapter probes. A user who has
-  # such a package but not D has the build's closure, so it is no
-  # declared-absent one and the record path does not hold it; as
-  # env_index/2's, it only marks a module probe item `declared`, which
-  # client 0.10 decides by the release index: a user with the package, or
-  # with any other dependency whose locked release defines the module, is
-  # not served the build.
+  # A user with a package D requires but not D itself has the build's closure,
+  # so these only mark a probe `declared`, which the client decides by the
+  # release index (websock_adapter -> plug_cowboy -> cowboy_websocket).
   defp required_index(home, declared, present) do
     required =
       for {req, member} <- declared,
@@ -192,8 +167,6 @@ defmodule NccWorker.Portability.Declared do
     {Map.new(gated, fn {m, ns} -> {m, Enum.sort(ns)} end), declarers, apps}
   end
 
-  # The non-optional `hexpm` requirements of package `name`'s cached
-  # tarballs, newest @max_versions, each package once.
   # sobelow_skip ["Traversal.FileModule"]
   defp required_of(home, name) when is_binary(home) do
     dir = Path.join([home, "packages", "hexpm"])
@@ -215,14 +188,9 @@ defmodule NccWorker.Portability.Declared do
 
   defp required_of(_home, _name), do: []
 
-  # Stream S12: the dependencies the members declare only for other envs
-  # (`env_only/1`) that the build lacks, each with its declarers
-  # (`env_declarers`), and their modules past the review gate (`gate?/3`, D's
-  # own tarballs, the application its name), by package (`env_gated`). Hex
-  # lists no requirement for them, so they are no declared-absent ones: Mix
-  # never makes one a child of its declarer in a prod compile, which is what
-  # the record path needs. They only mark a module probe item `declared`,
-  # which client 0.10 decides by the release index.
+  # Mix never makes an env-only dependency a child of its declarer in a prod
+  # compile, so these are no declared-absent ones: they only mark a probe
+  # `declared`, which the client decides by the release index.
   defp env_index(%Context{deps: deps, hex: {home, _releases}} = ctx, present) do
     declared =
       for {member, _dep} <- deps,
@@ -381,8 +349,6 @@ defmodule NccWorker.Portability.Declared do
 
   defp namespace?(_module, _facts, _app), do: false
 
-  # The proper prefixes of an Elixir module's name, `Elixir.A` and
-  # `Elixir.A.B` for `Elixir.A.B.C`.
   defp prefixes("Elixir." <> rest) do
     parts = String.split(rest, ".")
     for n <- 1..(length(parts) - 1)//1, do: "Elixir." <> Enum.join(Enum.take(parts, n), ".")
@@ -438,9 +404,6 @@ defmodule NccWorker.Portability.Declared do
 
     first = Enum.reject(optional ++ env_only_names(home, releases), &cached?(home, &1))
 
-    # Stream S15: then what those dependencies require (`required_index/3`),
-    # read from their tarballs as the first round left the cache. A second
-    # round that fails leaves those packages unknown.
     with {:ok, got} <- fetch_round(first, fun, home, env) do
       second =
         for name <- optional,
@@ -473,14 +436,9 @@ defmodule NccWorker.Portability.Declared do
   end
 
   @doc false
-  # The `mix run` script that fetches `names`, one Hex task per name into
-  # its own dir under `out`, and reports each: `NCC_FETCH ok <name> <file>`
-  # or `NCC_FETCH error <name> <kind>`. Names match `@name`, so no quoting
-  # can break out. A name whose fetch failed is fetched once more, a second
-  # later, into an emptied dir (coverage drop 2026-11-22, F7): the first
-  # `hex.package` task of the VM starts Hex's update check, whose answer
-  # can crash `Hex.Registry.Server` after the task closed the registry, and
-  # a fetch in flight then exits `:noproc`. The second try reports.
+  # Names match `@name`, so no quoting can break out. A failed fetch is
+  # retried once: Hex's update check can crash `Hex.Registry.Server` and exit
+  # a fetch in flight with `:noproc`.
   @spec fetch_script([String.t()], String.t()) :: String.t()
   def fetch_script(names, out) do
     true = Enum.all?(names, &Regex.match?(@name, &1))
@@ -552,9 +510,8 @@ defmodule NccWorker.Portability.Declared do
   end
 
   @doc false
-  # The names `output` reports fetched, each with a tarball named
-  # `<name>-<version>.tar` in its own dir under `out`, copied into `home`'s
-  # Hex cache; every other requested name failed.
+  # Only a name the script reports fetched, with its tarball, reaches `home`:
+  # Hex verified it against the signed registry.
   @spec collect(String.t(), [String.t()], String.t(), String.t()) :: %{
           fetched: [String.t()],
           failed: [String.t()]
@@ -585,10 +542,8 @@ defmodule NccWorker.Portability.Declared do
   end
 
   @doc false
-  # Runs `cmd` with `args` and `env` in `cd`, its output in one binary, for
-  # at most `timeout_ms`: past it the OS process is killed
-  # (`NccWorker.OsKill`) and `{:error, :timeout, output_so_far}` returned.
-  # The deadline is the BEAM's own, not timeout(1)'s.
+  # The deadline is the BEAM's own, not timeout(1)'s: past it the OS process
+  # is killed.
   @spec run_bounded(
           String.t(),
           [String.t()],
@@ -700,8 +655,6 @@ defmodule NccWorker.Portability.Declared do
   defp props(props) when is_map(props), do: Map.to_list(props)
   defp props(_props), do: []
 
-  # The union of what the cached tarballs of package `name` define, newest
-  # @max_versions first: their modules, protocols and implementations.
   # sobelow_skip ["Traversal.FileModule"]
   defp facts_of(home, name) when is_binary(home) do
     dir = Path.join([home, "packages", "hexpm"])
@@ -725,7 +678,6 @@ defmodule NccWorker.Portability.Declared do
   defp union_facts(facts, acc),
     do: Map.new(acc, fn {key, list} -> {key, Enum.uniq(list ++ Map.fetch!(facts, key))} end)
 
-  # `{version, path}` of a cached tarball of package `name`.
   defp release_of(file, name, dir) do
     case Regex.run(@tarball, file) do
       [_, ^name, version] -> [{version, Path.join(dir, file)}]
@@ -749,8 +701,7 @@ defmodule NccWorker.Portability.Declared do
     _ -> @no_facts
   end
 
-  # A cached tarball's bytes, at most one past the tarball cap (which the
-  # readers then refuse), or nil.
+  # One byte past the tarball cap at most, so the readers refuse it.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_tarball(path) do
     max = Compatibility.StaticPriv.max_tarball_bytes()

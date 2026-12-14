@@ -20,9 +20,8 @@ defmodule Portal.Builders.Leases do
   @domain Portal.Builders
   @leased_silence_minutes 10
   @uploading_silence_minutes 60
-  # The build's own 2 h wall clock, the agent's 30 minutes for `docker pull`
-  # (`NccAgent.Docker`) and 30 minutes of slack: a lease held longer than
-  # this while still `leased` is a hung attempt however it heartbeats.
+  # 2 h build + 30 min `docker pull` + 30 min slack: held longer while still
+  # `leased` is a hung attempt, however it heartbeats.
   @lease_ceiling_minutes 180
   @log_tail_bytes 4096
   @phases ~w(pulling building uploading)
@@ -156,8 +155,7 @@ defmodule Portal.Builders.Leases do
   """
   @spec claim_or_wait(Builder.t(), non_neg_integer(), String.t()) :: {:ok, Lease.t()} | :none
   def claim_or_wait(builder, timeout_ms, arch \\ "x86_64") do
-    # Subscribed before the first claim, so a lease queued between the two is
-    # either claimed outright or wakes the wait.
+    # Subscribe before the claim so a lease queued in between wakes the wait.
     subscribe()
 
     try do
@@ -238,8 +236,7 @@ defmodule Portal.Builders.Leases do
     {:error, :update_failed}
   end
 
-  # A tail cut mid-character loses the partial bytes, so the column only ever
-  # holds valid UTF-8.
+  # Drop a partial leading character so the column holds valid UTF-8.
   defp tail(log) do
     size = byte_size(log)
 
@@ -278,14 +275,10 @@ defmodule Portal.Builders.Leases do
     end
   end
 
-  # `opts[:error_log]`: the tail of the runner log the agent sent with a
-  # failing exit, stored on the request when the lease fails; the heartbeat's
-  # 4 KiB `log_tail` otherwise.
   def complete(%Lease{attempt: attempt, max_attempts: max} = lease, exit_code, opts) do
     reason = "worker/runner exit #{exit_code}"
 
     if attempt < max do
-      # `attempt` is kept: the claim incremented it.
       with {:ok, lease} <- end_attempt(lease, requeue_set(reason)) do
         notify_queued(lease)
         {:ok, :requeued, lease}
@@ -471,10 +464,7 @@ defmodule Portal.Builders.Leases do
     end)
   end
 
-  # The `Portal.Workers.Build` args that ask for the scope
-  # `Build.scope_args/3` turned into the lease's `mode` and `systems_filter`
-  # (`Portal.Workers.RemoteBuild`); `Build` checks it again against the
-  # latest run, as it does for every scoped job.
+  # Turn the lease's `mode`/`systems_filter` back into `Build` scope args.
   defp scope_args(%{"mode" => "argus_only"}), do: %{scope: "argus_only"}
 
   defp scope_args(%{"systems_filter" => [_ | _] = systems}),
@@ -613,9 +603,8 @@ defmodule Portal.Builders.Leases do
     |> Ash.read!(domain: @domain)
   end
 
-  # Every state change after the claim: one `UPDATE ... WHERE id AND <the
-  # state the caller saw>`, so a transition never lands on a lease that has
-  # moved on since it was read. `{:error, :stale}` when nothing matched.
+  # Guarded on the state the caller saw, so a transition never lands on a
+  # lease that has moved on.
   defp transition(id, guard, updates) do
     query =
       Enum.reduce(guard, from(l in "builder_leases", where: l.id == type(^id, Ecto.UUID)), fn

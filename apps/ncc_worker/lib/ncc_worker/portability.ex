@@ -1,177 +1,52 @@
 defmodule NccWorker.Portability do
   @moduledoc """
-  The compile-time half of the precompiled portability verdict (spec R1-R4),
-  in phase P1: it only adds refusals. `run/3` runs the traced judge compile
-  (`NccWorker.Tracer`) and `judge/5` reads its `NccWorker.Tracer.Report`;
-  callers AND the verdict with rule 1 (`NccWorker.BuildSelection.portable?/4`),
-  which stays unchanged.
+  The compile-time half of the precompiled portability verdict (spec R1-R4). It only adds
+  refusals: callers AND it with rule 1 (`NccWorker.BuildSelection.portable?/4`). `run/3` runs
+  the traced judge compile (`NccWorker.Tracer`); `judge/5` reads its `NccWorker.Tracer.Report`.
 
   Order, first failure wins:
 
-    1. an incomplete trace: any `Report` problem, a missing or failed start,
-       closure, stats or end, `unjudged > 0`, any event `Events.decide/4`
-       could not judge, wherever it is attributed, or a closure dependency
-       whose `ebin`/`priv` no longer match the digest taken when its window
-       closed (`built_check:`, on unless turned off and always in `run/3`;
-       no digest then, none now, no build dir or no time left in the
-       recompute budget is a mismatch too);
-    1b. a declassified closure dependency built by another manager than its
-       tarball's `build_tools` give (item 1, `judge/5`'s `declassified:`, "manager mismatch");
-    1c. a closure dependency whose source tree was not its verified Hex
-       tarball's before the compile (item 5e, `Trees`, `judge/5`'s `trees:`,
-       "dependency tree differs from its tarball"); a file or listing the
-       compile read that changed after that check is could-not-judge (1);
+    1. an incomplete trace: any `Report` problem, a missing or failed start, closure, stats
+       or end, an unjudged event, or a closure dependency whose `ebin`/`priv` no longer match
+       the digest taken when its window closed (fails closed);
+    1b. a declassified closure dependency built by another manager than its tarball gives;
+    1c. a closure dependency whose source tree was not its verified Hex tarball's before the
+       compile;
     2. a refusal outside every window (it counts against everything);
     3. a refusal in the package's window (R1, R4 through `Events`);
-    4. the package's window broken (missing, lowered depth, failed
-       integrity, no sentinel);
-    5. R2 on the package's `ebin` (`BuildRoot`), where a bare source path
-       also refuses when the module that holds it runs programs
-       (`BuildRoot.program_source_paths/3`);
+    4. the package's window broken (missing, lowered depth, failed integrity, no sentinel);
+    5. R2 on the package's `ebin` (`BuildRoot`);
     6. the rebar3 rules on the package (`Rebar`);
-    7. host taint of a closure dependency (R3), the first in compile order:
-       its window broken or without a sentinel, a refusal in its window (but
-       a reviewed guarded-module probe whose modules the package's compile
-       could not see, `Guarded`, never in a firmware target's or host-native
-       verdict), a compile-time call into a natively built dependency in its
-       window (`native_calls`), R2, the rebar3 static rules or rebar3 trace
-       coverage.
+    7. host taint of a closure dependency (R3), the first in compile order: its window
+       broken, a refusal in it, a compile-time call into a natively built dependency, R2,
+       or the rebar3 rules.
 
-  A read in a natively built dependency's `ebin` (`Events`'
-  `native_beam_reads`) is settled before steps 3 and 7: allowed when that
-  dependency is clean and the read came after its window, otherwise the
-  refusal of the window it fell in (`beam_reads/5`, judge revision 15).
-  So is a closure dependency's own compile reading a file in its own source
-  `priv` through Mix's link (`Events`' `own_priv_reads`): allowed when that
-  dependency's source tree is exactly its verified tarball's after the
-  compile and holds the file, otherwise the refusal of its window
-  (`own_priv_reads/2`, judge revision 23), in a firmware target's trace too,
-  where a read in a window the native build tool ran in always refuses.
-  And so is a Mix alias of a closure dependency's own project copying a
-  file of its own source tree onto another (`Events`' `own_tree_copies`,
-  phoenix's `copy_core_components/1`): allowed when its verified tarball
-  holds both files with the same bytes and the tree is still exactly that
-  tarball's after the compile, otherwise the refusal of its window
-  (`own_tree_copies/2`, judge revision 27).
+  Steps 1, 4, an unreadable `ebin` and the package's own rebar3 coverage are "portability
+  could not be judged" (details in `observations["problems"]`); everything else is a
+  refusal with its own reason.
 
-  A job sent `foreign_priv: true` (`NCC_INPUT.judge.foreign_priv`) opens the
-  foreign priv gate when its four conditions hold (`ForeignPriv.gate/3`):
-  kino's reviewed `Kino.JS` writes into its build `priv/assets/<d>` are
-  observed (`Events`), settled per window (`ForeignPriv.settle/2`: a failure
-  is that window's refusal), and the settled directories are left out of
-  kino's built check. A pass then carries `foreign_priv`, the package's own
-  settled archives, and `foreign_priv_rule`; `trace_stats["foreign_priv"]`
-  records `"on"` or `"off"`. Without the flag nothing here changes.
+  Only the package's closure counts (`Context.closure_of/2`), so a verdict never passes or
+  fails on another package's refusal. An unjudged event or an integrity refusal is never
+  dropped. `erlang:load_nif/2` is not call-traceable, so mapped native libraries are checked
+  from `/proc/self/maps` snapshots (`MappedLibs`); no maps is could-not-judge unless
+  `NCC_TRACE_ALLOW_NO_NIF_CHECK=1` (tests on macOS only, never the worker).
 
-  A job sent `native_side: true` (`NCC_INPUT.judge.native_side`, toolchain
-  judge only) sets a natively built closure dependency's native side apart
-  from its beams. In a closure dependency's window, never the package's,
-  the reviewed native build tool's own activity (elixir_make's compiler and
-  cc_precompiler, its precompiler, each the Hex package of its name in a
-  reviewed version: their host reads, `make`, the download, their cache
-  dir, `priv`) is a `native_build` observation instead of a refusal or an
-  input, as in a firmware target's trace; an integrity call
-  and a write to the env or the application env from their frame refuse
-  as there, and a package fun they run is the dependency's own. Such a
-  dependency is clean only when its beams are shown to be its sources'
-  alone (`side_problem/3`): it is on the native list, Mix built it, no closure NIF was mapped by its
-  window's close, its tree is exactly its verified tarball's, every beam in
-  its ebin compiled from that tree and every checksum file the tool
-  evaluates a literal map; else that is its taint (`native build not set
-  apart: `), and then every beam in the package's own ebin must have
-  compiled from the package's own sources too. A dependent's reads of its beams follow revision 15's rule,
-  a library of OTP's own (a download's `crypto`) mapped in its window
-  allowed, and a read of any other file in its ebin refuses. Every call
-  into it and every read of its `priv` still refuse. `trace_stats` records
-  `"native_side"`, `"on"` or `"off"`, on the toolchain judge, and the flag
-  adds two to the judge revision the build records (`judge_revision/1`).
+  Job flags in `NCC_INPUT.judge` (`foreign_priv`, `native_side`, `relocate`, `differential`,
+  `makefile_rule2`) each open one reviewed exception, settled by its own module
+  (`ForeignPriv`, `Relocate`, `Differential`, ...); without a flag nothing changes. Holds
+  (`PrivRepro`, `Differential`, `GuardedProof`) make a would-be pass could-not-judge until
+  `run/3` settles it with a second build. Verdicts record which flags applied in
+  `trace_stats`.
 
-  A pass also carries `native_clean` (design S24 A2), and
-  `trace_stats["native_clean"]` says how it was judged: `true` only when
-  the package under test is natively built in the trace, is a reviewed
-  native release (`ReviewedNative`, pinned by its outer checksum; general
-  A2 is parked) with exactly its reviewed closure, its mix.exs module the
-  one Mix compiled, no package code having changed Mix or the compiler,
-  defined a module twice or under a reserved name, loaded a module from
-  outside the closure's ebins or left code to run before its window closed
-  (and no `foreign_loads`, Mix's state table the one patterned, no compiler
-  hook, package process or telemetry handler at a window open or close up
-  to it), and nothing in the
-  trace leaves room for a native step of its own (`native_clean_problem/4`:
-  rule 2 and `native_side` on, its manager mix or rebar3 as its verified
-  tarball gives, no reviewed rebar3 hook of its own, no `native_build`
-  observation or mapped library of its own, no `mix_project_paths`
-  observation of its own or made in its own window (fix round 1), every
-  beam from its own sources, its tree its tarball's before (`Context`'s
-  `native_trees`) and after the compile). `NccWorker.BuildSelection`
-  then leaves its native heuristics to the trace. A verdict that is no
-  pass once every hold settled loses it (`settle_native_clean/1`).
+  A pass carries `compile_env` (closure config reads, `ConfigReads`), `compile_inputs`
+  (`CompileInputs`), `built_priv` and, when the trace proves no native step ran for a
+  reviewed native release, `native_clean`. Any verdict that is no pass once every hold
+  settled loses `native_clean`.
 
-  Likewise `trace_stats["relocate"]` on every toolchain verdict: `"off"`
-  without `relocate: true` (`NCC_INPUT.judge.relocate`), `"on"` with it
-  when nothing was held, and otherwise what `NccWorker.Portability.Relocate`
-  decided (`"relocated"`, `"dependencies"`, `"refused: <why>"`), so a row
-  shows which way it was judged (the umbrella re-review's Q3).
+  Every change to what the judge accepts bumps `@judge_revision`.
 
-  A job sent `differential: true` (`NCC_INPUT.judge.differential`) has a
-  read of a value the worker can change (the scheduler count and HOME
-  anywhere, the plain arguments outside every window) observed as
-  `varied_reads` instead of refused (`Events`); a verdict that would pass
-  with any is held as could-not-judge (`Differential.hold/2`), and only
-  `run/3` passes it, after two variant builds of the closure with those
-  values at either end of their domain wrote the same app
-  (`Differential.settle/6`); otherwise it refuses with the read's own
-  refusal and what differed. A verdict `PrivRepro` holds as well is
-  could-not-judge. Without the flag nothing here changes, and no judge
-  revision does either.
-
-  The package's own compile writing into its own build `priv`, and the
-  probes `File.mkdir_p/1` makes of the directories above it (`Events`'
-  `priv_writes` and `priv_probes`, judge revision 21), refuse nothing here,
-  but a verdict that would pass with any of them is held as could-not-judge
-  (`PrivRepro.hold/2`): only `run/3` passes it, after a second traced build
-  wrote the same `priv` (`PrivRepro.settle/6`). Then the verdict carries
-  `built_priv`, the files the package's own compile wrote there, relative
-  to `priv`; every other pass carries `[]`. In a dependency's window, and in
-  a firmware target's trace, they refuse as they always did.
-
-  Compile-time config reads (R5) and Elixir-version reads are judged over the
-  package's whole closure (`ConfigReads`, `ElixirVersion`): their refusals
-  belong to the window they fell in, so in a dependency's window they taint
-  it (step 7), and their problems (a toolchain read no reviewed list covers,
-  no config snapshot, no Elixir version) make the trace incomplete (step
-  1). A passing verdict carries `compile_env`, the closure's config reads
-  as manifest items valued from the trace's config snapshot; every other
-  verdict has it nil. It also carries `compile_inputs`, the closure's
-  compile-time environment reads and the config reads a client must check
-  itself (`CompileInputs`); every other verdict has it nil.
-
-  Steps 1, 4, an `ebin` R2 cannot read (for the package or any closure
-  dependency) and the package's own rebar3 coverage are "portability could
-  not be judged"; the details go to `observations["problems"]`. Everything
-  else is a refusal with its own reason. Native taint is the
-  `native_closure` channel in the package's window (`Events`).
-
-  `erlang:load_nif/2` is not call-traceable, so native libraries a compile
-  maps are checked from the tracer's `/proc/self/maps` snapshots instead
-  (`MappedLibs`): a new library outside the OTP root, the Elixir install and
-  the closure's native dependencies refuses for the window it first shows
-  up in (outside every window when it first shows at the end), and no maps
-  is could-not-judge (waived only by `NCC_TRACE_ALLOW_NO_NIF_CHECK=1`, which
-  the ncc_worker test helper sets on macOS and the worker never sets;
-  `judge/5` also takes `nif_waiver:`).
-
-  Only the package's closure counts, so a verdict cannot pass on another
-  package's refusal: events, child traces and refusals of an app outside
-  `Context.closure_of/2` of the package are dropped, and so is a stray child trace (`unknown`, an
-  elixir_make `erl -eval` sub-VM: the spawn is itself traced in the Mix VM).
-  An unjudged event is never dropped. Events in a native-pattern quiet
-  interval are the tracer's own loading of a native dependency: dropped too,
-  except an unjudged one or an integrity refusal, which count as outside
-  every window.
-
-  Never raises: anything unexpected is "portability could not be judged",
-  which publishes nothing and changes no status.
+  Never raises: anything unexpected is "portability could not be judged", which publishes
+  nothing and changes no status.
   """
 
   alias Compatibility.{Elf, NifOrigin}
@@ -248,12 +123,9 @@ defmodule NccWorker.Portability do
     "varied_reads" => 50,
     "probe_inputs" => 64
   }
-  # B1: a native tool's own `system_info` reads that pick the archive in a
-  # host-native build (rustler_precompiled's target and NIF version,
-  # cc_precompiler's target, elixir_make's NIF version). Each stays set
-  # apart (`native_build`), marked with its key, and is recorded as a
-  # `system_info` compile input valued with what the compile's VM returned
-  # (the tracer's start line), which a client compares exactly.
+  # A native tool's `system_info` reads that pick a host-native archive. Each is recorded as a
+  # `system_info` compile input, valued from the tracer's start line, which a client compares
+  # exactly.
   @selection_keys Compatibility.CompileInputs.system_info_keys()
   @max_refusals 100
   @max_problems 20
@@ -263,234 +135,15 @@ defmodule NccWorker.Portability do
   @built_budget_ms 5 * 60 * 1000
   @digest_timeout_ms 60_000
 
-  # The judge's revision (precompiled judge refinements spec, principle 4):
-  # bumped by every change to what the judge accepts, written into each
-  # toolchain build's `judge_revision`, and what the portal reopens skipped
-  # rows by (`Portal.Catalog`, `@judge_reopen`). Never key anything on
-  # reason text instead. 3: compile-time env reads and config values the
-  # snapshot cannot give are recorded inputs, not refusals (bumped by two
-  # while `makefile_rule2` exists). 5: rebar3's own log and colour config
-  # reads are dropped, a baked source path refuses only in a module that
-  # runs programs, installed OTP code may call into a module the trace
-  # loaded when its `.app` lists that module's application, and a
-  # dependency's `rebar.config.script` is judged by its reads and result
-  # (bumped by two while `makefile_rule2` exists). 7: rule 2's text checks
-  # match whole tool names, a rebar3 parent's script overrides come from its
-  # `mix.rebar.config`, rebar3 hooks count only on compile commands and
-  # `platform_define` is judged per branch, a `rebar3_hex` plugin from Hex is
-  # let through, a mix.exs read of a path the verified tarball lacks is the
-  # tree check's, a literal Version comparison in mix.exs is judged over the
-  # minor series, and a source directory held only by `__mix_recompile__?/0`
-  # is observed (bumped by two while `makefile_rule2` exists). 9: quic's
-  # reviewed `build_nif.sh` compile hook is let through (`Rebar.reviewed_hooks/0`),
-  # a `platform_define` regex the OTP major does not decide is a compile input
-  # rather than a refusal, and rule 2 leaves the package's own name out of
-  # its native-tool grep and counts its target reads only where they can run
-  # at compile time (`NccWorker.TargetScan`), and no longer refuses a
-  # mention of Nerves in the sources (bumped by two while `makefile_rule2`
-  # exists). 11: the tracer's final sentinel accepts Mix's reload of a
-  # natively built dependency's consolidated protocol, and toolshed 0.5.0's
-  # reviewed `System.version/0` read is let through
-  # (`ElixirVersion.reviewed_apps/2`) (bumped by two while `makefile_rule2`
-  # exists). 13: a compile-time read of the byte order
-  # (`:erlang.system_info(:endian)`, `System.endianness/0`; nx and every
-  # package with nx in its closure) is an `endian` compile input the client
-  # compares, valued from the tracer's start line, instead of a host read
-  # (bumped by two while `makefile_rule2` exists). 15: a read in a natively
-  # built dependency's `ebin` (Elixir 1.20's type checker reading a remote
-  # module's beam) is allowed when that dependency's own compile is clean,
-  # Mix built it, no native code ran in it and its tree is still its
-  # tarball's (`beam_reads/5`), and rule 2 leaves out of the package's own
-  # native-tool grep a tool its `mix.exs` names only as an optional
-  # dependency (rustler_precompiled's `{:rustler, ..., optional: true}`,
-  # `NccWorker.BuildCache.dep_target_agnostic_rule2?/4`), and a dependency
-  # whose compile calls a natively built dependency (`native_calls`) is
-  # tainted (bumped by two while `makefile_rule2` exists). 17: a
-  # compile-time read of the OS type (`:os.type/0`,
-  # `system_info(os_type)`; kino's `Kino.JS.__before_compile__/1` through
-  # `File.rm_rf!/1`) is an `os_type` compile input the client compares,
-  # valued from the tracer's start line, instead of a host read (bumped by
-  # two while `makefile_rule2` exists). 19: a package fun Mix runs as an
-  # alias that tail-calls `System.put_env/2` (circuits_i2c's
-  # `compile: [&set_make_env/1, "compile"]`) is traced as the package's
-  # write, a write with no source file of its own has recorded inputs when
-  # every earlier read in its VM is recorded, and a firmware target's trace
-  # is judged for its compile inputs (`target_inputs/3`) (bumped by two
-  # while `makefile_rule2` exists). 21: the package's own compile may write
-  # into its own build `priv` (not a link to its sources), and
-  # `File.mkdir_p/1` may ask the directories above that `priv` whether they
-  # are directories (kino's `Kino.JS.__before_compile__/1`), when a second
-  # traced build at a build path that shares no directory with the first
-  # writes that `priv` the same (`PrivRepro`: byte for byte, or a tar
-  # archive whose members' times alone differ) and no file there holds one
-  # of R2's roots (`PrivRoots`); its files are the verdict's `built_priv`,
-  # which the static priv rules take without a tarball entry.
-  # Also 21: with `makefile_rule2`, a target read in a doc file of the
-  # package under test (fledex's README naming `MIX_TARGET`) no longer
-  # makes it natively built in the trace (`NativeBuild.split/4`), as it does
-  # not in the static rules, so Elixir 1.20's parallel checker reading the
-  # package's own protocol beam back from its ebin is allowed (bumped by two
-  # while `makefile_rule2` exists). 23: a closure dependency's own compile
-  # may read the bytes of a file in its own source `priv` through the link
-  # Mix made from its build `priv` (rustler's `Mix.Tasks.Rustler.New`
-  # embedding its templates), when that dependency's whole source tree is
-  # still exactly its verified tarball's after the compile and the tarball
-  # holds the file (`own_priv_reads/2`); a
-  # dependent reading it, a build `priv` of its own and a path that
-  # resolves out of the source `priv` keep their refusal (bumped by two
-  # while `makefile_rule2` exists). 25: a host-native build (only) lets
-  # through rustler_precompiled's normal path (tokenizers 0.5.2): the
-  # expander calling `Rustler.MACRO-__using__/2` for the tool's quote, once
-  # per tool macro before it in the same process, and the ram_file driver's
-  # port its `download_or_reuse_nif_file/2` opens to unpack the downloaded
-  # archive (`@reviewed_unpacks`), both in the package's own window only
-  # (`tool_events/2`), and the libraries the package's own priv library's
-  # `DT_NEEDED` makes the loader map with it from the C library's dir
-  # (`needed_libs/2`: glibc's `libdl.so.2` and `libpthread.so.0` for
-  # tokenizers' NIF); a read a package's variant fun tail-calls from the
-  # tool's `variant_suffix/2` is the package's (`@package_fun_frames`), and
-  # its own reads of the env that overrides its triple are inputs
-  # (`@tool_env_inputs`);
-  # firmware target and toolchain verdicts do not change (bumped by two
-  # while `makefile_rule2` exists). 27: a Mix alias of a closure
-  # dependency's own project, in the process Mix runs its tasks in, may copy
-  # a file of its own source tree onto another (and `File.cp/3` the
-  # source's mode onto it) when its verified tarball holds both with the
-  # same bytes and the tree is still exactly that tarball's after the
-  # compile (`own_tree_copies/2`): phoenix's `compile:
-  # [&copy_core_components/1, "compile"]`, which refused phoenix and every
-  # package with it in its closure (bumped by two while `makefile_rule2`
-  # exists). 29: a toolchain run asked for `deterministic: true` also
-  # builds the package's deterministic sibling (`NccWorker.Deterministic`):
-  # the closure's own traced compile with `ERL_COMPILER_OPTIONS=deterministic`
-  # at a build path of its own, judged by every rule here on the lock and
-  # tree snapshots the build was judged on, and kept only when it is the
-  # build but for what the option changes (`Compatibility.DeterministicBeams`);
-  # the build's own verdict does not change (bumped by two while
-  # `makefile_rule2` exists). 31: the type checker's `{elixir,
-  # ansi_enabled}` read from `Module.Types.Apply` is dropped in a window
-  # whose every nested-compile mark is `Module.create/3`, as in a window
-  # with none (`ConfigReads`, `@silent_marks`): postgrex 0.14 and 0.15's
-  # top-level `Postgrex.Types.define/3`, and postgrex_tc, agex and
-  # pg_secret; any other mark in the window keeps the read unjudged, and
-  # `Context.nested` keeps every mark of a window for it. Also 31: oban
-  # 2.15.4 and 2.16.1 to 2.22.1's compile-time `Config.new([])` (the
-  # `@conf_keys` of `Oban.Testing`) is let through: in oban's own window,
-  # for a reviewed release by its outer checksum whose tree is its verified
-  # tarball's, `Oban.Config.node_name/1`'s `:inet.gethostname/0`, that
-  # call's `udp_inet` port and `{kernel, inet_default_udp_options}` read,
-  # and `node_name/0`'s `os:env/0` read are dropped (`ReviewedHostReads`),
-  # so no `env_all` input is recorded; the `inet_default_udp_options` read
-  # anywhere else refuses as a host read (`ConfigReads`, `@host_reads`)
-  # (bumped by two while `makefile_rule2` exists). 33: a closure
-  # dependency's own loaded-now probe of Task (`function_exported/3`,
-  # `module_loaded/1`), outside its `mix.exs`, is the same answer when Mix
-  # builds it and the trace saw its own Erlang compile return `{:ok, _}`
-  # with a stale source earlier in its window (`Context.erlang_compiled/2`):
-  # Mix's `compile_entries/6` loads Task on that way, so every compile of
-  # the dependency from fresh sources has it loaded there
-  # (opentelemetry_process_propagator 0.4.0's `function_exported?(Task,
-  # :completed, 1)`, and its dependents); every other loaded-now probe
-  # refuses as before (`Probes`) (bumped by two while `makefile_rule2`
-  # exists). 35: an `os:type/0` read whose top frame is a closure
-  # dependency's `mix.exs` code (the read's caller is the user frame, its
-  # module one the file defines), on a line whose every `:os.type()`
-  # reaches the family alone and that calls nothing else
-  # (`MixExsSlice.os_family_line?/2`: the subject of an unguarded `case` on
-  # `_`, `{atom, _}` or `{_, _}` ending in a catch-all, a `match?/2` on such
-  # a tuple, a dropped `{var, _} =` or `{_, _} =`, so the tuple is never
-  # bound, returned, passed on or raised; no other call on the line, since
-  # a callee's tail call to `:os.type()` leaves the same frame, and no def
-  # head on it but a plain one, since a default argument runs at its own
-  # line; no require, import or other use in the file), is scope "family"
-  # (`Events`), so its build records the `os_type` item without the name:
-  # circuits_uart 1.7.0's `make_executable/0` and `make_error_message/0`
-  # (`{:win32, _} -> ...; _ -> ...`), on its firmware targets and in every
-  # dependent's host build; a pattern on the name (file_system 1.1.1's
-  # `{:unix, :darwin}`) keeps it (bumped by two while `makefile_rule2`
-  # exists). 37: a `System.version/0` read a closure dependency's module
-  # body makes itself (its `elixir_compiler_N` frame is the read's caller),
-  # in the Mix VM of a trace that loaded no other code under any module the
-  # Elixir install or OTP ships (but Mix's consolidation of its protocols),
-  # wrote nothing in the project's build path but a dependency's ebin and
-  # left no module-body beam in one, in a window where package code
-  # compiled nothing itself, no module under a foreign Env and loaded no
-  # module itself (nor did anything but the compiler load a module body),
-  # from a file Mix compiled in that window (by the trace's
-  # `elixir_compile` lines and its `.mix/compile.elixir`) and a tree that
-  # matched its verified tarball and still has the member's bytes, is
-  # marked `"invariant"` (`Events`) when every read on its line is
-  # the whole subject of a form that keeps the major and minor alone
-  # (`PatchInvariant.site/2`: `elem(Float.parse(v), 0)`,
-  # `Version.parse!(v).major`/`.minor`, a capture or a `case` on
-  # `Version.parse/1` that reads only those fields, a compare against a
-  # plain `"A.B"` literal), each run once per module body, with nothing
-  # that could rename `Version`, `Float` or Kernel's operators on the lines
-  # up to it (literal names in `alias`, `import`, `require`, `defmodule`
-  # and `defdelegate`); `ElixirVersion` then needs no comparison for it when the
-  # window has exactly as many reads at that file and line as the line
-  # holds, all with the same mark, and each form gives one value over the
-  # built minor: dialyxir 1.4.8's and 1.4.9's `project.ex:467`, mimic
-  # 2.5.0's `@elixir_version`, path_glob 0.2.0's `System.version() >=
-  # "1.11"`; spandex_datadog 1.4.0, version_tasks 0.12.0, serum 1.5.1 and
-  # croma 0.13.0 keep their refusal (bumped by two while `makefile_rule2`
-  # exists). 39 (S24, base of 39 to 42: `native_side` adds two, so every
-  # combination of the two flags is its own revision): a passing trace of
-  # a reviewed native release under test (`ReviewedNative`, pinned by
-  # outer checksum: file_system 0.1.5 to 1.1.1, zoneinfo 0.1.9) that shows
-  # no native step could have run unrecorded (`native_clean`: its reviewed
-  # closure, its mix.exs module the one Mix compiled, no package write to
-  # Mix's state (its table by name or id, or a call that gives the id) or
-  # Mix.ProjectStack, module defined twice, first loaded before its own
-  # app's window, in two builds or under a reserved name, load from outside
-  # the closure's ebins (S23's load recording) or deferred code (a timer, a
-  # handler, a telemetry handler, a replaced process state) before its
-  # window closed, no compiler option write that installed a hook and no
-  # window open or close up to then with a hook in force, a package process
-  # alive or a telemetry handler attached, no `foreign_loads` and Mix's
-  # state table the one patterned, mix or rebar3 as its verified tarball
-  # gives, no reviewed rebar3 hook, no
-  # `native_build` observation, mapped library or build-path read of its
-  # own or in its window, every beam from its own sources, its tree its
-  # tarball's before and after the compile) clears its native heuristics
-  # in the static rule; a tarball with no `build_tools` is held to the manager
-  # its root files give (`NativeBuild.manager/2`: dbus, eministat); a doc
-  # file, and with `native_side` an `.erl`/`.hrl` of a package with no
-  # transform, is skipped by its path before the size cap, and the
-  # package's own files are scanned up to 64 MiB in a bounded process
-  # (sheldon, geas, phosphor_live_view); `Mix.Project.manifest_path/0,1`
-  # and `consolidation_path/0,1` are traced as build-path reads; a read of
-  # Mix's state table whole (`:ets.tab2list/1`, `select`, `foldl`, ...),
-  # by name or id, is a target read; and
-  # file_system 0.1.5 to 1.1.1's `mix.exs` `:os.type()` read is dropped in
-  # a dependent's build, in file_system's own window only, when
-  # file_system is natively built, its tree is its tarball's before and
-  # after the compile, its mix.exs module is the one Mix compiled, Mix's
-  # alias runner is the frame right under `file_system/1`, and no package
-  # changed Mix or the compiler, compiled, loaded or left code to run before
-  # that window closed, as above (`ReviewedHostReads`), so the dependent
-  # records no `os_type` item; and oban's revision-31 drop holds only under
-  # the same rule and for reads whose stack starts in `Oban.Testing`'s own
-  # module body (a dependency's global compiler tracer, armed from a timer,
-  # can run `Config.new([])` in oban's window and stash the node name). 43
-  # (bumped by four while both flags exist, base of 43 to 46): the newest
-  # reviewed release of the reviewed probe sites is raised
-  # (`NccWorker.Portability.Probes`: phoenix_live_view 1.2.16's tag engine
-  # and `__global__?/3`, plug 1.20.5's `Plug.Builder`), so a build that
-  # locks one of them passes those sites; nothing else changes. A scoped
-  # revision (`Compatibility.Portability.scoped_judge_revisions/0`): the
-  # portal reopens only the skipped rows those sites refused, and the passes
-  # it makes can be revoked by revision alone.
+  # Bump on every change to what the judge accepts: each toolchain build records it, and the
+  # portal reopens skipped rows by it (`Portal.Catalog`). Never key anything on reason text.
+  # While the `makefile_rule2` and `native_side` flags exist, bump by four
+  # (`judge_revision/1`).
   @judge_revision 43
 
   @doc "The judge revision a toolchain build made with `opts` records."
-  # `NCC_INPUT.judge.makefile_rule2` adds one, so turning item 1 on
-  # re-judges every skipped row once without an image change, and
-  # `NCC_INPUT.judge.native_side` adds two as the trace applies it
-  # (`native_side?/1`: never with `target:`), so the four combinations are
-  # four revisions and a row judged without the side is never written at
-  # the revision of one judged with it. While both flags exist, the next
-  # refinement to ship bumps `@judge_revision` by four.
+  # `makefile_rule2` adds one and `native_side` adds two, so each flag combination is its own
+  # revision and a row judged without a flag never shares a revision with one judged with it.
   @spec judge_revision(keyword()) :: pos_integer()
   def judge_revision(opts \\ []),
     do:
@@ -617,35 +270,25 @@ defmodule NccWorker.Portability do
     |> put_transient()
   end
 
-  # `trace_stats["differential_flag"]`: `"on"` on every verdict a job sent
-  # `differential: true` was judged with, whatever came of it (the
-  # requeue's pilot check reads it); absent otherwise, a variant's own
-  # included.
+  # `"on"` on every verdict judged with `differential: true`, whatever its outcome: the
+  # requeue's pilot check reads it.
   defp put_differential_flag(verdict, opts) do
     if Keyword.get(opts, :differential) == true,
       do: put_stat(verdict, "differential_flag", "on"),
       else: verdict
   end
 
-  # The proof build's own trace dir, beside the first build's.
   defp guarded_opts(opts, project_dir) do
     trace_dir = Keyword.get_lazy(opts, :trace_dir, fn -> default_trace_dir(project_dir) end)
     Keyword.put(opts, :guarded_trace_dir, trace_dir <> "-guarded")
   end
 
   @doc false
-  # Public for tests (coverage drop 2026-11-22, F7). A declared-absent
-  # dependency the pre-judge fetch could not get holds no known module
-  # (`Declared`), so a probe of what may be its module refuses. When such a
-  # probe decides the verdict (its reason, the package's own or a closure
-  # dependency's taint, is a probe of a dependency outside the closure, not
-  # from a `mix.exs`, which refuses whatever is declared), the verdict says
-  # nothing about the package: it becomes the transient could-not-judge
-  # (`trace_stats["declared_unknown"]`, read by `put_transient/1`), which
-  # the portal retries, up to its cap, after which it stays skipped. A
-  # retry judges afresh and never passes on what this one did not know. A
-  # verdict another refusal decides, a pass, or a fetch that failed for
-  # nothing (or was off, `NCC_DECLARED_FETCH=0`) is left as it is.
+  # Public for tests. A declared-absent dependency the fetch could not get holds no known
+  # module, so a probe of it refuses. When such a probe decides the verdict, the verdict says
+  # nothing about the package: it becomes the transient could-not-judge, which the portal
+  # retries up to its cap. A retry judges afresh and never passes on what this one did not
+  # know.
   @spec settle_declared(verdict()) :: verdict()
   def settle_declared(%{status: :skip, reason: reason, observations: obs} = verdict)
       when is_binary(reason) do
@@ -691,9 +334,7 @@ defmodule NccWorker.Portability do
       not String.ends_with?(reason, " in mix.exs")
   end
 
-  # The digest the tracer takes of a build dir when its window closes, taken
-  # again now (`PrivRepro`: the first build must not change while the second
-  # one runs).
+  # Retaken now: the first build must not change while the second one runs (`PrivRepro`).
   defp build_digest(dir) when is_binary(dir) do
     case digest_now(dir, @digest_timeout_ms) do
       {:ok, digest, _files} -> {:ok, digest}
@@ -772,11 +413,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The container is swept before anything here reads what the compile will
-  # (the trees, the native split, the hook scripts): whatever an untraced
-  # step before it left running dies first, so nothing but the traced
-  # compile can change those files until `Tracer.run/3` sweeps again after
-  # it. A container that could not be shown clean runs no compile.
+  # Sweep the container first, so nothing but the traced compile can change the files read
+  # below. A container that cannot be shown clean runs no compile.
   defp traced_run(project_dir, package, opts, releases) do
     case Tracer.sweep(opts, :before) do
       :ok ->
@@ -793,8 +431,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # `fresh:` (a differential variant's build path, `Differential`): dirs that
-  # must still be empty once the container is swept; the first that is not.
+  # `fresh:` dirs must still be empty after the sweep; returns the first that is not.
   # sobelow_skip ["Traversal.FileModule"]
   defp not_fresh(paths) do
     Enum.find(paths, fn path -> File.ls(path) != {:ok, []} end)
@@ -826,13 +463,10 @@ defmodule NccWorker.Portability do
         Tracer.run(project_dir, [package], tracer_opts(opts, env, trace_dir, native))
       end)
 
-    # Read once here: the fetch below runs only when a probe `Declared`
-    # decides was traced (round 3, R2-5).
+    # Read once: the fetch below runs only when a probe `Declared` decides was traced.
     read = read_report(traced, trace_dir)
 
-    # After the traced compile, so nothing it fetches is seen by it: the
-    # modules of the dependencies the closure declares and lacks
-    # (`Declared`, round-2 ruling 1).
+    # After the traced compile, so the compile never sees what this fetches.
     fetch_opts =
       [relevant: declared_relevant?(read)] ++
         Enum.map(Keyword.take(opts, [:declared_fetch]), fn {_, fun} -> {:fetch, fun} end)
@@ -859,13 +493,11 @@ defmodule NccWorker.Portability do
           :moved_deps,
           :target,
           :roots,
-          # Stream S12: a firmware target's trace that records its inputs
-          # (`NccWorker.FirmwareInputs`) keeps the probes the builder
-          # answered "absent" as compile inputs.
+          # A firmware target that records its inputs keeps probes answered "absent" as inputs.
           :probe_inputs,
           :host_native,
           :foreign_priv,
-          # Fix round 2 (R1-1): `native_clean` needs it in `judge/5`.
+          # `native_clean` in `judge/5` needs it.
           :makefile_rule2,
           :native_side,
           :relocate,
@@ -898,17 +530,9 @@ defmodule NccWorker.Portability do
 
   defp declared_relevant?(nil), do: false
 
-  # Item 1 (behind `makefile_rule2: true`): the native list without the
-  # dependencies whose native build file Mix never runs, which the judge
-  # then holds to the manager the trace recorded (`declassified:`). The
-  # `build_tools` come from each dependency's tarball verified against the
-  # lock snapshot, never from `mix.lock` itself. `package:` is the package
-  # under test, whose doc files do not count (`NativeBuild.split/4`, judge
-  # revision 21), as in the static rules.
-  # `NativeBuild.split/4` reads an unlistable `deps/` as no dependencies at
-  # all; with the flag on that is a problem instead (fail closed), which
-  # `unsplit/2` turns into could-not-judge once the compile is over. `deps`
-  # is the dir the compile reads the dependencies from (`deps_path/2`).
+  # Behind `makefile_rule2`: the native list without the dependencies whose native build file
+  # Mix never runs. Their `build_tools` come from tarballs verified against the lock snapshot,
+  # never from `mix.lock`. With the flag on, an unlistable `deps/` fails closed (`unsplit/2`).
   # sobelow_skip ["Traversal.FileModule"]
   defp native_split(project_dir, deps, opts, releases, home) do
     cond do
@@ -934,12 +558,8 @@ defmodule NccWorker.Portability do
   defp makefile_rule2?(opts), do: Keyword.get(opts, :makefile_rule2) == true
 
   @doc false
-  # Public for tests. The sha256 of each reviewed rebar3 hook script
-  # (`Rebar.reviewed_hooks/0`) under the compile's deps dir (`deps_path/2`
-  # of `env`), taken before the compile, for the apps whose variable the
-  # compile's `env` and this VM's environment (which the compile inherits)
-  # both leave unset. A script that is not a regular file, or any set value,
-  # even an empty one, leaves the app out: its hook then counts.
+  # Public for tests. A hook script that is not a regular file, or whose variable is set (even
+  # empty), leaves the app out: its hook then counts.
   @spec hook_scripts(String.t(), [{String.t(), String.t() | nil}]) :: %{String.t() => String.t()}
   def hook_scripts(project_dir, env) do
     deps = deps_path(project_dir, env)
@@ -1026,13 +646,9 @@ defmodule NccWorker.Portability do
     _ -> nil
   end
 
-  # `run/3`'s trees: the caller's pre-compile snapshot (`trees:`, `:off` for
-  # none), else (no `trees:`, or `nil`, `first_tree_snapshot/3`'s "too late")
-  # one taken now, which is before any compile only when the build dir holds
-  # none of the closure's apps; otherwise nothing is checked and the verdict
-  # is could-not-judge (a snapshot after a compile would refuse what the
-  # compile itself wrote). An app native now is never checked, whatever the
-  # snapshot said: `Context.build/5` sets its tree apart (`native_trees`).
+  # A snapshot taken after a compile would refuse what the compile wrote, so with no
+  # pre-compile snapshot and closure apps already built, nothing is checked and the verdict is
+  # could-not-judge. Natively built apps are set apart (`native_trees`).
   defp trees(project_dir, deps, opts, env, releases, home, native) do
     case Keyword.get(opts, :trees) do
       trees when is_map(trees) ->
@@ -1057,9 +673,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The natively built apps a tree snapshot still checks (design S24): the
-  # package under test (`native_clean`) and every app of a
-  # dependency-scoped host-read review (`ReviewedHostReads`).
+  # Natively built apps a tree snapshot still checks: the package (`native_clean`) and the apps
+  # of dependency-scoped host-read reviews.
   defp keep(opts) do
     case Keyword.get(opts, :package) do
       package when is_binary(package) -> [package | ReviewedHostReads.dependency_apps()]
@@ -1067,10 +682,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The dir the compile's env names for the dependencies (`MIX_DEPS_PATH`,
-  # which a firmware target's build sets to `deps_<target>`), else the
-  # project's `deps/`: where its trees, native build files and hook scripts
-  # are read, as Mix reads them.
+  # `MIX_DEPS_PATH` (a firmware target sets `deps_<target>`), else `deps/`, as Mix reads it.
   defp deps_path(project_dir, env) do
     case env_value(env, "MIX_DEPS_PATH") do
       nil -> Path.join(project_dir, "deps")
@@ -1078,8 +690,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The build path the compile writes (`MIX_BUILD_PATH`), `nil` when the env
-  # names none: Mix's own default then depends on the env and target.
+  # `nil` when the env names no `MIX_BUILD_PATH`: Mix's default then depends on env and target.
   defp build_path(project_dir, env) do
     case env_value(env, "MIX_BUILD_PATH") do
       nil -> nil
@@ -1087,7 +698,6 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The locked apps the build dir the compile writes already holds an ebin of.
   # sobelow_skip ["Traversal.FileModule"]
   defp compiled_apps(project_dir, env, releases) do
     build =
@@ -1127,9 +737,8 @@ defmodule NccWorker.Portability do
     {System.monotonic_time(:millisecond) - started, result}
   end
 
-  # Short and stable, for `trace_stats` and for callers that tell a compile
-  # that left processes behind from one that merely failed. `Tracer.run/3`
-  # already turns exits 124 and 137 into `:timeout` and `:killed`.
+  # Stable short codes for `trace_stats`; `Tracer.run/3` already maps exits 124 and 137 to
+  # `:timeout` and `:killed`.
   defp tracer_error({:ok, 0}), do: nil
   defp tracer_error({:ok, status}) when is_integer(status), do: "exit_#{status}"
   defp tracer_error({:error, reason}) when is_atom(reason), do: Atom.to_string(reason)
@@ -1224,7 +833,6 @@ defmodule NccWorker.Portability do
   from) that build native code or read the target (spec R3 native taint).
   """
   @spec native_deps(String.t(), String.t() | nil) :: [String.t()]
-  # The run's own project dir.
   # sobelow_skip ["Traversal.FileModule"]
   def native_deps(project_dir, deps \\ nil) do
     deps = deps || Path.join(project_dir, "deps")
@@ -1393,9 +1001,7 @@ defmodule NccWorker.Portability do
       config: config,
       inputs:
         CompileInputs.build(decided, config.inputs ++ rebar_inputs, endian, os_type, input_opts),
-      # S10 fix round 1: the package's in-memory modules (`DefinedModules`).
       defined_modules: DefinedModules.of(ctx, report.ending),
-      # S10: the inputs with the waived probes, for a refused proof.
       fallback_inputs:
         waived &&
           CompileInputs.build(
@@ -1451,22 +1057,10 @@ defmodule NccWorker.Portability do
     }
   end
 
-  # A firmware target's trace (`target_inputs/3`) sets the native build
-  # tool's own activity apart, and `make` is no process the tracer follows:
-  # what the native build wrote, from inputs nobody records (its own reads
-  # of the environment, the Nerves system's headers), is no event, and
-  # both builds wrote the same, so binding the published beams to the
-  # trace's (`NccWorker.FirmwareInputs`) cannot tell. Nothing it wrote may
-  # reach the package's beams: every natively built closure dependency's
-  # source tree must still be exactly its verified tarball's after the
-  # compile (`tree_clean?/2`: no source generated there for the compile to
-  # read or compile, which the trees checked before it never covered), and
-  # every beam in the package's ebin compiled from a file in its source
-  # dir (`compiled_in?/2`: no module the native build put there).
-  #
-  # Stream S17: with the refusal, the dependencies whose trees are not
-  # their tarballs' (`native_causes/2`), every one of them and not only
-  # the first the text names.
+  # A firmware target's trace sets the native build tool apart and `make` is untraced, so
+  # nothing it wrote may reach the package's beams: every natively built closure dependency's
+  # tree must still be its verified tarball's, and every package beam must compile from its
+  # source dir. The refusal names every dependency whose tree differs (`native_causes/2`).
   defp native_output(ctx, scope) do
     native =
       scope |> Enum.filter(&(Context.dep?(ctx, &1) and ctx.deps[&1].native?)) |> Enum.sort()
@@ -1484,11 +1078,8 @@ defmodule NccWorker.Portability do
   def native_tree_reason(app),
     do: "natively built dependency's source tree is not its verified tarball's: #{app}"
 
-  # Stream S17: the releases whose trees refused (`native_output/2`), as
-  # `%{app, version}` from the run's lock, when every one is a locked Hex
-  # release of a dependency and no beam of the package's ebin is a foreign
-  # one: then the trees alone refused. The package's own tree is no
-  # dependency's release (review T2). Anything else is nil.
+  # The releases whose trees refused, when the trees alone refused: each a locked Hex release
+  # of a dependency and no foreign beam in the package's ebin. nil otherwise.
   defp native_causes(%Context{hex: {_home, releases}} = ctx, dirty) when is_map(releases) do
     own? = ctx.package in dirty
 
@@ -1523,7 +1114,6 @@ defmodule NccWorker.Portability do
       do: "beam not compiled from the package's own sources: #{Path.basename(beam)}"
   end
 
-  # The source a beam's compile info names: a regular file under `dest`.
   # sobelow_skip ["Traversal.FileModule"]
   defp compiled_in?(beam, dest) do
     with {:ok, {_module, [compile_info: info]}} <-
@@ -1536,8 +1126,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Item 5e: a closure dependency whose source tree was not its verified
-  # tarball's before the compile refuses, the first by app name.
+  # A closure dependency whose tree was not its verified tarball's before the compile refuses,
+  # the first by app name.
   defp tree_refusal(ctx, scope) do
     ctx.trees
     |> Enum.sort()
@@ -1550,11 +1140,8 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # Item 1: a closure dependency rule 2 took off the native list because its
-  # verified tarball's `build_tools` and its files say Mix runs mix or
-  # rebar3 must have been built by exactly that manager, as the trace's
-  # closure line records Mix's own answer. Another manager, or none recorded, refuses: its Makefile may
-  # have run.
+  # A dependency rule 2 took off the native list must have been built by exactly the manager
+  # its verified tarball gives. Another, or none recorded, refuses: its Makefile may have run.
   defp manager_mismatch(ctx, scope, declassified) do
     declassified
     |> Enum.sort()
@@ -1568,10 +1155,8 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # The byte order the traced compile ran with: the one every VM's start
-  # line names (the Mix VM's and each child's), else nil. A child VM runs on
-  # the same machine, so a disagreement or a missing value means the trace
-  # cannot say what a byte-order read returned.
+  # A child VM runs on the same machine, so disagreeing or missing start-line values mean the
+  # trace cannot say what a byte-order read returned.
   defp endian_of(%Report{start: start, children: children}) do
     values = [start | Enum.map(children || %{}, fn {_app, child} -> child.start end)]
 
@@ -1584,16 +1169,13 @@ defmodule NccWorker.Portability do
   defp endian_value(%{"endian" => endian}), do: endian
   defp endian_value(_start), do: nil
 
-  # A byte-order read the build cannot value is could-not-judge (step 1):
-  # `CompileInputs` would record it as `config_unrecorded`, a miss for every
-  # client, so the trace is the one at fault.
+  # An unvalued byte-order read is could-not-judge: as `config_unrecorded` it would be a miss
+  # for every client.
   defp endian_problems(decided, endian) do
     read? = Enum.any?(decided, &match?({_owner, {:observe, "endian_reads", _}}, &1))
     if read? and endian == nil, do: ["byte order read but not recorded by the tracer"], else: []
   end
 
-  # The OS type the traced compile ran with, `[family, name]`: the one every
-  # VM's start line names, else nil, as for the byte order.
   defp os_type_of(%Report{start: start, children: children}) do
     values = [start | Enum.map(children || %{}, fn {_app, child} -> child.start end)]
 
@@ -1612,9 +1194,6 @@ defmodule NccWorker.Portability do
   defp os_type_value(%{"os_type" => os_type}), do: os_type
   defp os_type_value(_start), do: nil
 
-  # B1: what each `system_info` key a downloader picks the archive by
-  # (`@selection_keys`) returned in the traced compile, the one every VM's
-  # start line names, else nil, as for the byte order.
   defp system_info_of(%Report{start: start, children: children}) do
     starts = [start | Enum.map(children || %{}, fn {_app, child} -> child.start end)]
 
@@ -1629,8 +1208,7 @@ defmodule NccWorker.Portability do
   defp start_value(%{} = start, key), do: start[key]
   defp start_value(_start, _key), do: nil
 
-  # A selection read the build cannot value is could-not-judge, as a byte
-  # order read is: its item would be `config_unrecorded`, a miss for all.
+  # An unvalued selection read is could-not-judge, as for the byte order.
   defp system_info_problems(decided, system_info) do
     for {_owner, {:observe, "native_build", %{"selection" => key}}} <- decided,
         not Compatibility.CompileInputs.system_info_value?(system_info[key]),
@@ -1643,20 +1221,16 @@ defmodule NccWorker.Portability do
     if read? and os_type == nil, do: ["OS type read but not recorded by the tracer"], else: []
   end
 
-  # A child VM keeps no Erlang compiler returns of the Mix VM's, and its
-  # module loads are not in the Mix VM's end line: no patch-invariant
-  # version mark there (`Context.forms_kept`, S23 review round 1, F3).
+  # A child VM has none of the Mix VM's compiler returns or module loads, so no patch-invariant
+  # version mark there.
   defp child_ctx(ctx), do: %{ctx | erlang_compiled: %{}, forms_kept: false}
 
   defp elixir_of(%Report{start: %{"elixir" => elixir}}) when is_binary(elixir), do: elixir
   defp elixir_of(_report), do: nil
 
-  # Every event as `{owner, decision}`: the Mix VM's by `Context.owner/2`,
-  # a closure dependency's child VM's by its app (child clocks do not align
-  # with the Mix VM's windows). One `MixExsSlice.analyse/1` per `mix.exs`.
-  # Each VM's events are decided with that VM's own ensure_loaded probes
-  # (`Context.ensured`): pids and times mean nothing in another VM. So only
-  # the Mix VM's keep its Erlang compiler's returns (`Context.erlang_compiled`).
+  # Child VM clocks do not align with the Mix VM's windows, so a child's events belong to its
+  # app. Each VM's events are decided with its own ensure_loaded probes: pids and times mean
+  # nothing in another VM.
   defp decide_all(report, ctx, scope, target_mode, side, table) do
     main = for event <- report.events, do: {Context.owner(ctx, event), event}
 
@@ -1687,27 +1261,22 @@ defmodule NccWorker.Portability do
           kept != nil,
           do: {kept, guarded_site(kept, event, vm_ctx)}
 
-    # Every refusal with the reviewed guarded site it came from, if any
-    # (`Guarded`, coverage drop 2026-11-22, F4), and every probe S10 records
-    # instead of refusing, by the refusal it replaces: F4 may waive it too,
-    # and a waived one needs no input (`waived_inputs/2`).
+    # Each refusal with its reviewed guarded site, if any, and each recorded probe by the
+    # refusal it replaces: a waiver may cover it, and a waived one needs no input.
     tags =
       for {{owner, decision}, site} <- decided,
           reason = tag_reason(decision),
           reason != nil,
           do: {owner, reason, site}
 
-    # The apps whose reviewed reads were dropped (`trace_stats["reviewed_host_reads"]`).
     dropped =
       for {owner, event} <- main,
           ReviewedHostReads.reviewed?(owner, event, reviewed, ctx),
           uniq: true,
           do: owner
 
-    # S24 fix round 1 (B2c): a Mix state read in the package's own window
-    # of the Mix VM, whoever's frame made it (`Context.owner/2` gives one
-    # made from a closure dependency's `mix.exs` helper to that dependency,
-    # or drops it out of the closure), counts for `native_clean`.
+    # A Mix state read in the package's own window counts for `native_clean`, whoever's frame
+    # made it.
     window_paths? =
       Enum.any?(main, fn {_owner, event} ->
         event["channel"] == "mix_state" and Context.window_of(ctx, event["ts"]) == ctx.package
@@ -1717,38 +1286,12 @@ defmodule NccWorker.Portability do
      %{reviewed: Enum.sort(dropped), window_paths?: window_paths?}}
   end
 
-  # S24 fix round 2 (review R1-I1) and round 3: when package code (not our
-  # own wrapper) in the Mix VM wrote Mix's state (its project cache, where
-  # Mix finds a project module before it compiles a mix.exs, or its table,
-  # or reached the table's id), started a nested compile, or loaded a module
-  # itself (S23's load recording, `module_compile` with `load`: any name):
-  # the times, `nil` for one without. A reviewed release's code is what ran
-  # only when none of them came before its window closed (`tampered?/3`).
-  # Two facts of the end line count for the whole trace (one `nil`): other
-  # code loaded under a module the Elixir install or OTP ships
-  # (`foreign_loads`), and Mix's state table at the end not the one the
-  # tracer patterned at the start (`mix_state_table`), or either missing.
-  # Round 4 (review R3-B1): and when package code left code to run later
-  # (`deferred`: a timer, a handler, a replaced process state); when any
-  # write to the compiler options, Mix's own included, installed a hook
-  # (`compiler_option` lines with `hook`: a global tracer, which Mix merges
-  # into every later compile, or a fun in the parser options), at its time;
-  # and when a window's open or close saw a compiler hook in force or a
-  # package process alive, or said neither (its facts, `Report`), at that
-  # open or close.
-  # Round 5 (review R4-I1): a nested compile or a package load is no longer
-  # one by itself (postgrex's own `Module.create/3`, compiled before oban in
-  # every Postgres closure, made oban's drop refuse). What one of them can
-  # change for a reviewed read is a module its code calls, and that module
-  # then has two versions: any module with a second version (the end line's
-  # `reloaded`, whoever defined it again, a nested compile, a load or another
-  # package's compile of the same name; `reloaded_over` or no list counts
-  # for the whole trace) is one at the time of that second version. So are,
-  # at their own time, a `Module.create/3` of a module another closure app's
-  # build holds or of a `*.MixProject`/`*.Mixfile`, a package load that is
-  # not a `code:load_abs` of a closure app's ebin, a
-  # `Mix.ProjectStack.prepend_after_compiler/2` call, and telemetry handlers
-  # attached at a window open or close (the window facts' `handlers`).
+  # Times at which package code in the Mix VM could change what a reviewed release runs: Mix
+  # state writes, nested compiles, a second version of any module, a `Module.create/3` of a
+  # reserved name, loads from outside the closure's ebins, deferred code, compiler hooks, and
+  # window facts showing a hook, a package process or a telemetry handler. `nil` is an unknown
+  # time; trace-wide facts (`foreign_loads`, a changed Mix state table) count as `nil`. A
+  # reviewed release's code is what ran only when none came before its window closed.
   defp tamper_times(report, ctx) do
     times =
       for event <- report.events,
@@ -1767,11 +1310,8 @@ defmodule NccWorker.Portability do
     if trace_kept?(report), do: all, else: [nil | all]
   end
 
-  # A module of an app's build whose code was first loaded before that app's
-  # window opened (its built line's `early`): Elixir 1.19 and 1.20 load a
-  # compiled module only when something needs it, so the earlier code can
-  # stay the one that runs. At that first time; `:unknown` counts for the
-  # whole trace.
+  # Elixir 1.19+ loads a compiled module only on demand, so code loaded before its app's window
+  # opened can stay the code that runs. `:unknown` counts for the whole trace.
   defp early_times(%Report{built: built}) when is_map(built),
     do: Enum.flat_map(built, fn {_app, entry} -> built_early(entry) end)
 
@@ -1872,11 +1412,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Judge revision 31: a reviewed release's own host reads
-  # (`ReviewedHostReads`), in its own window of the Mix VM, are dropped
-  # before any rule sees them: oban's compile-time `Config.new([])`, and
-  # (design S24 A7) file_system's `mix.exs` `:os.type()` read in a
-  # dependent's build. An event the tracer could not judge keeps that.
+  # A reviewed release's own host reads in its own Mix VM window are dropped before any rule
+  # sees them (`ReviewedHostReads`). An unjudged event stays unjudged.
   defp reviewed_host_read({:unjudged, _} = decision, _event, _owner, _vm, _reviewed),
     do: decision
 
@@ -1886,11 +1423,8 @@ defmodule NccWorker.Portability do
 
   defp reviewed_host_read(decision, _event, _owner, _vm, _reviewed), do: decision
 
-  # The reviewed releases of the closure (`ReviewedHostReads.reviewed_apps/3`):
-  # a dependency-scoped one only in a dependent's build, natively built in
-  # the trace, its tree its tarball's before (`native_trees`) and after
-  # (`clean_tree/2`) the compile. `table` replaces the reviews (`judge/5`'s
-  # `reviewed_host_reads:`, tests).
+  # A dependency-scoped review applies only in a dependent's build, to a natively built
+  # dependency whose tree is its tarball's before and after the compile.
   defp reviewed_apps(%Context{hex: {_home, releases}} = ctx, report, table, tampers) do
     ReviewedHostReads.reviewed_apps(
       releases,
@@ -1947,12 +1481,9 @@ defmodule NccWorker.Portability do
 
   defp guarded_site(_kept, _event, _ctx), do: nil
 
-  # S10 and F4: a probe input in a closure dependency's window whose refusal
-  # text F4 waived (`Guarded.waivers/3`) is no input: the waiver's proof
-  # build decides it (`GuardedProof`). Returns the decisions without them,
-  # and those dropped when every waived text was such an input, for the
-  # inputs a refused proof falls back to; `nil` otherwise (a waived refusal
-  # no input stands for).
+  # A probe input in a dependency's window whose refusal a guarded waiver covers is no input:
+  # the waiver's proof build decides it. Also returns those dropped, for a refused proof to
+  # fall back to.
   defp waived_inputs(decided, waivers) when map_size(waivers) == 0, do: {decided, nil}
 
   defp waived_inputs(decided, waivers) do
@@ -1976,12 +1507,9 @@ defmodule NccWorker.Portability do
     {kept, if(every, do: dropped)}
   end
 
-  # S10: a probe the builder answered "absent" is a compile input only where
-  # a client checks it against the user's project. A host-native trace
-  # (`target: "host"`) refuses it as before, and so does a firmware target's
-  # unless its inputs are recorded (`probe_inputs:`, stream S12): `mix
-  # firmware` compiles on the host, where client 0.10 decides the item with
-  # the project's own MIX_ENV and MIX_TARGET; a device misses every one.
+  # A probe answered "absent" is an input only where a client checks it against the user's
+  # project: a host-native trace refuses it, and a firmware target keeps it only with
+  # `probe_inputs:` (`mix firmware` compiles on the host; a device misses every one).
   defp probe_refusal({:observe, "probe_inputs", _item} = decision, %{probe_inputs: true}),
     do: decision
 
@@ -1991,10 +1519,8 @@ defmodule NccWorker.Portability do
 
   defp probe_refusal(decision, _mode), do: decision
 
-  # Env reads and writes keep the VM they were made in: timestamps compare
-  # only within one VM (`CompileInputs`). So does a read of a natively built
-  # dependency's beam, which only the Mix VM's clock orders against that
-  # dependency's window (`beam_read/5`).
+  # Timestamps compare only within one VM, so env reads and writes and native beam reads keep
+  # their VM.
   defp in_vm({:observe, kind, item}, vm)
        when kind in ["env_reads", "env_writes", "native_beam_reads"],
        do: {:observe, kind, Map.put(item, "vm", vm)}
@@ -2003,94 +1529,54 @@ defmodule NccWorker.Portability do
 
   # --- a firmware target's inputs ---------------------------------------------
 
-  # The reviewed native build tools (`target_inputs/3`): a Mix compiler that
-  # runs the package's native build, whose own host reads decide only what
-  # that build writes to `priv`, which the target's system and toolchain
-  # match covers. Each needs its modules named by its own `.app` and by no
-  # other closure application's.
+  # Reviewed native build tools: their host reads decide only what they write to `priv`, which
+  # the target's system and toolchain match covers. Each needs its modules named by its own
+  # `.app` and no other.
   @native_tools ["elixir_make"]
 
-  # A host-native build (`host_native: true`, design addendum for #85) also
-  # sets apart rustler_precompiled: its own code reads the target triple and
-  # the NIF version, downloads the archive its package's checksum file pins
-  # and writes the NIF into the package's priv, all of which the build's
-  # triple, NIF version and `Compatibility.NifOrigin` check cover. A package
-  # fun it runs (a variant's CPU probe) is the package's and is not set apart.
-  # B1: cc_precompiler too, the precompiler elixir_make calls to pick the
-  # archive (`current_target/0` reads the `TARGET_*` variables, then
-  # `system_architecture`; `all_supported_targets/1` the package's own
-  # config). In a host-native build every downloader, elixir_make included,
-  # is set apart only in a release `ReviewedDownloaders` pins by its outer
-  # checksum, and a closure that locks any other release of one is refused
-  # (`unreviewed_downloader/3`).
+  # A host-native build also sets the downloaders apart: what they read and fetch is covered by
+  # the build's triple, NIF version and `Compatibility.NifOrigin` check. Only releases
+  # `ReviewedDownloaders` pins by outer checksum count, and a closure locking any other release
+  # of one is refused. A package fun a tool runs stays the package's.
   @host_native_tools ["rustler_precompiled", "cc_precompiler"]
 
-  # The tool's entry points a host-native package's own code calls: `use
-  # RustlerPrecompiled` expands the macro and calls `__using__/2` from the
-  # package's module body. A call into any other of the tool's functions
-  # stays the `native_closure` refusal it is everywhere else.
+  # `use RustlerPrecompiled` calls `__using__/2` from the package's module body; any other call
+  # into the tool stays a `native_closure` refusal.
   @host_native_entries MapSet.new([
                          "RustlerPrecompiled.MACRO-__using__/2",
                          "RustlerPrecompiled.__using__/2"
                        ])
 
-  # Judge revision 25. The tool's macro returns a quote whose
-  # `{:force_build, only_rustler_opts}` branch is `use Rustler,
-  # only_rustler_opts` whenever Rustler is loaded (a closure that has the
-  # optional rustler), so the expander calls Rustler's macro while it
-  # expands that quote, whichever branch the module body then takes.
-  # Rustler's `__using__/2` (rustler 0.37, 0.38) is a `bind_quoted` quote:
-  # calling it reads nothing and runs nothing. What it returns runs only in
-  # the force-build branch, and then calls `Rustler.Compiler.compile_crate/3`
-  # from the package's module body and Rustler's `__before_compile__/2`,
-  # which keep their refusal. `tool_events/2` lets one such expansion
-  # through per tool macro before it, in the package's own window and the
-  # same process.
+  # The tool's quote expands `use Rustler` whenever Rustler is loaded. Rustler's `__using__/2`
+  # is a `bind_quoted` quote that reads and runs nothing; the force-build path's calls keep
+  # their refusal. `tool_events/2` allows one expansion per tool macro before it, in the same
+  # process and the package's window.
   @tool_macro "RustlerPrecompiled.MACRO-__using__/2"
   @host_native_expansions MapSet.new(["Rustler.MACRO-__using__/2"])
   @expanded_tools ["rustler"]
 
-  # Judge revision 25. The tool's `download_or_reuse_nif_file/2` unpacks the
-  # archive it downloaded with `:erl_tar.extract({:binary, tar_gz},
-  # [:compressed, ...])`, which opens a port to OTP's ram_file driver
-  # (`ram_file:ll_open/3`): a driver linked into the VM that holds the
-  # archive in memory, runs no program and reads nothing of the host. Only
-  # that port, opened by OTP's own `ram_file`, right under that function of
-  # the tool, in the package's own window (`tool_events/2`); any other port
-  # or program from the tool's frame keeps its refusal. OTP's zlib is a NIF
-  # and opens no port. Unpacking a cached archive instead spawns
-  # `raw_file_io_inflate`, whose read of the archive no tool frame owns, so
-  # a build that reuses a cached archive stays refused.
-  # B1: elixir_make's `verify_and_decompress/4` (its reviewed releases)
-  # unpacks the archive it read whole into memory the same way, always: a
-  # cached archive is read with `File.read/1` too.
+  # The tool unpacks its download through OTP's ram_file driver port, which runs no program and
+  # reads nothing of the host. Only that port, right under the tool's unpack, in the package's
+  # window. A cached archive is unpacked via `raw_file_io_inflate`, which no tool frame owns,
+  # so it stays refused. elixir_make always unpacks in memory.
   @reviewed_unpacks [
     {"Elixir.RustlerPrecompiled", "download_or_reuse_nif_file", 2},
     {"Elixir.ElixirMake.Artefact", "verify_and_decompress", 4}
   ]
   @ram_file_port ~s({spawn,"ram_file_drv"})
 
-  # What a host-native tool's own frame may read of the machine and still be
-  # set apart: the target triple, the NIF version and the OTP release it
-  # picks the archive by, and the OS type. B1 records the first two (and the
-  # word size) as `system_info` inputs (`selection_read/3`); the OS type is
-  # not one: on glibc Linux, the only host-native triples (phase 1), the
-  # downloaders read it only to tell unix from win32 and darwin, which the
-  # exact `system_architecture` compare decides. Phase 2 (darwin) must not
-  # inherit that: there `system_architecture` carries the kernel version. Any other OS identity read or a
-  # program run from its frame (but `@reviewed_unpacks`' ram_file port)
-  # keeps its refusal: a package fun the tool runs that tail-calls one (a
-  # variant's CPU probe ending in `:os.version/0`) leaves the tool's frame
-  # on top, and what it reads would pick a NIF the triple does not cover.
+  # What a host-native tool's frame may read and stay set apart. The OS type is no input: on
+  # glibc Linux, the only host-native triples, it only tells unix from win32 and darwin, which
+  # the exact `system_architecture` compare decides. Darwin must not inherit that: there
+  # `system_architecture` carries the kernel version. Any other OS read or program from its
+  # frame refuses, since it would pick a NIF the triple does not cover.
   @host_tool_reads ~w(system_architecture nif_version otp_release version wordsize os_type)
 
   @tool_never_writes ["env_write", "config_write"]
 
-  # B1 (F4): a host-native tool's env read is the `compile_inputs` item a
-  # package's own read is (unset on a builder, so a client that sets one
-  # misses), unless its release's review lists the variable as a source
-  # (`ReviewedDownloaders`: a cache dir, a proxy, a CA file, the IP family,
-  # which choose only where the checksum-pinned archive comes from).
+  # A host-native tool's env read is a `compile_inputs` item unless its release's review lists
+  # the variable as a source (cache dir, proxy, CA file, IP family): those choose only where
+  # the checksum-pinned archive comes from.
 
   @doc "The native build tools whose activity a firmware target's trace sets apart."
   @spec native_tools() :: [String.t()]
@@ -2106,9 +1592,7 @@ defmodule NccWorker.Portability do
   # host's own triple.
   defp host_native?(opts), do: target(opts) != nil and Keyword.get(opts, :host_native) == true
 
-  # The tools a target trace sets apart: elixir_make, and in a host-native
-  # build (B1) only the downloaders `ReviewedDownloaders` pins, elixir_make
-  # included. A toolchain or firmware trace is unchanged.
+  # elixir_make, and in a host-native build only the downloaders `ReviewedDownloaders` pins.
   defp tools(opts, ctx),
     do:
       if(host_native?(opts),
@@ -2122,8 +1606,7 @@ defmodule NccWorker.Portability do
 
   defp downloader_review(_ctx, _opts, _app), do: nil
 
-  # B1 (F4), host-native builds only: the first downloader app in the
-  # closure whose locked release no review pins, as `app version`, or nil.
+  # Host-native only: the first closure downloader whose locked release no review pins, or nil.
   defp unreviewed_downloader(ctx, scope, opts) do
     if host_native?(opts) do
       ReviewedDownloaders.apps()
@@ -2140,24 +1623,15 @@ defmodule NccWorker.Portability do
 
   # --- a natively built dependency's native side ------------------------------
 
-  # The reviewed native build tools whose own activity in a closure
-  # dependency's window `native_side: true` sets apart on the toolchain
-  # judge: elixir_make's Mix compiler, and cc_precompiler, the precompiler
-  # elixir_make calls to pick and fetch the NIF (`make_precompiler:`). What
-  # their own code reads (the OS type, the architecture, the NIF version,
-  # the env, `priv`, their cache dir, the network) and runs (`make`) decides
-  # only the native files the dependency's build writes, which no
-  # dependent's compile may read: a call into the dependency, a read of its
-  # `priv` or of any file but a beam in its build dir keeps its refusal. A
-  # precompiler of the dependency's own is its own code, not set apart.
+  # Under `native_side: true` on the toolchain judge, these tools' own activity in a
+  # dependency's window is set apart: it decides only the native files, which no dependent may
+  # read. A call into the dependency, or a read of its `priv` or non-beam build files, still
+  # refuses. A dependency's own precompiler is its own code, not set apart.
   @side_tools ["elixir_make", "cc_precompiler"]
 
-  # Review M3. A tool is trusted by the Hex package the lock resolved for its
-  # app, never by the app name alone (`{:elixir_make, "~> 1.0", hex: :other}`
-  # names any package so), and only in the versions whose sources were
-  # reviewed for what they read, write and run: the same surface from
-  # elixir_make 0.7.8 to 0.10.1 and cc_precompiler 0.1.10 to 0.1.11. A
-  # pre-release matches no range.
+  # Trusted by the Hex package the lock resolved, never by app name alone (`hex: :other` can
+  # name any package), and only in versions whose sources were reviewed. A pre-release matches
+  # no range.
   @side_tool_versions %{
     "elixir_make" => ">= 0.7.8 and <= 0.10.1",
     "cc_precompiler" => ">= 0.1.10 and <= 0.1.11"
@@ -2168,13 +1642,9 @@ defmodule NccWorker.Portability do
   defp on_off(true), do: "on"
   defp on_off(false), do: "off"
 
-  # nil unless `native_side: true` on the toolchain judge (a firmware
-  # target's trace sets the tool apart already, `target_mode/4`); else the
-  # tools' modules, as `target_mode/4` takes them: none unless the tracer
-  # put call patterns on every tool in the closure (each on the native
-  # list), so that a dependency's own call into one is an event of its own,
-  # and none unless every tool in the closure is a reviewed release
-  # (`reviewed_tools?/2`).
+  # nil unless `native_side: true` on the toolchain judge. Nothing is set apart unless every
+  # tool in the closure is traced (so a dependency's own call into one is its own event) and is
+  # a reviewed release.
   defp side_mode(opts, ctx, scope, native) do
     if native_side?(opts) do
       tools =
@@ -2206,10 +1676,8 @@ defmodule NccWorker.Portability do
 
   defp reviewed_release?(_tool, _release), do: false
 
-  # A closure dependency's window only, never the package's: the package's
-  # own native files are what it would publish. Every event of the
-  # dependency's own code, and every event outside its windows, keeps its
-  # decision, and so does a package fun the tool runs.
+  # Only a dependency's window, never the package's: the package's native files are what it
+  # would publish.
   defp sided(decision, _event, _owner, _vm, nil), do: decision
   defp sided({:unjudged, _} = decision, _event, _owner, _vm, _side), do: decision
   defp sided(:ignore, _event, _owner, _vm, _side), do: :ignore
@@ -2221,10 +1689,8 @@ defmodule NccWorker.Portability do
        else: decision
   end
 
-  # As in a firmware target's trace (`tool_decision/4`): an integrity call
-  # keeps its refusal, and a write to the env or the application env from
-  # the tool's frame refuses (a value it hands the dependency's own compile
-  # of its beams); anything else is `native_build`.
+  # As in a firmware target's trace: an integrity call keeps its refusal and an env or app-env
+  # write from the tool's frame refuses; anything else is `native_build`.
   defp side_decision(decision, event, vm) do
     cond do
       event["channel"] == "integrity" -> decision
@@ -2236,20 +1702,15 @@ defmodule NccWorker.Portability do
   defp tool_write_refusal(event),
     do: {:refuse, "compile-time write from the native build tool's frame: #{event["mfa"]}"}
 
-  # nil outside target mode; else the native tools' modules (strings, as
-  # the tracer names them). A tool is set apart only when the tracer put call
-  # patterns on its modules (it is in `native`): then every call the
-  # package's own code makes into it is an event of its own, which refuses.
-  # A tool in the closure that is not traced so sets nothing apart.
+  # A tool is set apart only when the tracer put call patterns on its modules: then every
+  # package call into it is its own event, which refuses.
   defp target_mode(opts, ctx, scope, native) do
     if target(opts) do
       tools = tool_modules(ctx, scope, native, tools(opts, ctx))
       host_native = host_native?(opts)
       entries = if host_native, do: @host_native_entries, else: MapSet.new()
 
-      # B1: every reviewed downloader, elixir_make included, so that its
-      # unpack's ram_file port is held as a reviewed one (`@reviewed_unpacks`)
-      # and its env reads follow its review (`env_sources`).
+      # Every reviewed downloader, so its ram_file port and env reads follow its review.
       host_apps = if host_native, do: tools(opts, ctx), else: []
 
       host_tools =
@@ -2269,8 +1730,7 @@ defmodule NccWorker.Portability do
         env_sources: env_sources(ctx, scope, opts, host_apps, host_tools),
         expanded: expanded,
         host_native: host_native,
-        # Stream S12: a firmware target whose inputs are recorded keeps the
-        # probes the builder answered "absent" as compile inputs.
+        # A firmware target with recorded inputs keeps probes answered "absent" as inputs.
         probe_inputs: Keyword.get(opts, :probe_inputs) == true and not host_native
       }
     end
@@ -2310,15 +1770,9 @@ defmodule NccWorker.Portability do
     |> MapSet.difference(other)
   end
 
-  # In target mode, what a native tool's own code did is `native_build`
-  # (never an input, never a refusal), and a target read is `target_reads`
-  # (a `mix_target` input the client compares). An unjudged event stays
-  # unjudged. What the tool's own code never does is not set apart: a
-  # package fun the tool runs (elixir_make's `make_env` and `versions` funs,
-  # a precompiler's callbacks, the `checksum.exs` it evaluates) that
-  # tail-calls a wrapper (`System.put_env/2`, `Process.info/1`) leaves the
-  # tool's frame first, so an integrity call keeps its refusal and a write
-  # to the environment or the application env refuses.
+  # In target mode a native tool's own activity is `native_build` and a target read is a
+  # `mix_target` input. A package fun the tool runs that tail-calls a wrapper leaves the tool's
+  # frame first, so its integrity calls and env writes keep their refusal.
   defp targeted(decision, _event, _vm, nil), do: decision
   defp targeted({:unjudged, _} = decision, _event, _vm, _mode), do: decision
   defp targeted(:ignore, _event, _vm, _mode), do: :ignore
@@ -2329,13 +1783,8 @@ defmodule NccWorker.Portability do
       else: package_decision(decision, event, vm, mode)
   end
 
-  # The tool frames that run nothing of the tool's own but a package fun
-  # (`@package_fun_frames`): rustler_precompiled's `variant_suffix/2` calls
-  # each of the package's variant funs from a callback that tail-calls it,
-  # so a variant fun that tail-calls a read (`fn -> System.get_env("X")
-  # end`, `fn -> File.exists?(path) end`) leaves that frame first, and what
-  # it reads picks the NIF. Such a read is the package's, as it would be with
-  # the fun's own frame on top.
+  # `variant_suffix/2` tail-calls the package's variant funs, so a read a variant fun
+  # tail-calls leaves this frame on top. That read picks the NIF, so it is the package's.
   @package_fun_frames [{"Elixir.RustlerPrecompiled", "variant_suffix", 2}]
 
   defp package_fun_frame?(%{"user" => %{"module" => module, "function" => fun}})
@@ -2390,17 +1839,14 @@ defmodule NccWorker.Portability do
 
   defp entry_pid(decision, _event), do: decision
 
-  # A firmware target's trace has no second build (`PrivRepro`), so the
-  # package's own priv writes and the probes above that priv refuse there
-  # as they did before judge revision 21, and a foreign priv write (never
-  # observed there: the gate stays closed in target mode).
+  # A firmware target's trace has no second build (`PrivRepro`), so own priv writes and the
+  # probes above them refuse there, and the foreign priv gate stays closed.
   defp own_priv?({:observe, kind, %{"refusal" => refusal}})
        when kind in ["priv_writes", "priv_probes", "foreign_priv"] and is_binary(refusal),
        do: true
 
   defp own_priv?(_decision), do: false
 
-  # An event of a native tool's own code.
   defp tool_decision(decision, event, vm, mode) do
     cond do
       event["channel"] == "integrity" ->
@@ -2420,8 +1866,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # B1: in a host-native build, a tool's own read of a `system_info` key a
-  # downloader picks the archive by is marked with its key.
+  # In a host-native build, a tool's read of a `system_info` selection key is marked with it.
   defp selection_read({:observe, "native_build", item}, event, %{host_native: true}) do
     case event do
       %{"mfa" => "erlang:system_info/1", "arg" => %{"key" => key}} when key in @selection_keys ->
@@ -2442,8 +1887,7 @@ defmodule NccWorker.Portability do
       (host_tool?(event, mode) and tool_env_input?(event, mode)) or
         unreviewed_host_read?(event, mode) or tool_config_read?(event, mode)
 
-  # B1: a request's URL (the tracer records it, never the headers) stays on
-  # the item, for the build's selection (`selection_urls`).
+  # A request's URL (never its headers) stays on the item, for the build's `selection_urls`.
   defp native_build(event, vm) do
     item = %{
       "mfa" => event["mfa"],
@@ -2490,12 +1934,9 @@ defmodule NccWorker.Portability do
 
   defp tool_entry?(_event, _mode), do: false
 
-  # The expander calling Rustler's macro (`@host_native_expansions`): the
-  # call is made by `elixir_dispatch:expand_macro_fun/7` with no frame of
-  # any package on the stack, so it expands code (a quote the tool's macro
-  # returned); a call the package's own code makes, or a call into any
-  # other of Rustler's functions, is not one. Only a module rustler's own
-  # `.app` lists.
+  # The expander calling Rustler's macro with no package frame on the stack expands a quote the
+  # tool returned; a call from package code, or into any other Rustler function, is not one.
+  # Only a module rustler's own `.app` lists.
   defp tool_expansion?(
          %{
            "channel" => "native_closure",
@@ -2515,15 +1956,10 @@ defmodule NccWorker.Portability do
 
   defp tool_expansion?(_event, _mode), do: false
 
-  # Judge revision 25, in the package's own window only (where the tool
-  # picks and unpacks the NIF the build serves): a Rustler expansion
-  # (`@host_native_expansions`) needs a tool macro (`@tool_macro`) before it
-  # in the same VM and process that no other expansion took, and the ram_file
-  # port (`@reviewed_unpacks`) nothing more; either is then the tool's
-  # (`native_build`). Anywhere else each keeps the decision it had, as before
-  # (a dependency's window is tainted for it). Events are in trace order, and
-  # one process's calls in the order it made them. The macro's process is
-  # dropped once used.
+  # Package window only, where the tool picks and unpacks the served NIF: a Rustler expansion
+  # needs an unused tool macro before it in the same VM and process, the ram_file port nothing
+  # more. Either is then `native_build`; elsewhere each keeps its decision. Events are in trace
+  # order.
   defp tool_events(decided, package) do
     {decided, _open} =
       Enum.map_reduce(decided, %{}, fn
@@ -2553,24 +1989,17 @@ defmodule NccWorker.Portability do
 
   defp tool_build(item), do: {:observe, "native_build", Map.drop(item, ["pid", "decision"])}
 
-  # In a host-native build this holds for every native tool, elixir_make
-  # too: a firmware target's system match covers whatever its `make` writes
-  # to priv, but a host-native build serves a priv library only when the
-  # package's checksum file pins it, and which of the archives listed there
-  # ends up in priv is then up to a process the tracer does not follow (a
-  # `make` that picks one by the builder's CPU and fetches it itself).
+  # In a host-native build this holds for elixir_make too: a priv library is served only when
+  # the checksum file pins it, and an untraced `make` could pick the archive itself.
   defp unreviewed_host_read?(event, mode) do
     (host_tool?(event, mode) or Map.get(mode, :host_native) == true) and
       (event["channel"] == "programs" or
          (event["channel"] == "os_identity" and not reviewed_host_read?(event)))
   end
 
-  # A host-native build: an application config read a native tool's own code
-  # makes (elixir_make's `config :elixir_make, :force_build, app: true`) is
-  # judged as any closure read (`ConfigReads`), so it is a `compile_env` item
-  # the client compares: a user whose config makes their own compile build
-  # from source never gets the downloaded library. A read OTP's code makes
-  # under the tool (inets and ssl starting for its download) stays set apart.
+  # Host-native: a tool's own config read is a `compile_env` item, since a user whose config
+  # forces a source build must never get the downloaded library. OTP's reads under the tool
+  # (inets, ssl) stay set apart.
   defp tool_config_read?(%{"channel" => "config", "first_kind" => kind}, %{host_native: true}),
     do: kind != "toolchain"
 
@@ -2581,8 +2010,6 @@ defmodule NccWorker.Portability do
     MapSet.member?(host_tools, module || "")
   end
 
-  # `@reviewed_unpacks`: the ram_file driver's port, opened by OTP's own
-  # `ram_file:ll_open/3` right under the tool's unpack.
   defp reviewed_unpack?(%{
          "channel" => "programs",
          "mfa" => "erlang:open_port/2",
@@ -2595,9 +2022,8 @@ defmodule NccWorker.Portability do
 
   defp reviewed_unpack?(_event), do: false
 
-  # B1 (F4): a host tool's env read stays an input unless its review lists
-  # the variable as a source, or OTP's `filename:basedir/2,3` makes it
-  # (fix round 2, N1); a read of the whole env stays `env_all`.
+  # A host tool's env read stays an input unless its review lists the variable or OTP's
+  # `filename:basedir/2,3` makes it; a whole-env read stays `env_all`.
   defp tool_env_input?(%{"channel" => "env"} = event, mode) do
     module = user_module(event) || mfa_module(event["mfa"])
     sources = Map.get(Map.get(mode, :env_sources, %{}), module, MapSet.new())
@@ -2613,16 +2039,10 @@ defmodule NccWorker.Portability do
 
   defp tool_env_input?(_event, _mode), do: false
 
-  # Fix round 2 (N1): every reviewed downloader resolves its cache dir with
-  # OTP's `filename:basedir(:user_cache, ...)` on every compile
-  # (rustler_precompiled's `cache_dir/2`, elixir_make's
-  # `Artefact.cache_dir/0`), which reads `HOME`, `XDG_CACHE_HOME` (Linux, or
-  # `os: :linux`) or `LOCALAPPDATA`/`APPDATA` (Windows) from its own frames.
-  # Those reads choose only where the checksum-pinned archive is cached, so
-  # they are no input: as inputs, every client whose `HOME` is not the
-  # builder's would miss. Only a read whose first frame is one of
-  # `filename`'s own readers; the tool's own read of the same variable
-  # (`System.get_env/1`, `:os.getenv/1`) stays an input.
+  # Downloaders resolve their cache dir with `filename:basedir(:user_cache, ...)`, which reads
+  # `HOME`, `XDG_CACHE_HOME` or `LOCALAPPDATA`/`APPDATA`. Those choose only where the pinned
+  # archive is cached; as inputs, every client with another `HOME` would miss. The tool's own
+  # read of the same variable stays an input.
   @basedir_readers [
     {"filename", "getenv", 2},
     {"filename", "basedir_join_home", 1},
@@ -2673,15 +2093,9 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # An unjudged event counts wherever it fell (`:any`, never in scope). An
-  # integrity refusal (the trace itself tampered with) refuses wherever it
-  # fell too: from a quiet interval or an owner outside the package's
-  # closure (its window or its child VM) it counts as `:outside`.
-  # A probe's text names the window it fell in (S8 review R5): the owning
-  # app's name, an app outside the closure included, or `outside` for a
-  # quiet interval (an owner that is no app name), so a firmware target's
-  # judge and the withhold snippets tell a dependency's probe from the
-  # package's own.
+  # Unjudged events and integrity refusals (a tampered trace) count wherever they fell. A
+  # probe's text names its window (an app, or `outside`), so the firmware judge and the
+  # withhold snippets tell a dependency's probe from the package's.
   defp keep(owner, {:unjudged, why}, _scope), do: {:any, {:unjudged, owned_problem(owner, why)}}
 
   defp keep(owner, {:refuse, @integrity <> _} = decision, scope),
@@ -2694,17 +2108,10 @@ defmodule NccWorker.Portability do
   defp in_scope?(:outside, _scope), do: true
   defp in_scope?(owner, scope), do: MapSet.member?(scope, owner)
 
-  # The loaded-library check (`MappedLibs`, which says why). The Mix VM's
-  # snapshots in order (start, every window close, end): a library first
-  # seen at a window's close belongs to that window's app (Mix compiles one
-  # dependency at a time), one first seen at the end to no window
-  # (`:outside`, against everything). A closure child VM's start against its
-  # `libs` lines (a child that compiled nothing wrote none: its start alone;
-  # one that compiled and wrote none is unavailable)
-  # counts against its app. Only owners in the package's closure count, as
-  # for events. Allowed: the OTP root, the Elixir install, and a native
-  # closure dependency's own dirs (never the package's) (its NIF, loaded when the tracer sets its
-  # patterns; calls into it are the native_closure channel).
+  # Mix compiles one dependency at a time, so a library first seen at a window's close belongs
+  # to that window's app, and one first seen at the end counts against everything. Allowed: the
+  # OTP root, the Elixir install and a native closure dependency's own dirs (never the
+  # package's).
   defp mapped_libs(report, ctx, scope, waiver, host_native) do
     own = if host_native, do: own_priv_dirs(ctx), else: []
     allowed? = &lib_allowed?(ctx, scope, own, &1)
@@ -2740,14 +2147,10 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # A child's `libs` lines. A child that compiled nothing wrote none and its
-  # start is all there is; one that compiled and wrote none is unavailable.
   defp child_snapshots(%{libs: [_ | _] = libs}), do: libs
   defp child_snapshots(%{compiles: [_ | _]}), do: []
   defp child_snapshots(child), do: [child.start]
 
-  # The Mix VM's snapshots after its start, in order: every window close,
-  # then the end (`:outside`).
   defp main_snapshots(report) do
     closes =
       report.windows
@@ -2758,8 +2161,6 @@ defmodule NccWorker.Portability do
     closes ++ [{:outside, report.ending}]
   end
 
-  # Each snapshot against the one before it, with what `needed` lets
-  # through in that snapshot alone.
   defp main_libs(start, snapshots, allowed?, needed) do
     {_last, results} =
       Enum.reduce(snapshots, {start, []}, fn {owner, snap}, {prev, acc} ->
@@ -2771,22 +2172,11 @@ defmodule NccWorker.Portability do
     Enum.reverse(results)
   end
 
-  # Judge revision 25, a host-native build's Mix VM only: loading the
-  # package's own priv library (its `@on_load`) makes the dynamic loader map
-  # the libraries its `DT_NEEDED` names that the VM had not mapped yet
-  # (tokenizers 0.5.2's NIF needs glibc's `libdl.so.2` and
-  # `libpthread.so.0`, which a VM linked against glibc 2.34 or later never
-  # maps itself). Such a library may be mapped when it first shows in the
-  # same snapshot as a library of the package's own priv whose `DT_NEEDED`
-  # names its `DT_SONAME` (its file name when it has none), directly or
-  # through another library let through so, and its real path is in the
-  # directory the VM's own C library was mapped from at start. Nothing else
-  # is read to decide it: the published NIF's bytes (checksum-pinned,
-  # `NccWorker.HostNative`) name these libraries, and a client resolves the
-  # same sonames (`elf.needs`). One mapped earlier, anywhere else, or not
-  # named so keeps its refusal: what a snapshot lets through holds for that
-  # snapshot only, so one first mapped in another window, unmapped and
-  # mapped again with the NIF, still refuses where it first showed.
+  # Host-native Mix VM only: loading the package's own priv library maps the libraries its
+  # `DT_NEEDED` names (glibc's `libdl.so.2` and `libpthread.so.0` on glibc 2.34+). Such a
+  # library is allowed only when it first shows in the same snapshot as an own priv library
+  # that names its soname, directly or transitively, and lives in the VM's C library dir. A
+  # client resolves the same sonames (`elf.needs`). The allowance holds for that snapshot only.
   defp needed_libs(start, own) do
     dirs =
       case MappedLibs.libs(start) do
@@ -2794,7 +2184,6 @@ defmodule NccWorker.Portability do
         :error -> MapSet.new()
       end
 
-    # What `snap` adds to `prev`, as `MappedLibs.check/3` compares them.
     fn prev, snap ->
       with {:ok, before} <- MappedLibs.libs(prev),
            {:ok, libs} <- MappedLibs.libs(snap) do
@@ -2805,7 +2194,6 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The real directories of the C library mapped at start.
   defp libc_dirs(libs) do
     for path <- libs,
         real = Context.realpath(path),
@@ -2865,19 +2253,14 @@ defmodule NccWorker.Portability do
     dirs |> List.flatten() |> Enum.any?(under?) or own_published?(own, real, under?)
   end
 
-  # A host-native build's own priv library only while the file it was
-  # mapped from is still there for the judge, which `NccWorker.HostNative`
-  # then holds to a checksum-pinned archive. One removed or replaced since
-  # (the map names it `<path> (deleted)`) is none of the files the build
-  # publishes. The path is the run's own build or source tree.
+  # Only while the mapped file is still there: one removed or replaced since (`(deleted)`) is
+  # not a file the build publishes.
   # sobelow_skip ["Traversal.FileModule"]
   defp own_published?(own, real, under?),
     do: Enum.any?(own, under?) and File.regular?(real)
 
-  # A host-native build publishes the package's own priv libraries, and
-  # loading one is what its compile does (rustler's `@on_load` runs in the
-  # compiler VM once the module is compiled): its build's and its source's
-  # `priv`, each as it resolves, may be mapped. Nothing else of the package's.
+  # A host-native build publishes the package's priv libraries, and rustler's `@on_load` maps
+  # them during the compile. Nothing else of the package's may be mapped.
   defp own_priv_dirs(ctx) do
     if Context.dep?(ctx, ctx.package) do
       dep = ctx.deps[ctx.package]
@@ -2892,9 +2275,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # What the trace itself says about whether it can be used at all. The
-  # Report collects most of these; a report built some other way (tests,
-  # a later reader) is held to the same checks here, each passed only by an
+  # A report built some other way (tests) is held to the same checks; each passes only by an
   # explicit value.
   defp trace_problems(report, ctx) do
     ending = report.ending || %{}
@@ -2917,16 +2298,9 @@ defmodule NccWorker.Portability do
     |> Kernel.++(report.problems)
   end
 
-  # R3: no closure dependency is judged without a trace of its own compile.
-  # The tracer took a digest of each dependency's ebin and priv when its
-  # window closed; one that is missing, or that differs from the build dir
-  # now, means the files judged are not the files the trace saw compiled
-  # (restored, reused or rewritten since). Fails closed: no digest then, no
-  # digest now, or no build dir is never a match.
-  #
-  # The recompute is bounded as a whole (`built_budget_ms:`, default 5 min)
-  # on top of each digest's own limits: a dependency checked once the
-  # budget is spent is not judged ("no time left").
+  # R3: the ebin and priv digests the tracer took at each window close must match the build dir
+  # now, or the files judged are not the ones the trace saw compiled. Fails closed: a missing
+  # digest, build dir or time budget is never a match.
   defp built_problems(ctx, report, opts, exclude) do
     if Keyword.get(opts, :built_check, true) do
       clock = Keyword.get(opts, :built_clock, fn -> System.monotonic_time(:millisecond) end)
@@ -2944,10 +2318,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Foreign priv spec 3.5: kino's digest leaves out exactly the directories
-  # that settled in a window other than kino's (`ForeignPriv.settle/2`).
-  # Equal to the one taken when kino's window closed, it shows nothing else
-  # changed and no file was under them then.
+  # Kino's digest leaves out exactly the dirs that settled in another window; matching the
+  # window-close digest shows nothing else changed.
   defp excluded(%Context{foreign_priv: %{target: app}}, app, exclude), do: exclude
   defp excluded(_ctx, _app, _exclude), do: []
 
@@ -2978,8 +2350,6 @@ defmodule NccWorker.Portability do
   defp compare_built(app, _want, {:error, why}),
     do: "#{app} (digest failed now: #{inspect(why, limit: 5, printable_limit: 200)})"
 
-  # The digest's own limits, its time cut to what is left of the budget, and
-  # the build-dir-relative paths it leaves out (`excluded/3`).
   defp digest_now(dir, left_ms, exclude \\ []) do
     opts = %{timeout_ms: min(left_ms, @digest_timeout_ms)}
     opts = if exclude == [], do: opts, else: Map.put(opts, :exclude, exclude)
@@ -3046,10 +2416,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # R2 for the package's own beams (closure dependencies are not published
-  # by this build): a bare source path, otherwise an observation, refuses
-  # when the module that holds it runs programs
-  # (`BuildRoot.program_source_paths/3`).
+  # R2 for the package's own beams only: closure dependencies are not published by this build.
   defp package_build_root(ctx) do
     case Context.ebin(ctx, ctx.package) do
       nil ->
@@ -3098,10 +2465,8 @@ defmodule NccWorker.Portability do
   defp rebar3({:inputs, items}, ctx, report, app),
     do: {Rebar.coverage(Context.ebin(ctx, app), Map.get(report.children, app)), items}
 
-  # The static rules on the app's rebar.config from its verified Hex
-  # tarball and its rebar3 parents' (their overrides), then the
-  # mix.rebar.config rebar3 read. A script on disk counts as one in the
-  # tarball: judged by that mix.rebar.config and the trace (`Rebar`).
+  # The tarball's rebar.config with its rebar3 parents' overrides, then the mix.rebar.config
+  # rebar3 read. A script on disk counts as one in the tarball.
   defp static_rebar(ctx, report, app, dest) do
     parents = Context.rebar3_parents(ctx, app)
 
@@ -3126,11 +2491,9 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The static rules passed: every plugin rebar3 installed for the app must
-  # be a reviewed release (`RebarPlugins`), every reviewed one it names too,
-  # under `_build` and the `base_dir` rebar3 built the app under
-  # (`Rebar.base_dirs/2`, coverage drop 2026-11-22, F9), which, when it
-  # cannot be judged, cannot be judged either.
+  # Every plugin rebar3 installed for the app, and every one it names, must be a reviewed
+  # release, under `_build` and the app's rebar3 `base_dir`. An unjudgeable base dir is
+  # could-not-judge.
   defp installed_plugins(result, ctx, dest, named, mix_config)
        when result == :ok or elem(result, 0) == :inputs do
     with {:ok, bases} <- Rebar.base_dirs(mix_config, ctx.rebar_base),
@@ -3158,11 +2521,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # rebar3's cache dir of a compile with `env` (`rebar_dir:global_cache_dir/1`):
-  # `REBAR_CACHE_DIR`, else `$HOME/.cache/rebar3`, each the last value `env`
-  # gives it, as the compile's environment applies them, or, when `env` does
-  # not name it, this VM's, which the compile inherits. A name `env` unsets
-  # (`nil`) is unset.
+  # rebar3's `global_cache_dir`: `REBAR_CACHE_DIR`, else `$HOME/.cache/rebar3`, each the last
+  # value `env` gives, else this VM's (the compile inherits it). A name `env` unsets is unset.
   @doc false
   @spec rebar_cache([{String.t(), String.t() | nil}]) :: String.t() | nil
   def rebar_cache(env) do
@@ -3234,11 +2594,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Every closure dependency but the package, in compile order (the
-  # closure line's), with what R3 makes of it, and `decided` with every
-  # `native_beam_reads` observation settled (`beam_reads/5`): a dependency's
-  # own reads before its R3 result, since a refused one taints it, then
-  # everyone else's (the package's, outside every window).
+  # Dependencies in compile order with their R3 result. A dependency's own beam reads settle
+  # before its R3 result, since a refused one taints it.
   defp dep_results(ctx, report, decided, libs, {target?, side?}, waivers) do
     scope = Context.closure_of(ctx, ctx.package)
 
@@ -3269,13 +2626,8 @@ defmodule NccWorker.Portability do
     {decided, Enum.map(order, &{&1, results[&1]})}
   end
 
-  # A firmware target's trace (`target_inputs/3`): the package's own compile
-  # reading a beam it wrote itself (Elixir 1.20's type checker on a module
-  # compiled earlier in the same compile) reads nothing but that compile's
-  # own output, whose files the target publishes as they are. Settled
-  # before `beam_reads/5`, which refuses it on the host. Only a beam: any
-  # other file in that ebin is the native build's, which nobody traced
-  # (`native_output/2` checks the beams).
+  # Firmware target: the package reading a beam its own compile wrote reads only output the
+  # target publishes as is. Only beams: other ebin files are the untraced native build's.
   defp own_beam_reads(decided, _ctx, false), do: decided
 
   defp own_beam_reads(decided, ctx, true) do
@@ -3289,12 +2641,8 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # A firmware target's trace sets the native build tool's activity apart,
-  # so a natively built dependency's own compile is clean however its native
-  # build ran (`clean_native?/3`), and `make` is no traced process: a file
-  # other than a beam in its ebin may be one `make` wrote, from inputs
-  # nobody records. A compile reading one, in any window, refuses as it
-  # would on the host.
+  # Firmware target: `make` is untraced, so a non-beam file in a native dependency's ebin may
+  # come from unrecorded inputs; reading one refuses in any window.
   defp native_file_read({owner, {:observe, "native_beam_reads", item}} = entry) do
     if beam_path?(item), do: entry, else: {owner, {:refuse, item["refusal"]}}
   end
@@ -3306,20 +2654,10 @@ defmodule NccWorker.Portability do
 
   defp beam_path?(_item), do: false
 
-  # Judge revision 15. A read in a natively built dependency's `ebin`
-  # (`Events`, `native_beam_reads`: Elixir 1.20's type checker reading a
-  # remote module's beam, as bumblebee's compile reads
-  # `Tokenizers.Tokenizer.beam`) is allowed only when it reads exactly what
-  # Mix compiles on the user's side, and is otherwise the refusal it always
-  # was. That holds when the read comes from the Mix VM after the
-  # dependency's window closed (the built check then pins the beam to what
-  # that window wrote) and the dependency is clean (`clean_native?/4`).
-  #
-  # Dependency by dependency, not module by module: a host value the
-  # dependency's compile read can reach any later compile without a traced
-  # event, through a persistent term, an ETS table or a process
-  # (`fx_uses_pt` in the tracer fixtures), so a tainted dependency's beams
-  # are never read, whichever module was.
+  # A read in a natively built dependency's `ebin` (Elixir 1.20's type checker) is allowed only
+  # from the Mix VM after its window closed (the built check pins the beam) and when it is
+  # clean (`clean_native?/3`). Judged per dependency, not per module: a host value can reach
+  # later compiles untraced through a persistent term, ETS or a process.
   defp beam_reads(decided, ctx, report, {results, libs}, owner?) do
     calls = for {owner, {:observe, "native_calls", _}} <- decided, into: MapSet.new(), do: owner
     known = %{results: results, libs: libs, calls: calls}
@@ -3372,15 +2710,10 @@ defmodule NccWorker.Portability do
 
   defp after_window?(_report, _app, _ts), do: false
 
-  # A natively built dependency whose beams are what Mix compiles on the
-  # user's side: its own compile is clean by R3 (no taint, R2 and the rebar3
-  # rules judged), Mix built it itself (manager mix or rebar3, so no `make`
-  # ran outside the trace), no native code ran during its compile (no new
-  # mapped library in its window, no call into another natively built
-  # dependency), and its source tree is still exactly its verified tarball's
-  # (`Trees`), so every source the compile saw is the user's: the trees of a
-  # natively built dependency are not checked before the compile, and its
-  # native build may have generated sources.
+  # Beams equal to what Mix compiles on the user's side: clean by R3, built by Mix itself (no
+  # untraced `make`), no native code ran in its window, and its tree still its verified
+  # tarball's, since a native build may generate sources and these trees are not checked before
+  # the compile.
   defp clean_native?(ctx, app, known) do
     result = known.results[app]
 
@@ -3392,14 +2725,10 @@ defmodule NccWorker.Portability do
       tree_clean?(ctx, app)
   end
 
-  # The tree on disk now, after the compile, against the dependency's
-  # verified tarball (`Trees.snapshot/5`, the one before the compile skips
-  # natively built dependencies): nothing a build generated, nothing
-  # changed. No verified tarball, no source dir at `<deps>/<app>` (the
-  # compile's deps dir, `Context.deps_path/1`) or no time left is not clean.
+  # After the compile, against the verified tarball: nothing generated or changed. No tarball,
+  # no source dir or no time left is not clean.
   defp tree_clean?(ctx, app), do: clean_tree(ctx, app) != nil
 
-  # `tree_clean?/2`'s check, with the tarball's members when it holds, else nil.
   defp clean_tree(%Context{project_dir: project, hex: {home, releases}} = ctx, app)
        when is_binary(project) do
     deps = Context.deps_path(ctx)
@@ -3416,28 +2745,11 @@ defmodule NccWorker.Portability do
 
   defp clean_tree(_ctx, _app), do: nil
 
-  # Judge revision 23. A closure dependency's own compile reading a file in
-  # its own source `priv` through Mix's link (`Events`, `own_priv_reads`:
-  # rustler's `Mix.Tasks.Rustler.New` embedding its templates) read what
-  # every user's compile of it reads, its verified tarball's bytes, when
-  # that dependency's whole source tree is still exactly that tarball's
-  # after the compile (`clean_tree/2`, the check revision 15 makes: a
-  # natively built dependency's tree is not checked before the compile, and
-  # nothing a build wrote there may be what was read) and the tarball holds
-  # the file. A tree any compile wrote into (Mix's leex and yecc output in
-  # `src/`) is not clean, so its reads keep their refusal. Allowed then,
-  # refused as the host read it always was otherwise: in the dependency's
-  # window, before its R3 result, so a refused read taints it. A firmware
-  # target's trace is judged the same: the same tree check is what it
-  # already asks of every natively built dependency (`native_output/2`).
-  # Except in a window the native build tool ran in (`native_build`): the
-  # `make` it runs is no traced process, and may rewrite a file of the
-  # tarball in `priv`, or relink the build `priv`, before the read and put
-  # the tarball's bytes back before the window closes (the digest taken
-  # then and the tree check after the compile both see the tarball), or
-  # regenerate it with the bytes the tarball happens to hold on this
-  # builder. What it wrote may not reach the beams (`native_file_read/1`),
-  # so such a read keeps its refusal.
+  # A dependency's own compile reading its own source `priv` through Mix's link reads the
+  # tarball's bytes when its tree is still exactly its verified tarball's after the compile and
+  # the tarball holds the file; otherwise it refuses in that window, before its R3 result. Not
+  # in a window the native build tool ran in: an untraced `make` could rewrite and restore the
+  # file around the read.
   defp own_priv_reads(decided, ctx) do
     built =
       for {owner, {:observe, "native_build", _item}} <- decided, into: MapSet.new(), do: owner
@@ -3474,22 +2786,12 @@ defmodule NccWorker.Portability do
   defp own_priv_refusal(%{"refusal" => refusal}) when is_binary(refusal), do: refusal
   defp own_priv_refusal(item), do: "compile-time host read: #{item["mfa"]}"
 
-  # Judge revision 27. A Mix alias of a dependency's own project copying one
-  # file of its own source tree onto another (`Events`, `own_tree_copies`:
-  # phoenix's `copy_core_components/1`, run before its compile) changed no
-  # byte when that dependency's verified tarball holds both files with the
-  # same bytes and its whole tree is still exactly that tarball's after the
-  # compile (`clean_tree/2`): the copy wrote the bytes that were there, so
-  # every read of either file, before or after it, read what every user's
-  # compile of it reads. The copy ran in the process Mix runs its tasks in
-  # and returned before Mix went on, so no compile of it ran while the file
-  # was being written; and `Events` never observes one in a natively built
-  # dependency, whose untraced build tool may. The mode `File.cp/3` writes
-  # onto the copy after it is allowed only onto the destination of such a
-  # copy in the same window. A copy onto its own source, by another
-  # spelling or another hard link, empties it, so the two must be two
-  # files (`one_name?/3`). Anything else is the write it always was, in
-  # that dependency's window, so a refused one taints it.
+  # A dependency's Mix alias copying a file of its own tree onto another (phoenix's
+  # `copy_core_components/1`) changed no byte when the verified tarball holds both with the
+  # same bytes and the tree is still the tarball's after the compile. The follow-up `File.cp/3`
+  # mode write is allowed only onto such a copy's destination. Source and destination must be
+  # two files (`one_name?/3`): a copy onto itself empties it. Anything else is a refused write
+  # in that dependency's window.
   defp own_tree_copies(decided, ctx) do
     items = for {owner, {:observe, "own_tree_copies", item}} <- decided, do: {owner, item}
 
@@ -3528,11 +2830,8 @@ defmodule NccWorker.Portability do
 
   defp unchanged_copy?(_owner, _item, _trees, _ctx), do: false
 
-  # A regular file no other name links to: a copy onto a hard link of its
-  # own source opens that one file for writing first, so it empties it. The
-  # tree check compares bytes only, and a link made before the snapshot
-  # passes it (an untraced `mix deps.get` evaluates every `mix.exs`); a
-  # link made or removed during the compile is a refused write.
+  # A copy onto a hard link of its source empties it, and the byte-only tree check cannot see a
+  # link made before the snapshot.
   # sobelow_skip ["Traversal.FileModule"]
   defp one_name?(ctx, app, rel) do
     match?(
@@ -3598,20 +2897,10 @@ defmodule NccWorker.Portability do
 
   defp side_file_read(entry, _sided), do: entry
 
-  # `native_side: true`. The tool's activity in this dependency's window was
-  # set apart (`sided/5`), so what it decided must be shown to stop at the
-  # native files: the dependency's beams, which a dependent compiles
-  # against, must be its own sources' alone. It is on the native list (its
-  # build dir unreadable to a dependent), Mix built it (the tool is a
-  # Mix compiler), no NIF of a closure dependency was mapped by its window's
-  # close (its own module bodies ran no native code; a library of OTP's
-  # own, the download's `crypto`, may be), its source tree is exactly its
-  # verified tarball's after the compile (`tree_clean?/2`: no source the
-  # native build generated was compiled), every beam in its ebin was
-  # compiled from a file of that tree (`compiled_in?/2`: no module the
-  # native build put there), and every checksum file elixir_make evaluates
-  # from it is a literal map (`Compatibility.NifOrigin.parse/1`: evaluating
-  # it runs nothing). The first that fails is its taint.
+  # With `native_side: true`, the dependency's beams must be its sources' alone. The first
+  # failing check is its taint: on the native list, Mix-built, no closure NIF mapped by its
+  # window's close (OTP's own libraries may be), tree still its tarball's, every beam compiled
+  # from that tree, and every checksum file elixir_make evaluates a literal map.
   defp side_problem(ctx, libs, app) do
     Enum.find_value(
       [
@@ -3646,14 +2935,9 @@ defmodule NccWorker.Portability do
   defp side_manager(manager),
     do: side_refusal("built by #{manager || "an unknown manager"}, not Mix")
 
-  # Review L2. A native build file (a Makefile, a CMake list, a make
-  # include) that names `erlc`, `elixirc` or a `.beam` may compile or copy
-  # BEAM code into the dependency's ebin, and a build that runs after Mix's
-  # compilers can rewrite a beam Mix compiled and keep its compile info,
-  # which `compiled_in?/2` cannot tell apart. The first such file of the
-  # dependency's source tree, relative to it, by name; a file too large or
-  # unreadable, or a tree too large to walk, counts as one. Writing
-  # `$(MIX_COMPILE_PATH)/../priv`, as most do, is no mention.
+  # A native build file naming `erlc`, `elixirc` or `.beam` may rewrite a Mix-compiled beam and
+  # keep its compile info, which `compiled_in?/2` cannot detect. One too large or unreadable
+  # counts. Writing `$(MIX_COMPILE_PATH)/../priv` is no mention.
   @beam_build_files ~r/\A(?:GNUmakefile|[Mm]akefile(?:\..+)?|CMakeLists\.txt|.+\.mk|.+\.cmake)\z/
   @beam_build_words ~r/\berlc\b|\belixirc\b|\.beam\b/i
   @beam_build_skip ~w(.git _build node_modules)
@@ -3671,9 +2955,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The native build files under `rel` of `root`, with the entries seen so
-  # far: `{:ok, files, seen}`, or `:too_large` past the depth or entry
-  # bounds or for a directory that cannot be listed. Links are not followed.
+  # `:too_large` past the depth or entry bounds or for an unlistable dir. Links are not
+  # followed.
   # sobelow_skip ["Traversal.FileModule"]
   defp build_files(_root, _rel, depth, _acc) when depth > @beam_build_max_depth, do: :too_large
 
@@ -3729,10 +3012,8 @@ defmodule NccWorker.Portability do
 
   defp side_refusal(why), do: Reasons.native_side() <> why
 
-  # On the native list (`Context`: its build dir unreadable to every other
-  # compile, which is what keeps the native build's output from a
-  # dependent). A dependency the list leaves out has a readable build dir,
-  # so a file `make` wrote there could reach a dependent (review M1).
+  # A native list member's build dir is unreadable to every other compile, so `make` output
+  # there cannot reach a dependent.
   defp native?(ctx, app), do: Context.dep?(ctx, app) and ctx.deps[app].native? == true
 
   # The first library mapped at the close of `app`'s window that lies under
@@ -3769,9 +3050,7 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The dependency's checksum files (`Compatibility.NifOrigin.checksum_file?/1`)
-  # at its source root, which elixir_make's `ElixirMake.Artefact` evaluates
-  # in its own frame: the first that is not a literal map, by name.
+  # Checksum files `ElixirMake.Artefact` evaluates: the first that is not a literal map.
   # sobelow_skip ["Traversal.FileModule"]
   defp evaluated_checksum(ctx, app) do
     with dest when is_binary(dest) <- Context.dest(ctx, app),
@@ -3785,13 +3064,9 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Review M2. With a closure dependency's native side set apart, its
-  # `make` ran untraced and might have put a module in the package's own
-  # ebin before the package compiled (the package's built digest is taken
-  # at its window's close, so it would include it). Every beam there must
-  # have compiled from a file in the package's own source dir, as a firmware
-  # target's trace asks (`native_output/2`). Nothing set apart: nothing to
-  # check.
+  # With a dependency's native side set apart, its untraced `make` could put a module in the
+  # package's ebin before the package compiled, so every package beam must compile from the
+  # package's own sources.
   defp side_output(%{deps: deps, ctx: ctx}) do
     if Enum.any?(deps, fn {_app, result} -> Map.get(result, :side) == true end) do
       case foreign_beam(ctx) do
@@ -3813,14 +3088,9 @@ defmodule NccWorker.Portability do
   defp refusal_of({:refuse, reason}), do: reason
   defp refusal_of(_result), do: nil
 
-  # A compile-time call into a natively built closure dependency made in
-  # this dependency's window (`Events`' `native_calls`) taints it, as the
-  # same call refuses in the package's window. The callee's NIF, loaded from
-  # its own dirs, is allowed by the mapped-library check and its return is
-  # not traced, so a host value it hands back (CPU features, the target) can
-  # sit in this dependency's beams, which the package expands or reads with
-  # no event of its own. Whether the callee is clean says nothing about what
-  # its NIF returns.
+  # A compile-time call into a natively built dependency taints this one: the callee's NIF
+  # return is untraced, so a host value (CPU features, the target) can land in these beams.
+  # Whether the callee is clean says nothing about what its NIF returns.
   defp native_call(decided, owner) do
     Enum.find_value(decided, fn
       {^owner, {:observe, "native_calls", %{"mfa" => mfa}}} ->
@@ -3834,10 +3104,8 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # S4: a call into a holder module made in this dependency's window
-  # (`Events`' `holder_calls`, a relocation's second build only) taints it:
-  # whatever it made of the path it was handed is no literal the rewrite
-  # reaches.
+  # A call into a holder module taints the dependency: what it made of the path it was handed
+  # is no literal the rewrite reaches.
   defp holder_call(decided, owner) do
     Enum.find_value(decided, fn
       {^owner, {:observe, "holder_calls", item}} ->
@@ -3920,13 +3188,9 @@ defmodule NccWorker.Portability do
       else: Relocate.hold(verdict, facts, &verdict_of(relocation_facts(facts, &1)))
   end
 
-  # Design S24 A2 (section 1.1): whether the trace shows that no native
-  # step ran for the natively built package under test, so the static rule
-  # may ignore its native heuristics (`NccWorker.BuildSelection`'s
-  # `native_clean:`). `{value, trace_stats["native_clean"]}`: `"n/a"` for a
-  # package off the native list (the static rule then reads its sources as
-  # before), `"yes"`, or `"no: <the first condition that failed>"`. A
-  # verdict a hold makes no pass later loses it (`settle_native_clean/1`).
+  # Whether the trace shows no native step ran for the natively built package, so the static
+  # rule may skip its native heuristics. Stat: `"n/a"` off the native list, `"yes"`, or `"no:
+  # <first failed condition>"`.
   defp native_clean(%{ctx: ctx} = facts, status) do
     cond do
       not (Context.dep?(ctx, ctx.package) and ctx.deps[ctx.package].native?) ->
@@ -3946,12 +3210,8 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Fix round 2 (ruling): only a release-pinned reviewed release
-  # (`ReviewedNative`) is cleared, and only with the closure it was
-  # reviewed with (the package's closure in the trace, itself aside, exactly
-  # its reviewed dependencies) and its own mix.exs module the one Mix compiled
-  # (`ReviewedHostReads.compiled_once?/3`). `reviewed` carries the test
-  # table (`judge/5`'s `reviewed_native:`) and the tracer's load history.
+  # Only a release-pinned `ReviewedNative` release is cleared, with exactly its reviewed
+  # closure and its own mix.exs module the one Mix compiled.
   defp reviewed_problem(%Context{package: package, hex: {_home, releases}} = ctx, reviewed) do
     case ReviewedNative.release(package, Map.get(releases || %{}, package), reviewed.table) do
       nil ->
@@ -3982,14 +3242,8 @@ defmodule NccWorker.Portability do
     do: verdict |> Map.put(:native_clean, clean) |> put_stat("native_clean", stat)
 
   @doc false
-  # Public for tests. The first of section 1.1's conditions (2 to 9) the
-  # trace of the natively built package under test fails, `nil` when none:
-  # `decided` the judged events by owner, `libs` every library mapped
-  # after the start (`MappedLibs`, the allowed ones), `flags`: `rule2:` the
-  # `makefile_rule2` flag, `side:` the `native_side` flag (both needed, fix
-  # round 1, F5), `window_paths:` a Mix state read in the package's own
-  # window by anyone's frame (fix round 1, B2c). Cheapest first; the tree
-  # after the compile last.
+  # Public for tests. The first failing `native_clean` condition, nil when none. Cheapest
+  # first; the post-compile tree check last.
   @spec native_clean_problem(Context.t(), list(), [String.t()], keyword()) :: String.t() | nil
   def native_clean_problem(%Context{package: package} = ctx, decided, libs, flags) do
     Enum.find_value(
@@ -4011,7 +3265,7 @@ defmodule NccWorker.Portability do
     )
   end
 
-  # Condition 2 (and F5): both judge flags, exactly `true`.
+  # Both judge flags, exactly `true`.
   defp flags_problem(flags) do
     cond do
       flags[:rule2] != true -> "makefile_rule2 off"
@@ -4020,13 +3274,11 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # Condition 9: a Mix state read of the package's own, or one made in its
-  # own window by anyone's frame (fix round 1, B2c).
+  # A Mix state read of the package's own, or one made in its window by anyone's frame.
   defp build_path_read?(decided, package, flags),
     do: owned?(decided, package, "mix_project_paths") or flags[:window_paths] == true
 
-  # Condition 3: the trace's manager for the package is mix or rebar3 and
-  # the one its verified tarball gives (`NativeBuild.manager/2`, design A3).
+  # The trace's manager is mix or rebar3 and matches the verified tarball's.
   defp own_manager?(%Context{package: package} = ctx) do
     traced = Context.manager(ctx, package)
 
@@ -4042,8 +3294,7 @@ defmodule NccWorker.Portability do
   defp owned?(decided, owner, kind),
     do: Enum.any?(decided, &match?({^owner, {:observe, ^kind, _item}}, &1))
 
-  # Condition 5: no library under the package's source or build dir was
-  # mapped (`mapped_libs/5` allows none outside host-native; asserted).
+  # No library under the package's source or build dir was mapped.
   defp package_lib?(%Context{package: package} = ctx, libs) do
     dirs = [ctx.deps[package].dest, ctx.deps[package].build]
 
@@ -4053,9 +3304,7 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # Condition 7: the package's tree was exactly its verified tarball's
-  # right after `deps.get` (`native_trees`, `Trees.snapshot/5`'s `keep:`)
-  # and still is after the compile (`clean_tree/2`).
+  # The tree was its verified tarball's right after `deps.get` and still is after the compile.
   defp own_tree_problem(%Context{package: package} = ctx) do
     case Map.get(ctx.native_trees, package) do
       {:ok, members} ->
@@ -4067,8 +3316,7 @@ defmodule NccWorker.Portability do
   end
 
   @doc false
-  # Public for tests. `run/3`'s last step (section 1.1, condition 1): a
-  # verdict that is no pass once every hold settled is never native_clean.
+  # Public for tests. A verdict that is no pass once every hold settled is never native_clean.
   @spec settle_native_clean(verdict()) :: verdict()
   def settle_native_clean(%{status: :pass} = verdict), do: verdict
 
@@ -4077,9 +3325,7 @@ defmodule NccWorker.Portability do
 
   def settle_native_clean(verdict), do: verdict
 
-  # What a guarded-module proof needs of the first build
-  # (`GuardedProof.hold/3`): the package's build dir and the closure's apps
-  # in compile order.
+  # What `GuardedProof.hold/3` needs of the first build.
   defp guarded_context(%{ctx: ctx, deps: deps} = facts) do
     %{
       build: Context.dep?(ctx, ctx.package) && ctx.deps[ctx.package].build,
@@ -4088,9 +3334,7 @@ defmodule NccWorker.Portability do
     }
   end
 
-  # S4 (`Relocate.hold/3`): `facts` as they would be had R2 not refused
-  # `apps`, the package or closure dependencies whose only refusal is a
-  # baked deps or build path, with relocation off, for `verdict_of/1`.
+  # `facts` as if R2 had not refused `apps` (their only refusal a baked path), relocation off.
   defp relocation_facts(facts, apps) do
     package_r2 = if facts.ctx.package in apps, do: nil, else: facts.package_r2
 
@@ -4102,21 +3346,14 @@ defmodule NccWorker.Portability do
     %{facts | package_r2: package_r2, deps: deps, relocate: false}
   end
 
-  # Differential builds (the job's `differential` flag, a toolchain build's
-  # judge only: never a firmware target's or a host-native build's, which
-  # take `target:`): the variant builds themselves (`:variant`) observe the
-  # varied reads too, and hold them, but never settle them.
+  # Toolchain judge only (never `target:`). The variant builds observe and hold varied reads
+  # but never settle them.
   defp differential?(opts),
     do: Keyword.get(opts, :differential) in [true, :variant] and target(opts) == nil
 
-  # What `Differential.hold/2` needs: the varied reads (`Events`'
-  # `varied_reads`, by owner), the package's build dir, the tree snapshot
-  # it was judged on and, when a read was of the plain arguments, the
-  # verified tarballs that hold a `rebar.config.script` of every locked
-  # release Mix may have evaluated one of: the closure's rebar3
-  # dependencies, and every locked release outside the closure line, whose
-  # manager the trace does not name (Mix evaluates every dependency's
-  # script when it loads the project, outside every window).
+  # For a varied read of the plain arguments, also the tarballs holding a `rebar.config.script`
+  # of each locked release Mix may have evaluated: Mix evaluates every dependency's script on
+  # project load, outside every window.
   defp varied(%{ctx: ctx, decided: decided}) do
     reads =
       for {owner, {:observe, "varied_reads", item}} <- decided,
@@ -4134,19 +3371,11 @@ defmodule NccWorker.Portability do
   end
 
   @doc false
-  # The locked releases whose `rebar.config.script` Mix may have evaluated in
-  # the traced VM, each `%{app, release, status}` (and `why` when
-  # `:unverified`): every release of the lock but a closure dependency Mix
-  # builds itself (`"mix"`) whose verified tarball holds a
-  # `rebar.config.script`, `:reviewed` when it is a `ReviewedScripts`
-  # release whose tree on disk was exactly its verified tarball's before the
-  # compile (the tree check, `ctx.trees`: Mix evaluates the files there,
-  # review S4) and `:unreviewed` when it is no reviewed release.
-  # `:unverified` (it may hold one, or one that is not what was reviewed): a
-  # tarball that cannot be verified or read, a script member that is no
-  # regular file (review N5: Mix follows a link), a `rebar.config.script` on
-  # disk under the dependencies' dir whose tarball holds none, or a reviewed
-  # release whose tree check is not "ok". Public for tests.
+  # Public for tests. Locked releases whose verified tarball holds a `rebar.config.script` Mix
+  # may have evaluated (Mix-built closure dependencies left out), as `%{app, release, status}`:
+  # `:reviewed` for a `ReviewedScripts` release that passed the tree check, `:unreviewed`, or
+  # `:unverified` with `why` when the tarball, its script member (Mix follows links), a script
+  # on disk without one in the tarball, or the tree check cannot be trusted.
   @spec script_releases(Context.t()) :: [map()]
   def script_releases(%Context{hex: {home, releases}} = ctx) do
     for app <- releases |> Map.keys() |> Enum.sort(),
@@ -4190,20 +3419,15 @@ defmodule NccWorker.Portability do
 
   defp unverified(app, why), do: %{app: app, release: nil, status: :unverified, why: why}
 
-  # Mix's own test (`Mix.Rebar.load_config/1`: `File.exists?`), without
-  # following a link: any entry there is one.
+  # Mix's own test (`File.exists?` in `Mix.Rebar.load_config/1`), without following a link.
   # sobelow_skip ["Traversal.FileModule"]
   defp script_on_disk?(%Context{deps_path: deps}, app) when is_binary(deps),
     do: match?({:ok, _}, File.lstat(Path.join([deps, app, "rebar.config.script"])))
 
   defp script_on_disk?(_ctx, _app), do: false
 
-  # Judge revision 21: what the package's own compile did in its own build
-  # `priv` and above it (`Events`' `priv_writes` and `priv_probes`). `built`
-  # is every file a write set the bytes of that is a regular file in that
-  # `priv` now, relative to it; `roots` are R2's, which no file there may
-  # hold (`PrivRoots`); `trees` the snapshot this build was judged on, which
-  # the second build is judged on too.
+  # What the package's own compile did in and above its build `priv`. No file there may hold an
+  # R2 root (`PrivRoots`); the second build is judged on the same tree snapshot.
   defp own_priv(%{ctx: ctx, decided: decided}) do
     items =
       for {owner, {:observe, kind, item}} <- decided,
@@ -4230,26 +3454,15 @@ defmodule NccWorker.Portability do
     }
   end
 
-  # A path the trace named under the package's own build priv, checked
-  # without following a link.
+  # Checked without following a link.
   # sobelow_skip ["Traversal.FileModule"]
   defp regular_file?(path), do: match?({:ok, %File.Stat{type: :regular}}, File.lstat(path))
 
-  # A firmware target's verdict (`target_inputs/3`): only whether the trace
-  # recorded every compile-time input of the package's closure. The trace
-  # must be whole (step 1), the trees their tarballs', the package's window
-  # intact and the rebar3 coverage judged; and nothing in it may refuse, a
-  # dependency's window included: the native tool's activity and the target
-  # reads are no refusals here (`targeted/4`), and every other host read is
-  # an input no client could check. Nor may anything the native build wrote
-  # reach the package's beams (`native_output/2`). R2 is the firmware
-  # build's own (`NccWorker.FirmwareBuildRoot`), on the files it publishes;
-  # a host-native build (`host_native: true`) has no such pass, so R2 on the
-  # package's ebin is part of its verdict, as on the toolchain judge.
-  #
-  # Stream S17: a verdict that only the native output check refuses, every
-  # check before it passed, names that check's causes (`native_causes`);
-  # every other verdict names none.
+  # Firmware target: only whether the trace recorded every compile-time input. Nothing may
+  # refuse, a dependency's window included, since any other host read is an input no client
+  # could check. R2 is the firmware build's own (`NccWorker.FirmwareBuildRoot`), except in a
+  # host-native build. Only a verdict the native output check alone refuses names
+  # `native_causes`.
   defp target_verdict_of(facts) do
     {reason, native_causes} = target_reason(facts)
     status = if reason, do: :skip, else: :pass
@@ -4293,19 +3506,14 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # B1 (F4): a host-native build refuses a closure whose downloader release
-  # no review pins; nil in every other mode (`unreviewed_downloader/3`).
+  # Host-native only: a downloader release no review pins refuses.
   defp unreviewed_downloader_reason(%{unreviewed_downloader: app}) when is_binary(app),
     do: "host-native build with a downloader release no review pins: " <> app
 
   defp unreviewed_downloader_reason(_facts), do: nil
 
-  # S12 fix round 1 (review W3): a refused firmware trace keeps no compile
-  # input, so a probe it kept as an observation (`probe_inputs`) is the
-  # refusal it replaced, as before S12: a dependency with no other taint
-  # takes its first such probe as its taint. Every probe, the package's own
-  # too, also reaches the judge's classes as `probe_refusals`
-  # (`NccWorker.FirmwareJudge.texts/1`).
+  # A refused firmware trace keeps no inputs, so a kept probe is its refusal again and can
+  # taint its dependency. Every probe also reaches the judge's classes as `probe_refusals`.
   defp probe_taints(facts) do
     deps =
       Map.new(facts.deps, fn {app, result} ->
@@ -4325,10 +3533,8 @@ defmodule NccWorker.Portability do
     end)
   end
 
-  # Every rebar3 refusal of the closure, the package's and each
-  # dependency's, by app (review S1): a dependency's taint keeps only its
-  # first reason, and the package's rebar3 rule is reached only on an
-  # otherwise clean trace, so an earlier host read hid it.
+  # Every rebar3 refusal by app: a dependency's taint keeps only its first reason, and the
+  # package's rule runs only on an otherwise clean trace.
   defp rebar_refusals(facts) do
     for {app, {:refuse, reason}} <-
           [{facts.ctx.package, facts.package_rebar} | dep_rebar(facts.deps)],
@@ -4337,9 +3543,8 @@ defmodule NccWorker.Portability do
         do: {app, reason}
   end
 
-  # Every refusal text of a target trace, uncut (review S1, N5), for the
-  # firmware judge's classes (`NccWorker.FirmwareJudge`): what `reason` names
-  # is only the first, and `observations["problems"]` is cut.
+  # Every refusal text uncut, for `NccWorker.FirmwareJudge`: `reason` names only the first and
+  # `observations["problems"]` is cut.
   defp refusal_texts(facts) do
     decided =
       for {owner, {:refuse, reason}} <- facts.decided, do: "#{owner_name(owner)}: #{reason}"
@@ -4364,11 +3569,8 @@ defmodule NccWorker.Portability do
     |> Enum.uniq()
   end
 
-  # Stream S12: the refusal each probe kept as a compile input replaced, as
-  # its owner's text (`"<app>: <refusal>"`). Observations never publish the
-  # refusal (`public_item/1`), so a firmware target whose pass cannot keep
-  # its inputs (beams that do not bind) refuses with these
-  # (`NccWorker.FirmwareInputs`).
+  # The refusal each kept probe replaced, as `"<app>: <refusal>"`. Observations never publish
+  # it, so a firmware target whose inputs cannot bind refuses with these.
   defp probe_refusals(facts) do
     for {owner, {:observe, "probe_inputs", %{"refusal" => refusal}}} <- facts.decided,
         is_binary(refusal),
@@ -4436,10 +3638,8 @@ defmodule NccWorker.Portability do
       for {owner, {:observe, kind, item}} <- facts.decided,
           do: {kind, Map.put(item, "owner", owner_name(owner))}
 
-    # Foreign priv: kino's own window alone makes more accepted calls than
-    # the cap (each Kino.JS module's `File.mkdir_p!/1` probes every directory
-    # from `/` down), and they are inert (`ForeignPriv`). Every other
-    # window's come first, in order, so the cap keeps the writers'.
+    # Kino's own window alone exceeds the cap (each `File.mkdir_p!/1` probes from `/` down) and
+    # is inert, so it sorts last and the cap keeps the writers'.
     observed = Enum.sort_by(observed, &kino_own_call?(&1, facts.ctx.foreign_priv))
 
     refusals =
@@ -4471,9 +3671,8 @@ defmodule NccWorker.Portability do
 
   defp put_selection_urls(observations, _facts), do: observations
 
-  # B1: the URLs a native tool fetched in the package's own window (its
-  # downloader's archive among them), each once, sorted, at most 16; the
-  # build's selection names the one ending in its archive.
+  # URLs a native tool fetched in the package's window, at most 16; the selection names the
+  # archive's.
   @max_selection_urls 16
 
   defp selection_urls(%{decided: decided, ctx: ctx}) do
@@ -4498,11 +3697,9 @@ defmodule NccWorker.Portability do
     end
   end
 
-  # The rebar3 plugin releases installed for every rebar3 app in the
-  # package's closure (`RebarPlugins.releases/2`), each once with the apps
-  # that ran it, so the portal can find each build that ran one
-  # (`Portal.Precompiled.PluginWatch`). Never cut (review S5 R3): `{:over,
-  # record}` past `RebarPlugins.max_releases/0`, which refuses the build.
+  # Each installed rebar3 plugin release with the apps that ran it, so the portal can find the
+  # builds that ran one (`Portal.Precompiled.PluginWatch`). Never cut: past
+  # `RebarPlugins.max_releases/0` it is `{:over, record}`, which refuses the build.
   defp plugin_record(ctx, scope) do
     scope
     |> Enum.sort()
@@ -4555,9 +3752,8 @@ defmodule NccWorker.Portability do
         do: {kind, %{"owner" => owner_name(app), "path" => path}}
   end
 
-  # Without the job's flag the observations are exactly as before it (plan
-  # ruling 3): no `foreign_priv` list, not even an empty one. Nor a
-  # `holder_calls` one without relocation (S4).
+  # Without the job's flag there is no `foreign_priv` list, not even an empty one; no
+  # `holder_calls` without relocation.
   defp caps(facts) do
     caps = if facts.foreign.flag, do: @caps, else: Map.delete(@caps, "foreign_priv")
     if facts.relocate, do: caps, else: Map.delete(caps, "holder_calls")
@@ -4570,10 +3766,8 @@ defmodule NccWorker.Portability do
   defp kino_own_call?({"foreign_priv", %{"owner" => owner}}, %{target: owner}), do: true
   defp kino_own_call?(_observed, _gate), do: false
 
-  # `declared_absent` (round 3, R2-1) is a list the portal decides on
-  # (`Portal.Catalog.ModuleIndex`): past its cap, one `truncated` item says
-  # so, which refuses there. Each item once, by what it says, not by which
-  # window saw it.
+  # `declared_absent` is a list the portal decides on: past its cap one `truncated` item
+  # refuses there. Each item once, whichever window saw it.
   defp collect(observed, "declared_absent" = kind, cap) do
     items =
       observed
@@ -4599,11 +3793,8 @@ defmodule NccWorker.Portability do
     |> Enum.take(cap)
   end
 
-  # What the build observed, without any value a read returned or a write
-  # set: values go to `compile_env` and `compile_inputs` only, where a
-  # private name is never recorded (`CompileInputs`). Nor a write's time,
-  # which only orders it against reads: a `mix.exs` Mix evaluates again
-  # makes the same write, which is one item.
+  # No read or written values here: they go only to `compile_env` and `compile_inputs`, which
+  # never record a private name. No write time: a re-evaluated `mix.exs` makes the same write.
   defp public_item(item) do
     item = Map.drop(item, ["returned", "value", "ts", "refusal"])
 
@@ -4637,9 +3828,7 @@ defmodule NccWorker.Portability do
     |> put_foreign_stat(facts)
   end
 
-  # The Mix VM's scheduler count, from the tracer's start line (nil without
-  # one), which `Differential` holds a variant to: only with the
-  # differential flag, so a verdict without it is main's (review R8).
+  # Only with the differential flag; `Differential` holds a variant to it.
   defp put_schedulers_stat(stats, true, start),
     do: Map.put(stats, "schedulers_online", schedulers_online(start))
 

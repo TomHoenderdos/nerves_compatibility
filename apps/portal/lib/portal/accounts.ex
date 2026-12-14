@@ -47,12 +47,8 @@ defmodule Portal.Accounts do
   def disconnect_live_sockets(user_id, endpoint \\ PortalWeb.Endpoint) when is_binary(user_id) do
     endpoint.broadcast(live_socket_id(user_id), "disconnect", %{})
   rescue
-    # Best-effort: the disconnect only hurries along what the next mount
-    # would refuse anyway, so it must never break the change it follows.
-    # Without a running endpoint -- `bin/portal eval`, `mix run --no-start`,
-    # where the break-glass `Recovery.clear_factors!/1` deletes passkeys --
-    # `broadcast/3` raises `ArgumentError` reading the endpoint's config, and
-    # there are no live sockets to disconnect.
+    # Best-effort: the next mount refuses anyway. Without a running endpoint
+    # (`bin/portal eval`, break-glass `Recovery`) `broadcast/3` raises here.
     error in ArgumentError ->
       Logger.debug("Live socket disconnect skipped: #{Exception.message(error)}")
       :ok
@@ -318,10 +314,8 @@ defmodule Portal.Accounts do
         {:error, :invalid_password}
 
       true ->
-        # Every other session ends with the old password, in the same write.
-        # The caller keeps its own (`PortalWeb.UserAuth.restamp_session/2`);
-        # the others' open pages notice at once rather than on their next
-        # mount.
+        # Every other session ends in the same write; the caller keeps its own
+        # (`PortalWeb.UserAuth.restamp_session/2`).
         with {:ok, changed} <-
                update_profile(user, %{
                  password_hash: Argon2.hash_pwd_salt(new_password),

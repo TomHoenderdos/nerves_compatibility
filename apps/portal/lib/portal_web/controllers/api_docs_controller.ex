@@ -10,8 +10,7 @@ defmodule PortalWeb.ApiDocsController do
   alias OpenApiSpex.Plug.PutApiSpec
   alias PortalWeb.{ApiDocs, ApiSpec}
 
-  # Shares `PutApiSpec`'s cache with `/api/openapi.json`, so the spec is
-  # built once per release rather than once per request.
+  # Shares the cache with `/api/openapi.json`: built once per release.
   plug PutApiSpec, module: ApiSpec
 
   def index(conn, _params) do

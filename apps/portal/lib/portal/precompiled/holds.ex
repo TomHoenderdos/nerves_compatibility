@@ -1,55 +1,37 @@
 defmodule Portal.Precompiled.Holds do
   @moduledoc """
-  The holds on a firmware target's builds (stream S8): what keeps a new
-  build of a package version's firmware target out of the precompiled API
-  because an earlier one was refused or revoked. `mix firmware` is not
-  traced unless the firmware judge runs (`NccWorker.FirmwareInputs`), so a
-  new run of the same version would otherwise publish again what a judge
-  refused.
+  The holds that keep a new firmware build of a package version out of the
+  precompiled API because an earlier build was refused or revoked. Without
+  them a new run of the same version would publish again what a judge
+  refused. Ingest asks `for_targets/4`; operators release with `undo/2`.
 
-  ## The sources
+  ## Sources
 
-  A hold comes from a firmware build of the same package version, a system
-  result (`catalog_system_results`, not `host` or `pure_elixir`) or a pinned
-  firmware build (`catalog_pinned_builds`):
+  A hold comes from a firmware system result or pinned firmware build of the
+  same package version (never `host` or `pure_elixir`):
 
     * **a withdrawal or revocation with a reason** (`unpublished_reason`, a
-      pinned build's `revoked_reason`, or an entry of `other_holds`), but
-      not the reasons every new build is judged by again
-      (`SystemResult.rejudged_reasons/0`: the baked build path ones), and
-      not the judge refusal's own (`SystemResult.judge_refusal/0`): the
-      refusal below is that hold's source, with its scope (stream S12), and
-      a row it withdrew does not carry it further. It holds every new build
-      of the target, whatever its verdict, until the operator undoes it
-      (`undo/2`);
-    * **a firmware judge refusal**: a build whose `firmware_judge` is
-      "skipped", in a run not revoked or revoked with its builder (a
-      system result, `RefusalScope.run_standing/1`), or not revoked,
-      revoked with its builder, or built again after its revocation (a
-      pinned build, `RefusalScope.pinned_standing/1`), not a carried copy.
-      A builder's revocation releases no refusal it made. It holds every
-      new build of the target that is not itself a judge pass ("pass"): one
-      the judge did not run on, could not judge, or refused. Its reason is
-      `SystemResult.judge_refusal/0` and its timestamp the refusing build's
-      `inserted_at`. A pinned refusal's row keeps its verdict and closure
-      until a rebuild of its key is a judge pass (`Portal.Catalog.Ingestion`),
-      so it holds until then; revoking it is the operator's release.
+      pinned build's `revoked_reason`, or an `other_holds` entry), except the
+      reasons every new build is judged by again
+      (`SystemResult.rejudged_reasons/0`) and the judge refusal's own. It
+      holds every new build of the target, whatever its verdict, until
+      `undo/2`;
+    * **a firmware judge refusal** that still stands
+      (`RefusalScope.run_standing/1`, `RefusalScope.pinned_standing/1`), not
+      a carried copy. A builder's revocation releases no refusal it made. It
+      holds every new build of the target that is not itself a judge pass.
+      Reason `SystemResult.judge_refusal/0`, timestamp the refusing build's
+      `inserted_at`. A pinned refusal holds until a rebuild of its key is a
+      judge pass, or the operator revokes it.
 
   A source holds its own system only, unless it is about the package's own
-  code (review S10): a reason naming a probe, a plugin or a rebar3 rule or
-  hook (`SystemResult.version_wide?/1`), or a judge refusal whose classes
-  include `"probe"` or `"plugins_hooks"`. Those hold every firmware system
-  of the version, also one built for the first time after it. A judge
-  refusal for a dependency's taint alone holds only the builds of its system
-  with a closure (its own build's or a published variant's) that holds the
-  tainting dependency at the refusal's release, or is not on record
-  (`Portal.Precompiled.RefusalScope`, stream S12), as its sweep withdraws
-  them. A judge refusal that names its cause releases (`causes`, a
-  dependency's source tree alone, stream S17) holds here as any wide one:
-  every new build of the version that is no judge pass, on every firmware
-  target. Its cause scope reads only judge passes, which no judge refusal
-  holds at ingest; the sweep (`Portal.Precompiled.FirmwareRefusal`) decides
-  an older judge pass by it.
+  code: a reason `SystemResult.version_wide?/1` matches, or judge classes
+  `"probe"` or `"plugins_hooks"`. Those hold every firmware system of the
+  version, also one built later. A taint-only refusal holds only builds
+  whose closure holds the tainting release or is not on record
+  (`Portal.Precompiled.RefusalScope`). A refusal with `causes` holds like a
+  wide one here; `Portal.Precompiled.FirmwareRefusal` applies its cause scope
+  to older judge passes.
 
   ## The set
 
@@ -70,11 +52,8 @@ defmodule Portal.Precompiled.Holds do
   @typedoc "One hold: its reason and timestamp (UTC, microseconds)."
   @type hold :: {NaiveDateTime.t(), String.t()}
 
-  # Every source of a package version (`$1`, `$2`), with its target, its
-  # timestamp and reason, whether it holds every system (`wide`), whether a
-  # judge pass is exempt from it (`judge`) and a taint refusal's scope
-  # (`taint_lock`, `Portal.Precompiled.RefusalScope`). `$3` the rejudged
-  # reasons, `$4` the judge's reason, `$5` the version-wide pattern.
+  # `$1`/`$2` package and version, `$3` the rejudged reasons, `$4` the judge's
+  # reason, `$5` the version-wide pattern.
   @sources_sql """
   WITH withdrawn AS (
     SELECT s.system_pkg AS target, s.unpublished_at AS at, s.unpublished_reason AS reason
@@ -224,7 +203,6 @@ defmodule Portal.Precompiled.Holds do
 
   @tables ["catalog_system_results", "catalog_pinned_builds"]
 
-  # Takes the hold out of every row's `other_holds`.
   @drop_other_sql """
   UPDATE $TABLE SET
     other_holds = nullif(ARRAY(SELECT h FROM unnest(other_holds) h
@@ -236,8 +214,6 @@ defmodule Portal.Precompiled.Holds do
   RETURNING id
   """
 
-  # Releases the rows the hold is the newest of: the next newest becomes
-  # theirs, or the row is served when none is left.
   @release_sql """
   WITH hit AS (
     SELECT t.id,
@@ -294,8 +270,7 @@ defmodule Portal.Precompiled.Holds do
     {:ok, result}
   end
 
-  # The rows of `table` the hold was taken from, `{table, id}` each. The
-  # SQL is fixed at compile time, `table` one of `@tables` (`sql/2`).
+  # The SQL is fixed at compile time; `table` is one of `@tables` (`sql/2`).
   # sobelow_skip ["SQL.Query"]
   defp release(table, reason, at) do
     %{rows: others} = Repo.query!(sql(@drop_other_sql, table), [reason, at])
@@ -340,8 +315,6 @@ defmodule Portal.Precompiled.Holds do
     end)
   end
 
-  # The touched rows that are served again (no `unpublished_at`, a firmware
-  # target), with what `for_targets/3` needs.
   defp served(touched) do
     {results, pinned} = Enum.split_with(touched, &(elem(&1, 0) == "catalog_system_results"))
 
@@ -385,8 +358,6 @@ defmodule Portal.Precompiled.Holds do
         }
   end
 
-  # The closures of a row's published variants, in order: each one's
-  # `deps_lock`, nil for one not on record (review P2).
   defp variant_locks(variants) when is_list(variants), do: Enum.map(variants, &variant_lock/1)
   defp variant_locks(_variants), do: []
 

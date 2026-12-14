@@ -1,11 +1,10 @@
 defmodule Portal.Precompiled.HostNativeRevocation do
   @moduledoc """
-  Revokes published host-native builds (`Portal.Catalog.HostNativeBuild`,
-  board #85) one identity at a time. The `host_native_enabled` setting takes
-  every one of them out at once and `Portal.Precompiled.Withheld` a whole
-  package; this is the lever for a build found unsafe on its own (a judge
-  refinement rolled back, an upstream archive found bad). Nothing runs it on
-  its own.
+  Revokes published host-native builds (`Portal.Catalog.HostNativeBuild`)
+  one identity at a time. The `host_native_enabled` setting takes every one
+  out at once and `Portal.Precompiled.Withheld` a whole package; this is the
+  lever for a single build found unsafe (a judge refinement rolled back, an
+  upstream archive found bad). Nothing runs it on its own.
 
   A revoked build gets `revoked_at`: it is not served (manifests, the
   package list, `files/{sha256}`), its package's fingerprint changes so the

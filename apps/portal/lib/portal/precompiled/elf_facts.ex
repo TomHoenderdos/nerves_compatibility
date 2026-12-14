@@ -21,8 +21,7 @@ defmodule Portal.Precompiled.ElfFacts do
   alias Portal.ArtifactStore
   alias Portal.Catalog.SystemResult
 
-  # `Compatibility.Elf.read/1` refuses a larger file; a blob past it is read
-  # only far enough to see whether it is ELF at all.
+  # `Compatibility.Elf.read/1` refuses a larger file.
   @max_elf 64 * 1024 * 1024
 
   @type facts :: %{native: boolean(), portable: boolean(), needs: %{String.t() => [String.t()]}}
@@ -147,9 +146,7 @@ defmodule Portal.Precompiled.ElfFacts do
     facts |> Map.delete(:files) |> Map.put(:needs, needs)
   end
 
-  # Every blob is read first only as far as its magic, and whole only when
-  # it is ELF. One over the ELF reader's limit is never read whole: it still
-  # counts as native, and reads as not portable.
+  # `sha` names a store blob; one over the ELF limit counts as native, not portable.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_blob(sha) do
     path = ArtifactStore.blob_path(sha)

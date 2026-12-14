@@ -1,140 +1,61 @@
 defmodule Portal.Precompiled.ToolchainRevocation do
   @moduledoc """
-  Revokes what rule 2 alone published (precompiled portability spec,
-  section 10 "Rollback and revocation"): publications whose verdict was the
-  static rules and the compile-time trace (`portability_rule` 2) and that
-  the verdict before it, rule 1 (`portable?/4`), would have refused. Nothing
-  runs this on its own.
+  Revokes what rule 2 alone published: publications judged by the static
+  rules and the compile-time trace (`portability_rule` 2) that rule 1 would
+  have refused (a recorded `rule1_reason`). Nothing runs it on its own.
 
   ## What is revoked
 
-    * **Toolchain builds**: a passing build at any `builder_version` (see
-      `builder_version:` below) with `portability_rule` 2 and a
-      `rule1_reason` (rule 1's refusal, recorded beside the verdict). A build rule 1 also passed has no
-      `rule1_reason` and is never touched. It gets `revoked_at` and
-      `revoked_reason` `"rule 2 revoked"`: it is not served (manifests, the
-      package list and `files/{sha256}`), the next signed batch drops it, and
-      the backlog never rebuilds it at its `builder_version`.
+    * **Toolchain and pinned builds**: a passing build with `portability_rule`
+      2 and a `rule1_reason`. It gets `revoked_at` and `revoked_reason`
+      `"rule 2 revoked"`: it is not served, the next signed batch drops it,
+      and the backlog never rebuilds its identity. A row is selected when it
+      or any of its earlier builds matches; revoking it hides them all.
     * **Full runs' `pure_elixir` results** with `portability_rule` 2 that
-      still have files. The portal does not store what rule 1 said about a
-      full run, so the result's own toolchain build stands in for it: the
-      build of the same package and version on the full run's toolchain
-      (`"1.20/29"`), at any of the call's builder versions (the newest
-      that has one), in the `:with` variant (the one a full run's
-      optional-dependency pass matches) and the default config, judged by rule 2 with a `rule1_reason`. Its
-      status does not matter (rule 1 ran either way), and the row's
-      `rule1_reason` is that build's. A result whose build rule 1 passed, or
-      that has no such build yet, is not revoked; a later call reaches it
-      once that build exists (or `everything: true` does now). Every
-      `pure_elixir` row of the version is a candidate, carried copies
-      included, though `limit:` may split one version's rows across calls.
-      It gets `unpublished_at` (the one withheld predicate in
-      `Portal.Catalog`) and `unpublished_reason` `"rule 2 revoked"`;
-      firmware results are never touched. The revocation sticks: a carried
-      copy keeps both, and ingest stores a later rule-2 `pure_elixir` result
-      of the same version withdrawn with the same reason and timestamp.
+      still have files. The portal does not store rule 1's verdict on a full
+      run, so the toolchain build of the same version on `"1.20/29"`, `:with`
+      variant, default config, stands in for it (the newest builder version
+      that has one). Every `pure_elixir` row of the version, carried copies
+      included, gets `unpublished_at` and `unpublished_reason`. Firmware
+      results are never touched. Ingest stores a later rule-2 result of the
+      same version withdrawn the same way.
 
-  A toolchain build's earlier builds (`Portal.Catalog.ToolchainBuild.EarlierBuilds`)
-  are served as virtual rows that share the row's served-ness, so each is
-  judged by its own recorded verdict: a row is selected when it or any of
-  its earlier builds matches, and revoking it hides them all. The row's
-  listed `rule1_reason` is then the first matching one, its own first.
+  A row revoked by `ToolchainBuild.probe_revocation/0` at or before its
+  cutover would be un-revoked by a passing rebuild that records probe
+  inputs, which proves only the probe cause gone. So a call restamps such a
+  row: its reason becomes `"rule 2 revoked"` but its `revoked_at` stays, so
+  `undo/1` never serves it. Listed rows carry `restamp: true` for these.
 
-  ## A row the probe revocation took
+  A revocation sticks per identity and version, never per package: the
+  other toolchain, a later `:without` build, a config variant or a later
+  version still publish under rule 2. Repeat the call once they exist, or
+  roll the worker image back to one that judges by rule 1.
 
-  A toolchain build has one `revoked_reason`. A row revoked with
-  `Portal.Catalog.ToolchainBuild.probe_revocation/0` at or before its
-  cutover is one a passing rebuild that records probe inputs un-revokes
-  (`Portal.Catalog.Ingestion`); that proves the probe cause gone, not this
-  lever's. So a call also takes such a row when it matches, and restamps it:
-  its reason becomes `"rule 2 revoked"` and its `revoked_at` stays the probe
-  revocation's (an undo of this call, which matches the call's own
-  timestamp, then never serves a build that revocation took). The rows a
-  call lists carry `restamp: true` for these, so a dry run counts them apart
-  from fresh revocations. `undo/1` never puts a restamp back: the row stays
-  revoked with this reason.
+  ## Options
 
-  ## Pinned builds
-
-  A pinned build (`Portal.Catalog.PinnedBuild`) is a toolchain build of one
-  closure and is judged the same way, so it is selected by the same rules
-  as a toolchain build (it has no earlier builds) and revoked the same way:
-  `revoked_at` and `revoked_reason` `"rule 2 revoked"`, listed with kind
-  `:pinned_build` and variant `"pinned"`. `revocations/0` and `undo/1`
-  cover it.
-
-  ## What a revocation does not cover
-
-  A revocation sticks per identity and version, never per package. A
-  revoked toolchain build keeps only its own identity (package, version,
-  toolchain, `builder_version`, optional-dependency variant and config
-  variant) from being rebuilt, and a revoked `pure_elixir` result only later
-  results of its own package and version. Anything new still publishes
-  under rule 2: the same version on the other toolchain, a `:without` build
-  made after the call, a config variant, a later version. To stop those,
-  repeat the call once they exist, or roll the worker image back to one
-  that judges by rule 1.
-
-  ## Emergency: `everything: true`
-
-  Takes every rule-2 publication, whatever rule 1 said or whether anything
-  recorded it: every passing toolchain build with `portability_rule` 2 at
-  any `builder_version` and every `pure_elixir` result with
-  `portability_rule` 2 that still has files. It still only lists unless
-  given `dry_run: false`, combines with `package:`, `version:` and
-  `rule1_prefix:`, and is not capped unless given `limit:`. Rule 1's
-  publications (`portability_rule` nil) are never touched.
-
-  ## By judge revision: `judge_revision: n`
-
-  Takes every passing toolchain build at any `builder_version`
-  with `portability_rule` 2 judged at revision `n` or later
-  (`judge_revision >= n`), whatever rule 1 said: the one-call rollback of
-  a judge refinement that shipped at revision `n` (precompiled judge
-  refinements spec, "Revocation lever"). Full runs' `pure_elixir` results
-  record no revision and are left alone, also when combined with
-  `everything: true`: `judge_revision:` takes precedence over it for system
-  results, so revoke those with a separate call. It counts as a filter for
-  acting, combines with `package:`, `version:` and `rule1_prefix:`, and is
-  capped by `limit:` like any call.
-
-  It is coarse: it takes every rule-2 pass at revision `n` or later, not
-  only those the refinement shipped at `n` made pass, so it also revokes
-  packages every earlier revision passed. And a revoked row is not rebuilt,
-  like any revocation: a fixed judge at a higher revision does not bring it
-  back, and a `builder_version` bump does not either (the backlog leaves an
-  identity with an older row alone, `Portal.Catalog.toolchain_backlog/3`). Narrow it with `package:` or
-  `rule1_prefix:` where the refinement's reach is known, or use `undo/1`.
-
-  ## Builder versions: `builder_version:`
-
-  A call reaches every `builder_version` by default (`:all`). A bump
-  freezes the rows of the older versions, and they stay served to the
-  clients they match, so an emergency call must still reach them. Give a
-  positive integer or a list of them to take only those versions' toolchain
-  and pinned builds, and to judge full runs' results only by builds of
-  those versions: `builder_version: 2` leaves every frozen version-1 row
-  alone. Each listed row carries its `builder_version` (nil for a system
-  result). It is not a filter for acting.
+    * `everything: true` (emergency): every rule-2 publication, whatever rule
+      1 said; uncapped unless given `limit:`. Rule 1's publications are never
+      touched.
+    * `judge_revision: n`: every rule-2 toolchain pass judged at revision `n`
+      or later, the rollback of a judge refinement. It is coarse (it also
+      takes packages earlier revisions passed) and a revoked row is never
+      rebuilt; narrow it with `package:` or `rule1_prefix:`. System results
+      record no revision and are left alone, even with `everything: true`.
+    * `builder_version:` (default `:all`): a bump freezes older rows but they
+      stay served, so an emergency call must reach them. Not a filter.
 
   ## Safety
 
-    * `revoke/1` only lists unless given `dry_run: false`, and acting needs
-      `package:` (optionally with `version:`), `rule1_prefix:`,
-      `judge_revision:`, `all: true` or `everything: true`, else it
-      returns `{:error, :filter_required}`;
-    * one call revokes at most `limit:` rows (default 50, toolchain builds
-      and system results together; no default cap with `everything: true`),
-      in package, version, kind and identity order; a dry run lists the same
-      rows the same call would revoke;
-    * acting is one statement, one `UPDATE ... RETURNING` per table over
-      rows it locks first, and lists exactly the rows those updates changed;
-    * it is idempotent: a revoked row no longer matches;
-    * every row one call revokes carries the same timestamp (`revoked_at`
-      or `unpublished_at`), which `revocations/0` lists and `undo/1` takes.
-      Both match the reason as well, so they never list or put back what
-      another tool withdrew (`Portal.Precompiled.PureElixirWithdrawal`'s
-      withdrawals have no `unpublished_reason`).
+    * `revoke/1` only lists unless given `dry_run: false`; acting needs
+      `package:`, `rule1_prefix:`, `judge_revision:`, `all: true` or
+      `everything: true`, else `{:error, :filter_required}`;
+    * one call revokes at most `limit:` rows (default 50); a dry run lists
+      the same rows the same call would revoke;
+    * acting locks the rows and lists exactly the rows its updates changed;
+      it is idempotent;
+    * every row one call revokes carries one timestamp, which
+      `revocations/0` lists and `undo/1` takes. Both match the reason too, so
+      they never touch what another tool withdrew.
 
   ## Operator commands (web host, through ops/portal-rpc.sh)
 
@@ -157,11 +78,9 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   alias Portal.Repo
 
   @reason "rule 2 revoked"
-  # The same text, for system results, where ingest reads it too.
+  # Ingest reads it too.
   @result_reason Portal.Catalog.SystemResult.rule2_revocation()
   @default_limit 50
-  # The toolchain a full run builds on, whose build says what rule 1 said
-  # about a full run's `pure_elixir` result.
   @full_run_toolchain "1.20/29"
 
   @type row :: %{
@@ -177,15 +96,10 @@ defmodule Portal.Precompiled.ToolchainRevocation do
           builder_version: pos_integer() | nil
         }
 
-  # $1 the builder versions (null: every one), $2 package (null: any), $3 version (null: any),
-  # $4 rule1_reason prefix (null: any), $5 limit (null: none), $6 the full
-  # run's toolchain, $7 everything (true: no rule-1 verdict needed), $8 the
-  # lowest judge revision (null: any; given, no rule-1 verdict is needed and
-  # system results are left alone: they record no revision), $9 the probe
-  # revocation's reason and $10 its cutover (a toolchain row revoked with it
-  # is restamped, moduledoc). `<lock>` is
-  # `FOR UPDATE OF t` / `OF s` when acting, empty for a dry run. Each kind
-  # takes its first $5 rows, so the union's first $5 are the first $5 overall.
+  # $1 builder versions, $2 package, $3 version, $4 rule1_reason prefix, $5
+  # limit, $6 full run toolchain, $7 everything, $8 lowest judge revision, $9/$10
+  # probe revocation reason and cutover; NULL means any. Each kind takes its
+  # first $5 rows, so the union's first $5 are the first $5 overall.
   @candidates """
   WITH tc AS (
     SELECT 'toolchain_build'::text AS kind, t.id, p.name, t.version, t.toolchain,
@@ -291,9 +205,7 @@ defmodule Portal.Precompiled.ToolchainRevocation do
                 |> String.replace("<lock_p>", "")) <>
                  "SELECT #{@columns} FROM cand c #{@order}"
 
-  # $11 the timestamp every row of the call carries. The updates re-check the
-  # row is still unrevoked (or still the probe revocation's, which keeps its
-  # `revoked_at`: moduledoc), so a row another writer revoked in between is
+  # The updates re-check each row, so one another writer revoked in between is
   # neither changed nor listed.
   @revoke_sql (@candidates
                |> String.replace("<lock_t>", "FOR UPDATE OF t")
@@ -349,8 +261,8 @@ defmodule Portal.Precompiled.ToolchainRevocation do
   ORDER BY at
   """
 
-  # $4 the probe revocation's cutover: a restamp keeps that `revoked_at`
-  # (moduledoc), so an undo at it puts back no toolchain build.
+  # A restamp keeps the probe cutover's `revoked_at`, so an undo at it puts
+  # back no toolchain build.
   @undo_sql """
   WITH tb AS (
     UPDATE catalog_toolchain_builds

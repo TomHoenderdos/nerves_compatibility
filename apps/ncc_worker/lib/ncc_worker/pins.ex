@@ -1,41 +1,28 @@
 defmodule NccWorker.Pins do
   @moduledoc """
-  A pinned build's project (`NCC_INPUT.pins`, lock-driven builds spec,
-  section 1): the package compiled against exactly the closure a project's
-  `mix.lock` gave it, or not at all.
+  A pinned build's project (`NCC_INPUT.pins`): the package compiled against exactly
+  the closure a project's `mix.lock` gave it, or not at all.
 
-  `reproduce/6` runs once the project exists (`Project.create_plain/2` on
-  the toolchain path, `Project.create/3` with the one target at its exact
-  release on the firmware path):
+  `reproduce/6` runs once the project exists (toolchain or firmware path):
 
-    1. the package (`== version`) and every pin are written into `mix.exs`
-       before the first `deps.get` (`Project.add_pinned_package/5`), with no
-       `override: true`;
-    2. one `mix deps.get`. A deterministic failure (`DepsGetClassifier`)
-       refuses the set as `pins_unresolvable`; a transient one is a worker
-       failure (exit 10);
+    1. the package (`== version`) and every pin are written into `mix.exs` before the
+       first `deps.get`, with no `override: true`;
+    2. one `mix deps.get`. A deterministic failure (`DepsGetClassifier`) refuses the
+       set as `pins_unresolvable`; a transient one is a worker failure (exit 10);
     3. `LockPolicy.validate/1`, unchanged: a git or path entry exits 11;
-    4. the firmware path's template round: the closure's dependencies beyond
-       the set (`extra`) that the Nerves template declares, that are not
-       Nerves tooling and that the closure reaches only through optional
-       edges (`DepsLock.optional_only/3`) are taken out of the template
-       (`Project.remove_deps/2`), and steps 2 and 3 run once more. An
-       `extra` of any other kind is left for step 5 to refuse;
-    5. the exact check: `DepsLock.read/2`, the function that writes every
-       build's published `deps`, must equal the pins by name, Hex package,
-       version and outer checksum (`Compatibility.Pins.compare/2`), and
-       `DepsLock.package_checksum/2` the set's `package_checksum`. On the
-       toolchain path the lock may also hold nothing outside the closure
-       (`DepsLock.outside_closure/2`); a Nerves project's template locks its
-       own dependencies outside every package's closure, so the firmware
-       path does not ask that.
+    4. firmware path only: extra dependencies the Nerves template declares, that are
+       not Nerves tooling and that the closure reaches only through optional edges
+       (`DepsLock.optional_only/3`), are removed from the template, and steps 2 and 3
+       run once more. Any other extra is left for step 5 to refuse;
+    5. the exact check: `DepsLock.read/2` (what every build publishes as `deps`) must
+       equal the pins by name, Hex package, version and outer checksum
+       (`Compatibility.Pins.compare/2`), and the package checksum must match. On the
+       toolchain path the lock may hold nothing outside the closure; the firmware path
+       skips that, because the Nerves template locks its own dependencies.
 
-  The outcome is the result's top-level `pins`, `%{"hash", "status",
-  "reason", "extra", "missing", "differing"}`, with `status` "reproduced" or
-  "refused". A refused set compiles nothing: the run writes a skipped
-  toolchain build or a skipped target (`NccWorker.Worker`), exit 0, so the
-  same key is not built again. Nothing a judge or a status decides reads
-  this module's outcome beyond "reproduced or not".
+  The outcome is the result's top-level `pins` (`status` "reproduced" or "refused"). A
+  refused set compiles nothing: the run writes a skipped build, exit 0, so the same key
+  is not built again.
   """
 
   alias Compatibility.Pins, as: Set
@@ -75,8 +62,6 @@ defmodule NccWorker.Pins do
     end
   end
 
-  # A `deps.get`'s outcome: resolved, a refusal for a deterministic
-  # failure, or the error itself.
   defp fetched(_pins, ok) when ok in [:ok, {:ok, :added}], do: {:ok, :resolved}
 
   defp fetched(pins, {:error, {:deps_get_failed, output}} = error) do
@@ -91,9 +76,7 @@ defmodule NccWorker.Pins do
 
   defp fetched(_pins, {:error, _reason} = error), do: error
 
-  # Step 4, the firmware path's only: once, and only when every extra
-  # qualifies, so a set whose extras cannot all go is refused by the exact
-  # check naming them.
+  # Only when every extra qualifies, so the exact check names the ones that cannot go.
   defp template_round(:toolchain, _project, _env, _deps_get), do: {:ok, :resolved}
 
   defp template_round(:firmware, {project_dir, name, pins, template}, env, deps_get) do
@@ -107,8 +90,6 @@ defmodule NccWorker.Pins do
              :ok <- LockPolicy.validate(project_dir) do
           {:ok, :resolved}
         else
-          # A template line that is not there to take out: the exact check
-          # refuses the set.
           :error -> {:ok, :resolved}
           other -> other
         end
@@ -189,8 +170,7 @@ defmodule NccWorker.Pins do
     end
   end
 
-  # A closure mismatch outranks a checksum mismatch: it is the one that
-  # names what Mix resolved differently.
+  # A closure mismatch outranks a checksum mismatch: it names what Mix resolved.
   defp add(acc, _key, [], _reason), do: acc
 
   defp add({reason, diff}, key, names, new_reason) do

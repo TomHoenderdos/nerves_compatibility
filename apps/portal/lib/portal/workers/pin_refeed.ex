@@ -1,8 +1,8 @@
 defmodule Portal.Workers.PinRefeed do
   @moduledoc """
   Oban worker (queue `:intake`, the web host) that feeds the stored project
-  locks of one Nerves system again at one new release (stream S11,
-  `Portal.Pins.Refeed`): `Portal.Pins.from_lock/2` with `system_release:`
+  locks of one Nerves system again at one new release
+  (`Portal.Pins.Refeed`): `Portal.Pins.from_lock/2` with `system_release:`
   and `dry_run: false`, so every native set of each lock is queued as a
   pinned firmware build at that release, with the feed's own `cap`,
   `judged`, `served` and `queued_dup` skips. On the web host, because a
@@ -21,8 +21,8 @@ defmodule Portal.Workers.PinRefeed do
   At most 20 locks a perform, oldest feed first; it snoozes a minute
   while more remain. A lock is recorded as fed (`Portal.Pins.Locks.refed/3`)
   only when `Portal.Pins.from_lock/2` answered `{:ok, _}`; when any lock's
-  feed failed the perform fails, and Oban retries it for the rest (review
-  S2). With `NCC_PIN_REFEED=0` it feeds nothing (`{:cancel, :pin_refeed_off}`).
+  feed failed the perform fails, and Oban retries it for the rest. With
+  `NCC_PIN_REFEED=0` it feeds nothing (`{:cancel, :pin_refeed_off}`).
 
   Unique per system, release and pending set (`Portal.Pins.Refeed`) in
   every state but cancelled and discarded.
@@ -111,7 +111,6 @@ defmodule Portal.Workers.PinRefeed do
     end
   end
 
-  # Whether the lock was fed; only then is it recorded as fed.
   defp feed_lock(lock, system, version) do
     opts =
       [system: system, system_release: version, dry_run: false, hex: Refeed.hex()] ++

@@ -1,50 +1,31 @@
 defmodule Compatibility.DeterministicBeams do
   @moduledoc """
-  The deterministic sibling of a toolchain build (`docs/superpowers` design
-  addendum, option (a)): the same package, closure and toolchain compiled
-  again with `ERL_COMPILER_OPTIONS=deterministic`, which a client takes only
-  when its own project sets exactly that option. The sibling is a real
-  compile, so its beams are what a user's own deterministic compile gives;
-  this module is the check that the option changed only what it is known to
-  change, run by the worker before it records a sibling and by the portal
-  again at ingest. Anything else drops the sibling, never the build.
+  The deterministic sibling of a toolchain build: the same package, closure
+  and toolchain compiled again with `ERL_COMPILER_OPTIONS=deterministic`,
+  which a client takes only when its project sets exactly that option. This
+  is the check that the option changed only what it is known to change. The
+  worker runs it before recording a sibling, the portal again at ingest; a
+  failure drops the sibling, never the build.
 
-  `compare_ebin/2` takes the two builds' `ebin` files, `%{path => bytes}`:
+  `compare_ebin/2` takes both builds' `ebin` files, `%{path => bytes}`:
 
-    * the same file names;
-    * every file that is not a `.beam` (the `.app` among them) byte for byte
-      the same;
-    * every beam the same module, compiled with the option: its `CInf` has
-      neither `options` nor `source` (`compile:compile_info/3` leaves both
-      out under `deterministic`), so a compile the option never reached
-      cannot pass for one it did;
-    * the same chunk ids, with the chunks that differ inside the set the
-      option is known to touch, by the module's language (its `Dbgi`
-      backend, the same in both):
-      * an Elixir module (`elixir_erl`): `CInf`, `Dbgi`, `Docs` and `ExCk`
-        alone. Its code, literals, line table and attributes are those of
-        the build without the option, and so is its `beam_lib:md5/1`, which
-        covers no chunk outside them;
-      * an Erlang module (`erl_abstract_code`): `CInf`, `Dbgi`, `Docs`,
-        `Line`, `LitT` and `Attr`, and `FunT` in each fun's `old_uniq`
-        alone. The option gives epp the source's base name, which is the
-        line table's file and `?FILE`, so the literal table, the md5 and
-        with it the default `vsn` change, and so does every fun's
-        `old_uniq`, which the compiler takes from the md5
-        (`beam_asm:finalize_fun_table/2`); the code does not;
-      * any other backend, or no `Dbgi`: held to the Elixir rule.
+    * the same file names; every non-`.beam` file byte for byte the same;
+    * every beam the same module, and its `CInf` has neither `options` nor
+      `source`, so a compile the option never reached cannot pass;
+    * the same chunk ids, differing only in the set the option touches, by
+      the `Dbgi` backend:
+      * Elixir (`elixir_erl`): `CInf`, `Dbgi`, `Docs`, `ExCk`. Code,
+        literals, line table and `beam_lib:md5/1` stay the same;
+      * Erlang (`erl_abstract_code`): also `Line`, `LitT`, `Attr`, and
+        `FunT` in `old_uniq` alone. epp gets the base name, so `?FILE`, the
+        md5 and the default `vsn` change; the code does not;
+      * any other backend, or no `Dbgi`: the Elixir rule.
 
-  The beams are untrusted: package code wrote them, and the portal checks
-  them on its own node, which lives on across ingests. So no `:beam_lib`
-  reads them (it inflates a gzip-compressed beam without a bound, and makes
-  atoms of the module's name and of every atom in its debug info, which a
-  node never frees), and nothing here creates an atom. The chunks come from
-  this module's own IFF reader (an uncompressed beam, each chunk once), the
-  module's name is the atom table's first entry as bytes, the sibling's
-  `CInf` is decoded `[:safe]` only when small and uncompressed, and of the
-  `Dbgi` only its backend's name is read, from a bounded prefix.
-
-  Never raises.
+  The beams are untrusted and the portal checks them on a long-lived node.
+  So no `:beam_lib` (unbounded gzip inflate, and atoms that are never
+  freed), and no atom is created: an own IFF reader, the module name as
+  bytes, `CInf` decoded `[:safe]` only when small and uncompressed, and only
+  a bounded prefix of `Dbgi`. Never raises.
   """
 
   @options ["deterministic"]
@@ -130,10 +111,6 @@ defmodule Compatibility.DeterministicBeams do
 
   def compare_beam(_normal, _sibling), do: {:error, "unreadable beam"}
 
-  # The beam's chunks, `[{id, bytes}]`, read by this module's own IFF
-  # reader: an uncompressed `FOR1 ... BEAM` file whose chunks fill it
-  # exactly, each id once. No `:beam_lib`, which inflates a gzip-compressed
-  # beam without a bound and makes an atom of the module's name.
   defp chunks(<<"FOR1", size::32, "BEAM", rest::binary>>)
        when size >= 4 and size - 4 <= byte_size(rest) do
     with {:ok, chunks} <- read_chunks(binary_part(rest, 0, size - 4), []),
@@ -161,8 +138,6 @@ defmodule Compatibility.DeterministicBeams do
 
   defp read_chunks(_bytes, _acc), do: :error
 
-  # The first atom of the atom table is the module's name; it is compared
-  # as bytes, never made an atom.
   defp same_module(a, b) do
     case {module_name(a), module_name(b)} do
       {{:ok, name}, {:ok, name}} -> :ok
@@ -181,8 +156,7 @@ defmodule Compatibility.DeterministicBeams do
   defp first_atom(count, <<len::8, name::binary-size(len), _::binary>>) when count > 0,
     do: {:ok, name}
 
-  # A negative count (OTP 28's long atoms): each length is a compact-term
-  # `u`, one byte below 16, two below 2048, which covers every atom.
+  # A negative count (OTP 28 long atoms): compact-term lengths, at most two bytes.
   defp first_atom(_count, <<len::4, 0::1, 0::3, name::binary-size(len), _::binary>>),
     do: {:ok, name}
 
@@ -197,13 +171,8 @@ defmodule Compatibility.DeterministicBeams do
 
   defp first_atom(_count, _rest), do: :error
 
-  # The sibling's `CInf`, a small uncompressed term decoded `[:safe]`: one
-  # that names an atom this VM does not have is no deterministic compile
-  # info, and none is created.
-  # Misc.BinToTerm, reviewed: the bytes are untrusted, so only an
-  # uncompressed term (no inflation) of at most @max_info_bytes is decoded,
-  # `[:safe]` (no atom, no external fun reference created), and only its
-  # top-level keys are looked at; nothing in it is ever called.
+  # Misc.BinToTerm: untrusted bytes, so only a small uncompressed term,
+  # `[:safe]`, top-level keys read, nothing called.
   # sobelow_skip ["Misc.BinToTerm"]
   defp deterministic_info(chunks) do
     case List.keyfind(chunks, "CInf", 0) do
@@ -239,10 +208,7 @@ defmodule Compatibility.DeterministicBeams do
     end
   end
 
-  # The `Dbgi` backend's name, `{debug_info_v1, Backend, _}`, read from the
-  # first bytes of the term alone (inflated a bounded step at most when the
-  # term is compressed): the rest, the module's whole debug info, is never
-  # decoded.
+  # `{debug_info_v1, Backend, _}` from a bounded prefix; the rest is never decoded.
   defp backend(chunks) do
     with {_, bytes} <- List.keyfind(chunks, "Dbgi", 0),
          {:ok, <<104, 3, rest::binary>>} <- term_head(bytes),
@@ -271,8 +237,6 @@ defmodule Compatibility.DeterministicBeams do
     end
   end
 
-  # `:zlib.safeInflate/2` returns after a small, bounded amount of output;
-  # a few steps give the head, never the whole term.
   defp inflate_steps(z, {:continue, out}, acc, steps) when steps > 1 do
     acc = [acc | out]
 
@@ -292,10 +256,7 @@ defmodule Compatibility.DeterministicBeams do
   defp allowed(:erlang), do: @erlang_chunks
   defp allowed(_kind), do: @elixir_chunks
 
-  # An Erlang module's `FunT` that differs only in its funs' `old_uniq`
-  # (the last of each entry's six words), the one value the md5 gives every
-  # fun of the module: the same funs, in the same order, at the same labels,
-  # indices and free variable counts.
+  # `old_uniq` is the last of each entry's six words and one value per module.
   defp uniq_only?("FunT", :erlang, a, b) do
     with {_, normal} <- List.keyfind(a, "FunT", 0),
          {_, sibling} <- List.keyfind(b, "FunT", 0),

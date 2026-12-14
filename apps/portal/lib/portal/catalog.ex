@@ -3,8 +3,8 @@ defmodule Portal.Catalog do
   Ash domain for compatibility data.
 
   Holds the package catalog, scan runs, per-system results, content-addressed
-  build artifacts, and admin-editable package overrides. Populated by the
-  builder Oban worker (Phase 3); read by the public LiveView/JSON surface.
+  build artifacts, and admin-editable package overrides. Written by the build
+  and ingest workers; read by the public LiveView and JSON surface.
   """
 
   use Ash.Domain
@@ -60,24 +60,11 @@ defmodule Portal.Catalog do
 
   @statuses ~w(pass fail error skipped unknown)
 
-  # The keys of a published file manifest, each the top directory its
-  # entries' paths sit under.
+  # Each key is the top directory its entries' paths sit under.
   @manifest_keys ["ebin", "priv"]
 
-  # Every read here names the columns it needs. `catalog_system_results` is
-  # the largest table in the database: 843 MB on disk as of 2026-09-10, of
-  # which 829 MB is TOAST, and 1,501 MB uncompressed once the
-  # `dependency_scans` jsonb is decoded, against 54 MB for `beam_scan`. When
-  # the dashboard was still folded in Elixir it loaded those blobs it never
-  # rendered, decoding them into the heap several times per render, which is
-  # what made a single page load cost gigabytes and run the node out of memory.
-  #
-  # `Portal.Catalog.Ingestion` no longer stores the `footprint.file_manifest`
-  # that was 75% of `dependency_scans`, and `Portal.Catalog.ManifestBackfill`
-  # removes it from rows written before that — so the figures above are an
-  # upper bound once the backfill has been run. Naming columns is not
-  # contingent on either: the remaining blob is still far larger than what
-  # these queries render.
+  # Every read names the columns it needs: `catalog_system_results` is the largest table,
+  # mostly jsonb TOAST, and decoding blobs a page never renders ran the node out of memory.
   @run_fields [
     :id,
     :run_id,
@@ -87,11 +74,7 @@ defmodule Portal.Catalog do
     :finished_at,
     :inserted_at
   ]
-  # Everything on a system result except the three jsonb blobs. The badge and
-  # `latest_system_results/1` render status, the failure category and the log
-  # tail; `dependency_scans` alone is 275 MB across the table and `beam_scan`
-  # another 10 MB, and decoding either to answer "is this package passing?" is
-  # the exact shape of the read that ran the node out of memory.
+  # Everything except the jsonb blobs: a status read must not decode them.
   @summary_fields [
     :id,
     :run_id,
@@ -106,8 +89,7 @@ defmodule Portal.Catalog do
     :failure_category,
     :carried_from_run_id
   ]
-  # The precompiled manifest is the one caller that genuinely needs `beam_scan`
-  # — the file manifest lives inside it — and needs nothing else wide.
+  # Only the precompiled manifest needs `beam_scan` (the file manifest lives in it).
   @manifest_fields [
     :id,
     :run_id,
@@ -163,14 +145,8 @@ defmodule Portal.Catalog do
   """
   def latest_by_pkg_json(package_name \\ nil)
 
-  # Only the whole-catalog form is memoized. It is the expensive one -- every
-  # package, its latest run and that run's system results, folded in Elixir --
-  # and only `/api/packages` asks for it (`/packages` reads a page at a time
-  # through `Portal.Catalog.Browse`). The cache makes repeated hits share one
-  # computation a minute, and `Portal.Catalog.Warmup` fills it at boot. The
-  # single-package form is a filtered read of one row, and caching it would key
-  # the table by package name: the cache has no per-key eviction, so browsing
-  # the catalog would leave an entry per package behind forever.
+  # Only the whole-catalog form is cached: it is the expensive one. A per-package entry
+  # would stay forever, as the cache has no per-key eviction.
   def latest_by_pkg_json(nil) do
     Cache.fetch(:latest_by_pkg_json, fn -> compute_latest_by_pkg_json(nil) end)
   end
@@ -240,8 +216,7 @@ defmodule Portal.Catalog do
       schema: 2,
       generated_at: generated_at(),
       counts: counts(groups),
-      # Assessments are verdicts, not systems; `counts` above still includes
-      # them, as it always has for `host`.
+      # Assessments are verdicts, not systems; `counts` still includes them.
       by_system:
         groups
         |> Enum.reject(fn {system_pkg, _, _, _} -> assessment_system?(system_pkg) end)
@@ -432,9 +407,7 @@ defmodule Portal.Catalog do
     end
   end
 
-  # A name in byte order. Every name in the triage orders sorts this way, as
-  # the check rows' package lists do: under a locale collation (en_US.utf8 in
-  # production) underscores and case are ignored at first, so a check's
+  # Byte order: a locale collation ignores underscores and case at first, so a check's
   # first-listed package would not be the one it sorted by.
   defmacrop c_order(name) do
     quote do
@@ -442,10 +415,8 @@ defmodule Portal.Catalog do
     end
   end
 
-  # `finding.confidence` as a numeric (a `Decimal`) when it is a JSON number,
-  # else NULL, so a missing value or a label sorts last instead of failing the
-  # cast. numeric rather than float8: a jsonb number can exceed a double's
-  # range, and that cast would raise "out of range" for the whole page.
+  # NULL unless a JSON number, so labels sort last. numeric, not float8: a jsonb number can
+  # exceed a double's range, and that cast would fail the whole page.
   defmacrop confidence(finding) do
     quote do
       fragment(
@@ -467,8 +438,7 @@ defmodule Portal.Catalog do
     type: nil,
     sort: nil
   }
-  # The grouped sorts (by package, by type): a window over the group first --
-  # its new findings or all of them -- then the order inside the groups.
+  # Grouped sorts: a window over the group (new or all findings) first, then the inner order.
   @grouped_list_sorts %{
     package_new: {:new, :package_name, :package},
     package_count: {:count, :package_name, :package},
@@ -530,9 +500,8 @@ defmodule Portal.Catalog do
     f = Map.merge(@triage_defaults, filters)
     scope = triage_scope(f)
 
-    # A window's own ORDER BY cannot hold another window, so the rank inside
-    # a group orders by the inner keys alone, and the group's weight (its new
-    # or all findings) is carried out beside it for the outer order.
+    # A window's ORDER BY cannot hold another window, so the group's weight is carried out
+    # beside the rank for the outer order.
     {weight, inner} =
       case Map.fetch(@grouped_list_sorts, f.sort) do
         {:ok, {:new, ^group, inner}} -> {new_in(group), inner}
@@ -558,8 +527,7 @@ defmodule Portal.Catalog do
       })
       |> select_merge(^%{weight: weight})
 
-    # Ties on the weight fall to the group's name, as the inner keys of every
-    # grouped sort lead with it; then the rank keeps each group's own order.
+    # Weight ties fall to the group's name; the rank keeps each group's own order.
     page =
       from(r in subquery(ranked),
         where: r.rank <= ^per_group,
@@ -831,8 +799,8 @@ defmodule Portal.Catalog do
 
   defp uuid(_), do: []
 
-  # Every triage read shares this: the filters, plus a left join to each
-  # package's latest argus run that tells current findings from stale ones.
+  # Shared by every triage read: the filters, plus each package's latest argus run, which
+  # tells current findings from stale ones.
   defp triage_scope(f) do
     from(t in "catalog_finding_triage",
       left_join: p in "catalog_packages",
@@ -869,8 +837,7 @@ defmodule Portal.Catalog do
   defp triage_where(query, :package_name, name),
     do: where(query, [t], t.package_name == ^name)
 
-  # The by-type group action's type, kept apart from the `analysis` filter so
-  # the two AND rather than one replacing the other.
+  # Kept apart from the `analysis` filter so the two AND rather than one replacing the other.
   defp triage_where(query, :type, analysis), do: where(query, [t], t.analysis == ^analysis)
 
   defp triage_where(query, :include_stale, true), do: query
@@ -903,8 +870,7 @@ defmodule Portal.Catalog do
     end
   end
 
-  # New findings in the row's group (its package or its type), over the rows
-  # the filters keep: a window rather than a join, so the list stays one query.
+  # A window rather than a join, so the list stays one query.
   defp new_in(column) do
     dynamic(
       [t],
@@ -950,14 +916,9 @@ defmodule Portal.Catalog do
     for {id, stale?} <- page, row = rows[id], do: %{triage: row, stale?: stale?}
   end
 
-  # Per package, the newest run whose argus result is `ok`, of its latest
-  # version first (`LatestRun`), as ingest records triage sightings only for
-  # that version; a run without a finished_at sorts after every finished one
-  # (Postgres puts NULLs first under DESC otherwise). DISTINCT ON keeps
-  # it to one row per package in Postgres instead of loading run history.
-  # `catalog_runs_argus_ok_index` is partial on this exact `argus` filter and
-  # covers every column read here, so the subquery never detoasts `argus`;
-  # change the filter only together with that index.
+  # Per package, the newest `ok` argus run of its latest version (ingest records triage only
+  # for that version); unfinished runs sort last. `catalog_runs_argus_ok_index` is partial on
+  # this exact filter and covers every column read: change the filter only with that index.
   defp latest_argus_runs do
     from(r in "catalog_runs",
       join: p in "catalog_packages",
@@ -1211,53 +1172,20 @@ defmodule Portal.Catalog do
     end
   end
 
-  # Per package, a digest of every row `precompiled_sources/1` reads, and of
-  # the builder state it filters runs by. `xmin` is the transaction that last
-  # wrote the row, so it changes on any update, including the plain SQL ones
-  # that leave `updated_at` alone (`Portal.Catalog.ManifestModeRepair`
-  # rewrites `beam_scan` that way). A builder is in it by its
-  # `publication_changes`, which a trigger counts up on every change to its
-  # `publishing` or `status`, not by its `xmin`: by value alone, publishing
-  # turned on and off again would read as no change, and every agent check-in
-  # (`Portal.Builders.touch/2`) writes the row, so by `xmin` every batch
-  # rendered each of its packages again. The columns that decide publication
-  # (revocation, carried-from, builder publishing and status, toolchain build
-  # status) are in it as values too. Memberships are only ever inserted and
-  # deleted, and number millions, so they are an order-independent count and
-  # sum of row hashes rather than a sorted digest. `format/2` keeps a NULL
-  # column's place, so no two rows' fields can shift into each other. A
-  # system result's ABI facts are in it as values too: the ELF facts land
-  # after the ingest commits, so a manifest rendered between the two must not
-  # be vouched for once they arrive. Compile inputs are in it as values too:
-  # a raw SQL update in the writing transaction keeps `xmin`. Host-native
-  # builds (`Portal.HostNative`) count only while the `host_native_enabled`
-  # setting is on, appended so every other package's fingerprint is the
-  # bytes it was (`format/2` reads a NULL as '', so the suffix is decided by
-  # whether the package has a counted row, never by `coalesce`); so do
-  # deterministic siblings (`Portal.Deterministic`) while the
-  # `deterministic_builds_enabled` setting is on, in a suffix of their own;
-  # and so do pinned builds (`Portal.Catalog.PinnedBuild`), whose every
-  # revocation and withdrawal column, whose `reporters` (the manifest's
-  # cap ranks by it) and whose builder's publishing state, as a run's, are
-  # in it as values, and so are every build's foreign priv columns. And kino
-  # and the packages with a counted foreign priv build (`foreign_pkgs`)
-  # while `foreign_priv_enabled` is on, in a suffix of their own: the setting
-  # decides whether their foreign builds and kino's own builds are
-  # listed (`Portal.Precompiled.ForeignPriv`), so its flip renders exactly
-  # those packages again. So do the packages with a counted relocation
-  # record (`relocated_pkgs`, a row's or an earlier build's) while
-  # `relocated_enabled` is on, in a suffix of theirs
-  # (`Portal.Precompiled.Relocated`); the CASE keeps its scan of earlier
-  # builds to the rows that have some (about 1,800 of 67,000 on production,
-  # 2026-11-21: 150-250 ms, a sequential scan the query makes anyway). Those
-  # four settings are the only ones a
-  # manifest depends on, so a package with a host-native, deterministic,
-  # foreign priv or relocated row (or kino), whatever the settings, also
-  # carries the settings
-  # rows' `publication_changes`, which a trigger counts up on every change
-  # to any of them: by the gated suffixes alone, a setting turned on and off
-  # again would read as no change. Not their `xmin`: the enqueue path writes
-  # `remote_auto_on`.
+  # Per package, a digest of every row and setting `precompiled_sources/1` reads, so a batch
+  # renders a package again exactly when its inputs change. Rules a change must keep:
+  # - `xmin` catches plain SQL updates that leave `updated_at` alone. Columns that can change
+  #   without a new `xmin` or after the render (ABI facts, compile inputs, the columns that
+  #   decide publication) go in as values too.
+  # - A builder counts by `publication_changes` (a trigger bumps it on `publishing` and
+  #   `status`), not `xmin`: every agent check-in writes the row, and on-then-off must count.
+  # - Memberships (millions, only inserted and deleted) are an order-independent count and
+  #   hash sum.
+  # - `format/2` keeps a NULL column's place, so two rows' fields cannot shift into each other.
+  # - Host-native, deterministic, foreign priv (with kino) and relocated rows go in suffixes
+  #   gated by their setting, so every other package's fingerprint keeps its bytes. A package
+  #   with such a row also carries the settings rows' `publication_changes` (not `xmin`: the
+  #   enqueue path writes `remote_auto_on`).
   @precompiled_fingerprints_sql """
   WITH runs AS (
     SELECT r.package_id,
@@ -1436,11 +1364,8 @@ defmodule Portal.Catalog do
   `deterministic_builds_enabled`, `foreign_priv_enabled`,
   `relocated_enabled`) are in it through a count of their changes.
   """
-  # The bound of the batch's two full-catalog reads (this one and
-  # `packages_with_precompiled_files/0`; only `Portal.Precompiled.Batches`
-  # calls them). On 2026-11-30, under an ingest backfill, the package list
-  # took 119 s of the old 2 minutes and five of six first attempts died at
-  # it, throwing away every manifest already rendered.
+  # Bounds the batch's two full-catalog reads (only `Portal.Precompiled.Batches` calls them):
+  # under an ingest backfill the package list alone took about two minutes.
   @precompiled_read_timeout :timer.minutes(10)
 
   @spec precompiled_fingerprints() :: %{String.t() => String.t()}
@@ -1453,27 +1378,19 @@ defmodule Portal.Catalog do
     Map.new(rows, fn [name, fingerprint] -> {name, fingerprint <> "|withheld:" <> withheld} end)
   end
 
-  # `Withheld.records_config_reads?/1` for the toolchain build aliased
-  # `table`, NULL-safe: rule 1 next to a `compile_env` list, written by the
-  # row's own run (a NULL `run_id` never matches).
+  # `Withheld.records_config_reads?/1` for the build aliased `table`: rule 1 beside a
+  # `compile_env` list written by the row's own run (a NULL `run_id` never matches).
   records_config_reads = fn table ->
     "coalesce(#{table}.compile_env_rule = 1 AND #{table}.compile_env IS NOT NULL " <>
       "AND #{table}.compile_env_run_id = #{table}.run_id, false)"
   end
 
-  # `Portal.Precompiled.Withheld` in SQL, for the queries that select
-  # published files without rendering a manifest: `$W` is its package list.
-  # `p` is the package, `s` a system result, `r` its run and `b` the run it
-  # was carried from; a result's closure is its own lock, else the lock of the
-  # run that built it, as `build_inputs/2` publishes it. No lock (anything
-  # but a JSON object) is an unknown closure and withheld while the list is
-  # not empty, as `Withheld.withheld?/4` reads `nil`, whatever the row
-  # records. `$E` is `Withheld.records_config_reads?/1`: rule 1 next to a
-  # `compile_env`, for a system result only on `pure_elixir`, for a toolchain
-  # build only when its own run wrote the rule (`compile_env_run_id`); it lifts the
-  # closure check alone, and `coalesce` keeps a NULL from deciding either
-  # way. A withdrawn result (`unpublished_at`) is withheld too: one
-  # predicate, used by every query that selects published files.
+  # `Portal.Precompiled.Withheld` in SQL, for queries that select published files without
+  # rendering a manifest. `$W` is its package list; `p` the package, `s` a system result, `r`
+  # its run, `b` the run it was carried from. A result's closure is its own lock, else its
+  # building run's (as `build_inputs/2`). No lock is an unknown closure, withheld while `$W` is
+  # not empty. `$E` (config reads recorded) lifts only the closure check; `coalesce` keeps a
+  # NULL from deciding. A withdrawn result (`unpublished_at`) is withheld too.
   @withheld_lock_clause """
   NOT (cardinality($W::text[]) > 0
        AND CASE WHEN jsonb_typeof($L) = 'object'
@@ -1481,9 +1398,8 @@ defmodule Portal.Catalog do
                      AND (p.name = ANY($W::text[]) OR $L ?| $W::text[])
                 ELSE true END)
   """
-  # A firmware result whose run ran a watched or unreviewed rebar3 plugin
-  # (`Portal.Precompiled.PluginWatch.record_firmware/3`, stream S8) is
-  # withheld too, by its building run's id.
+  # A firmware result whose run ran a watched or unreviewed rebar3 plugin is withheld too
+  # (`Portal.Precompiled.PluginWatch.record_firmware/3`).
   @withheld_result_clause "s.unpublished_at IS NULL AND " <>
                             PluginWatch.served_clause(
                               "(CASE WHEN s.carried_from_run_id IS NULL THEN r.run_id ELSE b.run_id END)"
@@ -1502,20 +1418,17 @@ defmodule Portal.Catalog do
                              ))
   withheld_lock_clause = @withheld_lock_clause
 
-  # `Withheld.withheld?/4`'s foreign priv rule for the build aliased `table`
-  # of the package `p`: a build with counted foreign priv entries (the list
-  # of the row's own run) is withheld when its own package is on the list,
-  # whatever it records. `to_jsonb/1` reads the column (`jsonb[]`) and an
-  # earlier build's entry (`jsonb`) alike.
+  # `Withheld.withheld?/4`'s foreign priv rule for the build `table` of `p`: counted foreign
+  # entries withhold it when its own package is listed. `to_jsonb/1` reads the column and an
+  # earlier build's entry alike.
   withheld_foreign = fn table ->
     "NOT (p.name = ANY($W::text[]) " <>
       "AND #{table}.foreign_priv_run_id = #{table}.run_id " <>
       "AND coalesce(to_jsonb(#{table}.foreign_priv), '[]'::jsonb) <> '[]'::jsonb)"
   end
 
-  # `Withheld.withheld?/4`'s relocation rule for the toolchain build aliased
-  # `table` of the package `p`: a build whose record counts (the mark of the
-  # row's own run) is withheld when its own package is on the list.
+  # `Withheld.withheld?/4`'s relocation rule: a build whose record counts is withheld when its
+  # own package is listed.
   withheld_relocated = fn table ->
     "NOT (p.name = ANY($W::text[]) " <>
       "AND coalesce(#{table}.relocation_run_id = #{table}.run_id, false))"
@@ -1529,11 +1442,9 @@ defmodule Portal.Catalog do
       " AND " <> withheld_foreign.(table) <> " AND " <> withheld_relocated.(table)
   end
 
-  # `Withheld.config_variant_served?/2` for the toolchain build aliased
-  # `table` of the package `p`: a default always; a named variant only when
-  # it records its own config reads and its default (same version,
-  # toolchain, builder version and optional-deps variant) is served, that
-  # is a pass, not revoked and not withheld.
+  # `Withheld.config_variant_served?/2`: a default always; a named variant only when it records
+  # its config reads and its default (same version, toolchain, builder version and
+  # optional-deps variant) is served.
   withheld_default_clause = withheld_toolchain.("dd")
 
   config_variant_served = fn table ->
@@ -1553,10 +1464,9 @@ defmodule Portal.Catalog do
     """
   end
 
-  # The one predicate that serves a toolchain build aliased `table` of the
-  # package `p` (`$W` the withheld list), as `serve_toolchain/3` applies it
-  # in Elixir: a pass, not revoked, of a known variant, not withheld and, for
-  # a named config variant, served beside its default.
+  # The one predicate that serves a toolchain build `table` (`serve_toolchain/3` in Elixir): a
+  # pass, not revoked, a known variant, not withheld, and a named config variant only beside
+  # its served default.
   served_toolchain = fn table ->
     "#{table}.revoked_at IS NULL AND #{table}.status = 'pass' " <>
       "AND #{table}.variant IN #{ToolchainBuild.variants_sql()} " <>
@@ -1568,27 +1478,19 @@ defmodule Portal.Catalog do
   @otp_floors_sql "'" <> JSON.encode!(Portal.Precompiled.OtpFloors.floors()) <> "'::jsonb"
 
   @doc false
-  # The floors literal `ncc_otp_side/3` takes (tests compare it with
-  # `Portal.Precompiled.OtpFloors.side/2`).
+  # Tests compare this with `Portal.Precompiled.OtpFloors.side/2`.
   @spec otp_floors_sql() :: String.t()
   def otp_floors_sql, do: @otp_floors_sql
 
-  # A build's side of its major's compiler floor in SQL, as
-  # `EarlierBuilds.side/1` reads it: its `otp_compiler` only while the run
-  # that recorded it is its own, else unknown.
+  # A build's side of its major's compiler floor, as `EarlierBuilds.side/1`: its
+  # `otp_compiler` only while the run that recorded it is its own, else unknown.
   otp_side = fn release, recorded_by, run, major ->
     "ncc_otp_side(CASE WHEN #{recorded_by} = #{run} THEN #{release} END, #{major}, #{@otp_floors_sql})"
   end
 
-  # The toolchain builds a selector of published files judges, aliased `t`,
-  # for the row `r` of the package `p`: the row itself, and each of its
-  # earlier builds (`ToolchainBuild.EarlierBuilds`) as a virtual row, as
-  # `EarlierBuilds.virtual_rows/1` builds them: the row's id, identity and
-  # served-ness, and the earlier build's own lock, config reads and file
-  # manifest, only beside a row that is served itself and never of the
-  # row's own lock. `@served_toolchain_clause` then judges every one of
-  # them by the same predicate. Every selector of published toolchain files
-  # selects them this way.
+  # The toolchain builds a published-files selector judges, aliased `t`: the row itself and,
+  # beside a served row, its earlier builds as virtual rows (`EarlierBuilds.virtual_rows/1`),
+  # each with its own lock, config reads and files. Every such selector uses this.
   @served_toolchain_builds """
   CROSS JOIN LATERAL (
     SELECT r.id, r.package_id, r.version, r.toolchain, r.builder_version, r.variant,
@@ -1617,12 +1519,9 @@ defmodule Portal.Catalog do
   """
   @served_toolchain_clause served_toolchain.("t")
 
-  # The one predicate that serves a host-native build aliased `h` of the
-  # package `p` (`Portal.HostNative`, `$W` the withheld list): the
-  # `host_native_enabled` setting on, a pass with the exact-origin record
-  # (B1: `selection` and `system_architecture`, both checked at ingest),
-  # not revoked, and not withheld. Its config reads are recorded by the
-  # write that records its run.
+  # The one predicate that serves a host-native build `h` (`Portal.HostNative`): the setting
+  # on, a pass with the exact-origin record (`selection`, `system_architecture`, checked at
+  # ingest), not revoked, not withheld. Its config reads are written with its run.
   @served_host_native_clause """
   EXISTS (SELECT 1 FROM settings st WHERE st.host_native_enabled)
   AND h.status = 'pass' AND h.revoked_at IS NULL
@@ -1633,13 +1532,10 @@ defmodule Portal.Catalog do
   AND #{withheld_lock_clause |> String.replace("$L", "h.deps_lock") |> String.replace("$E", "(h.compile_env_rule = 1 AND h.compile_env IS NOT NULL AND h.run_id IS NOT NULL)")}
   """
 
-  # The one predicate that serves a pinned build aliased `pb` of the package
-  # `p` (`Portal.Pins.Served`, `$W` the withheld list): a pass, neither
-  # revoked nor withdrawn, the default config variant of a target this
-  # release builds, built here or by an enrolled, publishing builder, and not
-  # withheld. Its config reads are recorded by the write that records its
-  # run. The manifest's per-version cap (`Portal.Pins.Served.cap/1`) only
-  # decides which are listed, not which are served.
+  # The one predicate that serves a pinned build `pb` (`Portal.Pins.Served`): a pass, not
+  # revoked or withdrawn, the default config variant of a target this release builds, built
+  # here or by an enrolled publishing builder, not withheld. The per-version cap
+  # (`Portal.Pins.Served.cap/1`) decides what is listed, not what is served.
   @served_pinned_clause """
   pb.status = 'pass' AND pb.revoked_at IS NULL AND pb.unpublished_at IS NULL
   AND pb.config_variant = 'default'
@@ -1660,21 +1556,17 @@ defmodule Portal.Catalog do
   AND #{@served_pinned_clause}
   """
 
-  # The one predicate that serves a deterministic sibling aliased `d` of the
-  # toolchain build `r` of the package `p` (`Portal.Deterministic`, `$W` the
-  # withheld list): the `deterministic_builds_enabled` setting on, a pass,
-  # not revoked, of the run that wrote `r`, and `r` itself served
-  # (`@served_toolchain_clause`'s predicate on the row, never on its earlier
-  # builds): every lever that withdraws `r` withdraws `d`.
+  # The one predicate that serves a deterministic sibling `d` of the toolchain build `r`: the
+  # setting on, a pass, not revoked, of `r`'s run, and `r` itself served, so every lever that
+  # withdraws `r` withdraws `d`.
   @served_deterministic_clause """
   EXISTS (SELECT 1 FROM settings st WHERE st.deterministic_builds_enabled)
   AND d.status = 'pass' AND d.revoked_at IS NULL AND d.run_id = r.run_id
   AND #{served_toolchain.("r")}
   """
 
-  # Whether the toolchain build aliased `table` lists `sha` in its own file
-  # manifest, under either key it publishes: a row's memberships also hold
-  # its earlier builds' files, which only those builds publish.
+  # Whether `table` lists `sha` in its own file manifest: a row's memberships also hold its
+  # earlier builds' files, which only those builds publish.
   in_own_manifest = fn table, sha ->
     "(#{table}.file_manifest @> jsonb_build_object('ebin', " <>
       "jsonb_build_array(jsonb_build_object('sha256', #{sha}))) " <>
@@ -1682,11 +1574,8 @@ defmodule Portal.Catalog do
       "jsonb_build_array(jsonb_build_object('sha256', #{sha}))))"
   end
 
-  # Whether the build aliased `table` lists `sha` among its counted foreign
-  # priv entries (foreign priv spec 4.1: the list of the row's own run,
-  # `Portal.Precompiled.ForeignPriv.counted/1`), while the
-  # `foreign_priv_enabled` setting is on: with it off no foreign build is
-  # listed (4.3), so none of their archives is served either.
+  # Whether `table` lists `sha` among its counted foreign priv entries, only while
+  # `foreign_priv_enabled` is on: with it off no foreign build is listed, so none is served.
   in_foreign_priv = fn table, sha ->
     "(EXISTS (SELECT 1 FROM settings st WHERE st.foreign_priv_enabled) " <>
       "AND #{table}.foreign_priv_run_id = #{table}.run_id " <>
@@ -1694,11 +1583,8 @@ defmodule Portal.Catalog do
       "jsonb_build_array(jsonb_build_object('sha256', #{sha})))"
   end
 
-  # A relocated build's files (its record the mark of the row's own run,
-  # `Portal.Precompiled.Relocated.counted/1`) are in its
-  # `relocated_file_manifest`, and served only while the `relocated_enabled`
-  # setting is on: with it off the build is listed nowhere. A release before
-  # S4 reads `file_manifest` alone, nil for such a build, and serves none.
+  # A relocated build's files are in `relocated_file_manifest`, served only while
+  # `relocated_enabled` is on.
   in_relocated = fn table, sha ->
     "(EXISTS (SELECT 1 FROM settings st WHERE st.relocated_enabled) " <>
       "AND coalesce(#{table}.relocation_run_id = #{table}.run_id, false) " <>
@@ -1715,15 +1601,10 @@ defmodule Portal.Catalog do
 
   @served_toolchain_file_clause "((#{in_own_manifest.("t", "m.sha256")} AND #{plain_files_served.("t")}) OR #{in_foreign_priv.("t", "m.sha256")} OR #{in_relocated.("t", "m.sha256")})"
 
-  # Whether the host-native build `h` lists `sha` in its own file manifest.
   @served_host_native_file_clause in_own_manifest.("h", "m.sha256")
 
-  # Whether the pinned build `pb` lists `sha` in its own file manifest or its
-  # counted foreign priv entries.
   @served_pinned_file_clause "(#{in_own_manifest.("pb", "m.sha256")} OR #{in_foreign_priv.("pb", "m.sha256")})"
 
-  # Whether the deterministic sibling `d` lists `sha` in its own file
-  # manifest or its counted foreign priv entries.
   @served_deterministic_file_clause "(#{in_own_manifest.("d", "m.sha256")} OR #{in_foreign_priv.("d", "m.sha256")})"
 
   @packages_with_precompiled_files_sql_template """
@@ -1804,34 +1685,19 @@ defmodule Portal.Catalog do
        <= CASE WHEN t.transient_attempts > 0 THEN $3::timestamp ELSE $4::timestamp END)
   """
 
-  # A pass row that serves nothing: no `file_manifest` and no relocation
-  # record of its own run (`Portal.Precompiled.Relocated.counted/1`). Only a
-  # release before S4 writes one, when it ingests a relocated result (it
-  # reads `file_manifest` alone, nil there, and leaves the relocation
-  # columns); the worker writes no other pass without files. Rebuilt when
-  # due, as any other reopened pass.
+  # A pass row that serves nothing: no `file_manifest` and no counted relocation record. Only
+  # an older release writes one (for a relocated result). Rebuilt when due.
   @pass_without_files """
   (t.file_manifest IS NULL AND NOT coalesce(t.relocation_run_id = t.run_id, false))
   """
 
-  # A skipped row the verdict before rule 2 refused for a reason rule 2 no
-  # longer has (precompiled portability spec, section 7): a runtime program
-  # call, executable lookup or shell, or the `:os.type`/`system_architecture`
-  # grep. Rebuilt once under rule 2: a day after the row's build at the
-  # earliest, a day after a transient attempt, a week after any other attempt
-  # (an error rebuild keeps the rule-1 row and resets its transient count, so
-  # a daily floor would rebuild it every day), and only once a rule-2 build
-  # exists on the toolchain that is newer than the row: before any build host
-  # runs a rule-2 image nothing reopens, and a row an older image wrote after
-  # the last rule-2 build (a rollback) is not rebuilt again. The two
-  # comparisons stay separate: `least()` would drop a NULL newest-rule-2 time
-  # and reopen everything. Every NULL (no rule-2 build yet, a row with no
-  # reason) reads as "not reopened": the clause sits under a NOT, where a
-  # NULL would make the live row not live. A `nerves-specific source` row is
-  # not reopened here: judge revision 9 dropped that refusal from rule 2, and
-  # `@judge_reopen` reopens every skipped row below it, whatever its reason.
-  # Rebar `platform_define`, native, priv and every trace reason are left to
-  # that too.
+  # A skipped row refused before rule 2 for a reason rule 2 no longer has (a runtime program
+  # call, executable lookup or shell, or the OS grep). Rebuilt once: a day after its build or
+  # a transient attempt, a week after any other attempt (an error rebuild keeps the row), and
+  # only once a newer rule-2 build exists on the toolchain, so a rollback does not loop. Keep
+  # the two comparisons apart: `least()` drops a NULL and would reopen everything. Every NULL
+  # reads as "not reopened", as the clause sits under a NOT. Other reasons are left to
+  # `@judge_reopen`.
   @rule1_reopen """
   coalesce(coalesce(t.portability_rule, 1) < 2
    AND (t.reason ~ '^calls (System\\.(cmd|shell|find_executable)|os:(cmd|find_executable)|erlang:open_port|Port\\.open)/'
@@ -1847,40 +1713,21 @@ defmodule Portal.Catalog do
    false)
   """
 
-  # A skipped row judged under an older judge revision (precompiled judge
-  # refinements spec, "Rollout"): its `judge_revision` is NULL (before
-  # revisions) or below the newest full revision any row of the toolchain
-  # and builder version carries. Reopened once per revision, whatever its
-  # reason or rule: at once while its last activity is older than the first
-  # build at that newest full revision (a revision reopens the whole skipped
-  # backlog, most of it built days ago), afterwards only when due
-  # (`@reopen_due`, as an error rebuild keeps the old revision); and only
-  # while its last activity is older than the newest build at that newest
-  # full revision: before any build host writes a revision nothing reopens,
-  # and a row an older image wrote after the last newest-revision build (a
-  # rollback) is not rebuilt again. Revoked rows stay closed by the branch
-  # this sits in, transient-capped ones by `@reopen_due`. Every NULL reads
-  # as "not reopened", as in `@rule1_reopen`. Keyed on the revision only,
-  # never on reason text.
+  # A skipped row judged under an older judge revision: NULL, or below the newest full
+  # revision of its toolchain and builder version. Reopened once per revision, whatever its
+  # reason: at once while its last activity predates the first build at that revision, then
+  # only when due (`@reopen_due`), and never once it is newer than the latest build at that
+  # revision (a rollback). NULL reads as "not reopened". Keyed on the revision, never on
+  # reason text.
   #
-  # A scoped revision (`Compatibility.Portability.scoped_judge_revisions/0`)
-  # is no full revision: it reopens only the skipped rows its predicate
-  # (`@scoped_reopens`) names, with the same timing against the builds at
-  # one of its own revisions, and the full rule above keeps reading the
-  # newest revision outside every scoped range (`@full_revision`). A later
-  # full revision reopens every row below it, the scoped revisions' rows
-  # too.
+  # A scoped revision (`Compatibility.Portability.scoped_judge_revisions/0`) reopens only the
+  # rows its `@scoped_reopens` predicate names; the full rule reads the newest revision
+  # outside every scoped range (`@full_revision`).
   #
-  # A reopened row whose rebuild errors or fails keeps its old revision and
-  # recurs on the existing weekly rules (`@reopen_due`), as `@rule1_reopen`'s
-  # do. Every node running the `:toolchain` queue must run the same worker
-  # image and the same `NCC_JUDGE_MAKEFILE_RULE2` and `NCC_JUDGE_NATIVE_SIDE`
-  # (each is part of the revision: `NccWorker.Portability.judge_revision/1`
-  # adds one for the first and two for the second): a node at a lower revision
-  # rebuilds a reopened row at that revision, which the next sweep reopens
-  # again, a loop of one rebuild per row a week for as long as the fleet is
-  # mixed. A reopen ranks after every new build (`reopen` in
-  # `toolchain_backlog/3`).
+  # Every node on the `:toolchain` queue must run the same worker image and the same
+  # `NCC_JUDGE_MAKEFILE_RULE2` and `NCC_JUDGE_NATIVE_SIDE` (both feed the revision): a node at
+  # a lower revision rebuilds a reopened row the next sweep reopens again, every week. A
+  # reopen ranks after every new build.
   scoped_revisions = Compatibility.Portability.scoped_judge_revisions()
 
   # The SQL boolean for a revision `column` outside every scoped range.
@@ -1894,22 +1741,16 @@ defmodule Portal.Catalog do
     end
   end
 
-  # The newest full revision of the toolchain and builder version, for alias
-  # `a`.
+  # The newest full revision of the toolchain and builder version, for alias `a`.
   full_revision = fn a ->
     "(SELECT max(#{a}.judge_revision) FROM catalog_toolchain_builds #{a} " <>
       "WHERE #{a}.toolchain = $1 AND #{a}.builder_version = $2 " <>
       "AND #{full_revision?.("#{a}.judge_revision")})"
   end
 
-  # The skipped rows each scoped revision reopens (moduledoc of
-  # `Compatibility.Portability`'s `@scoped_judge_revisions`), on `t`.
-  # Revision 43: a loaded-now `function_exported?/3` probe refusal, the
-  # row's own or a closure dependency's taint, of a build that locked a
-  # release the revision first reviewed (phoenix_live_view 1.2.16, plug
-  # 1.20.5, as a dependency or as the package itself). That is every
-  # refusal the raised ceilings can turn into a pass, and a few the build
-  # repeats (another loaded-now probe of the same build).
+  # The skipped rows each scoped revision reopens, on `t`. Revision 43: a loaded-now
+  # `function_exported?/3` probe refusal (own or a closure dependency's) of a build that
+  # locked a release the revision reviewed (phoenix_live_view 1.2.16, plug 1.20.5).
   @scoped_reopens %{
     reviewed_site_releases_2026_12: """
     (strpos(t.reason, 'compile-time probe of whether a module is loaded: ') > 0
@@ -1963,18 +1804,10 @@ defmodule Portal.Catalog do
    false)
   """
 
-  # An `error` row of a version only the version backfill nominates
-  # (`Portal.Catalog.VersionBackfill`) is built again only under a newer judge
-  # revision: its last activity is older than the first build at the newest
-  # full revision any row of the toolchain and builder version carries (a
-  # scoped revision reopens no error row, `@judge_reopen`). An old
-  # release whose deps do not resolve, or that does not compile, errors the
-  # same way every day, and the row records nothing that tells that from a
-  # transient error (a deterministic `deps_get_failed` included), so the
-  # day-old-error rule does not apply to it. A `builder_version` bump builds
-  # it once at the new version, as an identity whose older rows are all
-  # errors (`@older_identity_clause`). NULL (no revision yet) reads as "not
-  # reopened".
+  # An `error` row of a version only the version backfill nominates is rebuilt only under a
+  # newer full judge revision: an old release that does not resolve or compile errors the same
+  # way every day, and the row cannot tell that from a transient error. A `builder_version`
+  # bump builds it once (`@older_identity_clause`). NULL reads as "not reopened".
   @backfill_error_reopen """
   coalesce(coalesce(t.attempted_at, t.finished_at, t.updated_at) <
      (SELECT min(bf.finished_at) FROM catalog_toolchain_builds bf
@@ -1983,15 +1816,9 @@ defmodule Portal.Catalog do
    false)
   """
 
-  # A `fail` row whose `mix compile` a signal killed: the worker's host
-  # compile error as `Portal.Catalog.Ingestion` stores it, with an exit code
-  # of 128 + the signal (134 SIGABRT, 137 SIGKILL, 143 SIGTERM), or one that
-  # exited 1 because a signal killed the C or C++ compiler under it, which
-  # the compiler error the reason names says (`NccWorker.CompileError`,
-  # `"c++: fatal error: Killed signal terminated program cc1plus"`). The
-  # build host's memory or a watchdog stopped the compile, which says
-  # nothing about the package, so unlike every other `fail` it is no
-  # verdict. NULL (no reason) reads as a verdict.
+  # A `fail` whose compile a signal killed (exit 128 + signal, or exit 1 from a killed C or
+  # C++ compiler, `NccWorker.CompileError`). Memory pressure or a watchdog says nothing about
+  # the package, so unlike every other `fail` it is no verdict. NULL reads as a verdict.
   @killed_compile_template """
   coalesce($T.reason ~ '^compile failed: .*exited with code (12[89]|1[3-9][0-9]|2[0-5][0-9])$'
     OR $T.reason ~ '^compile failed: .*exited with code 1 \\(\\S+: fatal error: Killed signal terminated program \\S+\\)$',
@@ -2010,10 +1837,8 @@ defmodule Portal.Catalog do
   def killed_compile_sql(table) when is_binary(table),
     do: String.replace(@killed_compile_template, "$T", table)
 
-  # A live row of the identity (see `@toolchain_candidates_sql`'s comment for
-  # what is live): `t` is the row; `$PKG`, `$VERSION`, `$VARIANT` and
-  # `$CONFIG` are the candidate's package id, version, variant and config
-  # variant, which each query fills in.
+  # A live row of the identity (see `@toolchain_candidates_template`): `t` is the row; each
+  # query fills in `$PKG`, `$VERSION`, `$VARIANT` and `$CONFIG`.
   @live_row_clause """
   EXISTS (
     SELECT 1 FROM catalog_toolchain_builds t
@@ -2078,19 +1903,10 @@ defmodule Portal.Catalog do
   )
   """
 
-  # The identity has a verdict of an older `builder_version` than $2 (a row
-  # there whose status is other than `error`, revoked or not) and no verdict
-  # at $2: no row there whose status is other than `error` (OTP slow-rebuild
-  # design, T4). The freeze: a bump leaves every older row as it is, and the
-  # backlog leaves such an identity out, so a bump does not queue every old
-  # build again at the new-build priorities, ranked by downloads ahead of new
-  # releases of smaller packages. A day-old `error` at $2 is no verdict, so
-  # it does not bring the identity back either. An identity whose older rows
-  # are all errors serves nothing a new build could take away: it is built
-  # as one with no older row, a new build or, with an `error` at $2, by that
-  # row's rules. An identity with a verdict at $2 follows `@live_row_clause`
-  # as any other; one with no row at any version is a new build. Filled in
-  # as `@live_row_clause` is.
+  # The identity has a non-`error` row at an older `builder_version` than $2 and none at $2.
+  # The freeze: a version bump must not queue every old build again ahead of new releases,
+  # so the backlog leaves such an identity out. An identity whose older rows are all errors
+  # serves nothing and is built as a new one. Filled in as `@live_row_clause` is.
   @older_identity_clause """
   (EXISTS (
      SELECT 1 FROM catalog_toolchain_builds ob
@@ -2122,11 +1938,8 @@ defmodule Portal.Catalog do
     |> String.replace("$CONFIG", config_variant)
   end
 
-  # `@live_row_clause` for one query's candidate columns, `backfill` the SQL
-  # boolean for a version only the version backfill nominates. `judge_reopen?`
-  # false leaves `@judge_reopen` out: a candidate whose identity is live that
-  # way is one only `@judge_reopen` reopened (`reopen` in
-  # `toolchain_backlog/3`).
+  # `@live_row_clause` for one query's columns; `backfill` is SQL for a backfill-only
+  # version. `judge_reopen?` false leaves `@judge_reopen` out, to tell its reopens apart.
   live_row = fn package_id, version, variant, config_variant, judge_reopen?, backfill ->
     @live_row_clause
     |> String.replace("$JUDGE_REOPEN", if(judge_reopen?, do: @judge_reopen, else: "false"))
@@ -2137,19 +1950,11 @@ defmodule Portal.Catalog do
     |> String.replace("$CONFIG", config_variant)
   end
 
-  # A pure BEAM package `p`: no NIF language and no port language, read as
-  # `native_breakdown/0` reads them. A package with no `native_components` at
-  # all counts as pure, since the worker writes the map whenever it can see
-  # the source.
-  #
-  # Or one the firmware builds show builds nothing native, whatever that
-  # mix.exs grep said: a passing target build of its own (not carried, in a
-  # run that is not revoked) whose published priv files hold no ELF file
-  # (`native = false`, `Portal.Precompiled.ElfFacts`), and no passing target
-  # build, in any run, that holds one. rustler_precompiled is tagged `rust`
-  # for its own app name and its optional rustler dependency, and builds no
-  # native file on any Nerves target. This only decides what is tried: the
-  # toolchain build's judge decides what is served.
+  # A pure BEAM package `p`: no NIF or port language (as `native_breakdown/0` reads them); no
+  # `native_components` at all counts as pure, as the worker writes it whenever it sees the
+  # source. Or one whose own unrevoked passing target builds publish no ELF priv file, and no
+  # passing target build holds one (rustler_precompiled is tagged `rust` but builds nothing
+  # native). This only decides what is tried: the judge decides what is served.
   @pure_beam_clause """
   ((p.native_components ->> 'nif_language' IS NULL
     AND NOT EXISTS (
@@ -2193,103 +1998,39 @@ defmodule Portal.Catalog do
    AND r.revoked_at IS NULL)
   """
 
-  # Toolchain builds wanted (`toolchain_backlog/3`): one row per package
-  # version and variant, with the newest `finished_at` of the version's
-  # qualifying runs and the package's hex.pm recent downloads.
+  # Toolchain builds wanted (`toolchain_backlog/3`): one row per version and variant, with the
+  # newest `finished_at` of its qualifying runs and the package's recent downloads.
   #
-  # A version qualifies on a passing `host` compile of its own in a run that is
-  # not revoked (`@pure_evidence_clause`), of a pure BEAM package
-  # (`@pure_beam_clause`). Its own: a partial run carries the results it did
-  # not build from an earlier run, host included for a targets run, and a copy
-  # shows nothing about this image. The run's other systems do not matter, so
-  # a targets or argus-only run that compiled the host itself counts.
+  # A version qualifies on its own (not carried) passing `host` compile in an unrevoked run
+  # (`@pure_evidence_clause`) of a pure BEAM package (`@pure_beam_clause`), or on a passing
+  # `registry_deps` assessment: that only nominates it, and the toolchain build still
+  # compiles and judges it. Also qualifying, with no run of their own: the backfill pairs
+  # $BACKFILL_PACKAGES/$BACKFILL_VERSIONS (`Portal.Catalog.VersionBackfill`; only
+  # `toolchain_backlog/3` fills them in) and a pure package's `hex_latest_version`
+  # (`Portal.Workers.UpdateCheck`; a new build, not a backfill). `backfill` rows follow
+  # `@backfill_error_reopen`, and `Portal.Workers.ToolchainSweep` caps them per run.
   #
-  # A passing `registry_deps` result qualifies the same way: the bulk
-  # intake's registry assessment (`Portal.Catalog.RegistryAssessment`), which
-  # records a version only once `Portal.NativeClosure` found no native code in
-  # its dependency closure and compiled nothing. Its `native_components` is
-  # `%{"compatibility_basis" => "registry_deps"}`, no NIF or port language, so
-  # the pure-BEAM test above reads it as pure, as the closure check did. This
-  # only nominates the version: the toolchain build compiles the package on
-  # the host itself and the portability judge runs on that compile, so a
-  # registry pass never gets anything served that was not built and judged.
-  # A version with no compile on file would otherwise never get a toolchain
-  # build at all.
+  # `with` is wanted for every version; `without` only once an unrevoked `with` pass or rule-2
+  # skip reports an added optional dependency, as otherwise the two builds are the same.
+  # $5/$6 are `with` builds from before that was recorded
+  # (`Portal.Catalog.UnrecordedOptionalDeps`).
   #
-  # The versions in $BACKFILL_PACKAGES/$BACKFILL_VERSIONS (pairwise) qualify
-  # too, with no run of their own and no `finished_at`: older Hex releases of
-  # popular packages already known to be pure (`Portal.Catalog.VersionBackfill`,
-  # which reads the registry in Elixir). Only `toolchain_backlog/3` fills them
-  # in ($16/$17); every other reader of this query gets empty lists. A version
-  # that also qualifies on a run is one row, with that run's `finished_at`.
-  # So does a package's `hex_latest_version` (#105), the registry's latest
-  # release `Portal.Workers.UpdateCheck` nominates when a patch release of a
-  # passing package earned no full run, or the newest stable release a newer
-  # prerelease hides from it, for a package known to be pure as
-  # `version_backfill_packages/1` reads it: a new build like a run's version,
-  # not a backfill, whatever the package's downloads.
-  # `backfill` marks a version only the backfill nominates: its `error` rows
-  # follow `@backfill_error_reopen` rather than the day-old-error rule, and
-  # `Portal.Workers.ToolchainSweep` caps how many it takes per run.
+  # A live row of the identity removes it: `pass`, `skipped` and `fail` at any age, `error`
+  # younger than a day ($3), and any revoked row. A failed compile is a verdict: a rebuild on
+  # the same `builder_version` compiles the same thing. A revoke is a human decision, never
+  # rebuilt, not even on a version bump (`@older_identity_clause`). Exceptions:
+  # - a signal-killed compile (`@killed_compile`), rebuilt 7 days after its build ($4);
+  # - rows due under `@reopen_due`: a `pass` that dropped optional deps transiently or does
+  #   not record its config reads, a `skipped` for priv files, a row whose rebuild came back
+  #   "could not be judged", and a row revoked for its withheld closure that does not record
+  #   its config reads (`mark_withheld_revoked/2`; only a pass un-revokes it);
+  # - `@rule1_reopen`, with its own timing.
+  # Each row stays until its rebuild replaces it; a failed rebuild records `attempted_at` (and
+  # `transient_attempts`) on the kept row, and the age counts from there.
   #
-  # The `with` variant is wanted for every qualifying version, the `without`
-  # one only once a passing, unrevoked `with` build reports an optional
-  # dependency it added: for a package with none the two builds are the same.
-  # The `without` one is also wanted when the `with` build was skipped under
-  # rule 2, whatever the reason, and added an optional dependency: the skip
-  # may come from an optional dependency (a host-tainted, natively built or
-  # target-reading one, or one whose download the trace could not judge),
-  # which the `without` build does not have. Each `without` build is judged
-  # on its own.
-  # A `with` build from before builds recorded them reports nothing, so the
-  # versions in $5/$6 (packages and versions, pairwise) want theirs too:
-  # `Portal.Catalog.UnrecordedOptionalDeps` asks the registry which of those
-  # rows declare one, in Elixir, since the query cannot.
-  #
-  # A live row for the identity, variant included, removes it: `pass`,
-  # `skipped` and `fail` at any age, `error` younger than a day ($3), and any
-  # revoked row, whatever its status. A failed compile is a verdict on the
-  # package, version and toolchain, like a refusal: building it again on the
-  # same `builder_version` compiles the same thing (until 2026-11-19 a 7-day
-  # window re-queued some 10,900 such rows every week as new builds, ahead of
-  # every other build, and they failed again). Only a compile a signal killed
-  # (`@killed_compile`) is no verdict and is built again 7 days after its
-  # build ($4). A revoke is a human decision: the backlog never builds the
-  # identity again, and a `builder_version` bump does not either (an
-  # identity with an older verdict and no verdict at $2 is left out,
-  # `@older_identity_clause`). Some rows are verdicts no
-  # longer once they are due (`@reopen_due`:
-  # 7 days after their build or last attempt, a day after a transient
-  # "could not be judged", never once they have had
-  # `ToolchainBuild.transient_cap/0` ($8) of those in a row): a `pass` that
-  # dropped its optional dependencies for a transient reason (a Hex hiccup or
-  # a slow fetch); a `pass` that does not record its compile-time config
-  # reads (`Withheld.records_config_reads?/1`: from before builds recorded
-  # them, or from a rolled-back worker image, which then costs one rebuild a
-  # week); a `skipped` for shipping priv files,
-  # which the worker now judges file by file; any other `pass` or `skipped`
-  # whose rebuild came back as a transient "could not be judged"; a
-  # `skipped` row the verdict before rule 2 refused for a runtime call or
-  # the OS grep (`@rule1_reopen`, which has its own timing), once; and a
-  # revoked row an operator marked as revoked for its withheld closure
-  # (`revoked_reason`, `mark_withheld_revoked/2`) that does not record its
-  # config reads either, until its rebuild lands as a skip or a fail (built
-  # after the revocation): only a pass un-revokes it
-  # (`Portal.Catalog.Ingestion`), and those are verdicts the row keeps. Each
-  # stays as it is until the new build replaces it; a rebuild that fails
-  # records its attempt on the kept row (`attempted_at`,
-  # `Portal.Workers.ToolchainBuild`, and `transient_attempts` for a transient
-  # one), and the age counts from that attempt. `finished_at` stays the
-  # build's own.
-  #
-  # `refresh` marks a version whose only reason to build is a `pass` row that
-  # does not record its config reads and is not withheld ($7,
-  # `Portal.Precompiled.Withheld`): it is already served, so it ranks after
-  # every other candidate. A withheld one is not served at all and ranks as a
-  # new version does.
-  #
-  # Only `default` config variant rows decide a default's candidacy; named
-  # variants are wanted by their own query (`@config_variant_candidates_sql`).
+  # `refresh`: the only reason to build is an unwithheld `pass` that does not record its
+  # config reads ($7); it is already served, so it ranks last. Only `default` config rows
+  # decide a default's candidacy; named variants come from `@config_variant_candidates_sql`.
   @toolchain_candidates_template """
   SELECT e.package, e.version, v.variant, 'default'::text AS config_variant,
          e.finished_at, e.recent,
@@ -2367,9 +2108,7 @@ defmodule Portal.Catalog do
     AND NOT #{older_identity.("e.package_id", "e.version", "v.variant", "'default'")}
   """
 
-  # A candidate's `major.minor.patch` as a numeric array, for ordering
-  # versions newest first (text order puts 1.9.0 above 1.10.0). NULL for a
-  # string that does not start that way, which sorts last.
+  # `major.minor.patch` as a numeric array, so 1.10.0 sorts above 1.9.0; NULL (last) otherwise.
   @candidate_version_order "(regexp_match(c.version, '^(\\d+)\\.(\\d+)\\.(\\d+)'))::numeric[]"
 
   # `toolchain_backlog/3`'s ranking of the candidates `c` (release downloads
@@ -2395,27 +2134,17 @@ defmodule Portal.Catalog do
                                      |> String.replace("$BACKFILL_PACKAGES", "$16")
                                      |> String.replace("$BACKFILL_VERSIONS", "$17")
 
-  # `withheld_toolchain` for the default row aliased `d` (its package `p`,
-  # the withheld list in $7).
+  # `withheld_toolchain` for the default row `d`, with the withheld list in $7.
   default_not_withheld = withheld_toolchain.("d") |> String.replace("$W", "$7")
 
-  # Named config variants wanted (precompiled portability spec, R7): for a
-  # `default` row that is a served pass recording its config reads, one
-  # candidate per enabled variant whose overlay cut down to the {app, key}
-  # pairs the row's `compile_env` read is non-empty and the first of its
-  # kind in rank order (`Compatibility.ConfigVariants.wanted/2`, which a test
-  # holds this to). Served: not revoked and not withheld
-  # (`withheld_toolchain`, which for a row recording its config reads asks
-  # only for a recorded lock). $9: config variants can be stored
-  # (`ToolchainIdentity`) and some are enabled; $10..$14:
-  # `ConfigVariants.rows/1`, column-wise. A live row of the variant's own
-  # identity removes it, as for a default. Never a refresh: a named variant
-  # is a new build. Its `rank` orders a version's variants as `wanted/2` does.
-  # Only a default of a known optional-deps variant (`ToolchainBuild.variants/0`)
-  # wants any: a newer release's variant is not this release's to build. A
-  # world default's variants are wanted only while its world is enabled
-  # ($WV, as for `@world_candidates_template`), so nothing of a world is
-  # proposed while `world_variants_enabled` is off.
+  # Named config variants wanted: for a served `default` pass that records its config reads,
+  # one candidate per enabled variant whose overlay, cut down to the pairs the row's
+  # `compile_env` read, is non-empty and first of its kind in rank order
+  # (`Compatibility.ConfigVariants.wanted/2`, which a test holds this to). $9: variants can be
+  # stored and some are enabled; $10..$14: `ConfigVariants.rows/1` column-wise. A live row of
+  # the variant's identity removes it. Never a refresh. Only a default of a known
+  # optional-deps variant wants any, and a world default only while its world is enabled
+  # ($WV).
   @config_variant_candidates_template """
   SELECT p.name AS package, d.version, d.variant, cv.name AS config_variant,
          d.finished_at, p.hex_downloads_recent AS recent, false AS refresh,
@@ -2460,18 +2189,13 @@ defmodule Portal.Catalog do
                                          "$15"
                                        )
 
-  # World builds wanted (`Compatibility.Worlds`, phase 1a): for every
-  # version of a package among the $WTOP most downloaded on hex.pm (all of
-  # them when NULL) whose `with` default row is a pass or a skip, unrevoked,
-  # with a recorded lock, one candidate per enabled world variant in $WV
-  # (empty while `world_variants_enabled` is off, which proposes nothing and,
-  # through the `cardinality` guard, scans nothing). A version whose with
-  # lock is empty has no closure a world could add to, so it wants none. A
-  # live row of the world's own identity removes it, by the same rules as a
-  # default's. The closure the world gives is not predicted: a build whose
-  # closure comes out equal to the with or without build's is stored as a
-  # skip with no files at ingest (`Portal.Catalog.Ingestion`), so it is not
-  # wanted again. Never a refresh or a backfill.
+  # World builds wanted (`Compatibility.Worlds`): for each version of the $WTOP most
+  # downloaded packages (all when NULL) whose `with` default is an unrevoked pass or skip with
+  # a non-empty lock, one candidate per enabled world variant in $WV (empty while
+  # `world_variants_enabled` is off; the `cardinality` guard then scans nothing). A live row
+  # of the world's identity removes it. A world whose closure equals the with or without
+  # build's is stored as a skip without files at ingest, so it is not wanted again. Never a
+  # refresh or a backfill.
   @world_candidates_template """
   SELECT p.name AS package, w.version, wv.variant, 'default'::text AS config_variant,
          w.finished_at, p.hex_downloads_recent AS recent, false AS refresh,
@@ -2500,8 +2224,7 @@ defmodule Portal.Catalog do
     AND NOT #{older_identity.("w.package_id", "w.version", "wv.variant", "'default'")}
   """
 
-  # `@world_candidates_template` with its two parameters at `variants` and
-  # `top`.
+  # `@world_candidates_template` with its `variants` and `top` parameters.
   world_candidates = fn variants, top ->
     @world_candidates_template
     |> String.replace("$WV", variants)
@@ -2890,8 +2613,7 @@ defmodule Portal.Catalog do
     Enum.map(rows, &List.to_tuple/1)
   end
 
-  # `@toolchain_candidates_backfill_sql`'s $16/$17: the backfill pairs,
-  # column-wise.
+  # `@toolchain_candidates_backfill_sql`'s $16/$17: the backfill pairs, column-wise.
   defp backfill_params(pairs) do
     {packages, versions} = Enum.unzip(pairs)
     [packages, versions]
@@ -3148,9 +2870,8 @@ defmodule Portal.Catalog do
     count
   end
 
-  # `@world_candidates_template`'s two parameters: the enabled world
-  # variants as text, none while `world_variants_enabled` is off, and how
-  # many of the most downloaded packages they are wanted for.
+  # `@world_candidates_template`'s parameters: the enabled world variants as text (none while
+  # `world_variants_enabled` is off) and how many top packages they cover.
   defp world_params do
     [
       Enum.map(Portal.Toolchains.world_variants(), &Atom.to_string/1),
@@ -3168,10 +2889,8 @@ defmodule Portal.Catalog do
     [ready | Enum.map(0..4, fn i -> Enum.map(rows, &elem(&1, i)) end)]
   end
 
-  # `unrecorded` is `Portal.Catalog.UnrecordedOptionalDeps.wanted/2`'s answer,
-  # which asks Hex: only the sweep's own backlog passes it. The ranking for
-  # release downloads and the admin page's counts leave those `without`
-  # builds out rather than ask Hex for a number.
+  # Only the sweep's own backlog passes `unrecorded` (`UnrecordedOptionalDeps.wanted/2` asks
+  # Hex); the download ranking and the admin counts leave those `without` builds out.
   defp toolchain_params(toolchain, builder_version, unrecorded \\ {[], []}) do
     now = NaiveDateTime.utc_now()
     {packages, versions} = unrecorded
@@ -3356,11 +3075,9 @@ defmodule Portal.Catalog do
     AND #{@withheld_result_clause}
   """
 
-  # A firmware target's deterministic sibling `d` of the system result `s`
-  # (`Portal.Deterministic.served_results/1`): the setting on, a pass, not
-  # revoked, of the result's own run, and the result's own build served: a
-  # pass, not refused for a missing lock (a build without its optional
-  # dependencies beside it and no lock of its own), and the result served.
+  # A firmware target's deterministic sibling `d` of the result `s`: the setting on, a pass,
+  # not revoked, of the result's own run, and the result's own build served (a pass, not
+  # refused for a missing lock).
   @served_result_deterministic_clause """
   EXISTS (SELECT 1 FROM settings st WHERE st.deterministic_builds_enabled)
   AND d.status = 'pass' AND d.revoked_at IS NULL AND d.run_id = s.run_id::text
@@ -3463,8 +3180,7 @@ defmodule Portal.Catalog do
   it is served).
   """
   @spec published_sha256?(String.t()) :: boolean()
-  # The SQL is a module constant; the digest is a bound parameter the caller
-  # validated, and the withheld list a bound parameter too.
+  # The SQL is a module constant; the digest and the withheld list are bound parameters.
   # sobelow_skip ["SQL.Query"]
   def published_sha256?(sha256) when is_binary(sha256) do
     %{rows: rows} = Portal.Repo.query!(@published_sha256_sql, [sha256, Withheld.packages()])
@@ -3500,12 +3216,8 @@ defmodule Portal.Catalog do
     end
   end
 
-  # System entries that are verdicts rather than builds: `NccWorker.Worker`'s
-  # `pure_elixir` (host compile + inspection),
-  # `Portal.Catalog.RegistryAssessment`'s `registry_deps` (registry data only)
-  # and `Portal.Catalog.ToolingSkip`'s `nerves_tooling` (never built). None is a
-  # Nerves system, and each always carries the same status, so any per-system
-  # figure that counted them would show a phantom system at 100% or 0%.
+  # Verdicts, not builds: `pure_elixir`, `registry_deps` and `nerves_tooling` (never built).
+  # Each always has the same status, so counting them shows a phantom system at 100% or 0%.
   @assessment_systems ~w(pure_elixir registry_deps nerves_tooling)
 
   @doc """
@@ -3547,12 +3259,8 @@ defmodule Portal.Catalog do
     |> Enum.sort_by(& &1.system_pkg)
   end
 
-  # `forced@admin@unknown` is not a Nerves system. `NccWorker.Worker` emits it as
-  # a placeholder when a package is skipped administratively -- retired, or a
-  # language the builder will not attempt -- so that the run still carries one
-  # system entry. Counting it here would put a permanent 0/279 row in a list
-  # whose whole subject is how well each real system builds. The stats page
-  # already drops it for the same reason.
+  # `forced@admin@unknown` is the placeholder system of an administratively skipped package,
+  # not a Nerves system; counting it would add a permanent 0% row.
   defp synthetic_system?(system_pkg) do
     String.starts_with?(to_string(system_pkg), "forced")
   end
@@ -3621,9 +3329,8 @@ defmodule Portal.Catalog do
        "Build failures that don't match a known pattern. See the representative log for the specific cause."}
   }
 
-  # Words for a target's architecture in a one-sentence result, as
-  # `Portal.Catalog.Architecture.label/1` returns it. Anything else (a board
-  # this map doesn't name, "host", "forced", ...) reads as "this board".
+  # Words for a target's architecture (`Portal.Catalog.Architecture.label/1`); anything else
+  # reads as "this board".
   @failure_arch_words %{
     "arm32" => "32-bit ARM",
     "arm64" => "64-bit ARM",
@@ -3677,9 +3384,8 @@ defmodule Portal.Catalog do
     Cache.fetch(:package_status_counts, &compute_package_status_counts/0)
   end
 
-  # `Portal.Catalog.Rollup.overall_status/1` in SQL: the WHENs are its `cond`
-  # clauses, in the same order. A package whose latest run has no system
-  # results has no row here, and is not counted, as before.
+  # `Portal.Catalog.Rollup.overall_status/1` in SQL: the WHENs are its `cond` clauses, in
+  # order. A package whose latest run has no system results is not counted.
   defp compute_package_status_counts do
     buckets =
       from([s, r] in latest_results(),
@@ -3724,11 +3430,8 @@ defmodule Portal.Catalog do
     Cache.fetch({:failure_clusters, limit}, fn -> compute_failure_clusters(limit) end)
   end
 
-  # Three queries: the ranked categories, the entries of the ones that made the
-  # cut, and one sample log per category. A tie in `systems` goes to the
-  # category that sorts first by bytes, which is the order the Elixir fold
-  # this replaced gave (`Enum.group_by/2` into a small map, then a stable
-  # sort).
+  # Three queries: the ranked categories, their entries, one sample log each. A tie in
+  # `systems` goes to the category that sorts first by bytes.
   defp compute_failure_clusters(limit) do
     ranked =
       from([s, r] in failing_latest_results(),
@@ -3789,11 +3492,8 @@ defmodule Portal.Catalog do
     end)
   end
 
-  # One SQL pass: the latest run per (package, version), ranked newest first
-  # per package, the rank of the first non-failing version per package, and
-  # from that the streak. Window functions, so raw SQL rather than Ecto's
-  # query DSL. `finished_at` ties fall to `inserted_at`, as the latest-run
-  # index does.
+  # The latest run per (package, version), ranked newest first, and the streak up to the first
+  # non-failing version. `finished_at` ties fall to `inserted_at`, as the latest-run index does.
   @streaks_sql """
   WITH per_version AS (
     SELECT DISTINCT ON (r.package_id, r.version_tested)
@@ -3841,8 +3541,7 @@ defmodule Portal.Catalog do
             version: version,
             status: String.to_existing_atom(status),
             category: Map.get(categories, run_id),
-            # Raw rows carry the column's `timestamp` as a NaiveDateTime; the
-            # column is UTC by convention, as the resource types it.
+            # The column is UTC by convention.
             finished_at: DateTime.from_naive!(finished_at, "Etc/UTC")
           }
         end
@@ -3901,14 +3600,8 @@ defmodule Portal.Catalog do
     end)
   end
 
-  # The shortest non-empty log_tail in each cluster, last 40 lines.
-  #
-  # Chosen by Postgres, one row per category: the latest runs carried 29 MB of
-  # log tails on production as of 2026-09-10, and a cluster shows one.
-  #
-  # `octet_length` rather than `String.length/1` because the two only disagree
-  # on multi-byte input, where the byte count is the better proxy for "least
-  # log to read" anyway.
+  # The shortest non-empty log_tail per cluster, last 40 lines, chosen in Postgres: the latest
+  # runs' log tails are tens of MB and a cluster shows one.
   defp sample_logs([]), do: %{}
 
   defp sample_logs(categories) do
@@ -3955,8 +3648,7 @@ defmodule Portal.Catalog do
 
     rows
     |> Enum.map(fn [language, packages] -> %{language: language, packages: packages} end)
-    # Byte order, then a stable sort by count: how the Elixir fold this
-    # replaced ordered ties.
+    # Byte order, then a stable sort by count, so ties keep a fixed order.
     |> Enum.sort_by(& &1.language)
     |> Enum.sort_by(& &1.packages, :desc)
   end
@@ -4029,10 +3721,7 @@ defmodule Portal.Catalog do
     |> Ash.read!(domain: __MODULE__)
   end
 
-  # Named columns: this table carries the dependency_scans and beam_scan blobs
-  # and is the largest in the database, while this page renders neither. Every
-  # other reader above does the same, so an unselected read of this table is now
-  # the exception worth explaining rather than the default.
+  # Named columns: this table carries the large jsonb blobs this page never renders.
   defp system_result_for(run_id, system_pkg) do
     SystemResult
     |> Ash.Query.filter(run_id == ^run_id and system_pkg == ^system_pkg)
@@ -4046,14 +3735,9 @@ defmodule Portal.Catalog do
     |> Ash.read_one!(domain: __MODULE__)
   end
 
-  # Which stored blobs each system result's manifest may publish, as a sha set
-  # per system result id.
-  #
-  # This reads `catalog_artifact_memberships`, not `catalog_artifacts`. The
-  # artifact table is a registry keyed by sha alone, so asking it "which blobs
-  # belong to this system result?" can only ever return the ones that happened
-  # to be ingested first — which silently emptied 72% of published manifests.
-  # See `Portal.Catalog.ArtifactMembership`.
+  # Which stored blobs each system result's manifest may publish, as a sha set per result id.
+  # Reads memberships, not `catalog_artifacts`: that table is keyed by sha alone and would only
+  # name the owner ingested first (see `Portal.Catalog.ArtifactMembership`).
   defp manifest_shas_for_system_results([]), do: %{}
 
   defp manifest_shas_for_system_results(system_result_ids) do
@@ -4090,14 +3774,10 @@ defmodule Portal.Catalog do
     }
   end
 
-  # Everything either manifest format is rendered from, read once: the
-  # package's unrevoked runs and their results (minus those carried from a
-  # revoked run), its published toolchain builds, which stored blobs each of
-  # them owns, and which of those blobs this host holds. A result or build
-  # whose dependency closure has a withheld package
-  # (`Portal.Precompiled.Withheld`) is left out here, before anything is
-  # rendered from it, and so is a named config variant whose default is not
-  # among the builds left (`Withheld.config_variant_served?/2`).
+  # Everything a manifest is rendered from, read once: unrevoked runs and results (minus those
+  # carried from a revoked run), published toolchain builds, the blobs each owns and which of
+  # them this host holds. Withheld closures (`Portal.Precompiled.Withheld`) and named config
+  # variants without a served default are dropped here, before rendering.
   defp precompiled_sources(package_name) do
     case packages(package_name) do
       [package] ->
@@ -4113,10 +3793,8 @@ defmodule Portal.Catalog do
         shas_by_system_result_id =
           results |> Enum.map(& &1.id) |> manifest_shas_for_system_results()
 
-        # Each row, then each earlier build of a row served as a virtual
-        # row (`EarlierBuilds.virtual_rows/1`), through the one predicate
-        # (`serve_toolchain/3`), as the files route and the package list
-        # select them (`@served_toolchain_builds`).
+        # Rows and their earlier builds as virtual rows, through the predicate the files route
+        # and the package list use (`@served_toolchain_builds`).
         rows = serve_toolchain(published_toolchain_builds(package.id), package.name, withheld)
 
         toolchain_builds =
@@ -4135,16 +3813,14 @@ defmodule Portal.Catalog do
         shas_by_host_native_id =
           host_native_builds |> Enum.map(& &1.id) |> HostNative.membership_shas()
 
-        # Pinned builds (`Portal.Pins.Served`): one closure from a
-        # project's lock each, listed as `closure_only` builds.
+        # Pinned builds (`Portal.Pins.Served`), listed as `closure_only`.
         pinned_builds = Portal.Pins.Served.served(package.id, package.name, withheld)
 
         shas_by_pinned_id =
           pinned_builds |> Enum.map(& &1.id) |> Portal.Pins.Served.membership_shas()
 
-        # Empty while the `deterministic_builds_enabled` setting is off, and
-        # only beside a toolchain or pinned build served here
-        # (`Portal.Deterministic`).
+        # Empty while `deterministic_builds_enabled` is off; only beside a toolchain or pinned
+        # build served here (`Portal.Deterministic`).
         deterministic_builds =
           Deterministic.served(toolchain_builds) ++
             Deterministic.served_pinned(pinned_builds) ++ Deterministic.served_results(results)
@@ -4187,12 +3863,9 @@ defmodule Portal.Catalog do
     end
   end
 
-  # Whether a toolchain build is served, for the builds `published_toolchain_builds/1`
-  # reads (a pass, not revoked, of a known variant) and the virtual rows of
-  # their earlier builds: not withheld by its own lock and config reads, and
-  # a named config variant only beside its served default. The files route
-  # and the package list apply the same predicate in SQL
-  # (`@served_toolchain_clause`).
+  # Whether a toolchain build or an earlier build's virtual row is served: not withheld by its
+  # own lock and config reads, and a named config variant only beside its served default.
+  # The files route and package list apply the same rule in SQL (`@served_toolchain_clause`).
   defp serve_toolchain(builds, package_name, withheld) do
     plugins = PluginWatch.withheld_runs(Enum.map(builds, & &1.run_id))
 
@@ -4252,11 +3925,9 @@ defmodule Portal.Catalog do
 
   defp manifest(sources, format), do: sources |> manifest_plan() |> render_manifest(format)
 
-  # What a manifest lists, before it is rendered: the tagged builds
-  # (`listed/1`), the host-native builds and the tagged deterministic
-  # siblings. Builds are `{version, finished_at, build}` until the end, so
-  # the newest of each key can be picked and `updated_at` taken over what is
-  # published.
+  # What a manifest lists: tagged builds (`listed/1`), host-native builds and tagged
+  # deterministic siblings. Builds stay `{version, finished_at, build}` so the newest per key
+  # can be picked and `updated_at` taken over what is published.
   defp manifest_plan(sources) do
     builds =
       (Enum.map(run_builds(sources), &put_foreign_target(&1, sources)) ++
@@ -4281,13 +3952,10 @@ defmodule Portal.Catalog do
   defp render_manifest(plan, format),
     do: Portal.Precompiled.ManifestDocument.render(plan, format)
 
-  # The builds a client can match, each tagged with its place (`:plain`,
-  # `:checked` with inputs to check, `:closure`), the newest per key within
-  # each place (`Portal.Precompiled.ManifestDocument` lists them in that
-  # order). A foreign build (`put_foreign/4`) is tagged `{:foreign, tag}` and
-  # a relocated build (`put_relocated/2`) `{:relocated, tag}`: the writer
-  # holds each entry to the kind its tag says
-  # (`Portal.Precompiled.ManifestEntry`).
+  # Each build a client can match, tagged `:plain`, `:checked` or `:closure`, newest per key
+  # within each tag (`Portal.Precompiled.ManifestDocument` lists them in that order). Foreign
+  # and relocated builds are tagged `{:foreign, tag}` and `{:relocated, tag}`; the writer holds
+  # each entry to its tag (`Portal.Precompiled.ManifestEntry`).
   defp listed(builds) do
     {relocated, builds} =
       builds
@@ -4346,19 +4014,14 @@ defmodule Portal.Catalog do
   defp drop_relocated(list, true), do: list
   defp drop_relocated(list, _off), do: Enum.reject(list, &match?({{:relocated, _}, _}, &1))
 
-  # Foreign priv spec 4.3: with the setting off nothing foreign is listed,
-  # and a version with only foreign builds is not listed at all. kino's own
-  # builds are foreign whatever the setting (plan ruling 1, phase 0b), so
-  # with it off no client is served kino.
+  # With the setting off nothing foreign is listed, nor a version with only foreign builds.
+  # kino's own builds always count as foreign, so with it off no client is served kino.
   defp drop_foreign(list, true), do: list
   defp drop_foreign(list, _off), do: Enum.reject(list, &match?({{:foreign, _}, _}, &1))
 
-  # Each served sibling whose files this host holds, rendered as its
-  # toolchain, pinned or firmware target build is (the same lock, inputs and
-  # run) with its own files and `erl_compiler_options`; a pinned build's
-  # sibling is `closure_only`, as its build is. `listed` is the version's
-  # builds as `listed/1` picked them: a firmware target's sibling is listed
-  # only beside the build that won its key there (`sibling_results/2`).
+  # Each served sibling whose files this host holds, rendered as its build is (same lock,
+  # inputs and run) with its own files and `erl_compiler_options`; a pinned build's sibling is
+  # `closure_only`. A firmware sibling is listed only beside the build that won its key.
   defp deterministic_builds(sources, listed) do
     builds =
       Map.new(sources.toolchain_builds, &{{&1.id, &1.run_id}, {:toolchain, &1}})
@@ -4401,13 +4064,9 @@ defmodule Portal.Catalog do
   defp sibling_build({:result, version, at, target, build}, files),
     do: {version, at, Map.merge(files, %{"target" => target, "build" => build})}
 
-  # The served firmware results that own a sibling, by id and run: each
-  # rendered as `run_builds/1` renders its own build, and only while that
-  # own build is the entry `listed/1` picked for its key as `:plain` or
-  # `:checked` (`listed`). So a sibling is never served at a
-  # target, release, lock or run its build is not, nor beside a newer build
-  # of its key: a rebuild that brought no sibling leaves its key without
-  # one, as a toolchain or pinned rebuild does.
+  # The served firmware results that own a sibling, only while their own build is the entry
+  # `listed/1` picked as `:plain` or `:checked`: a sibling is never served where its build is
+  # not, nor beside a newer build of its key.
   defp sibling_results(sources, listed) do
     owners = MapSet.new(sources.deterministic_builds, & &1.system_result_id)
     runs_by_id = Map.new(sources.runs, &{&1.id, &1})
@@ -4434,12 +4093,9 @@ defmodule Portal.Catalog do
     end
   end
 
-  # Pinned builds (`Portal.Catalog.PinnedBuild`, lock-driven builds spec):
-  # rendered as the toolchain build of their closure, with `variant`
-  # "pinned" (informational, as a world build's), and marked `closure_only`,
-  # so `listed/1` tags them `:closure`: a client takes one only where its
-  # env closure is exactly the build's `deps`, and a device never. Their own
-  # `deps_lock`, which ingest held to the set, is the published `deps`.
+  # Pinned builds render as the toolchain build of their closure (`variant` "pinned",
+  # informational) and `closure_only`: a client takes one only where its env closure equals
+  # the build's `deps` (its own `deps_lock`), and a device never.
   defp pinned_builds(sources) do
     for pb <- sources.pinned_builds,
         stored = Map.get(sources.shas_by_pinned_id, pb.id, MapSet.new()),
@@ -4451,9 +4107,8 @@ defmodule Portal.Catalog do
         do: pb |> pinned_build(files, keys) |> put_foreign(pb, foreign, sources)
   end
 
-  # A firmware one (phase 2) is rendered as its target's build at its
-  # release (`run_builds/1`'s shape), with its own lock as `deps`, and ABI
-  # facts that keep it to that release (`put_pinned_abi_facts/2`).
+  # A firmware pinned build renders as its target's build at its release, with its own lock
+  # as `deps` and ABI facts that keep it to that release (`put_pinned_abi_facts/2`).
   defp pinned_build(%{target: "nerves_system_" <> _} = pb, files, keys) do
     build =
       %{
@@ -4505,16 +4160,13 @@ defmodule Portal.Catalog do
     {version, at, Map.put(entry, :closure_only, true)}
   end
 
-  # A build with an input a client must check (`CompileInputs.needs_check?/1`)
-  # is tagged `:checked`. The newest per key is picked within each tag, so a
-  # newer such build, which a client may refuse on its inputs, never hides
-  # an older plain one it can use.
+  # `:checked` builds are picked apart from plain ones, so a newer build a client may refuse
+  # on its inputs never hides an older plain one it can use.
   defp needs_check?({_version, _at, %{"build" => build}}),
     do: CompileInputs.needs_check?(build["compile_inputs"])
 
-  # A build's counted foreign entries as a manifest lists them, when every
-  # one's blob is stored for the build and present on this host (spec 4.1);
-  # `:absent` leaves the build out whole, as a missing ebin file does.
+  # A build's counted foreign entries as a manifest lists them, when every blob is stored for
+  # the build and present here; `:absent` leaves the build out whole.
   defp foreign_files(row, stored, present) do
     entries = ForeignPriv.counted(row)
 
@@ -4527,9 +4179,7 @@ defmodule Portal.Catalog do
        else: :absent
   end
 
-  # Tags a writer's build (its counted entries and rule) as foreign, and
-  # every build of kino itself (phase 0b, `put_foreign_target/2`); anything
-  # else as it was.
+  # Tags a writer's build as foreign, and every build of kino itself (`put_foreign_target/2`).
   defp put_foreign({version, at, entry}, row, [_ | _] = foreign, _sources) do
     entry =
       entry
@@ -4542,10 +4192,8 @@ defmodule Portal.Catalog do
 
   defp put_foreign(build, _row, [], sources), do: put_foreign_target(build, sources)
 
-  # Phase 0b (plan ruling 1): a build of kino itself, the app foreign builds
-  # write into, is listed only under `foreign_priv`, where only clients from
-  # 0.8.0 on read: 0.7.x replaces an installed kino whole and loses every
-  # writer's archives (foreign priv spec 1.5, D2).
+  # A build of kino itself is listed only under `foreign_priv`, which only clients from 0.8.0
+  # read: 0.7.x replaces an installed kino whole and loses every writer's archives.
   defp put_foreign_target({version, at, entry}, sources) do
     if ForeignPriv.target?(sources.package_name) do
       entry =
@@ -4587,9 +4235,7 @@ defmodule Portal.Catalog do
           "native" => true,
           "elf" => %{"needs" => hn.elf_needs},
           "origins" => hn.origins || [],
-          # B1: served builds all carry it (`HostNative.served/3`); a client
-          # takes a build with `exact` by default, any other only with its
-          # opt-in.
+          # Served builds all carry it; a client takes `exact` by default, any other by opt-in.
           "system_architecture" => hn.system_architecture,
           "selection" => hn.selection,
           "exact" => true
@@ -4611,27 +4257,16 @@ defmodule Portal.Catalog do
     |> Enum.map(fn {_key, group} -> Enum.max_by(group, &recency/1) end)
   end
 
-  # A world build (`Compatibility.Worlds`) is tagged `:closure`, and so
-  # rendered `closure_only`, whatever its compile inputs: a client takes it
-  # only when the build's whole `deps` closure equals its project's env
-  # closure; one that compared only the dependencies it locks would take a
-  # world build in an env that compiles the package against another closure.
-  #
-  # A firmware target's build without its optional deps (`variant_builds/4`)
-  # is too: a device ranks an installed build first and only ranks by rule
-  # 8, never refusing, so one that has the optional dependency could take
-  # it, and a device never takes a `closure_only` build. A client that
-  # checks the env closure takes it only where Mix compiles the package
-  # without them.
+  # World builds and firmware builds without their optional deps are `closure_only`: a client
+  # takes one only when its project's env closure equals the build's `deps`, and a device,
+  # which never refuses on rule 8, never takes one.
   defp closure_build?({_version, _at, %{closure_only: true}}), do: true
 
   defp closure_build?({_version, _at, %{"build" => build}}),
     do: ToolchainBuild.world?(build["variant"])
 
-  # Every publishable result, not only the newest per system: the manifest
-  # keeps one per toolchain, so an older build under another toolchain stays
-  # reachable. Dated by the run that built it. A result's published variants
-  # (`variant_builds/5`) are builds of their own beside it.
+  # Every publishable result, not only the newest per system, so an older build under another
+  # toolchain stays reachable. A result's published variants are builds of their own.
   defp run_builds(sources) do
     runs_by_id = Map.new(sources.runs, &{&1.id, &1})
 
@@ -4650,14 +4285,9 @@ defmodule Portal.Catalog do
     end
   end
 
-  # A target that publishes a build without kept the optional deps, so its
-  # own files were built against its own lock. Without that lock (malformed,
-  # so dropped at ingest) the run's would stand in, and that is the lock of
-  # the build without them: its own build is refused rather than published
-  # under it. A world build alone
-  # (`NccWorker.WorldTargets`) says nothing about the row's own build: a
-  # target with no optional deps of its own has no lock of its own, and its
-  # build is the run lock's.
+  # A target that publishes a variant without its optional deps built its own files against
+  # its own lock; without that lock the run's (the variant's) would stand in, so the own build
+  # is refused. A world build alone says nothing about the row's own build.
   defp own_build_refused?(%{published_variants: [_ | _] = variants, deps_lock: nil}),
     do: Enum.any?(variants, &(&1["variant"] == "without"))
 
@@ -4674,13 +4304,10 @@ defmodule Portal.Catalog do
     |> put_untraced_keys(result.system_pkg, result.compile_inputs, keys)
   end
 
-  # The compile-time config an untraced firmware build's files depend on
-  # that its `.app` does not list (`Portal.Catalog.UntracedConfig`): Logger's
-  # keys and the package's own, each with the value the builder's compile
-  # read. A firmware build with `compile_inputs` was traced, and its trace
-  # listed them. `NCC_FIRMWARE_LOGGER_KEYS=0` (`:firmware_logger_keys`) and
-  # `NCC_FIRMWARE_OWN_CONFIG_KEYS=0` (`:firmware_own_config_keys`) turn
-  # each set off; the first also drops the package's own Logger keys.
+  # Compile-time config an untraced firmware build depends on but its `.app` does not list
+  # (`Portal.Catalog.UntracedConfig`). `NCC_FIRMWARE_LOGGER_KEYS=0` and
+  # `NCC_FIRMWARE_OWN_CONFIG_KEYS=0` turn each set off; the first also drops the package's own
+  # Logger keys.
   defp put_untraced_keys(%{"compile_env" => env} = build, "nerves_system_" <> _, nil, own)
        when is_list(env) do
     opts = [
@@ -4708,17 +4335,11 @@ defmodule Portal.Catalog do
     end
   end
 
-  # A firmware target that kept the package's optional deps also publishes
-  # its first build, made without them (`SystemResult.published_variants`):
-  # the same target, system version, toolchain and run, with its own files,
-  # `compile_env` and `deps` (the run's lock), listed `closure_only`
-  # (`closure_build?/1`). Like a toolchain build, a variant is only
-  # its own files: one with a file this row does not own or this host lacks
-  # is left out whole. The ABI facts were read from the row's own priv
-  # files, so a variant whose priv files differ publishes none of them, and
-  # a client then takes it at its exact system version only. The row's
-  # `compile_inputs` were recorded against its own build
-  # (`NccWorker.FirmwareInputs`), so a variant carries none.
+  # A firmware target that kept optional deps also publishes its first build, made without
+  # them (`SystemResult.published_variants`), `closure_only`, with the run's lock as `deps`.
+  # A variant with a file this row does not own or this host lacks is left out whole. ABI
+  # facts come from the row's own priv files (a variant whose priv differs gets none) and
+  # `compile_inputs` from its own build (a variant carries none).
   defp variant_builds(
          %{published_variants: [_ | _] = variants} = result,
          {build, keys},
@@ -4767,17 +4388,13 @@ defmodule Portal.Catalog do
         do: listed
   end
 
-  # A relocated build's files are in `relocated_file_manifest` (its
-  # `file_manifest` nil, so a release before S4 serves nothing of it), and
-  # only while its record counts; any other build's in `file_manifest`.
+  # A relocated build's files are in `relocated_file_manifest`, only while its record counts.
   defp listed_manifest(tb) do
     if Relocated.counted(tb), do: Map.get(tb, :relocated_file_manifest), else: tb.file_manifest
   end
 
-  # Tags a build whose record counts (`Portal.Precompiled.Relocated.counted/1`)
-  # as relocated, its record beside its files. One that is
-  # foreign too is listed nowhere: the ingest stores no such build, and no
-  # client applies both.
+  # Tags a build whose relocation record counts as relocated. One that is foreign too is
+  # listed nowhere: ingest stores none, and no client applies both.
   defp put_relocated({version, at, entry} = listed, tb) do
     case {Relocated.counted(tb), Map.get(entry, :foreign) == true} do
       {nil, _} ->
@@ -4818,58 +4435,44 @@ defmodule Portal.Catalog do
     {tb.version, tb.finished_at, Map.merge(files, %{"target" => "pure_elixir", "build" => build})}
   end
 
-  # The release that compiled a toolchain or pinned build, only while the
-  # run that recorded it is the build's own (review M1).
+  # The release that compiled a toolchain or pinned build, only while the run that recorded
+  # it is the build's own.
   defp own_otp_compiler(%{otp_compiler: v, otp_compiler_run_id: run, run_id: run})
        when is_binary(v) and is_binary(run),
        do: v
 
   defp own_otp_compiler(_build), do: nil
 
-  # Informational, and only for a world build, which `manifest/1` lists
-  # `closure_only` by it: a client matches the build by its `deps`
-  # and ignores this key. Left out for `with` and `without`, so a package
-  # without world builds renders the bytes it always did.
+  # Informational, for world builds only; left out for `with` and `without` so other
+  # manifests keep their bytes.
   defp put_variant(build, variant) when variant in [:with, :without], do: build
   defp put_variant(build, variant), do: Map.put(build, "variant", Atom.to_string(variant))
 
-  # Informational: the client matches a variant by its recorded
-  # `compile_env`, and ignores this key. Left out for the default, so a
-  # package without named variants renders the bytes it always did.
+  # Informational; left out for the default so manifests without named variants keep their
+  # bytes.
   defp put_config_variant(build, "default"), do: build
   defp put_config_variant(build, name), do: Map.put(build, "config_variant", name)
 
-  # Every dependency the package declares, as the build's lock listed it.
-  # Left out when the row has none, so a build made before it was recorded
-  # renders the bytes it always did.
+  # Left out when the row has none, so older builds' manifests keep their bytes.
   defp put_declared(build, nil), do: build
   defp put_declared(build, declared), do: Map.put(build, "declared", declared)
 
-  # The manager Mix built the package with, as the worker's trace recorded
-  # it (precompiled judge refinements, item 1). A client skips a build whose
-  # manager differs from its own dependency's. Left out when unknown, so a
-  # build made before it was recorded renders the bytes it always did.
+  # A client skips a build whose Mix manager differs from its own dependency's. Left out when
+  # unknown.
   defp put_manager(build, nil), do: build
   defp put_manager(build, manager), do: Map.put(build, "manager", manager)
 
-  # The compile-time inputs a client checks (`Compatibility.CompileInputs`).
-  # Left out when nil, so a build made before they were recorded renders the
-  # bytes it always did.
+  # The compile-time inputs a client checks (`Compatibility.CompileInputs`); left out when nil.
   defp put_inputs(build, nil), do: build
   defp put_inputs(build, inputs), do: Map.put(build, "compile_inputs", inputs)
 
-  # S10 fix round 1: the modules the build's compile defined outside its
-  # ebin; with the entry's `ebin` names, the package's exact module list,
-  # which client 0.10 reads for a dependency outside a probe build's
-  # closure. Left out while unknown (nil), which a client reads as unknown.
+  # Modules the compile defined outside its ebin; with `ebin`, the exact module list a client
+  # reads for a dependency outside a probe build's closure. Left out while unknown.
   defp put_defined(build, nil), do: build
   defp put_defined(build, modules), do: Map.put(build, "defined_modules", modules)
 
-  # Each left out while unknown, so a build made before they were recorded
-  # renders the bytes it always did: whether its priv holds ELF
-  # files (`native`), whether those can be judged on another release of the
-  # system (`portable`), the system's full OTP version, the toolchain its
-  # lock resolved, and for a native build what its ELF files need.
+  # Each left out while unknown: `native` (priv holds ELF files), `portable` (judgeable on
+  # another system release), the full OTP version, the lock's toolchain and the ELF needs.
   defp put_abi_facts(build, result) do
     build
     |> put_known("native", result.native)
@@ -4879,20 +4482,10 @@ defmodule Portal.Catalog do
     |> put_known("elf", elf_fact(result))
   end
 
-  # A pinned firmware build's facts. The client takes a build that says
-  # `native: false`, or `native` and `portable`, on any release whose ABI
-  # matches (`Precompiled.Match.target_reason/4`), and a pinned build was
-  # made for one project's exact release. So a pinned build is never
-  # `portable`, and `native` only when true, with the `elf` needs the
-  # client's install-time library check reads; without either, the client
-  # takes it at its own release only.
-  #
-  # Except one the firmware judge passed with its inputs recorded (stream
-  # S11): its trace ran with the toolchain and system dirs at paths and
-  # artifact names of their own, and its beams bound to the published ones
-  # (`NccWorker.FirmwareInputs`), so neither the system's paths nor its
-  # release reach them, and every read it made is an input the client
-  # compares. It carries a system result's facts (`put_abi_facts/2`).
+  # A pinned firmware build was made for one project's exact release, so it is never
+  # `portable`, and `native` only when true (with its `elf` needs): a client takes it at its
+  # own release only. Except one the firmware judge passed with recorded inputs: its trace ran
+  # at paths of its own (`NccWorker.FirmwareInputs`), so it carries a system result's facts.
   defp put_pinned_abi_facts(build, pb) do
     if pinned_judged?(pb) do
       put_abi_facts(build, pb)
@@ -4926,9 +4519,7 @@ defmodule Portal.Catalog do
   defp elf_fact(%{native: true, elf_needs: needs}) when is_map(needs), do: %{"needs" => needs}
   defp elf_fact(_result), do: nil
 
-  # The MIX_TARGET a build was compiled under. The worker sets it from
-  # `NccWorker.Systems`, whose target for `nerves_system_<x>` is always `<x>`;
-  # pure_elixir and toolchain builds are host builds. A client checks it for a
+  # The MIX_TARGET the build compiled under (`NccWorker.Systems`); a client checks it for a
   # dependency that reads `Mix.target()` at compile time.
   defp mix_target("nerves_system_" <> name), do: name
   defp mix_target(_), do: "host"
@@ -4937,17 +4528,10 @@ defmodule Portal.Catalog do
     Enum.all?(["elixir", "otp", "deps", "package_checksum", "compile_env"], &(build[&1] != nil))
   end
 
-  # A client takes a system build only at its own system version, so each
-  # system version is its own key; `pure_elixir` builds all have nil there.
-  # Config variants of one build (precompiled portability spec, R7) are
-  # listed side by side, each its own key; a rebuild of a variant, of any
-  # builder version, still replaces its predecessor. Run results are all
-  # the default variant.
-  #
-  # The compiler's side of its OTP major's floor (`OtpFloors.side/2`) is
-  # part of the key too: the client takes a build only on the user's own
-  # side, so a build made before the 2026-12-09 compiler fix and one made
-  # after it are both listed, each for its own users.
+  # Each system version is its own key: a client takes a system build only at its own version.
+  # Config variants are keys side by side; a variant rebuild replaces its predecessor. The
+  # compiler's side of its OTP floor (`OtpFloors.side/2`) is in the key too, so builds from
+  # both sides of a compiler fix are listed, each for its own users.
   defp newest_per_key(builds) do
     builds
     |> Enum.group_by(&build_key/1)
@@ -5065,11 +4649,8 @@ defmodule Portal.Catalog do
     |> Ash.read!(domain: __MODULE__)
   end
 
-  # A carried system result keeps the carrying run's `run_id` and names its
-  # true builder in `carried_from_run_id` (see `built_by/2`). Revoking that
-  # builder must still hide the result everywhere it was carried forward to,
-  # so the manifest rejects any carried result whose builder is in this set
-  # before `run_builds/1` ever sees it.
+  # A carried result keeps the carrying run's `run_id` and names its builder in
+  # `carried_from_run_id`; revoking that run must still hide it wherever it was carried.
   defp revoked_run_ids(package_id) do
     Run
     |> Ash.Query.filter(package_id == ^package_id and not is_nil(revoked_at))
@@ -5090,13 +4671,9 @@ defmodule Portal.Catalog do
     |> MapSet.new(& &1.id)
   end
 
-  # `deps` is the package's dependency closure as the build locked it: their
-  # macros are expanded into its BEAMs, so a client may use the entry only when
-  # its own lock has every one at the same version and checksum. A firmware
-  # run's per-target optional-dependency pass can leave a system with its own
-  # lock (the run's plus the optional deps it kept), which takes priority over
-  # the run's; a system without one (every system before the pass existed, a
-  # target the pass did not touch, or a carried row) falls back to the run's.
+  # `deps` is the closure the build locked: its macros are expanded into the BEAMs, so a
+  # client uses the entry only when its lock matches every one. A system's own lock (from the
+  # per-target optional-deps pass) takes priority over the run's.
   defp build_inputs(run, result) do
     toolchain = run.toolchain || %{}
 
@@ -5113,14 +4690,9 @@ defmodule Portal.Catalog do
     |> put_known("otp_compiler", Ingestion.otp_compiler(%{"toolchain" => toolchain}))
   end
 
-  # A system result a partial run carried forward was built by an earlier run
-  # of the same package, under that run's toolchain, image and lock, so that is
-  # the run its entry has to describe. `precompiled_manifest/1` has already
-  # dropped any result carried from a revoked run, so a carried result's
-  # builder is always among `runs_by_id` here. A `nil` carried_from_run_id
-  # covers both a result that was never carried and one whose builder was
-  # hard-deleted (the foreign key nils it on delete) -- either way, the
-  # carrying run (`result.run_id`) is the right fallback.
+  # A carried result was built by an earlier run, so its entry describes that run. A nil
+  # `carried_from_run_id` (never carried, or its builder deleted) falls back to the carrying
+  # run.
   defp built_by(runs_by_id, %{carried_from_run_id: nil} = result) do
     Map.fetch!(runs_by_id, result.run_id)
   end
@@ -5136,17 +4708,10 @@ defmodule Portal.Catalog do
     end
   end
 
-  # The entries of a manifest a client may fetch: the ones owned by this build,
-  # all of them safe to write, each under the key its own path names, and all
-  # on this host. An owned file with an unsafe path, a path under the other
-  # key or no publishable mode, or one this host lacks, leaves the whole
-  # manifest out: a client then compiles the package rather than installing
-  # it without that file.
-  #
-  # A client installs `ebin` entries as the package's code and `priv` entries
-  # as its data, and the host checks a toolchain build's priv files
-  # (`Portal.Catalog.ToolchainPriv`) by path. An entry whose path and key
-  # disagree is something no build writes; it is not served under either.
+  # The entries a client may fetch: owned by this build, safe to write, each under the key its
+  # path names, and present on this host. An owned file that fails any of these leaves the
+  # whole manifest out, so a client compiles rather than installs without it. A path whose
+  # key disagrees is something no build writes; it is served under neither.
   defp published_files(manifest, stored_shas, present_shas) do
     owned =
       Map.new(@manifest_keys, &{&1, owned_entries(manifest_entries(manifest, &1), stored_shas)})
@@ -5184,11 +4749,8 @@ defmodule Portal.Catalog do
     end
   end
 
-  # Builders ingest into the shared database but keep blobs in their own store,
-  # and the web host pulls them minutes later, so a row can name a blob this
-  # host cannot serve yet. Each distinct sha is checked once per request, with
-  # the same test the file endpoint applies before it serves one
-  # (`precompiled_sources/1`).
+  # Builders keep blobs in their own store and the web host pulls them later, so a row can
+  # name a blob this host cannot serve yet. This is the file endpoint's own test.
   defp stored_shas(shas_by_owner_id) do
     shas_by_owner_id
     |> Map.values()
@@ -5251,16 +4813,9 @@ defmodule Portal.Catalog do
     |> Repo.one()
   end
 
-  # The system results of every package's latest run, as `[s, r]`. Latest is
-  # the rule of `LatestRun`, which `latest_runs/1` and `Portal.Catalog.Browse`
-  # apply too -- the newest run of the package's latest version: newest
-  # `finished_at`, then newest `inserted_at`; plain `DESC`, so an unfinished
-  # run sorts first. Postgres 17 has no loose index scan for DISTINCT ON, so
-  # the planner reads `catalog_runs` with a seq scan, joined to its packages,
-  # and a sort.
-  #
-  # Public for `Portal.Catalog.TopFailing`, so `/failing` and `/packages/<name>`
-  # share this one rule; `version_tested` and `finished_at` are selected for it.
+  # The system results of every package's latest run (the `LatestRun` rule), as `[s, r]`.
+  # Public so `Portal.Catalog.TopFailing` shares the rule; it selects `version_tested` and
+  # `finished_at` for it.
   @doc false
   def latest_results do
     latest =

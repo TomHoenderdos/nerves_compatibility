@@ -8,14 +8,10 @@ defmodule Portal.Oban.OwnedAckEngine do
   fetch the row again with an identical one, and only the attempt number,
   which every fetch increments, tells the two attempts apart.
 
-  Basic acks by id alone. A build whose `docker kill` hung returned fifteen
-  hours late, after `Oban.Plugins.Lifeline` had rescued its row and a later
-  attempt had discarded it, and its error ack made the discarded job
-  retryable again (available at attempt 3/3, `discarded_at` set). Here such
-  a late ack is dropped and logged; the row keeps what its owner recorded.
-
-  The acks are only ever the executor's own, for the attempt it ran, so a
-  row that is no longer executing under it is no longer its to write.
+  Basic acks by id alone, so a build that returns hours late, after
+  `Oban.Plugins.Lifeline` rescued its row and a later attempt finished it, could
+  make a discarded job retryable again. Here such a late ack is dropped and logged;
+  the row keeps what its current owner recorded.
   """
 
   @behaviour Oban.Engine
@@ -83,9 +79,7 @@ defmodule Portal.Oban.OwnedAckEngine do
   @impl true
   def cancel_job(conf, job), do: owned(conf, job, :cancel, fn -> Basic.cancel_job(conf, job) end)
 
-  # The row is locked for the check and the write, so Lifeline cannot
-  # rescue it in between. A job no producer fetched has no `attempted_by`
-  # to own it by and is acked as Basic would.
+  # The row lock keeps Lifeline from rescuing it between check and write.
   defp owned(_conf, %Job{attempted_by: nil}, _ack, write), do: write.()
 
   defp owned(conf, %Job{id: id, attempt: attempt, attempted_by: attempted_by} = job, ack, write) do

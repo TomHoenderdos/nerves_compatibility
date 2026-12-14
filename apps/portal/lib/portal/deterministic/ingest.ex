@@ -1,58 +1,35 @@
 defmodule Portal.Deterministic.Ingest do
   @moduledoc """
-  The host's own check of a toolchain run's deterministic sibling
-  (`result.json`'s `deterministic_build`, `NccWorker.Deterministic`) before
-  `Portal.Catalog.Ingestion` stores it beside the build. The worker checked
-  all of it already; the portal trusts none of it and checks it again, on the
-  blobs it is about to store:
+  The host's own check of a run's deterministic sibling before
+  `Portal.Catalog.Ingestion` stores it beside the build. The worker checked it
+  already; the portal trusts none of that and checks again, on the blobs it is
+  about to store.
 
-    * the sibling passed, carries `erl_compiler_options: ["deterministic"]`
-      and a judge revision of 29 or later, and its build passed here too
-      (after every gate of the ingest);
-    * its `deps_lock`, `package_checksum`, `declared`, `manager`,
-      `compile_env`, `compile_env_rule`, `compile_inputs` and `built_priv`
-      are the build's, as the result records them;
-    * its manifest lists the build's paths under the same keys, each with
-      the same mode, and every `priv` file with the build's bytes but those
-      `built_priv` names;
-    * its `ebin` blobs, read from the run's files and hashed here, pass
-      `Compatibility.DeterministicBeams.compare_ebin/2` against the build's;
-    * its `priv` passes `Portal.Catalog.ToolchainPriv.verify/3` as the
-      build's did;
-    * a foreign priv build's sibling (foreign priv spec 3.8 row 4) lists the
-      build's `foreign_priv_rule` and exactly the build's foreign paths, its
-      own archives pass `Portal.Catalog.ToolchainForeignPriv.verify/3` on its
-      own beams, and each holds the members of the build's archive at that
-      path (`Compatibility.KinoAssets.members/1`): the two compiles stamp
-      different tar times, so the bytes differ and the sibling publishes its
-      own.
+  Toolchain sibling (`candidate/3`), in order:
 
-  `candidate/3` is `{:ok, sibling}` (with `"shas"`, every blob it lists),
-  `{:skip, reason}` (logged by the caller; the build is stored without a
-  sibling) or `:none` for a result that carries none. Never raises.
+    * it passed, carries `erl_compiler_options: ["deterministic"]` and a judge
+      revision of at least 29, and its build passed here after every ingest gate;
+    * `deps_lock`, `package_checksum`, `declared`, `manager`, `compile_env*`,
+      `compile_inputs` and `built_priv` equal the build's;
+    * its manifest has the build's paths and modes, and every `priv` file has the
+      build's bytes except those `built_priv` names;
+    * its `ebin` blobs, hashed here, pass `Compatibility.DeterministicBeams.compare_ebin/2`;
+    * its `priv` passes `Portal.Catalog.ToolchainPriv.verify/3`;
+    * a foreign priv sibling has the build's rule and foreign paths, its archives
+      pass `Portal.Catalog.ToolchainForeignPriv.verify/3` on its own beams, and
+      each holds the build's members (tar times differ, so it publishes its own).
 
-  A firmware target's sibling (`systems[target].deterministic_build`,
-  `NccWorker.FirmwareDeterministic`) is checked by `firmware_candidate/3`
-  for the system result or the pinned firmware build the ingest stores from
-  that target, the same way on what a firmware build records:
+  Firmware sibling (`firmware_candidate/3`), in order:
 
-    * the sibling passed, is tagged as above, and its own R2 outcome
-      (`build_root`) is a pass; the target passed with its own file
-      manifest;
-    * the target's build was made against the run's lock and the optional
-      pass did not touch the target: no `deps_lock` of its own, no
-      published build without its optional dependencies, and no optional
-      dependencies added or dropped (a dropped target's closure builds were
-      rebuilt with them loadable), so the closure the sibling was compiled
-      over is the one its build is published under;
-    * its manifest lists the build's paths under the same keys with the
-      same modes, and every `priv` file is the build's, byte for byte (a
-      firmware build has no own-priv list);
-    * its `ebin` blobs pass `Compatibility.DeterministicBeams.compare_ebin/2`
-      against the build's.
+    * it passed, is tagged as above, and its own R2 (`build_root`) passed;
+    * the optional-deps pass did not touch the target, so the sibling was compiled
+      over the closure its build is published under;
+    * same paths and modes, every `priv` file byte for byte the build's;
+    * its `ebin` blobs pass `compare_ebin/2`.
 
-  The build's compile env and inputs are not the sibling's to state: it is
-  served with its build's.
+  Results are `{:ok, sibling}` (with `"shas"`), `{:skip, reason}` (the build is
+  stored without a sibling) or `:none`. Never raises. A sibling is served with
+  its build's compile env and inputs, never its own.
   """
 
   alias Compatibility.DeterministicBeams
@@ -62,7 +39,7 @@ defmodule Portal.Deterministic.Ingest do
   @same ~w(deps_lock package_checksum declared manager compile_env compile_env_rule
            compile_inputs built_priv foreign_priv_rule)
   @sha ~r/\A[0-9a-f]{64}\z/
-  # The most ebin bytes read back to compare: far above any package's.
+  # Far above any package's ebin.
   @max_ebin_bytes 256 * 1024 * 1024
 
   @doc "The first judge revision a worker builds siblings under."
@@ -147,17 +124,12 @@ defmodule Portal.Deterministic.Ingest do
     end
   end
 
-  # R2 on the sibling's own beams (`NccWorker.FirmwareBuildRoot`): an Erlang
-  # module's `?FILE` literals are not its build's.
+  # An Erlang module's `?FILE` literals differ from its build's: R2 on its own beams.
   defp own_r2(%{"build_root" => %{"status" => "pass"}}), do: :ok
   defp own_r2(_sibling), do: {:skip, "its own R2 did not pass"}
 
-  # A target that kept its optional dependencies published a build made
-  # against its own lock, and the sibling was compiled against the run's.
-  # One the optional pass tried and dropped had its closure's builds rebuilt
-  # with them loadable, which the sibling compile then built over. Only a
-  # target the pass did not touch (no `optional_deps`, or nothing added or
-  # dropped) was compiled over the closure its build is published under.
+  # Only a target the optional pass did not touch was compiled over the closure its
+  # build is published under; kept or dropped optional deps both change it.
   defp run_closure(sys) do
     without? =
       Enum.any?(
@@ -179,9 +151,7 @@ defmodule Portal.Deterministic.Ingest do
 
   defp passed(%{"status" => "pass"}, %{"status" => "pass", "file_manifest" => %{}}), do: :ok
   defp passed(%{"status" => "pass"}, _build), do: {:skip, "its build did not pass here"}
-  # The worker's own reason travels into the log line: it is the only record
-  # of why a build has no sibling (`Portal.Catalog.DeterministicBuild` stores
-  # passes only).
+  # The worker's reason is the only record of why a build has no sibling.
   defp passed(%{"reason" => reason}, _build) when is_binary(reason) and reason != "",
     do: {:skip, "did not pass: " <> String.slice(reason, 0, 300)}
 
@@ -203,9 +173,7 @@ defmodule Portal.Deterministic.Ingest do
     end
   end
 
-  # The sibling's entries, by key, when each key lists exactly the build's
-  # paths with the build's modes: its paths are then the ones the build's own
-  # checks already took.
+  # Same paths as the build, so the build's own path checks cover the sibling.
   defp same_paths(%{} = sibling, %{} = build) do
     keys = ["ebin", "priv"]
 
@@ -250,8 +218,7 @@ defmodule Portal.Deterministic.Ingest do
     end
   end
 
-  # The run's own files dir, named by the job; a blob is read by its sha and
-  # must hash to it.
+  # The job names the run's files dir; a blob is read by sha and must hash to it.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_ebin(entries, files_dir) do
     Enum.reduce_while(entries, {:ok, %{}, 0}, fn %{"path" => "ebin/" <> name, "sha256" => sha},
@@ -286,8 +253,6 @@ defmodule Portal.Deterministic.Ingest do
     end
   end
 
-  # The same foreign paths as the build, which the host proved
-  # (`Portal.Catalog.Ingestion`), none for none.
   defp same_foreign_paths(sibling, build) do
     if foreign_paths(sibling) == foreign_paths(build),
       do: :ok,
@@ -302,8 +267,6 @@ defmodule Portal.Deterministic.Ingest do
 
   defp foreign_entries(_build), do: []
 
-  # The sibling's archives, proved on the host as the build's were but
-  # against the sibling's own beams, and each holding the build's members.
   defp foreign(_result, %{"foreign_priv" => [_ | _]} = sibling, manifest, {raw, build}, opts) do
     proved = %{
       "status" => "pass",

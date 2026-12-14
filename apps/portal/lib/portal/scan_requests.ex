@@ -187,10 +187,7 @@ defmodule Portal.ScanRequests do
     package_name = Map.fetch!(attrs, :package_name)
     requested_status = Map.get(attrs, :status, :accepted)
 
-    # Not attributes of the request -- they are instructions to the build job,
-    # so they are stripped here rather than handed to a changeset that would
-    # reject them. See `Portal.Workers.Build` for what each one does, and
-    # `Portal.BulkRebuild` for the only caller that sets scope and sweep id.
+    # Instructions to the build job, not attributes of the request.
     {build_opts, attrs} = Map.split(attrs, [:force, :scope, :systems, :sweep_id, :pin_local])
 
     request_result =
@@ -239,15 +236,9 @@ defmodule Portal.ScanRequests do
     end
   end
 
-  # A package page showing "Waiting for review" follows `request:<id>`, the
-  # same topic the build pipeline reports on, so a review is announced there
-  # too. Approval of a name hex.pm turns out not to know closes the request
-  # (see `enqueue_build/3`), which the page hears as a rejection.
-  # The admin queue is announced at the write itself (`update_review/3`
-  # below, or `set_status/3`'s write inside `enqueue_build/3`), not here --
-  # `enqueue_build/3`'s hex lookup can fail in ways this function does not
-  # pattern-match below, and an admin's accept must still be announced even
-  # when it gets no further than `update_review/3`.
+  # The package page follows `request:<id>`, so a review is announced there
+  # too. The admin queue is announced at the write itself, so an accept is
+  # announced even when the hex lookup after it fails.
   defp announce_review({:ok, %ScanRequest{status: status}} = result, id)
        when status in [:queued, :rejected] do
     Progress.broadcast(id, status, %{})
@@ -262,9 +253,6 @@ defmodule Portal.ScanRequests do
 
   defp announce_review(result, _id), do: result
 
-  # A new row and a status change both move at least one card on the admin
-  # queue page, so both announce it there. Only a successful write does:
-  # an `{:error, _}` here means nothing was moved.
   defp announce_queue_change({:ok, _request} = result) do
     AdminEvents.broadcast(:queue)
     result
@@ -272,16 +260,8 @@ defmodule Portal.ScanRequests do
 
   defp announce_queue_change(result), do: result
 
-  # This used to read every row and filter in Elixir. It is called from
-  # `RequestRedirectController.show/2` on a public route, and up to four times
-  # per build from `Progress.mark/3` — against a table that
-  # grows one row per Hex release discovered across the catalog, and whose rows
-  # now carry up to 16 KB of `error_log` each.
-  #
-  # The id comes straight off `/requests/:id`, so it is not necessarily a UUID.
-  # Ash turns an uncastable filter value into an `InvalidFilterValue` error and,
-  # inside a transaction, into a rollback throw, where the old full scan simply
-  # found nothing — so the shape is checked before the query is built.
+  # The id comes straight off `/requests/:id`; Ash turns an uncastable value
+  # into an error (a rollback throw inside a transaction), so cast it first.
   def get_request(id) when is_binary(id) do
     with {:ok, uuid} <- Ecto.UUID.cast(id),
          {:ok, %ScanRequest{} = request} <-
@@ -363,11 +343,6 @@ defmodule Portal.ScanRequests do
 
   defp maybe_enqueue_accepted(result, _requested_status, _build), do: result
 
-  # Options:
-  #
-  #   * `:admin_user` - stamps the request as approved by that admin.
-  #   * `:build` - a map of `:force`/`:scope`/`:systems`/`:sweep_id`/`:pin_local` instructions
-  #     for the build job. See `insert_build_job/4`.
   defp enqueue_build(%ScanRequest{} = request, source, opts) do
     admin_user = Keyword.get(opts, :admin_user)
     build = Keyword.get(opts, :build, %{})
@@ -380,12 +355,8 @@ defmodule Portal.ScanRequests do
         end
 
       {:error, reason} when reason in [:unknown_package, :unknown_package_version] ->
-        # The row is committed before we ever ask hex whether the package
-        # exists, and `open_request_for_package/1` matches only open statuses.
-        # Leaving it `:accepted` stranded it there for good: the caller's
-        # `{:cancel, reason}` tidied up the job but not the row, and every later
-        # request for the same name short-circuited to the dead one and was
-        # never scanned. Close it out here instead.
+        # Close the row: left open, every later request for the name would
+        # short-circuit to it and never be scanned.
         _ = set_status(request, :rejected, error_reason: "package not found on hex.pm")
         {:error, reason}
 
@@ -395,19 +366,16 @@ defmodule Portal.ScanRequests do
   end
 
   defp insert_build_job(request, version, source, build) do
-    # `force` is omitted rather than set to `false` so that an ordinary request
-    # remains deduplicated against a forced job for the same request. The
-    # request id is also a uniqueness key: another request's job cannot deliver
-    # this request's completion notification.
+    # `force` is omitted rather than `false`, so an ordinary request still
+    # dedupes against a forced job. The request id is part of uniqueness.
     args =
       %{package: request.package_name, version: version, scan_request_id: request.id}
       |> put_if(:force, build[:force] == true, true)
       |> put_if(:scope, build[:scope] in ["targets", "argus_only"], build[:scope])
       |> put_if(:systems, build[:scope] == "targets", build[:systems])
 
-    # Only a sweep names its jobs; an ordinary request's job carries no meta.
     # `pin_local` (a builder revocation's rebuild) keeps the job off remote
-    # builders; routing reads it from `meta`.
+    # builders.
     meta =
       if(build[:sweep_id], do: %{sweep_id: build[:sweep_id]}, else: %{})
       |> Map.merge(if build[:pin_local], do: %{pin_local: true}, else: %{})
@@ -420,30 +388,17 @@ defmodule Portal.ScanRequests do
   defp put_if(map, _key, false, _value), do: map
   defp put_if(map, key, true, value), do: Map.put(map, key, value)
 
-  # An admin asking for a package by hand is the highest-signal request the
-  # system gets -- somebody with the whole queue in front of them decided this
-  # one matters -- so it goes to the front alongside a verified package owner.
+  # An admin's hand pick is the highest-signal request, beside a package owner.
   defp priority(:admin_manual), do: 0
   defp priority(:hex_owner), do: 0
   defp priority(:github_repo), do: 1
   defp priority(:anonymous_turnstile), do: 3
   defp priority(:anonymous_manual), do: 3
-  # A new release of a package we already track is real, dated work: the site is
-  # showing a result that went stale the moment it was published. It sits below
-  # every human request and above bulk seeding.
-  #
-  # The gap between this and `:catalog_seed` is the whole point. Oban's priority
-  # floor is 9, so if both sat there they would tie and fall back to insertion
-  # order -- and a seed of every untracked package inserts tens of thousands of
-  # rows ahead of any release published afterwards. At ~260 builds a day that is
-  # a months-long wait for work that is supposed to be timely, and it would make
-  # "are we keeping up with new releases?" unanswerable by construction.
+  # A new release of a tracked package makes the site stale: below every human
+  # request, above bulk seeding. Tied at 9, a seed of tens of thousands of
+  # packages would queue ahead of every new release for months.
   defp priority(:update_check), do: 7
-  # A sweep of the whole upstream catalogue must never delay a real request, so
-  # it takes the lowest priority Oban offers.
   defp priority(:backfill), do: 9
-  # Seeding packages we have never tested is the least urgent work there is:
-  # nothing on the site is wrong while it waits.
   defp priority(:catalog_seed), do: 9
   defp priority(_source), do: 6
 

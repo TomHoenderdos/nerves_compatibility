@@ -1,71 +1,47 @@
 defmodule Portal.Workers.ReleaseFastPath do
   @moduledoc """
-  Oban worker (queue `:intake`) that rebuilds, as soon as its budget
-  allows, the toolchain builds a release of a popular package left behind:
-  a few hundred within the hour, a release with thousands of dependents
-  over several hours.
+  Oban worker (queue `:intake`) that rebuilds, as soon as its budget allows,
+  the toolchain builds a release of a popular package left behind: a few
+  hundred within the hour, thousands of dependents over several hours.
 
   ## Why
 
-  A toolchain build serves a project only when the project's lock agrees
-  with the build's (`Portal.Workers.ClosureDrift`). When phoenix released
-  1.8.17, every build that locked phoenix 1.8.16 stopped serving a fresh
-  `mix phx.new`. 21 hours later, 61 of the 675 packages whose builds lock
-  phoenix had one at 1.8.17. The daily drift run queues at most
-  `ClosureDrift.max_per_run/0` rebuilds across every dependency release,
-  behind every new build.
+  A toolchain build serves a project only when their locks agree
+  (`Portal.Workers.ClosureDrift`). When phoenix 1.8.17 came out, every build
+  that locked 1.8.16 stopped serving a fresh `mix phx.new`, and the daily
+  drift run, capped and behind every new build, caught up only slowly.
 
-  ## When
+  ## When and what
 
-  `Portal.Workers.UpdateCheck` hands each hourly run's registry to
-  `offer/2`. A package is offered when the registry changed it within
-  `window_hours/0` and its newest stable, unretired release is newer than
-  the version that at least `min_dependents/0` packages' passing builds
-  lock. One job per release: the job is unique on package and version.
+  `Portal.Workers.UpdateCheck` hands each hourly registry to `offer/2`. A
+  package is offered when the registry changed it within `window_hours/0`
+  and its newest stable, unretired release is newer than what at least
+  `min_dependents/0` packages' passing builds lock. One job per release.
 
-  ## What a job does
-
-  `Portal.Workers.ClosureDrift.rebuild_dependents/2` for the package: the
-  daily run's judge, for the builds that lock the package only. Each
-  drifted build is rebuilt at priority 2, with the named config variants:
-  behind new `with` and `without` builds (0 and 1), ahead of refreshes,
-  reopens, pinned builds and the daily drift (3). It carries
-  `reason: "release_fast_path"`. The build it replaces is kept in
-  `earlier_builds`, as for a daily drift. The package's own build of the
-  release is the toolchain sweep's, which leaves these rebuilds out of its
-  top-up guard (`Portal.Workers.ToolchainSweep`), so it keeps queueing new
-  releases every 15 minutes whatever the fast path has queued.
+  A job runs `ClosureDrift.rebuild_dependents/2` for the package: the daily
+  judge, for builds that lock it only. Rebuilds run at priority 2 (behind new
+  `with`/`without` builds, ahead of refreshes and daily drift) with
+  `reason: "release_fast_path"`, and the old build is kept in
+  `earlier_builds`. The toolchain sweep's top-up guard leaves these out, so
+  new releases keep being queued.
 
   ## The budget
 
-  At most `budget/0` of these rebuilds are incomplete at once, across every
-  release (`NCC_RELEASE_FAST_PATH_BUDGET`, 300 by default, below the
-  roughly 570 toolchain builds an hour the builders drain, so priority 3
-  gets a share of every hour), and one run of a job queues at most
-  `max_per_release/0` of them. One job runs at a time, across nodes: a run
-  takes a Postgres advisory lock (`lock_key/0`) first and snoozes one to one
-  and a half minutes when another run holds it, so no two runs read the same room. A run that
-  has no room, or that stopped at its share with candidates left, snoozes
-  for an hour: the remainder carries over to the next hour rather than
-  being dropped. A full budget or a held lock is checked before anything
-  is read. Each run judges afresh, so a rebuild that ran since is no longer
-  drift, and the release finishes once nothing it moved is left behind. It
-  also finishes once its version is no longer the package's newest stable,
-  unretired release: when a newer one is out, that release's own job does
-  the work; when it was retired, or no stable release is left, the
-  offer and the judge ignore it too, and the daily drift takes what
-  remains. `carry_over_hours/0` after it
-  was queued it gives up and leaves the rest to the daily drift. The job is
-  unique per release for longer than that plus the offer window, so a
-  release carrying over is never offered a second job.
+  At most `budget/0` rebuilds are incomplete at once across releases
+  (`NCC_RELEASE_FAST_PATH_BUDGET`, below the builders' hourly drain, so
+  priority 3 still gets a share), and one run queues at most
+  `max_per_release/0`. One run at a time across nodes, by a Postgres
+  advisory lock (`lock_key/0`); a held lock snoozes about a minute. A run
+  with no room, or one that hit its share, snoozes an hour: the remainder
+  carries over. Each run judges afresh, and a release that is no longer the
+  newest stable one finishes at once. After `carry_over_hours/0` the job
+  gives up and leaves the rest to the daily drift.
 
   ## Enablement
 
-  On by default. `NCC_RELEASE_FAST_PATH=0`, or `NCC_CLOSURE_DRIFT=0`, the
-  switch for the drift rebuilds it is made of, switches it off after a
-  restart of the nodes that run `:intake`: no release is offered and a
-  queued or snoozed job is cancelled. The rebuilds a job already queued
-  stay queued; to cancel them:
+  On by default. `NCC_RELEASE_FAST_PATH=0` or `NCC_CLOSURE_DRIFT=0` switches
+  it off after a restart of the `:intake` nodes: nothing is offered and
+  queued jobs are cancelled. Rebuilds already queued stay; to cancel them:
 
       import Ecto.Query
 
@@ -77,19 +53,12 @@ defmodule Portal.Workers.ReleaseFastPath do
               j.state in ["available", "scheduled", "retryable"]
         )
       )
-
-  A run holds an `:intake` slot and one database connection of its own
-  (the lock's, outside the pool) while it judges: a few minutes for a
-  release with a thousand dependents, at most `ClosureDrift.budget_ms/0`
-  between candidates, and `timeout/1` for the job as a whole. Its
-  statements keep their own timeouts. A snoozed job holds neither.
   """
 
   use Oban.Worker,
     queue: :intake,
     max_attempts: 2,
-    # Longer than a job's carry-over plus the offer window (`carry_over_hours/0`,
-    # `window_hours/0`), so a release still carrying over is not offered again.
+    # Longer than carry-over plus the offer window: never offered twice.
     unique: [keys: [:package, :version], period: 3 * 86_400, states: :all]
 
   require Logger
@@ -104,9 +73,7 @@ defmodule Portal.Workers.ReleaseFastPath do
   @carry_over_seconds 3600
   @lock_snooze_seconds 60
   @lock_snooze_jitter 30
-  # A fixed key for `pg_try_advisory_lock/2`: one fast-path run at a time.
-  # The two-key form, whose key space is apart from the one-key form the
-  # `hashtext` identity locks use (`pg_advisory_xact_lock(hashtext(...))`).
+  # The two-key form keeps it apart from the one-key `hashtext` identity locks.
   @lock_key {0x5246, 0x5000}
 
   @doc "The two-key advisory lock (`{classid, objid}`) a run holds while it runs."
@@ -125,24 +92,11 @@ defmodule Portal.Workers.ReleaseFastPath do
       else: {:cancel, "the release fast path is off"}
   end
 
-  # One run at a time, on every node: a session advisory lock held on a
-  # connection of its own, outside the pool, for as long as the run lasts.
-  # The run's own statements go through the pool and keep their timeouts:
-  # inside `Repo.checkout/2` a statement gets no deadline of its own
-  # (DBConnection sets one only at checkout), so a run held there could
-  # block for as long as any statement blocked. The connection is linked to
-  # the job process: a run that dies, or that `timeout/1` stops, takes the
-  # connection with it, and closing it lets the lock go.
-  #
-  # Waiting jobs wake together (one update check offers several releases
-  # at once), and each would open a connection only to find the lock busy:
-  # up to an `:intake` queue's worth at once, against a shared Postgres
-  # with little room. So the pool answers whether the lock is held
-  # (`pg_locks`), and the lock's own connection is opened only to take it.
-  # That check is a shortcut, not the lock: when it finds the lock free,
-  # `pg_try_advisory_lock` on the own connection still decides, so two jobs
-  # that both see it free cost one short connection each and one of them
-  # waits.
+  # The session lock lives on its own linked connection, outside the pool: a
+  # run that dies closes it and frees the lock, and the run's statements keep
+  # their pool timeouts (`Repo.checkout/2` gives none). The shared Postgres
+  # has few spare connections, so `pg_locks` is checked through the pool
+  # first; `pg_try_advisory_lock` still decides.
   defp serialized(job) do
     case lock() do
       {:ok, conn} ->
@@ -162,7 +116,6 @@ defmodule Portal.Workers.ReleaseFastPath do
 
   defp lock, do: if(held?(), do: :busy, else: take_lock())
 
-  # Whether a session of this database holds the lock, through the pool.
   defp held? do
     %{rows: [[held]]} =
       Repo.query!(
@@ -198,11 +151,8 @@ defmodule Portal.Workers.ReleaseFastPath do
     end
   end
 
-  # The unlock is for a connection that outlives the run; stopping it lets
-  # the lock go anyway. An unlock that does not return true means the lock's
-  # session ended during the run (an operator's pg_terminate_backend, a
-  # dropped socket) and DBConnection reconnected without it: another job may
-  # have run beside this one, by at most one share of the budget.
+  # An unlock that is not true means the session dropped mid-run: another job
+  # may have run beside this one, by at most one share of the budget.
   defp release(conn) do
     case Postgrex.query(conn, "SELECT pg_advisory_unlock($1, $2)", lock_args(), timeout: 15_000) do
       {:ok, %{rows: [[true]]}} ->
@@ -220,12 +170,9 @@ defmodule Portal.Workers.ReleaseFastPath do
 
   defp lock_args, do: Tuple.to_list(@lock_key)
 
-  # The pool's connection settings, for one connection of its own.
   @connection_keys ~w(hostname port username password database socket socket_dir ssl ssl_opts
                       socket_options parameters connect_timeout handshake_timeout)a
-  # `lock_connection` in this worker's config is merged over them. Short
-  # TCP keepalives: a session whose client vanished (a lost FIN) would keep
-  # the lock until keepalive ends it, by default about 2 h on Linux.
+  # Short keepalives: a vanished client would keep the lock for ~2 h on Linux.
   @keepalive [tcp_keepalives_idle: "60", tcp_keepalives_interval: "10", tcp_keepalives_count: "3"]
   @doc false
   def lock_connection_opts do
@@ -236,9 +183,7 @@ defmodule Portal.Workers.ReleaseFastPath do
     |> Keyword.put(:pool_size, 1)
   end
 
-  # Another run holds the lock, or it could not be reached: try again in a
-  # minute and a half at most, jittered so the waiting jobs do not wake
-  # together, until the job is as old as a carry-over may be.
+  # Jittered so waiting jobs do not wake together.
   defp lock_busy(%Oban.Job{args: args, inserted_at: inserted_at}, why) do
     if hours_since(inserted_at) >= carry_over_hours(),
       do:
@@ -280,9 +225,6 @@ defmodule Portal.Workers.ReleaseFastPath do
     end
   end
 
-  # Why a job's release is no longer the one to rebuild for: a newer stable
-  # release (whose own job does the work), or, for a retired one, an older
-  # one (whose dependents are the daily drift's), or none at all.
   defp gone(package, nil), do: "no stable release of #{package} left on Hex"
   defp gone(_package, newest), do: "no longer the newest stable release (#{newest})"
 
@@ -297,11 +239,7 @@ defmodule Portal.Workers.ReleaseFastPath do
       else: {:ok, summary}
   end
 
-  # The rest of the release waits an hour; a snooze holds no `:intake` slot
-  # and counts no attempt.
-  #
-  # By the job's age, not its snoozes: a snooze for the lock is no hour of
-  # carry-over.
+  # By the job's age, not its snoozes: a lock snooze is no hour of carry-over.
   defp carry_over(%Oban.Job{args: args, inserted_at: inserted_at}, why) do
     if hours_since(inserted_at) >= carry_over_hours() do
       {:cancel, "release fast path for #{args["package"]} #{args["version"]} gave up: #{why}"}
@@ -313,7 +251,6 @@ defmodule Portal.Workers.ReleaseFastPath do
   defp hours_since(nil), do: 0
   defp hours_since(at), do: DateTime.diff(DateTime.utc_now(), at, :second) / 3600
 
-  # The fast-path rebuilds not yet finished, counted up to the budget.
   defp in_flight do
     %{rows: [[count]]} =
       Repo.query!(
@@ -331,10 +268,8 @@ defmodule Portal.Workers.ReleaseFastPath do
     count
   end
 
-  # The builds that lock each offered package at another version than its
-  # newest: one pass over the passing builds for every name at once. Only
-  # default config builds count the dependents, so a package with named
-  # config variants counts once; the rebuild takes the variants too.
+  # Only default config builds count, so a package with config variants
+  # counts once.
   @dependents_sql """
   SELECT r.name, r.version
   FROM unnest($1::text[], $2::text[]) AS r(name, version)

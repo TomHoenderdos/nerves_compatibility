@@ -3,19 +3,14 @@ defmodule Portal.Catalog.RunMemory do
   The memory one worker container used: one row per container run on this
   host, firmware, toolchain or warm, whatever its outcome.
 
-  The peaks come from the worker's `resources.json` side file
-  (`NccWorker.Resources`, `Portal.Builder.read_resources/1`), which it
-  rewrites after every sample, so a container the kernel OOM-killed, which
-  never writes `result.json`, still has its last record. A run with no side
-  file at all is still a row, with nil peaks: it is a run worth counting.
+  The peaks come from the worker's `resources.json` side file, rewritten after
+  every sample, so an OOM-killed container that never writes `result.json` still
+  has its last record. A run with no side file is still a row, with nil peaks.
 
-  `run_id` is the builder run id (`tc-jason-1.4.4-...`), not a foreign key:
-  most of these runs never become a `Portal.Catalog.Run`.
-
-  The Oban workers that call `Portal.Builder.build/2` write the row through
-  `record/4` as soon as it returns, before the scratch dir is removed. A
-  build that never reached `docker run` (a host-condition refusal, docker
-  unavailable, scratch setup) writes no row.
+  `run_id` is the builder run id, not a foreign key: most of these runs never
+  become a `Portal.Catalog.Run`. The workers that call `Portal.Builder.build/2`
+  write the row through `record/4` before the scratch dir is removed; a build
+  that never reached `docker run` writes no row.
   """
 
   use Ash.Resource,
@@ -83,22 +78,17 @@ defmodule Portal.Catalog.RunMemory do
       constraints(one_of: @kinds)
     end
 
-    # Nil for a warm run, which builds no package.
     attribute(:package, :string, public?: true)
     attribute(:version, :string, public?: true)
-    # `"1.19/28"` for a toolchain run, nil otherwise.
     attribute(:toolchain, :string, public?: true)
     attribute(:image_digest, :string, public?: true)
-    # The node that ran the container.
     attribute(:host, :string, public?: true)
     attribute(:attempt, :integer, public?: true)
-    # Nil only for a wall-clock timeout (`timed_out`), which returns no exit code.
     attribute(:exit_code, :integer, public?: true)
     attribute(:timed_out, :boolean, allow_nil?: false, default: false, public?: true)
-    # Exit 137: the container was SIGKILLed, which under `--memory` is the OOM killer.
+    # Exit 137: under `--memory` a SIGKILL is the OOM killer.
     attribute(:oom_killed, :boolean, allow_nil?: false, default: false, public?: true)
     attribute(:memory_limit_bytes, :integer, public?: true)
-    # `NCC_BUILD_CPUS` as configured, e.g. `"2"`.
     attribute(:cpus, :string, public?: true)
     attribute(:build_concurrency, :integer, public?: true)
     attribute(:peak_used_bytes, :integer, public?: true)
@@ -145,8 +135,7 @@ defmodule Portal.Catalog.RunMemory do
   defp run_fields({:error, {:build_timeout, _seconds, _container}}, run_id),
     do: %{exit_code: nil, timed_out: true, resources: read_resources(run_id)}
 
-  # Every other error comes from a step before `docker run`: a host-condition
-  # refusal or a runner failure (docker unavailable, scratch setup, ...).
+  # Every other error comes from a step before `docker run`.
   defp run_fields({:error, _before_container}, _run_id), do: :no_container
 
   defp read_resources(run_id) do
@@ -170,8 +159,7 @@ defmodule Portal.Catalog.RunMemory do
       exit_code: fields.exit_code,
       timed_out: fields.timed_out,
       oom_killed: fields.exit_code == 137,
-      # The configured limit first: the side file's is the guest's own
-      # report (`MemTotal`), which gVisor may floor, so it is only a fallback.
+      # The guest's own `MemTotal` may be floored by gVisor: only a fallback.
       memory_limit_bytes:
         Map.get_lazy(meta, :memory_limit_bytes, fn -> Builder.memory_limit_bytes(build_args) end) ||
           size(resources["limit_bytes"]),
@@ -205,8 +193,7 @@ defmodule Portal.Catalog.RunMemory do
     :ok
   end
 
-  # The side file is written by a container that runs package code: take
-  # only what fits a bigint column.
+  # The side file comes from a container running package code: bound it.
   defp size(value) when is_integer(value) and value >= 0 and value <= @max_bigint, do: value
   defp size(_value), do: nil
 

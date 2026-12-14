@@ -2,41 +2,22 @@ defmodule Portal.Catalog.UnrecordedOptionalDeps do
   @max_packages 200
 
   @moduledoc """
-  The `with` toolchain builds written before builds recorded their optional
-  dependencies (`optional_deps` is nil) whose package still needs a `without`
-  build, for `Portal.Catalog.toolchain_backlog/3`. Only rows of the default
-  config variant are read, on both sides: the backlog asks this for default
-  builds only.
+  Default-variant `with` toolchain builds written before builds recorded their
+  optional dependencies (`optional_deps` is nil) whose package still needs a
+  `without` build, for `Portal.Catalog.toolchain_backlog/3`.
 
-  Such a row says nothing about what the worker added. The registry does: a
-  version that declares an optional Hex dependency the worker would add (one
-  not on `Compatibility.OptionalDeps.never_added/0`) gets a `without` build,
-  and one that declares only required dependencies or only never-added
-  tooling does not, since its two builds would be the same.
+  The Hex registry decides: a version that declares an optional Hex dependency the
+  worker would add (`addable?/1`) gets a `without` build; any other would build the
+  same twice. The check calls `repo.hex.pm`, so it runs on a small set: at most
+  #{@max_packages} packages per call, most downloaded first, only rows whose
+  `without` build is not settled. A package the registry cannot answer for is
+  asked again next call.
 
-  The check reads `repo.hex.pm` (`releases/2` of `config :portal, :hex_deps`,
-  else `Portal.HexDeps`, which caches each answer for an hour) and so runs in
-  Elixir on a small set rather than in the backlog query: at most
-  #{@max_packages} packages per call, most downloaded first, and only rows whose
-  `without` build is not settled yet (no `pass` or `skipped` row, nothing
-  revoked). A package the registry cannot answer for, or does not list, is
-  left out of this call and asked again on the next.
-
-  Either answer is recorded on the row (`ToolchainBuild`'s
-  `:record_optional_deps`), which takes it out of this set for good: a
-  version that declares no dependency to add as `optional_deps`
-  `%{"added" => [], "reason" => "unrecorded_none"}`, one that declares some
-  as `%{"added" => declared, "reason" => "unrecorded_declared"}`, `declared`
-  being the addable optional dependencies the registry lists, sorted. From
-  then on the backlog treats the row as one a build reported: an empty
-  `added` wants no `without` build, a non-empty one wants it under the
-  backlog's own rules, so a `without` build that fails, as it does for a
-  package that does not compile without its optional dependencies, is a
-  verdict like any other `fail` rather than leaving the row here. Otherwise the
-  most downloaded packages, whether they declare nothing or never build
-  without, would fill every call and the ones behind them would never be
-  asked about. The row's status, files and dates, and so what is served,
-  stay as they are.
+  Every answer is recorded on the row (`:record_optional_deps`), which takes it out
+  of this set for good: `%{"added" => [], "reason" => "unrecorded_none"}` or
+  `%{"added" => declared, "reason" => "unrecorded_declared"}` (sorted). Otherwise
+  the top packages would fill every call and the rest would never be asked. The
+  row's status, files and dates stay as they are.
   """
 
   require Ash.Query
@@ -71,10 +52,7 @@ defmodule Portal.Catalog.UnrecordedOptionalDeps do
     wanted |> List.flatten() |> Enum.unzip()
   end
 
-  # `{wanted, recorded}`: the `{package, version}` pairs that declare a
-  # dependency to add, and `{id, optional_deps}` for every row whose version
-  # the registry lists. A version it does not list, like a package it cannot
-  # answer for, is in neither.
+  # A version the registry does not list is in neither list, so it is asked again.
   defp declaring(package, versions, hex_releases) do
     case hex_releases.(package) do
       {:ok, releases} ->
@@ -123,8 +101,6 @@ defmodule Portal.Catalog.UnrecordedOptionalDeps do
     dep.optional and dep.repository == "hexpm" and dep.package not in OptionalDeps.never_added()
   end
 
-  # The addable optional dependencies `version` declares, sorted, or
-  # `:unknown` when the registry does not list it.
   defp declared(releases, version) do
     case Enum.find(releases, &(&1.version == version)) do
       %{deps: deps} -> deps |> Enum.filter(&addable?/1) |> Enum.map(& &1.package) |> Enum.sort()

@@ -1,56 +1,33 @@
 defmodule Portal.Catalog.ReleaseIndex do
   @moduledoc """
-  The module index per Hex release (S10 round 5): which modules every
-  release of every Hex package defines, for client 0.10's
-  declared-optional-dependency rule.
+  The module index per Hex release: which modules every release of every Hex
+  package defines, for the client's declared-optional-dependency rule.
 
-  A `probe` compile input with `declared` (`Compatibility.CompileInputs`)
-  holds in a user's project when no dependency at its locked version
-  defines the probed module and every dependency's release is one this
-  index has read. The client decides that itself, from two things each
-  signed batch names under `release_index` (`render_docs/0`):
+  A `probe` compile input with `declared` (`Compatibility.CompileInputs`) holds
+  in a user's project when no locked dependency defines the probed module and
+  every locked release is one this index has read. The client decides that
+  itself from what each signed batch names under `release_index` (`render_docs/0`):
 
-    * the read releases, in 256 shards by the first byte of the SHA-256 of
-      the package name (`shard/1`), each `%{package => [[version, outer
-      checksum]]}`: a release is known by the tarball it was read from, so
-      to a client whose lock has another outer checksum for it (a release
-      replaced with `mix hex.publish --replace` since) it is unread (review
-      F2). A release read within the last three hours is read again when
-      the registry's checksum for it changes;
-    * one definer set per probed module (`catalog_release_probed_modules`,
-      filled at ingest), `%{package => [version that defines it]}`.
+    * the read releases, in 256 shards by the first byte of the SHA-256 of the
+      package name (`shard/1`), each `%{package => [[version, outer checksum]]}`.
+      A release is known by the tarball it was read from, so a lock with another
+      outer checksum (a `mix hex.publish --replace`) treats it as unread;
+    * one definer set per probed module, `%{package => [version that defines it]}`.
 
-  Both come from one statement, so one snapshot of the index: a release is
-  in the read set exactly when its definers are in the sets, from the same
-  tarball. So the portal needs no global completeness
-  for these items, and nothing is re-checked or withheld when the index
-  grows: the next batch carries the new set, and the client decides each
-  user's lock.
+  Both come from one statement, so one snapshot: a release is in the read set
+  exactly when its definers are in the sets. The portal needs no global
+  completeness, and nothing is withheld when the index grows.
 
   **What a release defines** (`Compatibility.HexModules`): the literal
-  `defmodule`, `defprotocol` and `defimpl` names of the sources Mix or
-  rebar3 compiles (every source when a build script or hook can compile
-  more: gpb's `descr_src/`), and every Erlang module by its file, plus the
-  module names our passing toolchain and pinned host builds of that release
-  wrote (`add_build_modules/3`: ebin and `defined_modules`). A release whose
-  tarball cannot be read (a failed fetch or checksum, over the caps, a
-  source read that does not parse, an EEx template outside `lib/` aside)
-  is `failed`, never read, so a client with it locked misses; the daily run
-  tries it again.
+  `defmodule`/`defprotocol`/`defimpl` names of the compiled sources, every Erlang
+  module by its file, plus the modules our passing builds of it wrote
+  (`add_build_modules/3`). A release that cannot be read is `failed`, never read,
+  so a client with it locked misses; the daily run retries it.
 
-  **Runs** (`refresh/1`). The registry (`Portal.HexRegistry`, every
-  package's every version, signed by hex.pm) is the list of releases, not
-  the catalog (review U3). A run reads every release it does not hold yet,
-  at most #{4} packages at once (each package's registry entry once, for
-  its outer checksums, then its releases one by one, each tarball checked
-  against its checksum and held in memory only while it is parsed; a
-  tarball over 1 MiB compressed is parsed while no other such one is), and
-  stores each release in a transaction of its own as soon as it is read,
-  so a run that is stopped keeps what it stored and the next one reads only
-  the rest. The first run reads every release (184,566 on 2026-11-26);
-  `Portal.Workers.UpdateCheck` then queues an incremental run hourly when
-  the registry lists a release this index has not tried
-  (`queue_incremental/1`), and the daily run retries the failed ones.
+  **Runs** (`refresh/1`). The signed Hex registry, not the catalog, lists the
+  releases. Each release is checked against its outer checksum and stored in
+  its own transaction, so a stopped run keeps its work. `Portal.Workers.UpdateCheck`
+  queues an incremental run hourly when the registry lists an untried release.
   """
 
   alias Portal.Repo
@@ -119,17 +96,13 @@ defmodule Portal.Catalog.ReleaseIndex do
     end
   end
 
-  # `%{name => [version]}` from registry entries (their `versions`, else
-  # their latest version alone).
   defp listed(entries) do
     Map.new(entries, fn entry ->
       {entry.name, List.wrap(Map.get(entry, :versions) || Map.get(entry, :latest_version))}
     end)
   end
 
-  # `[{package, [version to read], %{version => outer checksum}}]`, packages
-  # by name: the releases to read, and the ones read within the replace
-  # window (review F2), with the checksum each was read at, to read again
+  # Also returns the releases read within the replace window, to read again
   # when the registry's checksum differs.
   defp todo(listed, retry_failed, limit) do
     open = open(listed, retry_failed) |> Enum.group_by(&hd/1, &List.last/1)
@@ -142,9 +115,7 @@ defmodule Portal.Catalog.ReleaseIndex do
     |> then(&if(is_integer(limit), do: Enum.take(&1, limit), else: &1))
   end
 
-  # The listed releases to read (re-review R5-4: an anti-join in the
-  # database, not every index row in memory): untried, failed when retried,
-  # or read before the index stored checksums.
+  # An anti-join in the database, not every index row in memory.
   defp open(listed, retry_failed) do
     {packages, versions} =
       listed |> Enum.flat_map(fn {n, vs} -> Enum.map(vs, &{n, &1}) end) |> Enum.unzip()
@@ -166,10 +137,8 @@ defmodule Portal.Catalog.ReleaseIndex do
     rows
   end
 
-  # Hex lets a public release be replaced (`mix hex.publish --replace`)
-  # within an hour of its publication, and the registry's CDN copy lags up
-  # to an hour: a listed release read within the last three hours is
-  # checked again, `%{package => %{version => outer checksum}}`.
+  # Hex allows `mix hex.publish --replace` within an hour of publication and
+  # its CDN copy lags up to an hour, so recent reads are checked again.
   @replace_window_hours 3
 
   defp recent(listed) do
@@ -221,9 +190,6 @@ defmodule Portal.Catalog.ReleaseIndex do
     end)
   end
 
-  # Each release of a package, one after another: `{read, failed}`. A
-  # release read within the replace window whose registry checksum is no
-  # longer the one it was read at (review F2) is read again.
   defp read_package(name, versions, recent, reader) do
     checksums =
       case reader.releases.(name) do
@@ -270,9 +236,8 @@ defmodule Portal.Catalog.ReleaseIndex do
     e -> {:error, {:raised, Exception.message(e)}}
   end
 
-  # Our build lists are read after the delete, in the same transaction
-  # (re-review R5-3): a build an ingest adds in between is either read here
-  # or inserted after the delete, never deleted.
+  # Build lists are read after the delete in the same transaction, so a
+  # concurrent ingest's modules are never deleted.
   defp store_read(name, version, app, modules, outer) do
     {:ok, :ok} =
       Repo.transaction(fn ->
@@ -299,9 +264,8 @@ defmodule Portal.Catalog.ReleaseIndex do
       end)
   end
 
-  # Only a failure of the release itself is recorded; one that says "ask
-  # later" (the registry or the CDN unavailable, the node stopping under the
-  # run) leaves it untried, for the next run.
+  # Only a failure of the release itself is recorded; a transient one leaves
+  # it untried for the next run.
   defp record_failure(name, version, why) do
     if transient?(why),
       do:
@@ -347,9 +311,7 @@ defmodule Portal.Catalog.ReleaseIndex do
     end)
   end
 
-  # The module names our passing builds of this release wrote: their ebin
-  # and their `defined_modules`, toolchain and pinned host builds alike, of
-  # every config_variant (each one's modules count).
+  # Every config_variant counts: each one's modules are definers.
   defp build_modules(name, version) do
     %{rows: rows} =
       Repo.query!(
@@ -534,12 +496,8 @@ defmodule Portal.Catalog.ReleaseIndex do
     end
   end
 
-  # The read releases (`["r", nil, package, version, outer]`; one read
-  # before the index stored checksums is left out until it is read again),
-  # the probed modules (`["p", module, ...]`) and their definers among the
-  # read releases (`["d", module, package, version, outer]`), in one
-  # statement and so one snapshot: a release read again (replaced, review
-  # F2) is in the read set and the sets at the same tarball, or in neither.
+  # One statement, so one snapshot: a re-read release is in the read set and
+  # the definer sets at the same tarball, or in neither.
   defp snapshot do
     %{rows: rows} =
       Repo.query!(
@@ -623,7 +581,7 @@ defmodule Portal.Catalog.ReleaseIndex do
     end
   end
 
-  # New documents, in chunks of 32 (a shard is tens of kB).
+  # Chunks of 32: a shard is tens of kB.
   defp insert_docs(docs) do
     now = DateTime.utc_now()
 

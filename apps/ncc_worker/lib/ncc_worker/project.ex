@@ -34,13 +34,8 @@ defmodule NccWorker.Project do
     - {:ok, project_dir} - Path to the created project
     - {:error, reason} - Creation failed
   """
-  # `mix nerves.new --prerelease` (nerves_bootstrap >= 1.17.3) generates a Nerves
-  # 2 project, but with a floating `~> 2.0.0-pre.N` requirement, which would let
-  # Hex move the Nerves version under an unchanged worker image -- and the
-  # portal deduplicates runs on that image. Pinned exactly so a new Nerves
-  # prerelease only arrives with a new image. Revisit once Nerves 2 is final.
-  # The portal reads the same version (`Compatibility.Nerves`) to decide which
-  # system releases this project can build.
+  # Pinned exactly, not the template's `~> 2.0.0-pre.N`: the portal deduplicates runs on the
+  # image, so a new Nerves prerelease must only arrive with a new image.
   @nerves_version Compatibility.Nerves.firmware_version()
 
   @spec create(String.t(), map() | nil, [String.t()]) :: {:ok, String.t()} | {:error, term()}
@@ -109,8 +104,7 @@ defmodule NccWorker.Project do
       """
   end
 
-  # `NCC_SQUASHFS_PROCESSORS` comes from `Portal.Builder`, derived from the same
-  # CPU quota it hands the BEAM. Unset (no quota) leaves sqfstar as it was.
+  # `NCC_SQUASHFS_PROCESSORS` comes from `Portal.Builder`'s CPU quota; unset leaves sqfstar alone.
   # Edits only the generated worker project's config.
   # sobelow_skip ["Traversal.FileModule"]
   defp cap_squashfs_threads(project_dir) do
@@ -380,8 +374,7 @@ defmodule NccWorker.Project do
 
   defp write_changed(_path, content, content), do: :ok
 
-  # A config file of the generated worker project, as `unconfigure_files/2`
-  # listed it.
+  # A config file of the generated worker project, as `unconfigure_files/2` listed it.
   # sobelow_skip ["Traversal.FileModule"]
   defp write_changed(path, _content, changed), do: File.write(path, changed)
 
@@ -632,9 +625,7 @@ defmodule NccWorker.Project do
     end
   end
 
-  # The builds `DepsLock.changed_closures/2` names between `before` and the
-  # lock now on disk, under the env's build path. A lock name that is not an
-  # application name is never a path.
+  # A lock name that is not an application name is never used as a path.
   defp remove_changed_closures(project_dir, before, env) do
     with {:ok, now} <- lock_for_closures(project_dir) do
       before
@@ -658,8 +649,7 @@ defmodule NccWorker.Project do
     end
   end
 
-  # Only the build path the caller named; nothing is removed when the env has
-  # none.
+  # Only the build path the caller named; nothing is removed when the env has none.
   # sobelow_skip ["Traversal.FileModule"]
   defp remove_stale_build(env, package_name) do
     with {_, build_path} <- List.keyfind(env, "MIX_BUILD_PATH", 0),
@@ -671,11 +661,8 @@ defmodule NccWorker.Project do
   end
 
   @doc false
-  # Prepends one `{:app, "requirement"}` entry per dependency, with `hex:`
-  # when the Hex package is not the application, and returns the applications
-  # it added. A dependency the template already declares is left alone: Mix
-  # refuses a dependency declared twice at the top level, and the template's
-  # requirement is the one every Nerves project has.
+  # A dependency the template already declares is left alone: Mix refuses a top-level
+  # duplicate, and the template's requirement is the one every Nerves project has.
   @spec inject_deps(String.t(), [map()]) :: {:ok, String.t(), [String.t()]} | {:error, term()}
   def inject_deps(content, deps) do
     Enum.reduce_while(deps, {:ok, content, []}, fn dep, {:ok, acc, added} ->
@@ -701,22 +688,15 @@ defmodule NccWorker.Project do
     end
   end
 
-  # The template already depends on some packages we test (nerves itself,
-  # shoehorn, nerves_runtime, the nerves_system_* deps). Adding a second entry
-  # makes Mix refuse the project ("the dependency :nerves is duplicated at the
-  # top level"), so the existing entry gets the tested requirement and keeps its
-  # own options, such as nerves' `runtime: false` -- except `targets:`: a system
-  # dep is scoped to its own target, and the tested package has to be in every
-  # target's build, or the others would pass without having compiled it.
+  # A template dep (nerves, shoehorn, systems) is repinned in place, as Mix refuses a duplicate.
+  # It keeps its options except `targets:`: the tested package must build on every target.
   @spec repin_template_dep(String.t(), map()) :: {:ok, String.t()} | :not_in_template
   defp repin_template_dep(content, %{name: name} = package) do
-    # The whole `{:name, "...", ...}` entry on one line. The comma after the
-    # name keeps `{:nerves_runtime, ...}` from matching `nerves`.
+    # The comma after the name keeps `{:nerves_runtime, ...}` from matching `nerves`.
     entry = ~r/\{:#{Regex.escape(name)},\s*"[^"]*"(?<opts>[^}\n]*)\}/
     requirement = dep_tuple(package) |> String.trim_trailing("}")
 
-    # A function, not a replacement string: `\1` in a string replacement is a
-    # backreference, and the new entry must be written exactly as built.
+    # A function, not a string: `\1` in a replacement string is a backreference.
     repin = fn _whole, opts -> requirement <> drop_targets(opts) <> "}" end
 
     if Regex.match?(entry, content),
@@ -732,9 +712,6 @@ defmodule NccWorker.Project do
   defp prepend_dep(content, package) do
     dep_line = "      #{dep_tuple(package)},\n"
 
-    # Insert the new dep as the first entry in the `defp deps do [...] end`
-    # block. The anchor is the opening "[" of the deps list — matching there
-    # survives variations in spacing and subsequent dep layout.
     case Regex.run(~r/defp\s+deps\s+do\s*\n\s*\[\s*\n/, content, return: :index) do
       [{start, len}] ->
         {before, rest} = String.split_at(content, start + len)
@@ -773,15 +750,10 @@ defmodule NccWorker.Project do
   # project_dir is the runner-configured work mount plus the fixed proj directory.
   # sobelow_skip ["Traversal.FileModule"]
   defp create_nerves_project(project_dir, targets) do
-    # Create the project directory
     File.mkdir_p!(project_dir)
 
-    # Targets are named explicitly. Called bare, `mix nerves.new` falls back to
-    # nerves_bootstrap's own `@default_targets`, which is not our list: older
-    # releases omit trellis, and 1.17.4 omits rpi3a. A system missing from
-    # mix.exs does not fail visibly; it fails that target on every package with
-    # an unresolvable dependency, which reads like the package being broken.
-    # Create the test project
+    # Targets are explicit: nerves_bootstrap's `@default_targets` vary by release, and a missing
+    # system fails that target on every package, which reads like a broken package.
     case System.cmd("mix", nerves_new_args(targets), cd: project_dir, stderr_to_stdout: true) do
       {_, 0} ->
         :ok
@@ -823,9 +795,8 @@ defmodule NccWorker.Project do
   end
 
   @doc false
-  # Fails rather than passing through when the template has no prerelease
-  # `:nerves` dep: a nerves_bootstrap that ignored --prerelease would otherwise
-  # silently put every build back on stable Nerves.
+  # Fails without a prerelease `:nerves` dep: a nerves_bootstrap that ignored --prerelease
+  # would silently put every build back on stable Nerves.
   @spec pin_nerves(String.t()) :: {:ok, String.t()} | {:error, term()}
   def pin_nerves(content) do
     nerves_dep = ~r/(\{:nerves\s*,\s*)"~>\s*2\.0\.0-[^"]*"/
@@ -847,8 +818,6 @@ defmodule NccWorker.Project do
   @spec apply_overrides(String.t(), map()) :: String.t()
   defp apply_overrides(content, systems_override) do
     Enum.reduce(systems_override, content, fn {system_pkg, requirement}, acc ->
-      # Replace the version requirement for this system package
-      # Pattern: {:nerves_system_xxx, "~> x.y.z", runtime: false, targets: :xxx}
       pattern = ~r/(:\s*#{Regex.escape(system_pkg)}\s*,\s*)"[^"]*"/
 
       String.replace(acc, pattern, "\\1\"#{requirement}\"")

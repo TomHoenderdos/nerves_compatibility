@@ -2,8 +2,7 @@ defmodule NccWorker.TargetScan do
   @moduledoc """
   What of one source file of the package under test the rule-2 target-read
   grep (`NccWorker.BuildCache.dep_target_agnostic_rule2?/4`, `own: true`)
-  looks at: only code that can run while the package compiles (judge round
-  2, change 4b).
+  looks at: only code that can run while the package compiles.
 
     * A doc file (`*.md`, `*.markdown`, `*.txt`, `LICENSE*`) is skipped
       (`nil`): nothing compiles it.
@@ -26,7 +25,7 @@ defmodule NccWorker.TargetScan do
 
   `skipped?/2` is the path-only part of that (doc files, and Erlang
   sources under `erlang: :runtime`), which the caller asks before it sizes
-  or reads a file (design S24 A5).
+  or reads a file.
 
   Erring towards the whole file only costs a precompiled build.
   """
@@ -63,15 +62,9 @@ defmodule NccWorker.TargetScan do
   def skipped?(path, opts \\ []) when is_binary(path),
     do: doc_file?(path) or erlang_runtime?(Path.basename(path), opts)
 
-  # `erlang: :runtime` (`native_side: true`, for a package with no parse or
-  # core transform, which the caller checks): an Erlang source or header
-  # runs nothing while the package compiles. Erlang has no compile-time
-  # evaluation but a transform: an attribute holds terms, a macro expands
-  # where it is used, a function runs when called, and a call made at
-  # compile time from an Elixir module body is the trace's (its `mix_state`
-  # channel refuses a target read wherever it is made). A `.script`, `.src`
-  # or `rebar.config` is evaluated or consulted at build time and stays
-  # whole.
+  # Without a parse or core transform, Erlang runs nothing at compile time; an Elixir body's
+  # call into it is the trace's to catch. `.script`, `.src` and `rebar.config` run at build
+  # time and stay whole.
   defp erlang_runtime?(base, opts),
     do: Keyword.get(opts, :erlang) == :runtime and Path.extname(base) in [".erl", ".hrl"]
 

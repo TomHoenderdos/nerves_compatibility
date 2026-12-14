@@ -3,17 +3,12 @@ defmodule Portal.BulkRebuild do
   Rebuilds a chosen set of packages, typically after a worker or argus change.
 
   Each package becomes a `Portal.Workers.Backfill` job, staggered one per
-  second for the same reason `Portal.CatalogSeed` staggers its jobs: every
-  one asks hex.pm for the current version. The jobs carry `force` (the
-  package was built before, at this image or another), a scope -- every
-  target, a subset, or argus only (`Portal.Workers.Build.scope_args/3`) --
-  and the sweep's id in `meta.sweep_id`, which is how `status/1` and
-  `cancel/1` find them. Requests are not used for that: they belong to
-  `Portal.Workers.RequestSync`, which deletes ours once they finish.
+  second because each asks hex.pm for the current version. Jobs carry `force`,
+  a scope (all targets, a subset, or argus only) and `meta.sweep_id`, which is
+  how `status/1` and `cancel/1` find them; requests belong to
+  `Portal.Workers.RequestSync`, so they are not used for that.
 
-  Only packages whose latest run is a real build are selected: a registry-only
-  assessment (`registry_deps`) stays one, and a package that never built has
-  nothing to rebuild.
+  Only packages whose latest run is a real build are selected.
   """
 
   import Ecto.Query
@@ -24,24 +19,18 @@ defmodule Portal.BulkRebuild do
   alias Portal.Repo
   alias Portal.Workers.Backfill
 
-  # The worker's default systems (`NccWorker.Systems` `@default`). The portal
-  # does not depend on the worker app, so the list is repeated here; keep the
-  # two in step.
+  # Copy of `NccWorker.Systems` `@default` (the portal does not depend on the
+  # worker app); keep the two in step.
   @targets ~w(nerves_system_bbb nerves_system_mangopi_mq_pro nerves_system_qemu_aarch64
               nerves_system_rpi nerves_system_rpi0 nerves_system_rpi0_2 nerves_system_rpi2
               nerves_system_rpi3 nerves_system_rpi3a nerves_system_rpi4 nerves_system_rpi5
               nerves_system_trellis nerves_system_x86_64)
 
-  # Oban states in which a job has not started yet, so cancelling it stops the
-  # work rather than interrupting it.
   @waiting ~w(available scheduled retryable)
 
-  # A sweep's build job is local or remote per `Portal.Builders.Routing`; both
-  # count the same.
   @build_workers ~w(Portal.Workers.Build Portal.Workers.RemoteBuild)
 
-  # `Oban.insert_all/1` sends one statement per call; 500 jobs keeps each well
-  # under Postgres' 65,535 bind-parameter limit.
+  # Keeps each `Oban.insert_all/1` statement under Postgres' 65,535 bind parameters.
   @chunk 500
 
   @type what :: :full | :argus_only | {:targets, [String.t()]}
@@ -89,8 +78,7 @@ defmodule Portal.BulkRebuild do
     limit = Keyword.fetch!(opts, :limit)
 
     with {:ok, what, systems} <- what(Keyword.get(opts, :what, :full)) do
-      # `Oban.insert_all/1` does not check `unique`, so a name given twice
-      # would be two jobs.
+      # `Oban.insert_all/1` ignores `unique`.
       names = Enum.uniq(Keyword.get(opts, :names) || selection(limit, opts))
 
       cond do
@@ -106,10 +94,6 @@ defmodule Portal.BulkRebuild do
     end
   end
 
-  # A dry run and an empty selection both return before `enqueue/4`, so they
-  # never reach here; only a sweep that actually queued jobs tells the
-  # Maintenance page to refresh. `Ash.create/3` failing inside `enqueue/4`
-  # means nothing was queued either, so only `{:ok, _}` announces.
   defp announce_sweep_started({:ok, _result} = result) do
     AdminEvents.broadcast(:sweeps)
     result
@@ -130,7 +114,6 @@ defmodule Portal.BulkRebuild do
   defp what(other), do: {:error, {:invalid_what, other}}
 
   defp selection(limit, opts) do
-    # The latest-run rule `Portal.Catalog` applies everywhere (`LatestRun`).
     latest =
       from([r] in LatestRun.query(),
         select: %{id: r.id, package_id: r.package_id, overall_status: r.overall_status}
@@ -141,8 +124,7 @@ defmodule Portal.BulkRebuild do
       join: l in subquery(latest),
       as: :latest,
       on: l.package_id == p.id,
-      # `host` is in every real worker run, and in nothing else: registry
-      # assessments, tooling skips and forced skips never compile.
+      # `host` is in every real worker run, and in nothing else.
       where:
         exists(
           from(s in "catalog_system_results",
@@ -150,9 +132,8 @@ defmodule Portal.BulkRebuild do
             select: 1
           )
         ),
-      # A package still waiting on an open request -- often from an earlier
-      # sweep that has not reached it -- is left to that request, so a second
-      # stalest-first sweep picks the next packages instead of the same ones.
+      # Skip packages with an open request, so a second stalest-first sweep
+      # picks the next packages instead of the same ones.
       where:
         not exists(
           from(r in "portal_scan_requests",
@@ -172,11 +153,9 @@ defmodule Portal.BulkRebuild do
 
   defp filter_status(query, nil), do: query
 
-  # `catalog_runs.overall_status` is a text column.
   defp filter_status(query, status) when status in [:pass, :fail, :error],
     do: where(query, [_p, l], l.overall_status == ^Atom.to_string(status))
 
-  # Stalest first: what was built longest ago, or never stamped, goes first.
   defp order(query, :stalest),
     do: order_by(query, [p], asc_nulls_first: p.last_run_at, asc: p.name)
 
@@ -281,22 +260,17 @@ defmodule Portal.BulkRebuild do
     end)
   end
 
-  # JSONB containment rather than `meta ->> 'sweep_id'`: Oban's GIN index on
-  # `meta` (`oban_jobs_meta_index`) serves `@>`, not a text extraction.
+  # `@>`, not `meta ->> 'sweep_id'`: Oban's GIN index on `meta` serves only `@>`.
   defp sweep_jobs(sweep_id),
     do: dynamic([j], fragment("? @> ?", j.meta, type(^%{"sweep_id" => sweep_id}, :map)))
 
-  # One `@>` condition per id, ORed together, so a page of sweeps still costs
-  # one query: Postgres can satisfy an OR of indexed conditions with a
-  # BitmapOr plan over the GIN index, same as it would for each id alone.
+  # An OR of `@>` conditions still uses the GIN index (BitmapOr): one query a page.
   defp sweep_ids_match(sweep_ids) do
     Enum.reduce(sweep_ids, dynamic(false), fn sweep_id, acc ->
       dynamic([j], ^acc or fragment("? @> ?", j.meta, type(^%{"sweep_id" => sweep_id}, :map)))
     end)
   end
 
-  # Every sweep id's jobs, grouped by sweep id too so one query serves a
-  # whole page.
   defp job_counts(sweep_ids) do
     Repo.all(
       from(j in "oban_jobs",
@@ -309,8 +283,6 @@ defmodule Portal.BulkRebuild do
 
   defp tally(acc, _worker, "cancelled", n), do: add(acc, :cancelled, n)
 
-  # A Backfill job discarded after its retries -- hex.pm unreachable, a
-  # request it could not open -- never became a build, but it is a failure.
   defp tally(acc, _worker, "discarded", n), do: add(acc, :failed, n)
 
   defp tally(acc, "Portal.Workers.Backfill", state, n)
@@ -323,15 +295,13 @@ defmodule Portal.BulkRebuild do
   defp tally(acc, worker, "executing", n) when worker in @build_workers,
     do: add(acc, :building, n)
 
-  # Counted by its lease instead; see `remote_lease_counts/1`.
+  # Counted by its lease instead.
   defp tally(acc, "Portal.Workers.RemoteBuild", "completed", _n), do: acc
   defp tally(acc, worker, "completed", n) when worker in @build_workers, do: add(acc, :done, n)
   defp tally(acc, _worker, _state, _n), do: acc
 
-  # Every sweep id's completed RemoteBuild jobs, grouped by sweep id and the
-  # state of the newest lease for each job's scan request (nil when it wrote
-  # none). The JSON side is cast to uuid, not the column to text, so the
-  # lateral lookup can use `builder_leases_scan_request_id_index`.
+  # Cast the JSON side to uuid, not the column to text, so the lateral lookup
+  # uses `builder_leases_scan_request_id_index`.
   defp remote_lease_counts(sweep_ids) do
     Repo.all(
       from(j in "oban_jobs",
@@ -378,8 +348,6 @@ defmodule Portal.BulkRebuild do
   def cancel(sweep_id) do
     n = cancel_waiting(sweep_id)
 
-    # Only when something was actually waiting to be stopped: a cancel of a
-    # sweep that already finished moves nothing the Maintenance page shows.
     if n > 0, do: AdminEvents.broadcast(:sweeps)
 
     {:ok, n}
@@ -415,9 +383,7 @@ defmodule Portal.BulkRebuild do
         )
       )
 
-    # Stamped only when something was stopped: a sweep that had already
-    # finished keeps its record as finished rather than reading as cancelled
-    # for good after a stray click.
+    # A finished sweep must not read as cancelled after a stray click.
     with true <- n > 0,
          {:ok, sweep} <- Ash.get(BulkSweep, sweep_id, domain: Portal.Catalog) do
       sweep |> Ash.Changeset.for_update(:cancel, %{}) |> Ash.update!(domain: Portal.Catalog)
@@ -438,8 +404,6 @@ defmodule Portal.BulkRebuild do
   """
   @spec opts_from_params(map(), String.t() | nil) :: keyword()
   def opts_from_params(params, created_by) do
-    # The controller read `limit` with `Integer.parse/1` straight away, which
-    # raises on a forged non-string value; it falls back like any other here.
     limit =
       with value when is_binary(value) <- Map.get(params, "limit", "100"),
            {n, _} when n in 1..20_000 <- Integer.parse(value) do

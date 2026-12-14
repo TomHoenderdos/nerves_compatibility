@@ -10,33 +10,21 @@ defmodule Portal.Catalog.VersionBackfill do
   `Portal.Catalog.toolchain_backlog/3`: real projects lock older versions,
   and the catalog's own runs are almost always of the newest one.
 
-  Of the packages ranked by hex.pm recent downloads
-  (`Portal.Catalog.version_backfill_packages/1`), the top `top_packages` get
-  their last `top_versions` releases and the top `packages` their last
-  `versions` (`Portal.Toolchains.version_backfill/0`, by default 100 x 10 and
-  500 x 4). Only packages already known to be pure qualify: one of their runs,
-  any version, has a `host` or `registry_deps` pass, and they record no native
-  components. The last releases are the newest by `Version`, counted after
-  leaving out retired releases and pre-releases. The newest is usually one
-  the catalog already has a run of, and the backlog lists it once.
+  The top `top_packages` by recent downloads get their last `top_versions`
+  releases, the top `packages` their last `versions`
+  (`Portal.Toolchains.version_backfill/0`). Only packages already known to be
+  pure qualify (a `host` or `registry_deps` pass, no native components).
+  Retired releases and pre-releases do not count.
 
-  This only nominates versions. Each is built on the host by
-  `Portal.Workers.ToolchainBuild` and judged on its own compile; the backlog
-  leaves out a version with a live build like any other, and the build never
-  touches a package's runs, badge or page, only the precompiled manifests.
+  This only nominates versions. `Portal.Workers.ToolchainBuild` builds each,
+  and the build touches only the precompiled manifests, never a package's
+  runs, badge or page.
 
-  The release lists are read from `repo.hex.pm`, the registry's CDN, not the
-  API (`releases/2` of `config :portal, :hex_deps`, else `Portal.HexDeps`).
-  `Portal.Workers.ToolchainSweep` calls `wanted/0` once per run for every
-  toolchain. Only the packages in scope are asked about (at most `packages`,
-  500 by default), #{@concurrency} at a time, each request with a short
-  timeout and no retry. `Portal.HexDeps` keeps every answer for an hour,
-  errors and unknown packages included (`negative_cache: true`), so a second
-  call within the hour asks nothing again. After #{@max_failures} answers
-  that are not a package's (the CDN down or slow) it asks no more, and after
-  #{div(@budget_ms, 1000)} s in all it starts no new request and logs one
-  line; either way it backfills only what it has, and the next daily sweep
-  asks again.
+  Release lists come from `repo.hex.pm` (the CDN, not the API),
+  #{@concurrency} at a time, short timeouts, no retry; `Portal.HexDeps` caches
+  every answer for an hour, errors included. After #{@max_failures} failed
+  answers or #{div(@budget_ms, 1000)} s in all it stops asking and backfills
+  what it has; the next daily `Portal.Workers.ToolchainSweep` asks again.
   """
 
   require Logger
@@ -77,12 +65,10 @@ defmodule Portal.Catalog.VersionBackfill do
     |> List.flatten()
   end
 
-  # No request starts past the deadline.
   defp ask(hex_releases, name, deadline) do
     if System.monotonic_time(:millisecond) < deadline, do: hex_releases.(name), else: :late
   end
 
-  # Past the deadline, every answer still to come is dropped.
   defp collect(result, state, deadline) do
     if late?(result) or System.monotonic_time(:millisecond) >= deadline do
       Logger.warning(
@@ -108,7 +94,6 @@ defmodule Portal.Catalog.VersionBackfill do
 
   defp answer(_unavailable, {acc, failures}), do: {:cont, {acc, failures + 1}}
 
-  # The deepest rank any tier reaches.
   defp scope(tiers) do
     max(
       tier_scope(tiers.top_packages, tiers.top_versions),
@@ -119,8 +104,6 @@ defmodule Portal.Catalog.VersionBackfill do
   defp tier_scope(_packages, 0), do: 0
   defp tier_scope(packages, _versions), do: packages
 
-  # How many releases the package at `rank` gets: the most of every tier it
-  # is in.
   defp versions_for(rank, tiers) do
     [
       {tiers.top_packages, tiers.top_versions},
@@ -131,7 +114,6 @@ defmodule Portal.Catalog.VersionBackfill do
     |> Enum.max(fn -> 0 end)
   end
 
-  # The newest `count` releases that are neither retired nor pre-releases.
   defp last(releases, count) do
     releases
     |> Enum.reject(& &1.retired?)

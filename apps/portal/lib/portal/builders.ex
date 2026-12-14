@@ -86,10 +86,8 @@ defmodule Portal.Builders do
 
   def enrol(_token, _csr_pem, _attrs), do: {:error, :invalid_token}
 
-  # The token is spent first, by one conditional update: two enrolments
-  # racing on the same token both pass `token_usable/1`, and the second one's
-  # update finds `used_at` set and rolls back as `:token_used`, whatever else
-  # (the builder name's unique index) would have caught it.
+  # Spend the token first with one conditional update, so the loser of two
+  # racing enrolments rolls back as `:token_used`.
   defp enrol_in_transaction(record, csr_pem, attrs) do
     with :ok <- spend_token(record),
          {:ok, builder} <- create_builder(record.name, attrs),
@@ -146,9 +144,8 @@ defmodule Portal.Builders do
     end
   end
 
-  # The fingerprint is not known until the certificate exists, and the
-  # certificate names the builder id, so the row is created with a placeholder
-  # fingerprint and rotated in the same transaction.
+  # The certificate names the builder id, so the row starts with a placeholder
+  # fingerprint and is rotated in the same transaction.
   defp create_builder(name, attrs) do
     now = DateTime.utc_now()
 
@@ -228,9 +225,8 @@ defmodule Portal.Builders do
     end
   end
 
-  # Every live row of the builder, not just the one matching the caller's
-  # struct: two renewals racing on the same stale struct would otherwise leave
-  # the loser's certificate unsuperseded, and valid, for good.
+  # Every live row, not just the caller's: two racing renewals would otherwise
+  # leave the loser's certificate valid for good.
   defp supersede_current(builder) do
     BuilderCertificate
     |> Ash.Query.filter(builder_id == ^builder.id and is_nil(superseded_at))
@@ -360,17 +356,11 @@ defmodule Portal.Builders do
            }}
           | {:error, term()}
   def revoke(%Builder{} = builder) do
-    # The status is committed on its own and first, so the builder is shut out
-    # even if what follows fails. The rest is one transaction: if any run
-    # revoke or the rebuild enqueue fails, nothing of it sticks and a retry
-    # still finds the runs open and their packages to rebuild. The package
-    # names come from the runs revoked here, not from an earlier preview, so a
-    # run ingested in between is rebuilt too.
+    # The status commits first so the builder is shut out even if the rest
+    # fails; the rest is one transaction, so a retry finds the runs still open.
     with {:ok, builder} <- mark_revoked(builder),
          {:ok, result} <- Repo.transaction(fn -> revoke_in_transaction(builder) end) do
-      # Once committed: the failed leases' upload dirs hold nothing anyone
-      # will ingest, and the requeued leases are there for the other
-      # builders' polls to find (a wake-up before the commit finds nothing).
+      # After commit: a wake-up before the commit would find nothing.
       {failed_ids, result} = Map.pop(result, :failed_lease_ids)
       {requeued_ids, result} = Map.pop(result, :requeued_lease_ids)
       Enum.each(failed_ids, &Portal.Builders.Upload.cleanup/1)
@@ -410,9 +400,8 @@ defmodule Portal.Builders do
   defp mark_revoked(%Builder{status: :revoked} = builder), do: {:ok, builder}
   defp mark_revoked(builder), do: update(builder, :revoke, %{})
 
-  # Pinned builds (`Portal.Catalog.PinnedBuild`) the builder made are no
-  # runs, and are revoked with its runs. A firmware judge refusal among them
-  # still stands (`Portal.Precompiled.RefusalScope.pinned_standing/1`).
+  # Pinned builds are not runs, so revoke them too. A firmware judge refusal
+  # among them still stands (`RefusalScope.pinned_standing/1`).
   defp revoke_pinned_builds!(%Builder{id: id}) do
     Repo.query!(
       """
@@ -425,8 +414,7 @@ defmodule Portal.Builders do
     )
   end
 
-  # A firmware judge refusal in a revoked run still stands while its builder
-  # is revoked (`Portal.Precompiled.RefusalScope.run_standing/1`).
+  # A firmware judge refusal in a revoked run still stands (`RefusalScope.run_standing/1`).
   defp revoke_run!(run) do
     case run |> Ash.Changeset.for_update(:revoke, %{}) |> Ash.update(domain: Portal.Catalog) do
       {:ok, _} -> :ok
@@ -436,17 +424,10 @@ defmodule Portal.Builders do
 
   defp package_names(runs), do: runs |> Enum.map(& &1.package.name) |> Enum.uniq() |> Enum.sort()
 
-  # The revoked builder's in-flight leases go back to the queue while another
-  # enrolled builder can take them. With none left a requeued lease would wait
-  # forever and its open request block every later `create_once/1` for its
-  # package, so they fail instead (their requests errored), together with
-  # every lease still `queued` ("no enrolled builder"), and their packages
-  # join the local rebuild. Either way its `done` leases whose ingest has not
-  # committed a run yet fail too: `Portal.Workers.Ingest` would drop that
-  # upload as a revoked builder's, so the package goes to the local rebuild
-  # now rather than being left errored. Answers `{failed, requeued_ids}`:
-  # the failed ones as `{id, package, scan_request_id}`, the requeued ones
-  # by id for the caller to broadcast once the transaction commits.
+  # In-flight leases requeue while another enrolled builder exists. With none
+  # left a requeued lease would wait forever and block `create_once/1` for its
+  # package, so they fail and the packages rebuild locally. `done` leases not
+  # yet ingested fail too: ingest drops a revoked builder's upload.
   defp settle_leases(builder) do
     done = fail_done_without_run(builder)
 
@@ -474,8 +455,6 @@ defmodule Portal.Builders do
     |> Ash.exists?(domain: __MODULE__)
   end
 
-  # The revoked builder's in-flight leases, and every lease still queued:
-  # with no enrolled builder left nothing would ever claim those either.
   defp fail_leases(builder) do
     held =
       fail_where(
@@ -509,9 +488,6 @@ defmodule Portal.Builders do
     failed
   end
 
-  # Answers the requeued ids; the caller wakes the other builders' long
-  # polls with them after the commit, as `Leases.enqueue/1` does, rather than
-  # leaving the leases for their next 25 s poll.
   defp requeue_leases(builder) do
     {_, ids} =
       Repo.update_all(

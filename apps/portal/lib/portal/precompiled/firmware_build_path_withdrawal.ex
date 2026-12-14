@@ -1,65 +1,34 @@
 defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
   @moduledoc """
   Counts, then withdraws, served firmware results whose beams hold the
-  builder's build tree, from before the worker judged firmware builds by the
-  baked build path rule (`NccWorker.FirmwareBuildRoot`). A beam that keeps
-  `/work/proj/deps_<target>/<dep>/lib` (xla's `checksum_path/0`,
-  `Path.expand("../checksum.txt", __DIR__)`) points at a tree that exists
-  only on the builder. Nothing runs this on its own: no job and no schedule
-  calls it. The operator counts, reads the list, and acts.
+  builder's build tree (e.g. `Path.expand("../checksum.txt", __DIR__)`), built
+  before the worker judged firmware builds by the baked build path rule
+  (`NccWorker.FirmwareBuildRoot`). Such a path exists only on the builder.
+  Operator-run only: no job or schedule calls it.
 
-  ## What is withdrawn
-
-  A served firmware result (a passing target other than `host` and
-  `pure_elixir`, with files, not withdrawn) is a candidate when its package
-  version has an unrevoked, traced toolchain build (any toolchain or
-  optional-dependency variant, the default config variant) refused as `bakes the build path: ` at
+  A served firmware result is a candidate when its version has an unrevoked,
+  traced default-config toolchain build refused as `bakes the build path: ` at
   `Compatibility.Portability.withdrawal_judge_revision/0` or later, and no
-  unrevoked passing build of the version (same variants and config) finished
-  after it: a refusal a later judge overturned is no evidence. That
-  refusal is the host judge's R2 verdict on the same source, the rule the
-  worker now applies to firmware builds too. The portal cannot rerun that
-  rule (it needs the build's source tree), so it confirms on the result's
-  own files instead: a candidate is withdrawn only when one of its `ebin`
-  files (its own build's and every published variant's) holds a builder root
-  (`roots/0`) in a beam's string, atom or literal table (a compressed
-  literal table and a gzipped beam are inflated, at most 64 MiB) or anywhere
-  in a `.app`. The metadata chunks (`CInf`, `Dbgi`, `Docs`, `Line`) and the
-  attribute chunk (`@external_resource`) are not read.
+  passing build of the version finished after it (a later judge overturned it).
+  The portal cannot rerun the rule (it needs the source tree), so it confirms on
+  the result's own `ebin` files: withdrawn only when a beam's string, atom or
+  literal table, or a `.app`, holds a builder root (`roots/0`). Metadata and
+  attribute chunks are not read. `clean` and `unreadable` candidates are listed for a hand
+  check, never withdrawn. Every result, carried copies included, is judged on
+  its own files. Pinned builds are never candidates: they were all built after
+  the worker rule.
 
-  A candidate whose files hold no root is listed as `clean`, and one with a
-  blob this host lacks or cannot read as `unreadable`; neither is withdrawn,
-  both are for a hand check.
+  Safety:
 
-  Each result is judged on its own files, so every older run's result and
-  every carried copy (`carried_from_run_id`) that serves the same files is a
-  candidate of its own. A blob is read once per call.
+    * it counts unless given `dry_run: false`;
+    * one call reads at most `max_bytes:` of blobs (the first result always
+      whole) and withdraws at most `limit:`; follow `next:` with `after:`;
+    * idempotent: a result withdrawn some other way keeps its `unpublished_at`;
+    * one call's withdrawals share one `unpublished_at` and the reason
+      `SystemResult.baked_build_path/0`; `undo/1` puts back exactly those,
+      never another tool's.
 
-  ## Pinned builds
-
-  Pinned builds (`Portal.Catalog.PinnedBuild`) are never candidates: phase 1
-  builds only `pure_elixir` ones, judged by the trace, and a firmware pinned
-  build (phase 2) is built after the worker judges firmware builds by the
-  baked build path rule, so it is never one this rule did not judge.
-
-  ## Safety
-
-    * `withdraw/1` counts unless given `dry_run: false`;
-    * one call reads at most `max_bytes:` of blobs (default 64 MiB; the first
-      result of a call is always read whole) and withdraws at most `limit:`
-      results (default 100); it returns `next:`, the last result it judged,
-      for the next call's `after:` (`nil` once the candidates ran out);
-    * it is idempotent: a withdrawn result is no longer a candidate, and one
-      withdrawn some other way keeps its own `unpublished_at`;
-    * every result one call withdraws carries the same `unpublished_at`
-      (`withdrawn_at`, listed by `withdrawals/0`) and `unpublished_reason`
-      `SystemResult.baked_build_path/0`; `undo/1` puts back exactly the
-      results with that timestamp and reason, never another tool's.
-
-  A firmware run made after the worker rule shipped withholds such a build at
-  the source: its result has no files and is never a candidate.
-
-  ## Operator commands (web host)
+  Operator commands (web host):
 
       bin/portal rpc 'Portal.Precompiled.FirmwareBuildPathWithdrawal.withdraw() |> IO.inspect(limit: :infinity)'
       bin/portal rpc 'Portal.Precompiled.FirmwareBuildPathWithdrawal.withdraw(after: "<next>") |> IO.inspect(limit: :infinity)'
@@ -87,17 +56,8 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
   @roots ["/work/proj/", "/home/nerves/"]
   @chunks ~w(StrT AtU8 Atom LitT)
 
-  # `$1` the cursor (a result id, null: from the start), `$2` the page size.
-  # Driven from the refusals (few) through the run and result indexes, so a
-  # page never walks `catalog_system_results` (the largest table) in id
-  # order looking for candidates.
-  # `t` is the version's refusal, the newest first, in the default config
-  # variant and a `with`/`without` build: a firmware build is made in the
-  # default config with at most the package's own optional deps, so a named
-  # config variant's or a world variant's verdict says nothing about it (and
-  # a variant this release does not know is not its to read). A refusal
-  # that an unrevoked passing build of the version finished after is
-  # superseded (a newer judge published it) and is no evidence.
+  # Driven from the few refusals, so a page never walks `catalog_system_results` in id order.
+  # Only default config and `with`/`without` variants: the shape a firmware build is made in.
   @candidates_sql """
   WITH ref AS MATERIALIZED (
     SELECT DISTINCT ON (t.package_id, t.version)
@@ -154,10 +114,7 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
   ORDER BY s.unpublished_at
   """
 
-  # Returns each restored result's id and its package version, which
-  # `undo/1` hands to `FirmwareRefusal` before it counts what serves again.
-  # A result that carries other holds (`Portal.Precompiled.Holds`) keeps
-  # them: the newest becomes its withdrawal, and it stays out.
+  # A result with other holds keeps them: the newest becomes its withdrawal.
   @undo_sql """
   WITH hit AS (
     SELECT s.id,
@@ -322,8 +279,6 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
     end
   end
 
-  # One page of candidates at a time, in id order, until the budget, the
-  # limit or the candidates run out.
   defp scan(cursor, limit, max_bytes) do
     state = %{
       confirmed: [],
@@ -393,7 +348,6 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
     end
   end
 
-  # A blob's verdict, read at most once per call.
   defp blob(%{"sha256" => sha}, state) when is_binary(sha) do
     case Map.fetch(state.cache, sha) do
       {:ok, verdict} ->
@@ -486,7 +440,6 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
     {:withdrawn, count, Map.put(report, :withdrawn_at, to_utc(at))}
   end
 
-  # The IFF chunks this module reads, each once.
   defp chunks(<<>>, acc), do: {:ok, acc}
 
   defp chunks(<<id::binary-size(4), len::32, data::binary-size(len), rest::binary>>, acc) do
@@ -501,8 +454,7 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
 
   defp chunks(_rest, _acc), do: {:error, "truncated beam"}
 
-  # `LitT`: the inflated size, then the table, zlib-compressed unless the
-  # size is 0 (OTP 28 writes it uncompressed).
+  # Size 0 means uncompressed (OTP 28 writes it so).
   defp chunk_data("LitT", <<0::32, table::binary>>), do: {:ok, table}
 
   defp chunk_data("LitT", <<size::32, compressed::binary>>) when size <= @max_blob,

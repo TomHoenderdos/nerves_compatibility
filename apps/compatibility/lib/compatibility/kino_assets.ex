@@ -1,7 +1,7 @@
 defmodule Compatibility.KinoAssets do
   @moduledoc """
   The content proof of one Kino.JS asset archive a package's compile wrote
-  into kino's build `priv` (foreign priv spec, section 3.4), shared by the
+  into kino's build `priv`, shared by the
   worker's judge (`NccWorker.Portability.ForeignPriv`) and the portal's
   ingest (`Portal.Catalog.ToolchainForeignPriv`).
 
@@ -114,8 +114,6 @@ defmodule Compatibility.KinoAssets do
 
   def exports_assets_info(_beam), do: :error
 
-  # Each chunk once, filling the file exactly (each padded to 4 bytes but
-  # the last, which may end the file unpadded).
   defp beam_chunks(<<>>, acc), do: {:ok, acc}
 
   defp beam_chunks(<<id::binary-size(4), len::32, data::binary-size(len), rest::binary>>, acc) do
@@ -138,9 +136,7 @@ defmodule Compatibility.KinoAssets do
 
   defp beam_chunks(_bytes, _acc), do: :error
 
-  # A negative count is OTP 28's table, each length a compact-term `u`: one
-  # byte below 16, two below 2048, which covers every atom (at most 255
-  # characters, so 1020 bytes). A positive count, one length byte each.
+  # A negative count is OTP 28's table: compact-term lengths, at most two bytes.
   defp atom_table(<<count::signed-32, rest::binary>>) when count < 0,
     do: read_atoms(rest, -count, &compact_length/1, [])
 
@@ -167,7 +163,6 @@ defmodule Compatibility.KinoAssets do
 
   defp compact_length(_bytes), do: :error
 
-  # `{name, arity}` per export; an atom index outside the table is no beam.
   defp export_table(<<count::32, rest::binary>>, atoms) when byte_size(rest) == count * 12 do
     exports =
       for <<index::32, arity::32, _label::32 <- rest>> do
@@ -297,9 +292,6 @@ defmodule Compatibility.KinoAssets do
   defp gunzip(<<0x1F, 0x8B, 8, _flags, _rest::binary>>), do: {:error, "gzip header has flags set"}
   defp gunzip(_bytes), do: {:error, "not a gzip file"}
 
-  # A raw deflate stream, at most `ForeignPriv.max_inflated/0` out:
-  # `{:ok, bytes}` when it ends, `{:error, :not_ended}` when the input runs
-  # out first (as `NccWorker.Portability.TarTimes` reads one).
   defp inflate(stream, want_bytes?) do
     z = :zlib.open()
 
@@ -427,8 +419,6 @@ defmodule Compatibility.KinoAssets do
 
   defp zero?(bin), do: bin == :binary.copy(<<0>>, byte_size(bin))
 
-  # The regular files under `assets_path/` in the tarball's contents, as
-  # `{path below assets_path, bytes}` sorted by path, without dotfiles.
   defp package_assets(tarball, assets_path) do
     prefix = assets_path <> "/"
 

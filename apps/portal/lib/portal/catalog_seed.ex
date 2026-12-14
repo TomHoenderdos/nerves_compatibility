@@ -1,48 +1,22 @@
 defmodule Portal.CatalogSeed do
   @moduledoc """
   Queues a build for every hex.pm package the catalogue has never tested.
+  `Portal.Workers.UpdateCheck` only rechecks known packages and
+  `Portal.UpstreamBackfill` seeds from the upstream list; neither covers the
+  rest of the registry.
 
-  `Portal.Workers.UpdateCheck` deliberately only looks at packages we already
-  have -- a registry package we have never built is not stale, it is absent --
-  and `Portal.UpstreamBackfill` seeds from the upstream site's list, which is
-  roughly 2,850 names. Neither closes the gap against the registry itself, which
-  is where the other ~19,700 packages are. This does.
+  Decisions:
 
-  ## Why the registry and not the hex.pm API
-
-  `Portal.HexRegistry.snapshot/1` is two signed CDN requests for all 22,000-odd
-  packages. Asking the API for a package list instead would be thousands of
-  requests against a service we are a guest on, to answer a question the
-  registry already answers in one.
-
-  The registry carries `latest_version`, but this does not use it. Resolving the
-  version is `Portal.ScanRequests.create_once/1`'s job, and duplicating that
-  decision here would mean two places that can disagree about what "latest"
-  means -- retired releases in particular.
-
-  ## Pacing
-
-  Each name becomes its own `Portal.Workers.Backfill` job, staggered one per
-  second. That is not politeness about the insert -- it is that every one of
-  those jobs asks hex.pm to resolve a version, and twenty thousand of those in
-  a burst is an outage we would be causing. One per second also means the sweep
-  survives a restart with nothing lost: jobs already inserted keep their
-  schedule, and re-running skips them.
-
-  ## Idempotence
-
-  Safe to re-run. `Backfill` is unique per package per day, `create_once/1` is
-  idempotent against an open request, and `Portal.Workers.Build` is unique on
-  package/version/image. A second pass on the same day is a no-op; a pass
-  tomorrow re-checks only what is still missing, because the diff is recomputed
-  against the catalogue each time.
-
-  ## Priority
-
-  Jobs carry `source: catalog_seed`, the lowest priority band. This matters more
-  than it looks: seeding inserts tens of thousands of rows, and anything sharing
-  its priority would tie and lose on insertion order for weeks. `Portal.ScanRequests`
-  documents the split.
+    * The package list comes from `Portal.HexRegistry.snapshot/1` (two signed
+      CDN requests), not thousands of hex.pm API calls.
+    * The registry's `latest_version` is ignored: `Portal.ScanRequests.create_once/1`
+      alone decides what "latest" means (retired releases).
+    * One `Portal.Workers.Backfill` job per name, one per second, because each
+      asks hex.pm to resolve a version and a burst would be an outage we cause.
+    * Safe to re-run: `Backfill`, `create_once/1` and `Portal.Workers.Build` are
+      all unique, and the diff is recomputed each time.
+    * Jobs carry `source: catalog_seed`, the lowest priority band, so tens of
+      thousands of rows never crowd out other work (`Portal.ScanRequests`).
   """
 
   require Logger
@@ -100,16 +74,13 @@ defmodule Portal.CatalogSeed do
     end
   end
 
-  # One query, two columns wide, against a table of a few thousand rows. Reading
-  # it through Ash would load every attribute including the ones that hold build
-  # output, to answer a question about names.
+  # Through Ash this would load every attribute, build output included.
   defp known_names do
     %{rows: rows} = Portal.Repo.query!("SELECT name FROM catalog_packages")
     MapSet.new(rows, fn [name] -> name end)
   end
 
-  # Resolved at runtime, not compile time, matching `Portal.Workers.UpdateCheck`:
-  # the tests swap it with `Application.put_env/3`.
+  # Runtime lookup: tests swap it with `Application.put_env/3`.
   defp registry, do: Application.get_env(:portal, :hex_registry_source, Portal.HexRegistry)
 
   defp maybe_limit(names, nil), do: names
@@ -127,10 +98,7 @@ defmodule Portal.CatalogSeed do
         )
 
       case Oban.insert(job) do
-        # Oban answers a uniqueness collision with `{:ok, job}`, not an error.
-        # Counting it would report a re-run as having queued twenty thousand
-        # packages it actually skipped, and that number is the whole point of
-        # the report.
+        # A uniqueness collision is `{:ok, job}`; counting it would misreport a re-run.
         {:ok, %Oban.Job{conflict?: true}} ->
           acc
 

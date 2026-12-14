@@ -1,9 +1,7 @@
 defmodule NccWorker.JsonWriter do
   @moduledoc """
-  Writes worker results to JSON files atomically.
-
-  Uses atomic write (write to temp file, then rename) to ensure
-  partial results are never visible.
+  Writes `result.json` atomically (temp file, then rename), so a partial result is
+  never visible.
   """
 
   @doc """
@@ -20,22 +18,19 @@ defmodule NccWorker.JsonWriter do
     - {:error, reason} - Write failed
   """
   @spec write_result(String.t(), map()) :: :ok | {:error, term()}
-  # The runner supplies output_dir as its container mount; result.json and its temp name are fixed.
+  # output_dir is the container's output mount; the file names are fixed.
   # sobelow_skip ["Traversal.FileModule"]
   def write_result(output_dir, result) do
     result_file = Path.join(output_dir, "result.json")
     temp_file = "#{result_file}.tmp"
 
-    # Convert result to JSON
     json_content =
       result
       |> convert_result_for_json()
       |> JSON.encode_to_iodata!()
 
-    # Write to temp file
     case File.write(temp_file, json_content) do
       :ok ->
-        # Atomic rename
         case File.rename(temp_file, result_file) do
           :ok -> :ok
           {:error, reason} -> {:error, {:rename_failed, reason}}
@@ -64,32 +59,8 @@ defmodule NccWorker.JsonWriter do
       scope: Map.get(result, :scope, "full")
     }
 
-    # Each absent rather than null when the result has none: `deps_lock`,
-    # `package_checksum` and `declared` when the worker could not read the
-    # lock (the way a run from an image before lock recording looks too,
-    # and, for `declared`, one from before it was recorded), `optional_deps` for
-    # argus-only runs, which publish nothing, `toolchain_build` and
-    # `requested_toolchain` for every run but a toolchain one
-    # (`NccWorker.Worker.toolchain_build/5`), `deterministic_build` for every
-    # run but a toolchain one asked for it (`NccWorker.Deterministic`),
-    # `host_native_build` for every
-    # run but a host-native one (`NccWorker.HostNative`; its archives' local
-    # paths, `host_native_archives`, are never written), `nerves_cache` for a run with
-    # no Nerves cache misses or locked Nerves packages
-    # (`NccWorker.NervesCache.report/2`), `hex_cache` for a run that neither
-    # downloaded a Hex tarball nor used a cached one
-    # (`NccWorker.HexCache.report/2`), `warm` for every run but a warm
-    # one (`NccWorker.WarmNerves`), `system_abi` for every run but a
-    # system_abi one (`NccWorker.SystemAbiRun`), `egress_probe` for every run that was
-    # not asked to probe (`NccWorker.EgressProbe`), `process_sweep` for a
-    # result that never went through `NccWorker.ProcessSweep.enforce_and_report/2`,
-    # `requested_optional_deps` for a run whose input made no optional-deps
-    # request (`NccWorker.Worker.put_requested_optional_deps/2`),
-    # `firmware_world` for a run that did not run the firmware world
-    # sub-pass (`NccWorker.WorldTargets`),
-    # `host_portability` for every run whose selection was not `pure_elixir`
-    # (`NccWorker.Worker.pure_elixir_result/3`), and `resources` for a result
-    # that did not come from `NccWorker.Worker.run/1` (`NccWorker.Resources`).
+    # Optional keys are absent rather than null when the run has none; the module that
+    # sets each one says when (see `apps/ncc_worker/README.md`).
     json =
       [
         :deps_lock,
@@ -114,9 +85,7 @@ defmodule NccWorker.JsonWriter do
       ]
       |> Enum.reduce(json, &put_present(&2, &1, Map.get(result, &1)))
 
-    # Candidates for the host to promote into the shared build cache, one per
-    # stored build of the package under test. Absent when there are none, the
-    # way a run with the cache off looks.
+    # Absent when there are none, as with the cache off.
     candidates =
       result.systems
       |> Enum.flat_map(fn {_name, sys} -> Map.get(sys, :cache_candidates, []) end)
@@ -131,29 +100,8 @@ defmodule NccWorker.JsonWriter do
   defp put_present(json, _key, nil), do: json
   defp put_present(json, key, value), do: Map.put(json, key, value)
 
-  # `deps_lock` and `optional_deps` are absent rather than null on a system
-  # the firmware pass did not touch (`NccWorker.OptionalDepsTargets`):
-  # `optional_deps` is only on a system that was passing when the pass ran,
-  # `deps_lock` only on one that kept the optional dependencies, whose files
-  # were built against that lock rather than the run's. `compile_env_rule`
-  # only on a `pure_elixir` result whose files are published with the trace's
-  # config reads. `compile_inputs` only on a published `pure_elixir` result
-  # and on a firmware target whose compile inputs its trace recorded
-  # (`NccWorker.FirmwareInputs`).
-  # `toolchain`, `otp_full` and `system_libs` only on a passing
-  # firmware target whose release they could be read for
-  # (`NccWorker.SystemAbi`), `system_libs` only for a release the portal
-  # did not already know. `published_variants` only on a target that kept
-  # the optional dependencies and also publishes its first build
-  # (`NccWorker.OptionalDepsTargets`). `build_root` only on a passing
-  # firmware target whose files the baked build path rule judged
-  # (`NccWorker.FirmwareBuildRoot`). `deterministic_build` only on a passing
-  # firmware target that publishes its own build in a run asked for
-  # siblings (`NccWorker.FirmwareDeterministic`). `rebar3_plugins` only on a
-  # passing firmware target whose deps dir was read
-  # (`NccWorker.FirmwarePlugins`), `[]` when it installed none.
-  # `firmware_judge` only on a passing firmware target that published files
-  # when the judge ran (`NccWorker.FirmwareInputs`).
+  # Optional per-system keys are absent rather than null when the module that sets each
+  # one did not touch the system.
   @spec convert_system_result(map()) :: map()
   defp convert_system_result(system_result) do
     [

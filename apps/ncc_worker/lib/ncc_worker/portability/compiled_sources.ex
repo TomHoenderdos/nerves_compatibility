@@ -1,29 +1,21 @@
 defmodule NccWorker.Portability.CompiledSources do
   @moduledoc """
-  Judge revision 37 (S23 review B1): the Elixir sources Mix compiled for a
-  closure dependency, from the manifest its Elixir compiler wrote,
-  `<build>/.mix/compile.elixir` (`Mix.Compilers.Elixir`): an 11-element
-  tuple `{manifest_vsn, modules, sources, ...}` whose `sources` map is
-  keyed by each compiled file's path relative to the dependency (`"lib/a.ex"`),
-  each value a `source` record. Elixir 1.19.2 and later write manifest 29
-  in that shape and 1.20 writes 35; 1.19.0 and 1.19.1 write manifest 28 as
-  10 elements (no `cwd`), which reads as `:error`, so no read is marked
-  there (fail closed). The builders run 1.19.3 and 1.20.3.
+  The Elixir sources Mix compiled for a closure dependency, read from
+  `<build>/.mix/compile.elixir`: an 11-element tuple whose `sources` map is
+  keyed by each file's path relative to the dependency (`"lib/a.ex"`).
 
-  `NccWorker.Portability.Events` also requires the file in the set the
-  trace saw Mix's compiler handed (`Context`'s `elixir_compiled`, review
-  round 2), so a manifest rewritten after the compile adds nothing.
+  Elixir 1.19.2+ (manifest 29) and 1.20 (35) use that shape. 1.19.0 and 1.19.1
+  write 10 elements, which reads as `:error`, so nothing is marked (fail closed).
 
-  The traced compile compiles each dependency with
-  `Mix.Tasks.Deps.Compile.compile_single(dep, true, _)`, which removes the
-  dependency's build dir first, so the manifest names exactly the files that
-  window compiled. A module-body frame naming any other file (a tarball
-  member Mix never compiles, `priv/forged.ex`) can only come from code that
-  compiled under another `Env.file`, whose own read is then not in the trace.
+  The traced compile removes each dependency's build dir first, so the
+  manifest names exactly the files that window compiled. A module-body frame
+  naming any other file can only come from code compiled under another
+  `Env.file`. `NccWorker.Portability.Events` also requires the file in the set
+  the trace saw handed to Mix's compiler, so a manifest rewritten later adds
+  nothing.
 
-  Read with `NccWorker.Portability.Etf` (no atoms are made), from a regular
-  file at its real path, at most 16 MiB. Anything else is `:error`. Never
-  raises.
+  Read with `NccWorker.Portability.Etf` (no atoms made), from a regular file at
+  its real path, at most 16 MiB. Anything else is `:error`. Never raises.
   """
 
   alias NccWorker.Portability.{Context, Etf}
@@ -54,7 +46,7 @@ defmodule NccWorker.Portability.CompiledSources do
 
   def read(_build), do: :error
 
-  # The manifest Mix wrote into the dependency's own build dir.
+  # Path is the manifest Mix wrote into the dependency's own build dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp bounded(path) do
     case File.lstat(path) do

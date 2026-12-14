@@ -130,11 +130,9 @@ defmodule Portal.ArtifactStore do
     end
   end
 
-  # Staging lives on the store filesystem, so publication is one atomic rename
-  # even when worker scratch is on another device. Concurrent readers never see
-  # a partial copy, and concurrent publishers can only publish verified bytes.
-  # Both paths are constructed from the configured store and a validated digest;
-  # source_path was checked by put_blob/2 after the worker container stopped.
+  # Staging on the store filesystem makes publication one atomic rename, so
+  # readers never see a partial copy. Paths come from the store and a validated
+  # digest; put_blob/2 checked source_path.
   # sobelow_skip ["Traversal.FileModule"]
   defp publish(sha256, source_path, dest) do
     suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)

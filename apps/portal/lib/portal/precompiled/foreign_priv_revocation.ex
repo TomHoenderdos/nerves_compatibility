@@ -1,32 +1,24 @@
 defmodule Portal.Precompiled.ForeignPrivRevocation do
   @moduledoc """
-  The lever for foreign priv builds (foreign priv spec 4.4, item 3): revokes
-  every counted foreign build, toolchain, pinned or deterministic sibling,
-  of a package (and version), of a reviewed rule (`rule:`, or `js_sha256:`
-  for "a review was wrong": every build whose kino `lib/kino/js.ex` was that
-  one, mapped to the rules that reviewed it), or all of them. A build counts
-  only while its list is its own run's (`foreign_priv_run_id = run_id`,
-  `Portal.Precompiled.ForeignPriv.counted/1`) and not empty.
+  The operator lever for foreign priv builds: revokes every counted foreign
+  build (toolchain, pinned or deterministic sibling) of a package and
+  version, of a reviewed rule (`rule:`, or `js_sha256:` when a review was
+  wrong: every rule that reviewed that kino `lib/kino/js.ex`), or all of
+  them. A build counts only while its non-empty list is its own run's
+  (`Portal.Precompiled.ForeignPriv.counted/1`). Nothing runs it on its own.
 
-  Counts first: `dry_run: true` is the default and writes nothing, and its
-  listing is cut at `limit:` (50). Acting needs a filter. A revoked build
-  gets `revoked_at` and `revoked_reason` (`reason/0`): it leaves the
-  manifest at the next batch with its files, and a toolchain or pinned
-  build takes its sibling with it (`Portal.Deterministic`). `undo/1` puts
-  back exactly one act's rows. Nothing runs it on its own.
+  `dry_run: true` is the default and writes nothing; its listing is cut at
+  `limit:` (50). Acting needs a filter. A revoked build leaves the manifest
+  at the next batch, and a toolchain or pinned build takes its sibling with
+  it (`Portal.Deterministic`). `undo/1` puts back exactly one act's rows.
 
-  A toolchain build revoked with `ToolchainBuild.probe_revocation/0` at or
-  before its cutover is one a passing rebuild that records probe inputs
-  un-revokes (`Portal.Catalog.Ingestion`), which proves the probe cause
-  gone, not this one. So an act also takes such a toolchain build when it
-  matches and restamps it: its reason becomes `reason/0` and its
-  `revoked_at` stays the probe revocation's, so `undo/1`, which matches the
-  act's own timestamp, never serves a build that revocation took. Listed
-  rows carry `restamp: true` for these, so a dry run counts them apart, and
-  `undo/1` never puts a restamp back. An act lists exactly the rows it
-  wrote: one a recorded rebuild un-revoked after the act read it is revoked
-  at the act's timestamp, and one another writer revoked meanwhile is left
-  out.
+  A toolchain build revoked by `ToolchainBuild.probe_revocation/0` at or
+  before its cutover would be un-revoked by a passing rebuild that records
+  probe inputs, which proves only the probe cause gone. So an act restamps
+  such a build: its reason becomes `reason/0` but its `revoked_at` stays,
+  so `undo/1` (which matches the act's timestamp) never serves it. Listed
+  rows carry `restamp: true` for these. An act lists exactly the rows it
+  wrote.
   """
 
   import Ecto.Query
@@ -128,12 +120,8 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
   end
 
   @doc false
-  # Writes a listing's rows at `at` and returns those it changed, so an act
-  # lists exactly what it wrote. The rows are read before they are written
-  # (`rows/1` takes no lock), so each UPDATE checks its row again: a fresh
-  # row another writer revoked meanwhile is left alone, and a restamp also
-  # takes a row a recorded rebuild's ingest un-revoked meanwhile (S18), which
-  # it revokes at `at` (S18 re-review 2, S1).
+  # `rows/1` takes no lock, so each UPDATE checks its row again: a row another
+  # writer revoked meanwhile is left alone, one a rebuild un-revoked is revoked.
   def take(rows, at) do
     {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
 
@@ -167,9 +155,6 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     written
   end
 
-  # A toolchain build the probe revocation took keeps its `revoked_at`
-  # (moduledoc); one a recorded rebuild un-revoked since the read is revoked
-  # at `at`.
   defp restamp([], _at), do: []
 
   defp restamp(ids, at) do
@@ -227,8 +212,6 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
     |> where_rules(rules)
   end
 
-  # An unrevoked build, or a toolchain build the probe revocation took
-  # (moduledoc).
   defp where_takeable(query, "catalog_toolchain_builds") do
     probe = ToolchainBuild.probe_revocation()
 
@@ -242,9 +225,8 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
 
   defp where_takeable(query, _table), do: where(query, [build: t], is_nil(t.revoked_at))
 
-  # Every config variant (`config_variant`) of a foreign build is revoked
-  # alike: each is its own build with its own archives. The listing names it
-  # so a dry run shows which; a sibling has none of its own.
+  # Every config variant is its own build with its own archives, so each is
+  # revoked and listed.
   defp select_config_variant(query, "catalog_deterministic_builds"),
     do: select_merge(query, %{config_variant: type(^nil, :string)})
 
@@ -260,7 +242,6 @@ defmodule Portal.Precompiled.ForeignPrivRevocation do
   defp where_rules(query, nil), do: query
   defp where_rules(query, rules), do: where(query, [build: t], t.foreign_priv_rule in ^rules)
 
-  # A rule id, or every rule whose reviewed `lib/kino/js.ex` has the sha.
   defp rule_ids(opts) do
     case {opts[:rule], opts[:js_sha256]} do
       {nil, nil} ->

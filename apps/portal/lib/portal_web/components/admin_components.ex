@@ -12,8 +12,7 @@ defmodule PortalWeb.AdminComponents do
   alias Phoenix.LiveView.JS
   alias PortalWeb.Layouts
 
-  # The rail's groups, in order (DESIGN_SYSTEM.md section 9). Oban Web
-  # stays its own app in its own look, so its tab only links out.
+  # Oban Web keeps its own look, so its tab only links out.
   @admin_groups [
     {"Builds",
      [
@@ -86,9 +85,6 @@ defmodule PortalWeb.AdminComponents do
     """
   end
 
-  # The rail: one link per admin section in four labelled groups, `section`
-  # marked current (`aria-current="page"`, `.is-on`). Only `admin_layout/1`
-  # renders it.
   attr :section, :atom, required: true
   attr :counts, :map, default: %{}
 
@@ -102,9 +98,7 @@ defmodule PortalWeb.AdminComponents do
     """
   end
 
-  # Under 960px the rail is hidden and this menu, above the content, holds
-  # the same links. `open` is the visitor's: a LiveView patch must not
-  # close it.
+  # `open` is the visitor's: a LiveView patch must not close it.
   attr :section, :atom, required: true
   attr :counts, :map, required: true
 

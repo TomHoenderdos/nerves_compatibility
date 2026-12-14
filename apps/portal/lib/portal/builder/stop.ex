@@ -3,28 +3,18 @@ defmodule Portal.Builder.Stop do
   Stops a build container that outlived `Portal.Builder`'s wall clock, off
   the build's own process.
 
-  A gVisor sandbox can wedge so that docker cannot stop it: `docker kill`,
-  `docker stop` and `runsc kill` all block on it, and only SIGKILL of its
-  `runsc-sandbox` and `runsc-gofer` processes ends it. `Portal.Builder`
-  therefore returns from a timed-out build at once and hands the container
-  to `start/1`, which runs in a supervised task, every docker call under
-  its own deadline (`Portal.Builder.Cmd`):
+  A wedged gVisor sandbox can block `docker kill`, `docker stop` and `runsc kill`,
+  so `Portal.Builder` returns from a timed-out build at once and hands the
+  container to `start/1`. In a supervised task, each docker call under its own
+  deadline (`Portal.Builder.Cmd`), it finds the container's id by exact name
+  (`docker ps` answers even while a kill hangs), runs `docker kill` and waits.
 
-    1. find the running container's full id by its exact name (`docker
-       ps`, which answers from the daemon's lock-free view even while a
-       kill of the container hangs); nothing running means nothing to do
-    2. `docker kill <id>`, then wait for it to stop running
+  The portal cannot signal root's runsc processes. A container still running is
+  logged and left to the host's build reaper (`ops/build-reaper.sh`), which
+  `ops/builder-deploy.sh` requires. `Portal.Workers.Sweep` reports what the
+  reaper missed (`overdue/2`).
 
-  The portal cannot signal root's runsc processes. A container that is
-  still running after that is logged as an error and left to the builder
-  host's build reaper (`ops/build-reaper.sh`, a root timer), which kills
-  the scope cgroup of any build container active for five minutes past the
-  ceiling; `ops/builder-deploy.sh` refuses a builder without it.
-  `Portal.Workers.Sweep` reports a container the reaper missed
-  (`overdue/2`).
-
-  Every outcome is logged and emitted as `[:portal, :builder,
-  :container_stop]` (`%{duration_ms}`, `%{container, outcome}`).
+  Every outcome is logged and emitted as `[:portal, :builder, :container_stop]`.
   """
 
   require Logger
@@ -36,7 +26,6 @@ defmodule Portal.Builder.Stop do
     poll_ms: 2_000
   ]
 
-  # The `Portal.Builder` config key of each option.
   @config_keys [
     kill_timeout_ms: :stop_kill_timeout_ms,
     cmd_timeout_ms: :stop_cmd_timeout_ms,
@@ -112,7 +101,6 @@ defmodule Portal.Builder.Stop do
     if stopped?(container, id, opts), do: :killed, else: :still_running
   end
 
-  # Polls until `id` no longer runs under `container`, for at most `:wait_ms`.
   defp stopped?(container, id, opts) do
     deadline = System.monotonic_time(:millisecond) + opts[:wait_ms]
     poll_stopped(container, id, opts, deadline)
@@ -137,9 +125,7 @@ defmodule Portal.Builder.Stop do
   end
 
   @doc false
-  # The full id of the running container named exactly `container`, nil
-  # when none runs, `:error` when docker cannot say. docker's name filter
-  # is a regex over substrings, so the names it returns are compared here.
+  # docker's name filter matches substrings, so compare the exact names here.
   @spec running_id(String.t(), keyword()) :: {:ok, String.t() | nil} | :error
   def running_id(container, opts) do
     args = [
@@ -190,9 +176,8 @@ defmodule Portal.Builder.Stop do
     end
   end
 
-  # Past the ceiling a build's own stop gives up within about two minutes,
-  # and the host's build reaper kills what docker could not within about
-  # ten (ops/build-reaper.sh, whose test holds it inside this grace).
+  # Covers the build's own stop (about two minutes) and the reaper (about ten);
+  # ops/build-reaper.sh's test holds it inside this grace.
   @overdue_grace_ms :timer.minutes(15)
 
   @doc "How long an `ncc-*` container may run before `overdue/2` names it."

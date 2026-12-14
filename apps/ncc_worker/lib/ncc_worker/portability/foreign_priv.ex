@@ -1,11 +1,11 @@
 defmodule NccWorker.Portability.ForeignPriv do
   @moduledoc """
-  Foreign priv builds (foreign priv spec, 2026-11-20): a package's compile
-  writing Kino.JS asset archives into kino's build `priv`, the one
-  reviewed pattern (`Compatibility.ForeignPriv`).
+  Foreign priv builds: a package's compile writing Kino.JS asset archives
+  into kino's build `priv`, the one reviewed pattern
+  (`Compatibility.ForeignPriv`).
 
   `gate/3` decides whether the exception is open for a judged compile. All
-  of these must hold, else every rule is the judge's as before:
+  of these must hold, else the judge's rules apply unchanged:
 
     1. the job asked for it (`foreign_priv: true`, from
        `NCC_INPUT.judge.foreign_priv`) and the judge is not in target mode
@@ -19,7 +19,7 @@ defmodule NccWorker.Portability.ForeignPriv do
        `Elixir.Kino.JS` is listed by kino's built `.app` and by no other
        closure app's.
 
-  `decide/3` (Task A5) and `settle/2` (Task A6) apply the rule.
+  `decide/3` and `settle/2` apply the rule.
   """
 
   import Bitwise
@@ -97,7 +97,6 @@ defmodule NccWorker.Portability.ForeignPriv do
     owners == [target]
   end
 
-  # Dirs(W): D(M) over the Elixir modules W's built .app lists.
   defp dirs(ctx, app) do
     for m <- Context.app_modules(ctx, app),
         d = Rules.dir_name(m),
@@ -106,10 +105,8 @@ defmodule NccWorker.Portability.ForeignPriv do
         do: d
   end
 
-  # The calls `File.mkdir_p!/1` makes (Elixir 1.17 to 1.20, judge revision
-  # 21's `@mkdir_p` and `@type_probe`), and the frameless stats Task A6's
-  # real-VM fixture found right after an accepted call on the same path
-  # (none unless it shows them: spec 3.2, row F5).
+  # The calls `File.mkdir_p!/1` makes on Elixir 1.17 to 1.20. Frameless stats
+  # stay empty until a real-VM trace shows one after an accepted call.
   @mkdir_p_caller {"Elixir.File", "do_mkdir_p", 1}
   @type_probe_caller {"elixir_utils", "read_file_type", 2}
   @rm_rf_reads ~w(file:read_link_info/1 file:read_link_info/2)
@@ -147,9 +144,8 @@ defmodule NccWorker.Portability.ForeignPriv do
 
   def decide(_event, _ctx, _owner), do: :pass
 
-  # `A` itself or a directory above it: only `File.mkdir_p!/1`'s walk there
-  # is accepted, and a listing or stat of `A` itself is a read under `A` too
-  # (spec 3.5).
+  # At or above `A` only `File.mkdir_p!/1`'s walk is accepted; a listing or
+  # stat of `A` itself is a read under `A`.
   defp at_or_above(channel, e, gate, ctx, owner, real) do
     cond do
       on_path?(real, gate) and mkdir_p?(e, gate, ctx, owner) and owner_dirs(gate, owner) != [] ->
@@ -163,9 +159,8 @@ defmodule NccWorker.Portability.ForeignPriv do
     end
   end
 
-  # Strictly below `A`: the reviewed call the event is, if any, accepted only
-  # in a directory of the window's own (`writer_dir?/3`). The calls differ
-  # by mfa and by whether they have a user frame, so no event is two of them.
+  # Below `A` a reviewed call is accepted only in a directory of the window's
+  # own. The calls differ by mfa and user frame, so no event is two of them.
   defp below("file_read", e, gate, ctx, owner, real) do
     {d, rest} = split(real, gate)
 
@@ -226,7 +221,6 @@ defmodule NccWorker.Portability.ForeignPriv do
   defp rm_rf?(e, gate, ctx, owner),
     do: e["mfa"] in @rm_rf_reads and toolchain?(e) and frame?(e, gate.rule.rm_rf, ctx, owner)
 
-  # Strictly below `A`: `{d, the segments below A/<d>}`.
   defp split(real, gate) do
     [d | rest] = real |> Path.split() |> Enum.drop(length(Path.split(gate.assets)))
     {d, rest}
@@ -296,8 +290,6 @@ defmodule NccWorker.Portability.ForeignPriv do
       "pid" => e["pid"]
     }
 
-  # Relative to kino's build dir (`"."` for the dir itself), else the real
-  # path: a probe above it.
   defp relative(real, build) do
     if Context.under?(real, build) do
       case real |> Path.split() |> Enum.drop(length(Path.split(build))) do
@@ -346,9 +338,8 @@ defmodule NccWorker.Portability.ForeignPriv do
 
     unpaired = unpaired(accepted)
 
-    # Every closure app is settled, not only those with accepted calls: an
-    # app whose beams export `__assets_info__/0` with no archive the trace
-    # saw written points at nothing (S4), whatever made it so.
+    # Settle every closure app, not only those with accepted calls: beams
+    # exporting `__assets_info__/0` with no archive written point at nothing.
     windows =
       accepted
       |> Enum.map(&elem(&1, 0))
@@ -386,8 +377,6 @@ defmodule NccWorker.Portability.ForeignPriv do
     {decided ++ Enum.reverse(refusals), %{entries: entries, exclude: Enum.sort(exclude)}}
   end
 
-  # Spec 3.2 rows F4 and F5: per window, the first open or stat no accepted
-  # call explains.
   defp unpaired(accepted) do
     accepted
     |> Enum.group_by(&elem(&1, 0), &elem(&1, 1))
@@ -449,8 +438,7 @@ defmodule NccWorker.Portability.ForeignPriv do
     end
   end
 
-  # S1 for a directory the window's accepted calls named (its `rm_rf` or
-  # `mkdir_p`) but wrote no archive into.
+  # S1: a directory an `rm_rf` or `mkdir_p` named must get an archive.
   defp every_dir_archived(items, dirs) do
     case Enum.find(items, &(is_binary(&1["dir"]) and &1["dir"] not in dirs)) do
       nil -> :ok
@@ -572,9 +560,7 @@ defmodule NccWorker.Portability.ForeignPriv do
     |> Enum.find_value(:ok, &asset_module_problem(&1, dirs))
   end
 
-  # nil when the beam at `path` packs no assets or its directory has an
-  # archive; else the refusal. A beam that cannot be read is no proof
-  # either way.
+  # A beam that cannot be read is no proof either way, so it refuses.
   defp asset_module_problem(path, dirs) do
     module = Path.basename(path, ".beam")
 

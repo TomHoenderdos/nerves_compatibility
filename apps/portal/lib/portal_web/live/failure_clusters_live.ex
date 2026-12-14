@@ -95,13 +95,10 @@ defmodule PortalWeb.FailureClustersLive do
     """
   end
 
-  # One tag per package however many of its boards are in the cluster.
   defp package_names(entries) do
     entries |> Enum.map(& &1.package) |> Enum.uniq() |> Enum.sort()
   end
 
-  # `{text, marked?}` per line, the first error line marked. A trailing
-  # newline is not a line.
   defp sample_lines(nil), do: []
 
   defp sample_lines(log) do

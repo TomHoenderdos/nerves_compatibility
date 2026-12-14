@@ -1,31 +1,23 @@
 defmodule Portal.HostNative do
   @moduledoc """
-  Host-native builds (board #85): a NIF package version built on a
-  toolchain image for one glibc Linux triple (`Compatibility.HostTriple`),
-  stored as `Portal.Catalog.HostNativeBuild`, and published as manifest
-  entries with `target: "host_native"`, which a client judges only after
-  its regular builds missed, by the host-native rules.
+  Host-native builds: a NIF package version built on a toolchain image for
+  one glibc Linux triple (`Compatibility.HostTriple`), stored as
+  `Portal.Catalog.HostNativeBuild`, and published as manifest entries with
+  `target: "host_native"`, which a client tries only after its regular builds
+  missed.
 
-  Everything here is behind the `host_native_enabled` setting
-  (`Portal.Settings`, off by default): with it off nothing is queued
-  (`enqueue/3`), no manifest lists a host-native build (`served/3`), and
-  `Portal.Catalog`'s SQL selectors (the files route, the package list, the
-  batch fingerprints) leave them out by the same predicate. Rows ingested
-  while it was on stay stored.
+  Everything is behind the `host_native_enabled` setting (off by default):
+  with it off nothing is queued, no manifest lists one, and `Portal.Catalog`'s
+  SQL selectors leave them out by the same predicate. Stored rows stay.
 
-  The build runs on a builder of the triple's own architecture, never
-  emulated: its queue is `host_native_<arch>` (`queue/1`), which a node
-  that runs the `toolchain` queue also runs for its own architecture
-  (`config/runtime.exs`). The worker reports the triple of the VM it ran
-  in, and the ingest refuses one the job did not ask for.
+  A build runs on a builder of the triple's own architecture, never emulated
+  (`host_native_<arch>` queue); the ingest refuses a triple the job did not
+  ask for.
 
-  A build is served when it passed, carries the exact-origin record (B1:
-  `system_architecture` and a `selection` that passes
-  `Compatibility.NifSelection.check/1`), is not revoked
-  (`Portal.Precompiled.HostNativeRevocation`, or by the origin re-check
-  `Portal.Workers.HostNativeOriginCheck`), is not withheld
-  (`Portal.Precompiled.Withheld`, as for any build), and every file its
-  manifest lists is a stored membership of it.
+  A build is served only when it passed, carries the exact-origin record
+  (`Compatibility.NifSelection.check/1`), is not revoked
+  (`Portal.Precompiled.HostNativeRevocation`, `Portal.Workers.HostNativeOriginCheck`),
+  is not withheld, and every file its manifest lists is a stored membership.
   """
 
   require Ash.Query
@@ -34,16 +26,13 @@ defmodule Portal.HostNative do
   alias Portal.Catalog.{ArtifactMembership, HostNativeBuild, Package}
   alias Portal.Precompiled.Withheld
 
-  # 2 (B1): builds record the exact-origin selection; rows of 1 have none
-  # and are never served.
+  # 2: builds record the exact-origin selection; rows of 1 are never served.
   @builder_version 2
 
   @doc "Whether host-native builds are queued and published."
   @spec enabled?() :: boolean()
   def enabled?, do: Portal.Settings.get().host_native_enabled == true
 
-  # The first builder version whose builds must have been compiled on the
-  # fixed side of the OTP compiler floor (`fixed_compiler_from/0`).
   @fixed_compiler_from 3
 
   @doc "The builder version a new host-native build is queued under."
@@ -179,8 +168,6 @@ defmodule Portal.HostNative do
     })
   end
 
-  # A build whose run ran a watched rebar3 plugin release
-  # (`Portal.Precompiled.PluginWatch`).
   defp reject_plugin_withheld(builds) do
     withheld = Portal.Precompiled.PluginWatch.withheld_runs(Enum.map(builds, & &1.run_id))
     Enum.reject(builds, &MapSet.member?(withheld, &1.run_id))
@@ -224,7 +211,6 @@ defmodule Portal.HostNative do
   def manifest_shas(_manifest), do: []
 
   @doc false
-  # The package row of a name, for the build worker's failure rows.
   @spec package_id(String.t()) :: Ecto.UUID.t() | nil
   def package_id(name) do
     case Package |> Ash.Query.filter(name == ^name) |> Ash.read!(domain: Portal.Catalog) do

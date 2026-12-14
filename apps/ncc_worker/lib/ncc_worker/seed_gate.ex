@@ -3,9 +3,8 @@ defmodule NccWorker.SeedGate do
   Whether a package that failed to compile on the host is worth building for
   every target.
 
-  Most are not. In two weeks of prod runs, 688 packages failed on the host and
-  on every target, about a fifth of all target CPU, against 45 that failed on
-  the host and still built firmware. Those 45 are Nerves-only packages
+  Most are not: a host failure nearly always fails every target too, at a
+  large share of target CPU. The exceptions are Nerves-only packages
   (nerves_network, kiosk_system_*) that need a target to compile at all.
 
   So after a host failure one target builds first, alone. If it passes, the

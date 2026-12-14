@@ -1,38 +1,24 @@
 defmodule Portal.HostNative.OriginCheck do
   @moduledoc """
-  B1's origin re-check: the archive an exact-origin build's selection names
-  is fetched again from its recorded URL (`Portal.HostNative.OriginFetch`),
-  one fetch for every build of an archive (its URL and pinned SHA-256).
-  Every attempt is recorded on those builds (`origin_attempted_at`,
-  `origin_outcome`), and
+  Re-fetches the archive an exact-origin host-native build names from its recorded
+  URL (`Portal.HostNative.OriginFetch`), once per archive (URL + pinned SHA-256),
+  and records each attempt on every build of it:
 
-    * the pinned bytes mark them checked (`origin_checked_at`, outcome `ok`)
-      and clear an earlier failed check;
-    * another sum, a 404 or 410, or an empty body is a failed check. The
-      first marks `origin_failed_at`; a second at least an hour later
-      revokes every build of the archive (`revoked_at`, as
-      `Portal.Precompiled.HostNativeRevocation` does: not served, its
-      package's fingerprint changes, a rebuild of the identity stays
-      revoked). A user's own compile would then fail its checksum check
-      (rustler_precompiled) or build from source (elixir_make), so the
-      pinned bytes are no longer what their compile installs. One bad
-      answer (a short outage, a repo private for an hour) revokes nothing;
-    * any other failure (a timeout, a 5xx, a rate limit) is recorded and
-      checked again after an hour, behind every archive due before it.
+    * the pinned bytes mark the builds checked and clear an earlier failure;
+    * another sum, a 404 or 410, or an empty body is a failed check. A second
+      failure at least an hour after the first revokes every build of the archive
+      (as `Portal.Precompiled.HostNativeRevocation` does): a user's compile would
+      no longer install those bytes. One bad answer revokes nothing;
+    * any other failure (timeout, 5xx, rate limit) is retried after an hour.
 
-  An archive is due when never attempted; after an hour when its last
-  attempt did not find the pinned bytes; otherwise after a day for an
-  elixir_make selection (its users build from source silently when the asset
-  changed) and a week for the others. A run takes the due archives, least
-  recently attempted first, at most `max` of them, starts no fetch once
-  `budget_ms` is spent, cuts each fetch at `fetch_timeout_ms`, and stops
-  after `max_revocations` revoked builds (logged as a security event). Every
-  revocation of a run shares one timestamp, printed with the call that puts
-  them back.
+  An archive is due when never attempted, an hour after a failed attempt, else
+  daily for elixir_make (its users silently build from source when the asset
+  changes) and weekly for the rest. A run is bounded by `max`, `budget_ms`,
+  `fetch_timeout_ms` and `max_revocations`; its revocations share one timestamp,
+  logged with the undo call.
 
-  A failed download on the user's side is not a compile input (a project
-  offline is not supported), so serving the pinned bytes while the archive
-  is unchanged is correct.
+  A failed download on the user's side is not a compile input (offline projects are
+  not supported), so serving the pinned bytes while the archive is unchanged is correct.
   """
 
   require Logger
@@ -164,8 +150,6 @@ defmodule Portal.HostNative.OriginCheck do
   defp error_text({:error, reason}), do: inspect(reason, limit: 10) |> String.slice(0, 200)
   defp error_text(other), do: inspect(other, limit: 10) |> String.slice(0, 200)
 
-  # A failed check: the second of a row an hour after the first revokes,
-  # under the run's shared timestamp, while the cap allows it.
   defp failed(url, sum, why, %{acc: acc} = state) do
     %{rows: [[count, second?]]} = Portal.Repo.query!(@second, [url, sum, now()])
     cap = Keyword.get(state.opts, :max_revocations, 20)

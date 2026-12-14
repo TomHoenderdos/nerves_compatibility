@@ -1,18 +1,13 @@
 defmodule Portal.Catalog.Verdict do
   @moduledoc """
-  The one verdict a package shows on the public pages: the home page's
-  "Fresh off the bench" rows, the `/packages` rows, the `/packages` verdict
-  filter and its chip counts, and the package page. Each of those once had
-  its own rule, and a package whose latest run passed on some boards and
-  skipped the rest read "compatible" on the home page, "not checked" on
-  `/packages`, fell under no `/packages` chip, and had "compatibility
-  issues" on its badge.
+  The one verdict a package shows on every public page: home page rows, `/packages`
+  rows, its verdict filter and chip counts, and the package page. One rule, so the
+  pages and the badge never disagree.
 
-  The rule is the badge's (`PortalWeb.CatalogApiController`: only a fully
-  clean run is compatible, and a run that skipped everything checked
-  nothing) plus the package's basis (`native_components.compatibility_basis`),
-  which marks a pure-Elixir or registry-assessed package as compatible
-  without a firmware build. In order:
+  The rule is the badge's (`PortalWeb.CatalogApiController`: only a fully clean run
+  is compatible) plus the package's basis (`native_components.compatibility_basis`),
+  which marks a pure-Elixir or registry-assessed package compatible without a
+  firmware build. In order:
 
     * no results: `:none`
     * every result skipped (Nerves tooling, a retired release): `:not_checked`

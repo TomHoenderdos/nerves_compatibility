@@ -1,34 +1,20 @@
 defmodule Portal.Catalog.HostNativeBuild do
   @moduledoc """
-  One host-native build (board #85): a NIF package version built on one
-  toolchain image (`"1.20/29"`) for one glibc Linux triple
-  (`Compatibility.HostTriple`), whose beams and priv native files a client
-  on that triple installs only when it opted in (`config :precompiled,
-  host_native: true`), and which the portal publishes only while the
-  `host_native_enabled` setting is on (`Portal.HostNative`).
+  One host-native build: a NIF package version built on one toolchain image
+  for one glibc Linux triple (`Compatibility.HostTriple`). A client installs it
+  only when it opted in (`host_native: true`), and the portal publishes it only
+  while `host_native_enabled` is on (`Portal.HostNative`).
 
-  Its own table, never `Portal.Catalog.ToolchainBuild`'s: every reader of
-  portable toolchain builds serves them to any OS and architecture, and none
-  of them can ever serve one of these. Its files are stored blobs like any build's,
-  owned through `Portal.Catalog.ArtifactMembership.host_native_build_id`.
+  Its own table, never `Portal.Catalog.ToolchainBuild`'s: every reader of that
+  table serves rows to any OS and architecture.
 
-  The identity is `(package_id, version, toolchain, triple, builder_version)`:
-  a rebuild of the same inputs replaces the row. `elf_needs` is the portal's
-  own reading of the published ELF files (`Portal.Precompiled.ElfFacts`),
-  never the worker's; `native_files` and `origins` are the worker's facts,
-  `origins` re-verified at ingest (`Portal.HostNative.Ingest`).
-
-  B1 (exact-origin builds): `system_architecture` is the builder VM's raw
-  `:erlang.system_info(:system_architecture)` and `selection` the one
-  upstream archive the NIF downloader selected (`Compatibility.NifSelection`:
-  `downloader`, `archive`, `archive_sha256`, `nif`, `target`, `variant`,
-  `url`), both checked at ingest; only a row with both is served
-  (`Portal.HostNative.served/3`). `origin_checked_at` is when
-  `Portal.Workers.HostNativeOriginCheck` last fetched the archive from its
-  `url` again and found the pinned bytes, `origin_attempted_at` and
-  `origin_outcome` the last attempt whatever it found, and `origin_failed_at`
-  the first of the failed checks in a row; a second failed check at least an
-  hour later revokes the row.
+  Identity is `(package_id, version, toolchain, triple, builder_version)`.
+  `elf_needs` is the portal's own reading of the published ELF files, never the
+  worker's; `origins` is re-verified at ingest. Only a row with both
+  `system_architecture` and `selection` (the upstream archive the NIF downloader
+  picked) is served. `Portal.Workers.HostNativeOriginCheck` refetches the
+  archive; a second failed check at least an hour after the first revokes the
+  row.
   """
 
   use Ash.Resource,
@@ -81,8 +67,7 @@ defmodule Portal.Catalog.HostNativeBuild do
       accept([:package_id, :version, :toolchain, :triple, :builder_version | @mutable])
       upsert?(true)
       upsert_identity(:unique_identity)
-      # A rebuild fully replaces the outcome; `revoked_at` is not in it, so a
-      # rebuild never un-revokes.
+      # `revoked_at` is not upserted, so a rebuild never un-revokes.
       upsert_fields(@mutable)
     end
 

@@ -10,9 +10,7 @@ defmodule PortalWeb.PackageLive do
   alias PortalWeb.Plugs.RequireAdmin
   alias PortalWeb.SiteComponents
 
-  # Both snippets and the on-page <img> must agree: this is the text that ends
-  # up in someone else's README, where a broken badge shows the alt and nothing
-  # else.
+  # Shared by the snippets and the on-page <img>: it ends up in other READMEs.
   @badge_alt "Nerves compatibility"
 
   @impl true
@@ -66,8 +64,7 @@ defmodule PortalWeb.PackageLive do
     end
   end
 
-  # A package someone asked for but that has no build yet still gets a page, so
-  # a link shared the moment it was requested is not a "Package not found".
+  # A requested package with no build yet still gets a page.
   defp mount_without_build(name, socket) do
     case Portal.ScanRequests.package_progress(name) do
       nil ->
@@ -97,9 +94,6 @@ defmodule PortalWeb.PackageLive do
   defp pending_description(name, _state),
     do: "#{name} is waiting for its first Nerves compatibility build."
 
-  # The build pipeline announces each stage on `request:<id>`
-  # (`Portal.Workers.Progress`). Only the shown request is followed: it is the
-  # one whose progress the page renders.
   defp assign_progress(socket, progress) do
     socket
     |> assign(:progress, progress)
@@ -109,7 +103,6 @@ defmodule PortalWeb.PackageLive do
 
   defp watch(%{assigns: %{watching: id}} = socket, id), do: socket
 
-  # A stage heard from the previous request says nothing about the new one.
   defp watch(socket, id) do
     if connected?(socket), do: resubscribe(socket.assigns[:watching], id)
     assign(socket, watching: id, live_stage: nil)
@@ -121,14 +114,10 @@ defmodule PortalWeb.PackageLive do
   end
 
   @impl true
-  # The build's results are now the page, so it is loaded again from the top
-  # rather than patched in piece by piece.
   def handle_info({:build_progress, :done, _payload}, socket) do
     {:noreply, push_navigate(socket, to: ~p"/packages/#{socket.assigns.name}")}
   end
 
-  # Without results the request was the whole page, and it is gone. A package
-  # with results keeps its page; the refresh below drops the card.
   def handle_info({:build_progress, :rejected, _payload}, %{assigns: %{package: nil}} = socket) do
     {:noreply,
      socket
@@ -138,7 +127,6 @@ defmodule PortalWeb.PackageLive do
 
   def handle_info({:build_progress, stage, _payload}, socket) do
     case Portal.ScanRequests.package_progress(socket.assigns.name) do
-      # Gone for some other reason: let mount decide what the page is now.
       nil when is_nil(socket.assigns.package) ->
         {:noreply, push_navigate(socket, to: ~p"/packages/#{socket.assigns.name}")}
 
@@ -146,7 +134,6 @@ defmodule PortalWeb.PackageLive do
         heard_from = socket.assigns.watching
         socket = assign_progress(socket, progress)
 
-        # Only the request the message came from may move the stage list.
         socket =
           if socket.assigns.watching == heard_from and PortalWeb.BuildProgress.staged?(stage),
             do: assign(socket, :live_stage, stage),
@@ -156,9 +143,8 @@ defmodule PortalWeb.PackageLive do
     end
   end
 
-  # The row says `queued` from approval until ingestion finishes, and the build
-  # job's state cannot tell ingesting from done. The broadcast stage can, so it
-  # moves the stage list on -- forward only, and only for a build still open.
+  # The row says `queued` until ingestion finishes; the broadcast stage moves
+  # the list forward only.
   defp advance(%{state: state} = progress, stage) when not is_nil(stage) do
     if PortalWeb.BuildProgress.staged?(state),
       do: %{progress | state: PortalWeb.BuildProgress.later_stage(state, stage)},
@@ -173,9 +159,7 @@ defmodule PortalWeb.PackageLive do
     {:noreply, assign(socket, :row_filter, String.to_existing_atom(filter))}
   end
 
-  # An unrecognised value (never sent by this page's own chips, but
-  # `phx-click`/`phx-value-*` are plain client-sendable params) leaves the
-  # current filter in place rather than crashing the LiveView.
+  # Client-sendable params: an unknown value must not crash the LiveView.
   def handle_event("filter_rows", _params, socket), do: {:noreply, socket}
 
   @impl true
@@ -555,11 +539,8 @@ defmodule PortalWeb.PackageLive do
     """
   end
 
-  # The script that `SiteComponents.cmd/1`'s copy button carries by default
-  # (`phx-hook="PortalWeb.PackageLive.CopyToClipboard"`). A colocated hook's
-  # dot-prefixed `name` expands to the module whose template defines it, so
-  # it has to live in a template this module itself renders -- markup only,
-  # rendered once regardless of how many `cmd/1`s are on the page.
+  # The hook `SiteComponents.cmd/1` names: a colocated hook's name expands to
+  # the module whose template defines it, so it must live here.
   defp copy_to_clipboard_hook(assigns) do
     ~H"""
     <script :type={Phoenix.LiveView.ColocatedHook} name=".CopyToClipboard">
@@ -598,17 +579,8 @@ defmodule PortalWeb.PackageLive do
     """
   end
 
-  # The package author's declared links arrive as a free-form label-to-URL map,
-  # so the label is not dependable -- "GitHub", "Github", "Source", "Repo" and
-  # "repository" all occur in the wild. The host is, so that is what is matched.
-  #
-  # `Portal.HexPm.package_metadata/1` has already filtered these to absolute
-  # http/https URLs; this only picks one out.
-  #
-  # A package often declares several github.com links -- the repository, a
-  # changelog, an issues page. The shallowest path wins, because that is the
-  # repository root: `/owner/repo` beats `/owner/repo/blob/main/CHANGELOG.md`,
-  # whatever the author happened to label either of them.
+  # Labels are free-form, so match the host. The shallowest github.com path is
+  # the repository root.
   defp github_url(links) when is_map(links) do
     links
     |> Enum.sort()
@@ -665,10 +637,8 @@ defmodule PortalWeb.PackageLive do
   attr :group, :map, required: true
   attr :name, :string, required: true
 
-  # One "Why it fails" cause: what it means and where it hit on the left, the
-  # first board's last log lines on the right, in the site's one log panel
-  # (`.n-log`, wrapping in this narrow column). The lines sit on one template
-  # line inside `<pre>`, so the only whitespace in the panel is the log's own.
+  # The log lines sit on one template line inside `<pre>`, so the only
+  # whitespace in the panel is the log's own.
   defp why_card(assigns) do
     ~H"""
     <article
@@ -735,13 +705,7 @@ defmodule PortalWeb.PackageLive do
     """
   end
 
-  # This page is ~2,500 of the site's indexed URLs, so its description is the
-  # one that most affects what a search result actually says. A single shared
-  # sentence would make every package page look identical to a crawler; the
-  # counts and the version make each one specific.
-  #
-  # Capped at 155 characters because that is roughly where Google truncates,
-  # and a sentence cut mid-word reads worse than one that ends early.
+  # Per-package so search results differ; 155 is about where Google truncates.
   @description_limit 155
 
   defp describe(name, package, systems) do
@@ -783,8 +747,6 @@ defmodule PortalWeb.PackageLive do
     end)
   end
 
-  # Checks that are verdicts rather than builds: they have no system version to
-  # show and read differently in the summary.
   defp assessment?(system_pkg), do: Catalog.assessment_system?(system_pkg)
 
   defp system_label("pure_elixir"), do: "Pure Elixir"
@@ -803,10 +765,7 @@ defmodule PortalWeb.PackageLive do
     end
   end
 
-  # `Portal.Catalog.Verdict`: the badge's rule (`PortalWeb.CatalogApiController`),
-  # so the page never contradicts the image at its top, and the one the home
-  # page and `/packages` show. `:assumed` covers the two assessments that pass
-  # without a firmware build; they have their own copy.
+  # The badge's rule, so the page never contradicts the badge at its top.
   defp verdict(systems), do: Verdict.of(Enum.map(systems, & &1.status), basis(systems))
 
   defp verdict_text(:compatible, _systems),
@@ -825,10 +784,6 @@ defmodule PortalWeb.PackageLive do
       else: "This release was not checked. The result below says why."
   end
 
-  # Splits a verdict sentence after its first full stop, question mark or
-  # exclamation point, so the template can set the lead sentence in bold the
-  # way the rest of the paragraph is not. A one-sentence verdict has nothing
-  # left over.
   defp split_lead(text) do
     case String.split(text, ~r/(?<=[.!?])\s+/, parts: 2) do
       [lead, rest] -> {lead, rest}
@@ -836,12 +791,7 @@ defmodule PortalWeb.PackageLive do
     end
   end
 
-  # `package.systems` comes from the schema-v2 JSON shape
-  # (`Portal.Catalog.latest_by_pkg_json/1`), which does not carry
-  # `carried_from_run_id`, `failure_category` or `log_tail` -- those columns
-  # are only on `latest_system_results/1`, read separately here so the public
-  # JSON API keeps its documented shape. The source runs' `finished_at` dates
-  # the carried rows, one query for all.
+  # Extra columns are read separately so the public JSON API keeps its shape.
   defp systems(package, name) do
     latest =
       name
@@ -857,8 +807,6 @@ defmodule PortalWeb.PackageLive do
       |> Enum.uniq()
       |> Catalog.runs_finished_at()
 
-    # Read beside the JSON for the same reason: the run's architecture is
-    # not part of the public API's shape.
     arch =
       package.systems
       |> Map.values()
@@ -883,11 +831,7 @@ defmodule PortalWeb.PackageLive do
     |> sort_rows()
   end
 
-  # Board order, the order of every target grid on the site: an assessment
-  # row (`pure_elixir`, `registry_deps`, `nerves_tooling`) first, since it is
-  # the verdict rather than a build, then the boards in `BoardOrder` order
-  # (host first), then any system `BoardOrder` does not list, by name
-  # (`board_rank/2`, which "Why it fails" sorts its boards by too).
+  # Assessment rows first (they are the verdict), then `BoardOrder`, then by name.
   defp sort_rows(systems) do
     boards =
       BoardOrder.boards()
@@ -905,11 +849,6 @@ defmodule PortalWeb.PackageLive do
   defp visible_systems(systems, :passing), do: Enum.reject(systems, &failing?/1)
   defp visible_systems(systems, _all), do: systems
 
-  # The Target/check column's second line: the system version, or, for the
-  # host row, which architecture the run built on (`system.arch`, from
-  # `Portal.Catalog.runs_arch/1`) -- nothing when that was not recorded. An
-  # assessment row (`pure_elixir`, `registry_deps`, `nerves_tooling`) has no
-  # version of its own, so it gets no second line either.
   defp sub_line(%{system_pkg: "host", arch: arch}) when is_binary(arch), do: "built on #{arch}"
   defp sub_line(%{system_pkg: "host"}), do: nil
 
@@ -917,17 +856,8 @@ defmodule PortalWeb.PackageLive do
     if assessment?(system.system_pkg), do: nil, else: system.system_version
   end
 
-  # The Result column: a failed or errored row gets its failure's title
-  # (fail ink in the template) and one plain sentence from
-  # `Portal.Catalog.failure_summary/2`, so the reason sits beside the row
-  # instead of only in its log. A passing firmware row (`nerves_system_*`)
-  # reads "Firmware builds"; a passing row that built nothing against a
-  # target -- the host, or an assessment (`pure_elixir`/`registry_deps`) --
-  # reads "Compiles on the build machine", since no firmware was built. A
-  # `skipped` row (e.g. `nerves_tooling`, `Portal.Catalog.ToolingSkip`)
-  # reads "Skipped", its status pill's word: "Not built" is the grid
-  # legend's word for a board with no result in the run. Anything else (a
-  # status this table doesn't otherwise name) reads "Not checked yet".
+  # "Not built" is the grid legend's word for a board with no result, so a
+  # `skipped` row reads "Skipped".
   defp result_text(%{status: status} = system) when status in ["fail", "error"] do
     summary =
       Catalog.failure_summary(system.failure_category, Architecture.label(system.system_pkg))
@@ -942,10 +872,6 @@ defmodule PortalWeb.PackageLive do
   defp result_text(%{status: "skipped"}), do: {nil, "Skipped"}
   defp result_text(_system), do: {nil, "Not checked yet"}
 
-  # The table footer's date: the oldest `carried_at` among the failing or
-  # errored rows (the oldest build any of them is still showing), or, when
-  # none of them are carried, the run's own date. `nil` when nothing fails,
-  # which is also when the template leaves the footer out.
   defp footer_failure_date(systems, run_last_run_at) do
     case Enum.filter(systems, &failing?/1) do
       [] ->
@@ -979,13 +905,7 @@ defmodule PortalWeb.PackageLive do
   @missing_nif_category "Precompiled NIF missing for target"
   @log_excerpt_lines 14
 
-  # "Why it fails": the failed and errored rows, one group per failure
-  # category. Groups, and the boards inside each, follow the board order every
-  # target grid uses (`BoardOrder`; a board it does not list comes after, by
-  # name). A row without a category counts as "Other / unclassified", the
-  # title `failure_summary/2` gives it. The package's `evidence` lines (what
-  # native code it carries) go on the missing-NIF card only: there they
-  # explain the cause, on other cards they do not.
+  # `evidence` goes on the missing-NIF card only: elsewhere it explains nothing.
   defp failure_groups(systems, evidence) do
     boards =
       BoardOrder.boards()
@@ -1046,8 +966,6 @@ defmodule PortalWeb.PackageLive do
 
   defp missing_triples(_category, _rows), do: []
 
-  # The last lines of the first board in the group that has a stored log, with
-  # the first line that reads like the error marked. `nil` when none has one.
   defp log_excerpt(rows) do
     Enum.find_value(rows, fn
       %{system_pkg: pkg, log_tail: tail} when is_binary(tail) ->
@@ -1077,9 +995,7 @@ defmodule PortalWeb.PackageLive do
   defp count_noun(1, noun), do: "1 #{noun}"
   defp count_noun(count, noun), do: "#{count} #{noun}s"
 
-  # `native_components` is the worker's stored detection blob, written by
-  # whichever worker version built the run, so `evidence` is narrowed to its
-  # strings here; anything that is not a list of them gives no line.
+  # Written by any worker version, so narrowed to strings.
   defp evidence(%{native_components: %{"evidence" => lines}}) when is_list(lines),
     do: Enum.filter(lines, &(is_binary(&1) and &1 != ""))
 
@@ -1126,9 +1042,7 @@ defmodule PortalWeb.PackageLive do
 
   @severity_rank %{"error" => 3, "warning" => 2, "info" => 1}
 
-  # argus findings are internal for now: only an admin signed in with a
-  # passkey -- the /admin gate, `RequireAdmin.check/2` -- sees the section, and
-  # nobody else pays for the queries behind it.
+  # argus findings are internal: only a passkey admin (`RequireAdmin.check/2`).
   defp assign_argus(socket, name, session) do
     case RequireAdmin.check(socket.assigns[:current_user], session["login_method"]) do
       {:ok, _admin} ->
@@ -1144,9 +1058,6 @@ defmodule PortalWeb.PackageLive do
     end
   end
 
-  # Well-formed `ok`, `error` and `skipped` results render. Anything else --
-  # a run from before argus, a map missing its findings -- renders nothing.
-  # Findings triaged as ignored are flagged so the template can tuck them away.
   defp argus_view(%{"status" => "ok", "findings" => findings} = argus, name, ignored)
        when is_list(findings) do
     %{
@@ -1171,8 +1082,6 @@ defmodule PortalWeb.PackageLive do
   defp argus_view(%{"status" => "skipped"} = argus, _name, _ignored), do: argus
   defp argus_view(_, _name, _ignored), do: nil
 
-  # Short, admin-facing label for why a skipped run has no findings -- see
-  # `NccWorker.Argus.run/6` for what sets each reason.
   defp argus_skip_label("disabled"), do: "argus is disabled"
   defp argus_skip_label("not_requested"), do: "not requested for this package"
   defp argus_skip_label("host_compile_failed"), do: "the host build did not pass"
@@ -1183,9 +1092,7 @@ defmodule PortalWeb.PackageLive do
 
   defp argus_skip_label(_), do: "not run for this version"
 
-  # Stored findings outlive the argus version that wrote them, so every field
-  # the template prints is narrowed to the type it expects. Anything else is
-  # dropped rather than allowed to raise during render.
+  # Stored findings outlive the argus version that wrote them: narrow every field.
   defp finding(f) do
     %{
       "severity" => f["severity"],

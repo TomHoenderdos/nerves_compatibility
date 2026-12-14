@@ -1,18 +1,12 @@
 defmodule PortalWeb.Admin.BuildersLive do
   @moduledoc """
-  Admin Builders tab: the remote routing policy, enrolment tokens, the
-  enrolled builders with their publishing switch and revoke, the queues a
-  node paused by itself (`Portal.Builder.AutoPause`), and the recent
-  remote leases with, for the failed ones, a requeue to the remote queue and
-  a "Requeue locally" that builds the package on this host instead.
+  Admin Builders tab: remote routing policy, enrolment tokens, enrolled
+  builders (publishing switch, revoke), self-paused queues
+  (`Portal.Builder.AutoPause`) and recent remote leases, with requeue remotely
+  or locally for failed ones.
 
-  The page follows the builders live: `Portal.Builders.Leases` and
-  `Portal.Admin` announce changes on `Portal.AdminEvents`' `:builders` topic
-  and the page refetches, at most once per throttle window.
-
-  Each click re-runs the admin policy against a freshly loaded user, as
-  `PortalWeb.Admin.QueueLive` does: an admin demoted or stripped of their
-  passkey while the page is open is refused on the next click.
+  Follows `Portal.AdminEvents`' `:builders` topic, throttled. Each click
+  re-checks the admin against a freshly loaded user (`PortalWeb.Admin.LiveAuth`).
   """
   use PortalWeb, :live_view
 
@@ -45,8 +39,7 @@ defmodule PortalWeb.Admin.BuildersLive do
      |> load()}
   end
 
-  # The form is set from the stored settings on mount and after a save only,
-  # so a refresh from another admin's change does not wipe what is typed.
+  # Only on mount and save, so another admin's change does not wipe typed input.
   defp assign_remote_form(socket) do
     settings = Portal.Settings.get()
 
@@ -65,9 +58,7 @@ defmodule PortalWeb.Admin.BuildersLive do
   defp load(socket) do
     builders = Builders.list_builders()
 
-    # Revoked builders too: `Portal.Builders.revoke/1` commits the status
-    # before revoking the runs, so one that failed partway is revoked with
-    # runs still open, and gets its button back to finish the job.
+    # Revoked builders too: a revoke that failed partway can be finished.
     previews = Map.new(builders, &{&1.id, Builders.revoke_preview(&1)})
 
     assign(socket,
@@ -112,9 +103,7 @@ defmodule PortalWeb.Admin.BuildersLive do
     end)
   end
 
-  # The button carries the state it offers to switch to, which is what the
-  # admin saw: a second click on a stale page repeats the same intent rather
-  # than flipping it back.
+  # The button sends the target state, so a click on a stale page cannot flip it back.
   def handle_event("toggle_publishing", params, socket) do
     as_admin(socket, fn socket, user ->
       publishing = params["publishing"] == "true"
@@ -196,7 +185,6 @@ defmodule PortalWeb.Admin.BuildersLive do
 
   defp as_admin(socket, fun) do
     PortalWeb.Admin.LiveAuth.as_admin(socket, fn socket, user ->
-      # A token is shown for the action that minted it only.
       fun.(assign(socket, :token, nil), user)
     end)
   end
@@ -205,8 +193,6 @@ defmodule PortalWeb.Admin.BuildersLive do
     {:noreply, socket |> put_flash(kind, message) |> load()}
   end
 
-  # `:not_found` reads "Request was not found." on the queue page; here the
-  # id is a builder's or a lease's.
   defp error_message(:not_found), do: "That builder or lease no longer exists."
   defp error_message(reason), do: AdminMessages.error(reason)
 
@@ -217,8 +203,6 @@ defmodule PortalWeb.Admin.BuildersLive do
 
   defp mib(bytes), do: Float.round(bytes / 1_048_576, 1)
 
-  # A builder whose architecture the deployed worker image has no platform
-  # digest for claims nothing (`PortalWeb.Builder.JobController.claim/2`).
   defp no_image_for?(nil, _arch), do: false
   defp no_image_for?(_image, nil), do: false
   defp no_image_for?(image, arch), do: is_nil(Images.platform_digest(image, arch))
@@ -242,8 +226,6 @@ defmodule PortalWeb.Admin.BuildersLive do
   defp lease_pill(:done), do: "n-pill--pass"
   defp lease_pill(:failed), do: "n-pill--fail"
 
-  # "ok" is the only status that lets a builder claim work
-  # (`Portal.Builders.Routing`); no report yet reads as unknown.
   defp egress_pill("ok"), do: "n-pill--pass"
   defp egress_pill(nil), do: "n-pill--unknown"
   defp egress_pill(_status), do: "n-pill--warn"

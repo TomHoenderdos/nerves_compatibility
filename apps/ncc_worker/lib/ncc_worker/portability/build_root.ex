@@ -1,57 +1,40 @@
 defmodule NccWorker.Portability.BuildRoot do
   @moduledoc """
-  Spec R2: the build root may appear in a package's beams only as
-  diagnostic metadata. Searches the literal table (`LitT`), the string table
-  (`StrT`), the atom table (`AtU8`, or `Atom` in old beams) and the
-  attribute chunk (`Attr`) of every beam in an `ebin`, and the `.app`, for
-  the roots (project dir, OTP root, Elixir install, `HOME`, `MIX_HOME`,
-  `HEX_HOME`).
+  Spec R2: the build root may appear in a package's beams only as diagnostic
+  metadata. Searches `LitT`, `StrT`, `AtU8`/`Atom` and `Attr` of every beam in an
+  `ebin`, and the `.app`, for the roots (project dir, OTP root, Elixir install,
+  `HOME`, `MIX_HOME`, `HEX_HOME`).
 
-  Each occurrence must be a string that is a closure file, its own real path
-  and outside every `priv/` (so not a `_build` spelling), inside
-  `{:keep, {file, line}}`, a `file` key of a map or a `{:file, value}` pair
-  (so keyword lists, `Macro.Env` and Erlang `?FILE` log metadata),
-  `{module, {fun, arity}, file, line}`, or (in `Attr`) an
-  `external_resource` entry, where a closure file reached through Mix's
-  `_build/<env>/lib/<d>/priv` link is also fine: Elixir persists
-  `@external_resource` paths there, and they act only on Mix's own
-  recompilation of the dependency.
-  Anything else refuses, including a root in an atom, a bitstring, a list of
-  files (`__mix_recompile__?/0`), the string table, the atom table or the
-  `.app`. `CInf`, `Dbgi`, `Docs` and `Line` are metadata and are not read.
+  Allowed shapes: a string that is a closure file, its own real path and
+  outside every `priv/`, inside `{:keep, {file, line}}`, a `file` map key, a
+  `{:file, value}` pair, or `{module, {fun, arity}, file, line}`. In `Attr`, an
+  `external_resource` entry may also reach a closure file through Mix's
+  `_build/<env>/lib/<d>/priv` link: it only drives Mix's own recompilation.
+  Anything else refuses: a root in an atom, a bitstring, a file list
+  (`__mix_recompile__?/0`), the string or atom table, or the `.app`. `CInf`,
+  `Dbgi`, `Docs` and `Line` are metadata and are not read.
 
-  The beams are untrusted. They are read with a bounded IFF reader (no
-  `:beam_lib`, which would gunzip a compressed beam without a bound) and
-  their terms with `NccWorker.Portability.Etf`, which creates no atoms. A
-  beam or `.app` this module cannot read is `{:error, reason}`, which the
-  judge turns into "portability could not be judged": never a pass, and so
-  is an `ebin` that is not a directory. A compressed literal or attribute
-  term (`COMPRESSED_EXT`, which no compiler writes) is an error too.
+  Beams are untrusted: read with a bounded IFF reader (not `:beam_lib`, which
+  gunzips without a bound) and `NccWorker.Portability.Etf` (no atoms made). An
+  unreadable beam or `.app`, a missing `ebin`, or a compressed term is
+  `{:error, reason}`, which the judge reports as "could not be judged", never a
+  pass.
 
-  One exception to the shapes: a literal that is exactly the real path of a
-  closure source file (`.ex`, `.exs`, `.erl`, `.hrl`, not under the
-  dependency's `priv/` or `test/`) is returned as an observation, not
-  refused. Ecto's query macros build `%{file: __ENV__.file}` at runtime,
-  which leaves the path as a bare literal.
+  Exceptions, returned as observations rather than refusals:
 
-  A second exception, with `closure_dir?:`: a literal that is exactly the
-  real path of a directory in a closure dependency's source tree (not under
-  its `priv/` or `test/`) is observed (`build_root_recompile_dir`) when the
-  only function that holds it is the module's `__mix_recompile__?/0`
-  (Phoenix.Template's `embed_templates` puts its template root there), no
-  other function of the module holds it or refers to that function, and no
-  beam of the `ebin` calls or captures it (`:beam_disasm`, per function).
-  Mix calls `__mix_recompile__?/0` only while it compiles that dependency's
-  own project, for the modules of that project's compile manifest; a served
-  build ships no manifest and Mix does not compile a dependency it finds
-  compiled, so the path there never runs on a user's machine, and when Mix
-  does compile the dependency it compiles it from source. The holder still
-  counts as one for `program_source_paths/4`.
+    * a literal that is exactly the real path of a closure source file (`.ex`,
+      `.exs`, `.erl`, `.hrl`, not under the dependency's `priv/` or `test/`).
+      Ecto's query macros build `%{file: __ENV__.file}` at runtime.
+    * with `closure_dir?:`, the real path of a source directory of a closure
+      dependency (`build_root_recompile_dir`), when only the module's
+      `__mix_recompile__?/0` holds it (Phoenix `embed_templates`) and no other
+      function or beam refers to that function. Mix calls it only while
+      compiling that dependency's own project, and a served build ships no
+      manifest, so the path never runs on a user's machine.
 
-  Limits of the substring scan: a root is found in a binary, an atom, a
-  charlist and any run of code points inside a list (iodata, improper
-  lists), but not when it is split across separate terms, such as
-  `Path.split/1` components or iodata whose binaries each hold part of it.
+  The substring scan finds a root in a binary, atom, charlist or any run of
+  code points in a list, but not one split across separate terms (such as
+  `Path.split/1` parts).
   """
 
   alias NccWorker.Portability.{Context, Etf}
@@ -151,9 +134,6 @@ defmodule NccWorker.Portability.BuildRoot do
 
   defp recompile_refusals(error, _ebin), do: error
 
-  # Every beam's bare source paths (and template roots, `{:recompile_dir,
-  # path}`) as `{module, paths}` (beams without any left out), once the
-  # `.app` is clean too and every template root is attributed.
   defp scan_ebin(ebin, roots, closure_file?, opts) do
     dir? = Keyword.get(opts, :closure_dir?, fn _ -> false end)
 
@@ -245,7 +225,6 @@ defmodule NccWorker.Portability.BuildRoot do
         |> Enum.filter(&MapSet.member?(holders, &1))
         |> Enum.sort()
 
-      # `:os.cmd/1,2` and `System.shell/1,2` (BeamScanner's shell class).
       shell? = scan.shell_evidence != []
 
       cond do
@@ -266,16 +245,8 @@ defmodule NccWorker.Portability.BuildRoot do
 
   @recompile :__mix_recompile__?
 
-  # A template root (`{:recompile_dir, dir}`) is allowed only where Phoenix
-  # puts it, `embed_templates`' generated `__mix_recompile__?/0`: Mix calls
-  # that function only while it compiles the dependency's own project, for
-  # the modules in that project's compile manifest, and a served build
-  # ships none (and is never compiled by Mix while it is served), so a stale
-  # path there can only make Mix compile it from source. The holder's other
-  # functions (its funs included, which are functions of their own) must
-  # neither hold the root nor refer to `__mix_recompile__?/0`, and no beam
-  # of the ebin may call or capture it. Read with `:beam_disasm` on the
-  # bounded, inflated beam; anything unreadable refuses as before.
+  # A template root is allowed only in Phoenix's generated `__mix_recompile__?/0`,
+  # which a served build never runs. Anything unreadable refuses.
   defp attribute_recompile_dirs(ebin, by_module, roots) do
     holders =
       for {module, observed} <- by_module,
@@ -300,9 +271,6 @@ defmodule NccWorker.Portability.BuildRoot do
     end)
   end
 
-  # The holder has `__mix_recompile__?/0`, every other function of it is
-  # free of the root and of a reference to that function, and so is every
-  # function of every other beam of the ebin.
   defp attributed?(name, dirs, code, refs) do
     with {:ok, {module, functions}} <- code[name],
          true <- MapSet.member?(refs, {module, @recompile, 0}),
@@ -324,9 +292,8 @@ defmodule NccWorker.Portability.BuildRoot do
 
   defp recompile?(function), do: match?({:function, @recompile, 0, _, _}, function)
 
-  # The dir itself, or a call, capture or export of a holder's
-  # `__mix_recompile__?/0`. A longer literal holding the dir (a template
-  # file under it) is judged by the literal scan on its own.
+  # A longer literal holding the dir (a template under it) is judged by the
+  # literal scan on its own.
   defp mentions?(term, dirs, _refs) when is_binary(term), do: term in dirs
 
   defp mentions?({:extfunc, m, f, a}, _dirs, refs), do: MapSet.member?(refs, {m, f, a})
@@ -387,8 +354,7 @@ defmodule NccWorker.Portability.BuildRoot do
 
   defp files(ebin, pattern), do: ebin |> Path.join(pattern) |> Path.wildcard() |> Enum.sort()
 
-  # Each root as given, plus its bytes read as Latin-1: a charlist of a
-  # path's UTF-8 bytes (`:binary.bin_to_list/1`) decodes that way.
+  # The Latin-1 reading catches a charlist of a path's UTF-8 bytes.
   defp needles(roots) do
     roots
     |> Enum.filter(&(is_binary(&1) and &1 != ""))
@@ -421,23 +387,19 @@ defmodule NccWorker.Portability.BuildRoot do
     end
   end
 
-  # A `-compile(compressed)` beam is the IFF container gzipped (what
-  # `beam_lib` accepts). It is inflated once, to at most 64 MiB, and must
-  # then be a plain container: a nested gzip is not.
+  # A `-compile(compressed)` beam is inflated once, to at most 64 MiB; a nested
+  # gzip is refused.
   defp chunks(<<31, 139, _::binary>> = gz, module) do
     with {:ok, inflated} <- container(gz, module), do: chunks(inflated, module)
   end
 
-  # The IFF container: "FOR1", the form size, "BEAM", then chunks of a
-  # 4-byte id, a 32-bit size, the data and padding to 4 bytes. A chunk this
-  # module reads may appear only once.
+  # A chunk this module reads may appear only once.
   defp chunks(<<"FOR1", size::32, "BEAM", body::binary>>, module)
        when size == byte_size(body) + 4,
        do: chunk_list(body, %{}, module)
 
   defp chunks(_binary, module), do: {:error, "unreadable beam #{module} (not a beam container)"}
 
-  # The plain container of a beam, inflated (bounded) when gzipped.
   defp container(<<31, 139, _::binary>> = gz, module) do
     case Etf.gunzip(gz, @max_literal_bytes) do
       {:ok, <<"FOR1", _::binary>> = inflated} -> {:ok, inflated}
@@ -488,10 +450,7 @@ defmodule NccWorker.Portability.BuildRoot do
 
   defp literals(nil, _roots, _closure_file?, _module), do: {:ok, []}
 
-  # One entry at a time, so only one decoded literal is in memory. A whole
-  # literal that is exactly a closure source file's path is observed, not
-  # refused (Ecto's query macros build `file:` fields at runtime); the
-  # same path anywhere else still goes through `scan/4`.
+  # One entry at a time, so only one decoded literal is in memory.
   defp literals(chunk, roots, closure_file?, module) do
     result =
       fold_literal_table(chunk, {:ok, []}, fn tree, {:ok, observed} ->
@@ -523,25 +482,19 @@ defmodule NccWorker.Portability.BuildRoot do
     end
   end
 
-  # The real path of a closure source file: the string itself, not a
-  # directory, a prefix, a path inside a longer text, or a `_build` or other
-  # symlinked path that only resolves into the closure.
+  # The string itself must be the real path: a `_build` or other symlinked path
+  # that only resolves into the closure does not count.
   defp source_path?(s, roots, closure_file?) do
     Path.type(s) == :absolute and Path.extname(s) in @source_extensions and
       not priv_or_test?(s, roots) and Context.realpath(s) == s and closure_file?.(s)
   end
 
-  # A template root candidate (`attribute_recompile_dirs/3` decides): the
-  # real path of a directory in a closure dependency's source tree, outside
-  # its `priv/` and `test/`.
+  # A candidate only: `attribute_recompile_dirs/3` decides.
   defp source_dir?(s, roots, dir?) do
     Path.type(s) == :absolute and not priv_or_test?(s, roots) and Context.realpath(s) == s and
       dir?.(s)
   end
 
-  # `priv/**` and `test/**` of a dependency (`<root>/deps/<d>/...`, or
-  # `<root>/deps_<target>/<d>/...` in a firmware build) or of a tree at a
-  # root. A path under no root is not a closure path anyway.
   defp priv_or_test?(s, roots) do
     parts = Path.split(s)
     Enum.any?(roots, &priv_or_test_under?(parts, Path.split(&1)))
@@ -588,7 +541,6 @@ defmodule NccWorker.Portability.BuildRoot do
 
   defp fold_literal_table(_chunk, _acc, _fun), do: {:error, "literal table truncated"}
 
-  # A count, then each literal as a 32-bit size and an external term.
   defp entries(<<count::32, rest::binary>>, acc, fun) when count * 4 <= byte_size(rest),
     do: entries(rest, count, acc, fun)
 
@@ -638,12 +590,8 @@ defmodule NccWorker.Portability.BuildRoot do
   defp refusal(module, offending, roots),
     do: {:refuse, "bakes the build path: #{module} #{snippet(offending, roots)}"}
 
-  # Returns the first offending string, or nil. `allowed?` says the node sits
-  # in an allowed shape: `:file` for the four metadata shapes, where the
-  # string must be its own real path, outside every `priv/`, and a closure
-  # file; `:resource` for an `external_resource` entry, where a closure file
-  # reached through a symlink (`_build/<env>/lib/<d>/priv/...`) is fine
-  # (plan fact 8).
+  # The first offending string, or nil. `allowed?` is `:file` for the metadata
+  # shapes and `:resource` for `external_resource`, where a symlinked path is fine.
   defp scan({:string, s}, allowed?, roots, ok?) do
     if contains_root?(s, roots) and not allowed_file?(s, allowed?, ok?), do: s
   end
@@ -653,9 +601,8 @@ defmodule NccWorker.Portability.BuildRoot do
   defp scan({:bits, bytes}, _allowed?, roots, _ok?),
     do: if(contains_root?(bytes, roots), do: bytes)
 
-  # A charlist is a string (and may be an allowed file); in any other list,
-  # each run of code points is scanned as a string of its own, so a root in
-  # iodata (`~c"/root/x" ++ ["y"]`) or before an improper tail is found.
+  # Each run of code points is scanned on its own, so a root in iodata or
+  # before an improper tail is found.
   defp scan({:list, items, tail} = node, allowed?, roots, ok?) do
     case charlist(node) do
       nil -> runs(items, roots) || any([tail | items], roots, ok?)
@@ -704,8 +651,6 @@ defmodule NccWorker.Portability.BuildRoot do
 
   defp any(nodes, roots, ok?), do: Enum.find_value(nodes, &scan(&1, false, roots, ok?))
 
-  # A proper, non-empty list of code points is a charlist (an Erlang string
-  # whose code points do not all fit `STRING_EXT`).
   defp charlist({:list, [_ | _] = items, {:list, [], nil}}) do
     if Enum.all?(items, &codepoint?/1) do
       items |> Enum.map(fn {:int, c} -> c end) |> List.to_string()
@@ -735,8 +680,7 @@ defmodule NccWorker.Portability.BuildRoot do
   defp contains_root?(_s, []), do: false
   defp contains_root?(s, roots), do: :binary.match(s, pattern(roots)) != :nomatch
 
-  # The roots as one compiled pattern, kept for the list it was made from:
-  # a beam's literals are scanned against the same roots thousands of times.
+  # Cached: a beam's literals are scanned against the same roots thousands of times.
   defp pattern(roots) do
     case Process.get(@pattern) do
       {^roots, compiled} ->
@@ -749,8 +693,7 @@ defmodule NccWorker.Portability.BuildRoot do
     end
   end
 
-  # The offending string with each root shown as `<root>`, so the reason
-  # names what was baked rather than where this run happened to build.
+  # `<root>` so the reason names what was baked, not where this run built.
   defp snippet(s, roots),
     do: s |> snippet_text(roots) |> inspect(printable_limit: 120) |> String.slice(0, 160)
 

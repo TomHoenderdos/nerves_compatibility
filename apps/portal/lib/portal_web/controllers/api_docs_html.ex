@@ -78,9 +78,7 @@ defmodule PortalWeb.ApiDocsHTML do
     """
   end
 
-  # The table's own left padding (16px) plus 16px per nesting level, as an
-  # inline style: a plain CSS class here would tie on specificity with
-  # `.n-table td`'s padding and lose depending on source order.
+  # Inline: a class would tie on specificity with `.n-table td`'s padding.
   defp indent(depth), do: "padding-left: #{16 + depth * 16}px"
 
   @doc "Status-pill class per HTTP status class."

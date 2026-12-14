@@ -3,16 +3,14 @@ defmodule PortalWeb.PrecompiledHTTP do
   Validators and cache policy for `/api/precompiled`, so a CDN in front of it
   stores exactly what is safe to store.
 
-  Content-addressed bytes (files and by-sha manifests) are `:immutable`. The
-  signed metadata (root, batches) is `:revalidate`: a minute, then a
-  conditional GET answered 304 when the bytes did not change. Per-package-name
-  manifests change with every batch and are `:private_short`, which no shared
-  cache stores. An absence (404, 503) is `:no_store`, so a CDN never remembers
-  that a file was missing after it arrives.
+    * `:immutable`: content-addressed bytes (files, by-sha manifests).
+    * `:revalidate`: signed metadata (root, batches), a minute then a
+      conditional GET.
+    * `:private_short`: per-name manifests, which change every batch.
+    * `:no_store`: absences (404, 503), so a CDN never remembers a missing file.
 
-  ETags are strong: the quoted lowercase SHA-256 of the bytes served.
-  `If-None-Match` uses the weak comparison (RFC 9110 13.1.2), so `W/"<sha>"`
-  from a proxy that compressed the response still matches.
+  ETags are strong (quoted lowercase SHA-256 of the bytes); `If-None-Match`
+  uses weak comparison, so a proxy's `W/"<sha>"` still matches.
   """
   import Plug.Conn
 
@@ -28,9 +26,6 @@ defmodule PortalWeb.PrecompiledHTTP do
   def etag(bytes) when is_binary(bytes),
     do: bytes |> then(&:crypto.hash(:sha256, &1)) |> Base.encode16(case: :lower) |> quote_sha()
 
-  # Every caller already has a validated digest (the route's own 64-hex path
-  # match, or `ArtifactStore.valid_sha256?/1`): this guard is a backstop
-  # against ever quoting something else as if it were an etag.
   @spec quote_sha(String.t()) :: String.t()
   def quote_sha(sha) when is_binary(sha) do
     if valid_sha256?(sha) do
@@ -54,12 +49,7 @@ defmodule PortalWeb.PrecompiledHTTP do
     conn |> get_req_header("if-none-match") |> Enum.any?(&names?(&1, etag))
   end
 
-  # RFC 9110 9.3.2 Appendix defines `If-None-Match` as a comma-separated list
-  # of entity tags; a bare "," cannot appear inside one because an entity tag
-  # is always a quoted string (`"..."`) or, weak, `W/"..."`. Splitting on ","
-  # unconditionally is therefore safe here: it can only misparse a quoted etag
-  # that itself embeds a comma, and every etag this module issues is a plain
-  # hex sha256, which never does.
+  # Splitting on "," is safe: every etag issued here is plain hex.
   defp names?(header, etag) do
     header
     |> String.split(",")
@@ -71,9 +61,7 @@ defmodule PortalWeb.PrecompiledHTTP do
   defp strip_weak(tag), do: tag
 
   # sobelow_skip ["XSS.ContentType", "XSS.SendResp"]
-  # `content_type` is a route-chosen literal (default "application/json") and
-  # `bytes` is the precompiled payload already built by the caller, not
-  # user-controlled input reflected back unescaped.
+  # Route-chosen content type and server-built bytes, not reflected input.
   @spec send_bytes(Plug.Conn.t(), binary(), String.t(), policy(), String.t()) :: Plug.Conn.t()
   def send_bytes(conn, bytes, etag, policy, content_type \\ "application/json") do
     conn = put_validators(conn, etag, policy)

@@ -3,30 +3,18 @@ defmodule PortalWeb.Plugs.RequireAdmin do
   Halts the connection unless the current session belongs to an admin user
   who holds a passkey and signed in with it.
 
-  Three entry points, one decision. `check/2` is the decision and takes a user
-  (or `nil`) and the method that session authenticated with (or `nil`);
-  `call/2` gates the `:admin` pipeline, `authorise/1` serves
-  `PortalWeb.PageController`'s in-action admin checks, and `on_mount/4`
-  re-runs it when a LiveView connects; `check_session/3`, the one the other
-  three load the user through, serves the admin LiveViews' per-click
-  re-checks. They share `check/2` on purpose: the
-  Oban dashboard and the buttons that approve scan requests, reorder the queue
-  and start update checks are the same privilege, so a second hand-maintained
-  copy of this policy would be a second place for it to rot.
+  One decision, `check/2`, behind every entry point: `call/2` (the `:admin`
+  pipeline), `authorise/1` (in-action checks in `PortalWeb.PageController`),
+  `on_mount/4` (LiveView connect) and `check_session/3` (per-click re-checks in
+  the admin LiveViews). The dashboard and the admin buttons are one privilege,
+  so there must be one copy of the policy.
 
-  `on_mount/4` is not belt-and-braces. A router pipeline runs on the initial
-  HTTP request and never again; the connected mount is authenticated by the
-  signed session token from that dead render, which LiveView accepts for up to
-  its 14-day max age. Without the hook, an admin who had `/admin/oban` open
-  before this feature shipped keeps a working, reconnecting dashboard until
-  the token ages out.
+  `on_mount/4` is required: a pipeline runs only on the first HTTP request, and
+  LiveView accepts that render's session token for up to 14 days.
 
-  The passkey requirement is enforced here rather than site-wide on purpose:
-  an admin without one keeps full use of the rest of the portal and is sent to
-  `/settings/security` to enrol, and a non-admin never sees the requirement at
-  all. An authenticator app does not substitute. A TOTP code can be read out
-  over the phone to someone claiming to be from the project; a passkey
-  assertion is bound to the origin and cannot leave the browser.
+  The passkey rule applies only here: other users and the rest of the portal
+  never see it. A TOTP code does not substitute, because it can be read out to
+  a phisher; a passkey assertion is bound to the origin.
   """
 
   import Plug.Conn
@@ -83,11 +71,7 @@ defmodule PortalWeb.Plugs.RequireAdmin do
     end
   end
 
-  # A session that names a user `Portal.Accounts.session_user/2` no longer
-  # accepts -- revoked, or for an account that is gone -- grants nothing, so
-  # its sign-in comes out of the cookie, as `RequireLogin` does it. A live
-  # user who is merely not an admin keeps their session. `on_mount/4` cannot
-  # write the cookie; there the refusal alone has to do.
+  # A revoked session is cleared from the cookie; a live non-admin keeps theirs.
   defp drop_refused_login(conn) do
     if get_session(conn, :user_id) && is_nil(PortalWeb.UserAuth.current_user(conn)),
       do: PortalWeb.UserAuth.drop_login(conn),
@@ -157,10 +141,7 @@ defmodule PortalWeb.Plugs.RequireAdmin do
     {:error, %{to: ~p"/login", flash: "Sign in with an admin account."}}
   end
 
-  # Local development only: `config/dev.exs` turns the requirement off so an
-  # admin can sign in with a password on localhost. Read with `compile_env`, so
-  # a prod release -- which never loads dev.exs -- is compiled with it on and
-  # nothing at runtime can switch it off.
+  # Dev only. `compile_env`, so nothing at runtime can switch it off in prod.
   def check(%User{} = user, _login_method, false) do
     if Portal.Accounts.admin?(user),
       do: {:ok, user},
@@ -169,12 +150,7 @@ defmodule PortalWeb.Plugs.RequireAdmin do
 
   def check(%User{} = user, login_method, true) do
     cond do
-      # `admin?/1` restates the scope `Mfa.admin_satisfied?/1` also enforces
-      # (`mfa.ex:45` answers true for a non-admin), so removing either alone is
-      # behaviour-neutral and removing both is not. An authorization site
-      # states its own scope rather than inheriting a collaborator's default;
-      # it also keeps the gate right for a `%User{}` whose `is_admin` was not
-      # selected. The scoping is pinned in `Portal.Accounts.MfaTest`.
+      # `admin?/1` on purpose: `admin_satisfied?/1` is true for a non-admin.
       Portal.Accounts.admin?(user) and not Portal.Accounts.Mfa.admin_satisfied?(user) ->
         {:error,
          %{
@@ -182,10 +158,7 @@ defmodule PortalWeb.Plugs.RequireAdmin do
            flash: "Admin access needs a passkey. Add one to continue."
          }}
 
-      # Enrolled, but this session was not opened with the passkey. The
-      # enrolled admin who signed in with a password is exactly the phished
-      # case, so they get the same door as the unenrolled one, with the
-      # message that matches what they have to do about it.
+      # A password sign-in by an enrolled admin is the phished case.
       Portal.Accounts.admin?(user) and login_method != :passkey ->
         {:error,
          %{

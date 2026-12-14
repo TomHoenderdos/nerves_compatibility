@@ -49,8 +49,7 @@ defmodule Portal.Precompiled.Content do
     end
   end
 
-  # Names every bad entry, not just the first: a single typo-laden setting
-  # should not take two boot cycles (fix one, discover the next) to clean up.
+  # Names every bad entry, so one fix-and-reboot cycle cleans the setting up.
   defp bad_entries_message(bad) do
     names = Enum.map_join(bad, ", ", &inspect/1)
     verb = if length(bad) == 1, do: "is", else: "are"

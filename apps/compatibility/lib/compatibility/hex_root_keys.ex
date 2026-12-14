@@ -7,49 +7,28 @@ if Code.ensure_loaded?(:hex_registry) do
     Verifies hex.pm's registry files with hex.pm's root keys, for
     `Portal.HexRegistry`, `Portal.HexDeps` and `NccAgent.HexRegistry`.
 
-    hex.pm signs its registry with root keys since its 2026-11 incident
-    ([registry-signing-keys.md][spec] in hexpm/specifications). The root keys
-    sign `keys/intermediate`, an intermediate key in it signs `keys/signing`,
-    and a signing key in that signs each registry file with a prefix of its
-    resource (`names`, `versions`, `package`), so one resource's file never
-    verifies as another's. A freshness key of the signing key list signs the
-    `x-hex-freshness` response header, which says the payload is current.
-    The old single-key RSA `signature` field is never read: a root-key client
-    that fell back to it would accept files signed with that key alone.
+    Root keys sign `keys/intermediate`, which signs `keys/signing`, which
+    signs each registry file with its resource prefix, so one resource's file
+    never verifies as another's ([spec]). A signing key also signs the
+    `x-hex-freshness` header. The old single-key RSA `signature` field is
+    never read: falling back to it would accept files signed with that key
+    alone. The checks are hex_core's own (`:hex_registry`); defaults come
+    from `:hex_core.default_config/0` and options override them for tests.
 
-    The root keys, the root threshold and the lowest intermediate key list
-    version are hex_core's defaults (`:hex_core.default_config/0`); the
-    options `:root_keys`, `:root_threshold` and `:min_key_list_version`
-    replace them for tests. The checks are hex_core's own (`:hex_registry`),
-    following the spec's client procedure:
+      * Key lists are kept per node and per root keys plus threshold, in
+        signed form, and fetched again when missing, older than 24 hours,
+        expired or below the lowest version.
+      * An update stores fetched lists only if both pass every check
+        (threshold signatures, no rollback, no conflict, not expired). On
+        failure, still usable kept lists are used with a warning.
+      * A file or freshness header that does not verify gets one key list
+        update per call (for a key added since) and one more check.
+      * An update that revokes a usable key bumps `generation/1`. Readers that
+        cache decoded answers treat an older generation as a miss, so a
+        revocation drops everything verified before it on the node.
 
-      * The key lists are kept per node and per set of root keys and
-        threshold, in signed form, with the time of their last update. They
-        are fetched again when none are kept, when the last update is more
-        than 24 hours old, or when the kept ones are expired or below the
-        lowest version.
-      * An update stores the fetched lists only if both pass every check:
-        signed by the threshold of trusted root keys and by a usable
-        intermediate key, not older than the kept ones (`key_list_rollback`),
-        not a different list under the same version (`key_list_conflict`),
-        neither expired nor too far ahead. When it fails, kept lists that
-        are still usable are used with a warning; without such lists the
-        file is refused with the update's error.
-      * A file that does not verify, or whose freshness header has no valid
-        entry, gets one update of the key lists per call (for a key hex.pm
-        added since) and is then checked once more.
-      * An update that finds a key revoked which the kept lists had usable
-        bumps the kept lists' generation (`generation/1`). The key lists are
-        one store per node whichever reader updates them, so every reader
-        that caches decoded answers notes the generation it read before
-        fetching and treats an answer of an older generation as a miss: a
-        revocation drops what any reader on the node verified before it.
-
-    The key lists are fetched through the caller's own `get` function, so
-    they come with the caller's request options (`Portal.HexRegistry`,
-    `Portal.HexDeps` and `NccAgent.HexRegistry` all fetch with no redirect
-    and no retry, capped while the body streams in). A call therefore makes
-    at most two requests of its own, besides the one for the file.
+    Key lists are fetched through the caller's `get`, with its request
+    options (no redirect, no retry, capped body): at most two extra requests.
 
     [spec]: https://github.com/hexpm/specifications/blob/main/registry-signing-keys.md
     """
@@ -174,10 +153,8 @@ if Code.ensure_loaded?(:hex_registry) do
       end
     end
 
-    # The fetch runs outside the lock, so concurrent callers may each fetch;
-    # the comparison with the kept lists and the store are one step under a
-    # node-local lock, so a slower fetch of an older list cannot replace a
-    # newer one stored in between.
+    # Compare-and-store runs under a node-local lock, so a slower fetch of an
+    # older list cannot replace a newer one stored in between.
     defp update(seen, get, config) do
       case fetch_and_store(get, config) do
         {:ok, state} -> {:ok, state}
@@ -225,9 +202,7 @@ if Code.ensure_loaded?(:hex_registry) do
       end
     end
 
-    # Kept lists that are still usable carry on through a failed update, as
-    # the spec's clients do; another process may have stored newer ones
-    # since this call read them.
+    # Reload: another process may have stored newer lists since this call read them.
     defp fallback(seen, reason, config) do
       state = load(config) || seen
 
@@ -254,8 +229,6 @@ if Code.ensure_loaded?(:hex_registry) do
 
     defp usable?(state, config), do: match?({:ok, _}, signing_keys(state, config))
 
-    # The kept signing key list, verified from the root keys down. Outdated,
-    # expired or no longer trusted lists give none.
     defp signing_keys(nil, _config), do: :error
 
     defp signing_keys(%{lists: lists}, config) do
@@ -302,15 +275,12 @@ if Code.ensure_loaded?(:hex_registry) do
       }
     end
 
-    # A root key is a P-256 or P-384 key, as hex_repo reads its own.
     defp root_key(pem) do
       [{:SubjectPublicKeyInfo, der, :not_encrypted}] = :public_key.pem_decode(pem)
       {:ok, algorithm} = :hex_registry.public_key_algorithm(der)
       %{algorithm: algorithm, public_key: der, status: :KEY_ACTIVE}
     end
 
-    # A file that is not gzip gets the error of one without a valid
-    # signature, as in hex_repo.
     defp gunzip(body) do
       max = :hex_core.default_config().registry_max_uncompressed_size
       :hex_registry.gunzip(body, max)
@@ -327,8 +297,7 @@ if Code.ensure_loaded?(:hex_registry) do
     defp decode({:package, name}, payload),
       do: :hex_registry.decode_package(payload, @repository, name)
 
-    # Req gives headers as a map of lists; several fields of one name join
-    # with commas, as HTTP combines them.
+    # Several fields of one name join with commas, as HTTP combines them.
     defp freshness(headers) when is_map(headers) do
       case Map.get(headers, @freshness_header) do
         nil -> nil

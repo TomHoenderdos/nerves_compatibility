@@ -4,75 +4,40 @@ defmodule Portal.Workers.Ingest do
   on this node's own queue (`Portal.NodeQueue`) for a local build and on
   `:remote` for a remote one.
 
-  Split out of `Portal.Workers.Build` because the two failure modes have nothing
-  to do with each other. A build fails for reasons only another build can fix; an
-  ingest fails because the database was busy, a constraint tripped, or the blob
-  store hiccuped. While both lived in one job, the second kind of failure
-  re-ran the first kind of work: a retry threw away a finished multi-target
-  firmware build and spent another ~15 minutes reproducing it byte for byte.
+  It is split from `Portal.Workers.Build` because an ingest failure (a busy
+  database, a constraint, the blob store) must never cost a rebuild. The
+  run's scratch dir is the handoff: `Build` leaves it in place, this worker
+  reads it (`Portal.Builder.load_run/1`) and removes it once the rows are
+  committed or the last attempt is spent.
 
-  The run's scratch directory is the handoff. `Build` leaves it in place and
-  enqueues this worker; this worker reads it back through
-  `Portal.Builder.load_run/1` and only removes it once the rows are committed or
-  the last attempt is spent. Retries therefore cost a database round trip, not a
-  rebuild.
-
-  A remote build (`source: "remote"`, with `lease_id` and `builder_id`) is
-  enqueued on `:remote` by the builder's `complete` call. Its output is the
-  lease's upload dir on the web host (`Portal.Builders.Upload`), the run
-  records its `builder_id`, and an upload with no `result.json` fails the
-  lease (`Portal.Builders.Leases.fail_by_id/2`), as do a revoked builder and
-  a last attempt that still cannot ingest. A request deleted while the build
-  ran leaves the run unlinked instead of failing it.
-
-  A toolchain build (`kind: "toolchain"`, with `toolchain`, `builder_version`,
-  the queued `version`, `variant` and `config_variant`) goes to `Portal.Catalog.Ingestion.ingest_toolchain/2`
-  instead. It writes no `Run`, so none of a run's follow-up applies: no scan
-  request to mark, no progress broadcast, no package metadata refresh.
+  A remote build (`source: "remote"`, `lease_id`, `builder_id`) reads the
+  lease's upload dir on the web host (`Portal.Builders.Upload`) and records
+  its `builder_id`. A missing upload, a revoked builder or a last failed
+  attempt fails the lease. A request deleted while the build ran leaves the
+  run unlinked instead of failing it. Toolchain, pinned and host-native
+  builds (`kind:`) go to their own `Portal.Catalog.Ingestion` entry points
+  and write no `Run`.
 
   ## The job's identity
 
-  Ingest checks the result against the job it was enqueued for. A local build's
-  job carries the `package` and `version` its `Portal.Workers.Build` was queued
-  with, and a toolchain build's job the `package`, `version`, `toolchain`,
-  `variant` and `config_variant` its `Portal.Workers.ToolchainBuild` was
-  queued with. Before anything is recorded, `result.json` has to name the
-  same package and version, and for a toolchain build have been built on
-  that toolchain, for that variant and in that config variant; the rows, and the package metadata refresh after them, are
-  then written under the job's identity, not the result's
-  (`Portal.Catalog.Ingestion`).
-
-  A toolchain job without a `variant` was queued before variants existed and
-  is a `with` build; the default is the job's, never read from the result. A
-  `variant` other than `"with"` or `"without"` is no identity at all and is
-  refused like a missing one.
-
-  The same holds for a toolchain job's `config_variant`: one without it was
-  queued before config variants and is a `"default"` build, and one that is
-  not a known variant (`Compatibility.ConfigVariants.known?/1`) is refused
-  as unidentified. The job's value is what the row is stored under; the
-  result's `toolchain_build.config_variant` echo only has to agree with it.
-
-  A remote build's identity is its lease's `package` and `version`. Its
-  upload is checked against them when the builder completes the lease and
-  again when it is loaded (`Portal.Builders.Upload.load_run/1`), and they are
-  handed to `Portal.Catalog.Ingestion` like a local job's, so its rows are
-  written under the lease's identity too.
+  Ingest checks the result against the job it was enqueued for: `package`
+  and `version`, and for a toolchain build also `toolchain`, `variant` and
+  `config_variant`; for a remote build the lease's `package` and `version`.
+  `result.json` must name the same; the rows are then written under the
+  job's identity, never the result's. A toolchain job without `variant` is a
+  `with` build and without `config_variant` a `"default"` one; an unknown
+  value is no identity.
 
   The identity is required on every path. A job whose result names something
-  else, or that does not carry its identity (one enqueued before jobs did),
-  is refused: nothing is recorded, a `security:` line naming both sides is
-  logged, the scan request is marked errored and the job is cancelled, since
-  a retry would read the same result. A local build's scratch dir is
-  removed; a remote build's lease is failed with the refusal as its error,
-  which errors its request and removes its upload, as an ingest that runs
-  out of attempts does. Resuming a run that is already committed does not
-  read `result.json`, so it needs no identity.
+  else, or that carries no identity, is refused: nothing is recorded, a
+  `security:` line naming both sides is logged, the request is errored, the
+  output is dropped (a remote lease is failed) and the job is cancelled,
+  since a retry would read the same result. Resuming an already committed
+  run reads no `result.json` and needs no identity.
   """
 
-  # No `queue:`: `new/2` puts a job on this node's own queue unless the caller
-  # names one. The scratch dir is on the disk of the node that built it, so
-  # the ingest has to run there (`Portal.NodeQueue`).
+  # No `queue:`: `new/2` defaults to this node's own queue, where the scratch
+  # dir is.
   use Oban.Worker,
     max_attempts: 5,
     unique: [keys: [:run_id]]
@@ -117,7 +82,6 @@ defmodule Portal.Workers.Ingest do
       host_native_queues(queues)
   end
 
-  # A node's own architecture's host-native queue, when it runs it.
   defp host_native_queues(queues) when is_list(queues) do
     with queue when is_binary(queue) <- Portal.HostNative.local_queue(),
          {name, _limit} <- Enum.find(queues, fn {key, _} -> to_string(key) == queue end),
@@ -210,9 +174,6 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # Where the run's output lives and how to drop it: a local build's scratch
-  # dir on this node, or a remote builder's upload dir on the web host
-  # (`Portal.Builders.Upload`, enqueued by the builder's `complete` call).
   defp source(%{"source" => "remote", "lease_id" => lease_id} = args),
     do: %{
       kind: :remote,
@@ -223,8 +184,7 @@ defmodule Portal.Workers.Ingest do
       identity: Upload.lease_identity(lease_id)
     }
 
-  # A local ingest runs on the node its build ran on (`Portal.NodeQueue`), so
-  # one queued before jobs named the architecture still knows it.
+  # A local ingest runs on its build's node, so this node's arch is the build's.
   defp source(args),
     do: %{
       kind: :local,
@@ -233,7 +193,6 @@ defmodule Portal.Workers.Ingest do
       identity: run_identity(args)
     }
 
-  # What a local job was queued to build: nil when it does not say.
   defp run_identity(%{"package" => package, "version" => version})
        when is_binary(package) and package != "" and is_binary(version) and version != "",
        do: %{package: package, version: version}
@@ -255,9 +214,7 @@ defmodule Portal.Workers.Ingest do
 
   defp toolchain_identity(_args), do: nil
 
-  # A job queued before variants existed carries none and was a with build:
-  # the job's side decides, never the result's. Any other value is not a
-  # variant the job could have built.
+  # The job's side decides, never the result's.
   defp job_variant(args) do
     case Map.fetch(args, "variant") do
       :error ->
@@ -271,18 +228,13 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # A job queued before config variants carries none and was a default
-  # build. Any other value that is not a known variant is no identity.
   defp job_config_variant(args) do
     name = Map.get(args, "config_variant", "default")
     if Compatibility.ConfigVariants.known?(name), do: name
   end
 
-  # A remote build outlives its request's jobs by as long as it takes, so the
-  # request may be gone by the time its upload is ingested (deleted by hand,
-  # or by `Portal.Workers.RequestSync` before it knew about leases). The run
-  # is still worth keeping: ingest it unlinked rather than trip
-  # `catalog_runs_scan_request_id_fkey` on every attempt and lose the upload.
+  # A remote build can outlive its request; ingest it unlinked rather than trip
+  # the foreign key on every attempt and lose the upload.
   defp live_request_id(%{kind: :remote}, id) when is_binary(id) do
     case Portal.ScanRequests.get_request(id) do
       {:error, :not_found} ->
@@ -302,8 +254,7 @@ defmodule Portal.Workers.Ingest do
       else: load_and_ingest(source, run_id, image_digest, scan_request_id, attempt, max)
   end
 
-  # A builder revoked after it uploaded is no longer trusted, so neither is
-  # what it uploaded: handled like a missing upload, with no run.
+  # A builder revoked after it uploaded is not trusted, so neither is its upload.
   defp builder_revoked?(%{kind: :remote, builder_id: builder_id}) when is_binary(builder_id) do
     match?(
       {:ok, %Portal.Builders.Builder{status: :revoked}},
@@ -335,13 +286,10 @@ defmodule Portal.Workers.Ingest do
       {:ok, build} ->
         ingest(source, build, run_id, image_digest, scan_request_id, attempt, max_attempts)
 
-      # An upload whose result.json names another build than its lease.
       {:error, {:identity_mismatch, job, reported}} ->
         refuse_mismatch(source, run_id, scan_request_id, job, reported)
 
       {:error, reason} ->
-        # The output is gone, so there is nothing a retry could read. Fail
-        # the request rather than looping on an empty directory.
         Logger.error("Ingest found no build output for #{run_id}: #{inspect(reason)}")
         message = "build output missing: #{inspect(reason)}"
         output_missing(source, scan_request_id, message)
@@ -349,9 +297,6 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # A remote lease is `:done` by now; failing it marks and broadcasts the
-  # request's error and drops whatever did land in its upload dir. A lease
-  # that has already moved on still gets its request errored here.
   defp output_missing(%{kind: :remote, lease_id: lease_id}, scan_request_id, message) do
     case Leases.fail_by_id(lease_id, "upload missing") do
       {:ok, _lease} -> :ok
@@ -367,7 +312,6 @@ defmodule Portal.Workers.Ingest do
     Progress.broadcast(scan_request_id, :error, %{reason: message})
   end
 
-  # A result is only taken against the identity its job (or lease) carries.
   defp ingest(%{identity: nil} = source, build, run_id, _digest, request, _, _),
     do: refuse_unidentified(source, run_id, request, build.result)
 
@@ -382,7 +326,6 @@ defmodule Portal.Workers.Ingest do
         log: build.log,
         builder_id: Map.get(source, :builder_id),
         arch: source.arch,
-        # The firmware world the build job asked for, if any.
         firmware_world: Map.get(source, :firmware_world)
       })
 
@@ -399,8 +342,7 @@ defmodule Portal.Workers.Ingest do
       {:error, reason} ->
         Logger.error("Ingestion failed for #{run_id}: #{inspect(reason)}")
 
-        # Keep the output until the attempts are spent; it is the only copy
-        # of the build a retry can work from.
+        # The output is the only copy a retry can work from.
         if attempt >= max_attempts,
           do:
             give_up(
@@ -414,10 +356,6 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # Drops the output and errors the request, for a last failed attempt or a
-  # refusal. A remote lease is failed rather than left `:done` with nothing
-  # behind it; `Leases.fail/2` errors the request and drops the upload
-  # itself. A lease that has already moved on gets the local treatment.
   defp give_up(%{kind: :remote, lease_id: lease_id} = source, run_id, request, message) do
     case Leases.fail_by_id(lease_id, message) do
       {:ok, _lease} -> :ok
@@ -433,8 +371,7 @@ defmodule Portal.Workers.Ingest do
     error_request(scan_request_id, message)
   end
 
-  # Re-ingesting a committed toolchain build is an upsert of the same row, so
-  # unlike a run there is no committed-row check before it.
+  # An upsert of the same row, so no committed-row check.
   defp ingest_toolchain(build, args, identity, %Oban.Job{} = job) do
     run_id = args["run_id"]
 
@@ -469,9 +406,7 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # The last attempt of a toolchain or pinned ingest: the output goes, and
-  # the build gets an `error` row, which is what stops the sweep queueing it
-  # again at once (`Portal.Workers.ToolchainBuild.record_ingest_failure/2`).
+  # The `error` row stops the sweep queueing the build again at once.
   defp out_of_attempts(%Oban.Job{attempt: attempt, max_attempts: max} = job, run_id, reason)
        when attempt >= max do
     Builder.cleanup(run_id)
@@ -484,8 +419,6 @@ defmodule Portal.Workers.Ingest do
 
   defp out_of_attempts(_job, _run_id, _reason), do: :ok
 
-  # A pinned build (`Ingestion.ingest_pinned/2`), keyed on the job's pinned
-  # identity and checked against the job's own set.
   defp ingest_pinned(build, args, %Oban.Job{} = job) do
     run_id = args["run_id"]
 
@@ -519,8 +452,6 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # A host-native build (`Portal.HostNative.Ingest`), keyed on the job's
-  # identity as a toolchain build is.
   defp ingest_host_native(build, args, %Oban.Job{} = job) do
     run_id = args["run_id"]
 
@@ -553,8 +484,6 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # Refusals. Retrying cannot change what the result or the job says, so the
-  # job is cancelled; the output goes with it, as on a last attempt.
   defp refuse_unidentified(source, run_id, scan_request_id, result) do
     reported = describe_identity(reported_identity(result))
 
@@ -615,9 +544,8 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # Once the transaction commits, the run is the durable source of truth. A
-  # retry must finish these steps even after scratch cleanup. Unlike the
-  # best-effort Progress.mark/3, a failed request update must retry this job.
+  # Once committed, a retry must finish these steps even after cleanup; a
+  # failed request update retries the job.
   defp complete(source, run, scan_request_id, package) do
     with :ok <- mark_built(scan_request_id, run.id) do
       enqueue_package_meta(package)
@@ -636,14 +564,8 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # Every package that enters the catalog passes through here, which makes this
-  # the one place that keeps hex.pm metadata in step with the catalog without a
-  # scheduled sweep. The job is unique per package for a day, so a package
-  # rebuilt against six systems still costs one hex.pm request.
-  #
-  # Deliberately after the ingest commits and outside its transaction: metadata
-  # is decoration, and a hex.pm outage must not roll back a build result. A
-  # failed enqueue is logged and dropped for the same reason.
+  # After the commit, outside the transaction: metadata is decoration, and a
+  # hex.pm outage must not roll back a build result.
   defp enqueue_package_meta(package) do
     case package do
       name when is_binary(name) and name != "" ->
@@ -660,17 +582,12 @@ defmodule Portal.Workers.Ingest do
     end
   end
 
-  # `Ingestion.ingest/2` and `ingest_toolchain/2` raise on a result.json they
-  # cannot map, rather than returning an error. Both failures need the same
-  # bookkeeping here, so normalise them: a raised exception would take the job
-  # down before the last attempt could free the scratch dir and mark the
-  # request.
+  # A raise would skip the last attempt's cleanup and request update.
   defp safe_ingest(fun, result, opts) do
     fun.(result, opts)
   rescue
     e -> {:error, Exception.message(e)}
   end
 
-  # Builder module is injectable for tests via `config :portal, :build_runner`.
   defp builder, do: Application.get_env(:portal, :build_runner, Builder)
 end

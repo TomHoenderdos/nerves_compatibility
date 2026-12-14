@@ -1,16 +1,9 @@
 defmodule NccWorker.NativeLang do
   @moduledoc """
-  Detects the implementation language of a package's NIFs and/or port
-  companion programs by inspecting its source tree after `mix deps.get`.
-
-  Called once per package (package-level signal, not per-system) and its
-  output is stored at `result.package.native_components` so the site can
-  attribute failures to a specific native-code ecosystem (e.g. "Rust packages
-  fail on riscv64 because RustlerPrecompiled doesn't ship that triple").
-
-  Applies to both NIFs and ports — a port is usually a companion binary or
-  script in priv/, potentially written in the same or a different language
-  than any NIF the package also ships.
+  Detects the language of a package's NIFs and port programs from its source tree
+  after `mix deps.get`. Called once per package; stored at
+  `result.package.native_components` so the site can attribute failures to a native
+  ecosystem (e.g. Rust packages failing on a triple RustlerPrecompiled does not ship).
   """
 
   @type lang :: :rust | :zig | :c | :shell | :python | :ruby | :other
@@ -43,13 +36,8 @@ defmodule NccWorker.NativeLang do
     end
   end
 
-  # -- NIF detection --------------------------------------------------------
-  #
-  # Authoritative signal is the package's own mix.exs deps list. Rustler/
-  # Zigler's presence is effectively a declaration that "this package ships
-  # a NIF in <language>", and every package we've seen uses that convention.
-  # C NIFs don't have a standard wrapper library — fall back to filesystem
-  # heuristics (c_src/ with compilable sources + elixir_make).
+  # A Rustler or Zigler dep in mix.exs declares the NIF language. C NIFs have no wrapper
+  # library, so they fall back to file heuristics.
 
   defp detect_nif(pkg_dir, evidence) do
     mix_exs = read_file(Path.join(pkg_dir, "mix.exs"))
@@ -104,13 +92,6 @@ defmodule NccWorker.NativeLang do
     c_src_glob != [] and (uses_make? or has_makefile?)
   end
 
-  # -- Port detection -------------------------------------------------------
-  #
-  # A port is a companion binary or script shipped in priv/ and launched via
-  # Port.open or System.cmd. Inspect priv/ directly — a .sh / .py / .rb file
-  # means the package launches an interpreter, an ELF/Mach-O means a native
-  # port (usually compiled from c_src/).
-
   defp detect_ports(pkg_dir, evidence) do
     priv_dir = Path.join(pkg_dir, "priv")
 
@@ -149,15 +130,11 @@ defmodule NccWorker.NativeLang do
     end
   end
 
-  # A port companion binary is conventionally an executable file in priv/
-  # with no extension or a generic one. We detect by reading the first 4
-  # bytes: ELF ("\x7fELF") or Mach-O ("\xcf\xfa\xed\xfe" etc.) means native
-  # executable, which we attribute to C for lack of a better signal.
+  # A native executable is attributed to C for lack of a better signal.
   defp native_binary?(path) do
     ext = Path.extname(path)
 
     cond do
-      # Shared libraries and resource files, not ports
       ext in [".so", ".dylib", ".dll", ".a", ".o"] -> false
       ext in [".beam", ".app"] -> false
       ext in [".png", ".jpg", ".jpeg", ".gif", ".ico", ".svg"] -> false
@@ -166,7 +143,7 @@ defmodule NccWorker.NativeLang do
     end
   end
 
-  # Read-only four-byte inspection of files discovered under the worker package priv directory.
+  # Read-only four-byte read under the run's own deps dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp elf_or_macho?(path) do
     case File.open(path, [:read, :binary], fn handle -> IO.binread(handle, 4) end) do

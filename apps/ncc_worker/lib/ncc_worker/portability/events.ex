@@ -1,208 +1,76 @@
 defmodule NccWorker.Portability.Events do
   @moduledoc """
-  Stage 2 of the compile-time trace (precompiled portability spec, R1 step
-  4): what one user-extent event means for the window it fell in. Each event
-  is ignored, observed, refused, or could not be judged.
-
-  The config and Elixir-version channels are observed here and judged by the
-  verdict over the whole closure (`NccWorker.Portability.ConfigReads`, R5,
-  and `NccWorker.Portability.ElixirVersion`); their observations keep the
-  first frame, its kind and the extent. An Elixir-version read in a closure
-  dependency's `mix.exs` goes to R4 (`MixExsSlice`) instead: one that can
-  reach a compile-relevant key refuses (`compile-time Elixir patch
-  dependence: `, compile options that may differ between patches), unless
-  its line holds only direct literal comparisons
-  (`MixExsSlice.direct_version_line?/3`), which `ElixirVersion` then judges
-  over the build's whole minor; any other is ignored. A `System.version/0`
-  read a closure dependency's module body makes itself, from a source file
-  Mix compiled in its window and its verified tree still holds, carries
-  `"invariant"` when its line keeps only the major and minor
-  (`PatchInvariant.site/2`, judge revision 37), which `ElixirVersion` checks
-  against every read at that site. Everything else is allowed by a narrow rule or refused:
-
-    * OS identity: `system_info(otp_release)` is allowed, and `os:type/0`,
-      `os:version/0` or `system_info(os_type)` when the first frame after
-      the wrappers is one of the path internals that read it themselves
-      (`:ncc_tracer_channels.path_os_frames/0`: `Path.major_os_type/0`,
-      `:filename.split/1` and the like, and `:erl_prim_loader`'s unexported
-      `pathtype/1`, `normalize/2` and `real_path/4`; never a function that runs a fun it
-      was given, so a package callback tail-calling the read is refused).
-      `machine`, `smp_support`, `threads` and `heap_type` are allowed
-      (constant within an OTP major); `schedulers_online` is ignored only
-      when Elixir's type checker reads it to size its pool
-      (`:ncc_tracer_channels.checker_pool_frames/0`): the value caps how many
-      verification processes run at once and reaches no beam. A
-      dependency's `mix.exs` with code outside a plain `defmodule` (inflex's
-      `Hex.start()`) starts such a checker in its window. The same read
-      from any other frame refuses; `endian` is observed as
-      `endian_reads`, a compile input `CompileInputs` records with the
-      builder's byte order for the client to compare, wherever it is read
-      (judge revision 13); OTP's own `pubkey_os_cacerts:on_load/0` reading
-      `os:type/0` to pick whether to load its Windows NIF is ignored;
-      `os:type/0` and `system_info(os_type)` outside
-      those path internals are observed as `os_type_reads`, a compile input
-      `CompileInputs` records with the builder's OS type (judge revision
-      17), without the name when every read keeps only the family: the
-      toolchain's `File.rm_rf/1`, and a closure dependency's `mix.exs`
-      calling `:os.type()` itself on a line `MixExsSlice.os_family_line?/2`
-      passes (judge revision 35, circuits_uart's `{:win32, _} -> ...; _ ->
-      ...`); every other key refuses, and the
-      reason names the key and, when another function than the package's
-      made the call, that function (`via`). The tracer
-      writes no line for those path-handling reads (it counts them as
-      `path_os_reads`): a line would always be ignored here.
-      In an epp server process (no user frame, the stack's bottom frame
-      `epp:server`/`epp:init_server`), `system_info(machine)`,
-      `system_info(otp_release)` and `os:type/0` are its predefined macros
-      and ignored; every other read there stays user. `system_info(wordsize)`
-      is ignored only when its immediate caller (the event's `caller`) is
-      `erlang:big_binary_to_int/2`, OTP converting a big integer literal.
-    * OTP code loading (item 5a): erl_prim_loader resolving a beam's path
-      for `code:ensure_loaded/1`. Its `system_info(os_type)` reads are path
-      handling (`erl_prim_loader:pathtype/1` and friends, above), and its
-      `prim_file:read_link/1` reads are ignored when they carry the tracer's
-      `code_loading` flag, which it sets only on a stack whose top is
-      exactly the shape pinned per toolchain for that read
-      (`:ncc_tracer_stack.code_loading_read/4`). The beam read that follows
-      is judged as a read; `prim_file:get_cwd/0` is never flagged.
-    * Environment reads are build inputs, never refused: `os:getenv/1`
-      (with the value the tracer captured), `os:getenv/0` and `os:env/0`
-      are observed as `env_reads` for `CompileInputs`; `os:getenv/2` is
-      the `os:getenv/1` read below it. Environment and config writes are
-      observed (`env_writes`, `config_writes`). Init arguments, programs,
-      network, crypto and native loading refuse.
-    * Integrity (the trace API, `erts_internal` trace BIFs, `system_flag`,
-      reading another process's stack, mailbox or dictionary, unsticking a
-      module, the tracer's own API) refuses everywhere, `mix.exs` included.
-      A module reloaded under the trace drops its patterns, which the
-      tracer's integrity check reports for the window instead.
-    * Install locations: `lib_dir`/`priv_dir` of a closure app or an
-      OTP/Elixir app; nothing else.
-    * Reads of a natively built dependency's `ebin` (`Context.native_ebin_app/2`)
-      are observed as `native_beam_reads`, carrying the refusal they would
-      otherwise be; `NccWorker.Portability` refuses each unless that
-      dependency's own compile is shown clean (judge revision 15).
-    * A closure dependency's own compile (its window, never its `mix.exs`)
-      reading the bytes of a file (`file:read_file`, an `open` for reading,
-      `file:consult/1`, `erl_prim_loader:get_file/1`) under its own source
-      `priv`, reached through the link Mix made from its build `priv`
-      (`Context.linked_priv_file/3`), that `Context.readable?/2` does not
-      allow (a natively built dependency's `priv`), is observed as
-      `own_priv_reads`, carrying the refusal it would otherwise be:
-      rustler's `Mix.Tasks.Rustler.New` embedding its own templates.
-      `NccWorker.Portability` refuses each unless that dependency's source
-      tree is its verified tarball's after the compile and holds the file
-      (judge revision 23).
-    * Reads: `Context.readable?/2` of the real path, relative paths and
-      `get_cwd` against the window's dependency (`Context.cwd/2`). A read
-      file or directory listing in a closure dependency whose tree matched
-      its tarball before the compile must still be the tarball's
-      (`Context.tree_check/3`, item 5e); one that no longer is cannot be
-      judged. A path such a dependency's tarball does not hold at all, read
-      while its own `mix.exs` is evaluated and outside `priv`
-      (`Context.absent_from_tree?/3`), is decided by that check too, not
-      refused for missing from the Hex file list.
-    * Writes: only under the window's own `ebin` (`Context.writable?/3`); a
-      rename's source too, a copy's source must be readable. Any symlink or
-      hard link refuses, even inside `ebin`: the judge resolves paths after
-      the build, so a link there can stand for a read of any target. The
-      package's own compile (its window, never its `mix.exs`) may also
-      write into its own build `priv` when that is a directory of its own
-      (`Context.own_priv/2`); such a write is observed as `priv_writes`,
-      with the refusal it would be, since the judge allows it only after a
-      second build (`NccWorker.Portability.PrivRepro`, judge revision 21).
-      So is `File.mkdir_p/1` on Elixir 1.20 asking each directory above that
-      `priv` whether it is one (`priv_probes`): `:file.make_dir/1` from the
-      toolchain's `File.do_mkdir_p/1`, and `file:read_file_info/2` from the
-      toolchain's `elixir_utils:read_file_type/2`, which hands its caller the
-      file type alone. Anywhere else these refuse as before, and a write
-      into another package's `priv` always does. A Mix alias of a
-      dependency's own project, in the process Mix runs its tasks in,
-      copying one file of its own source tree onto another, and the mode
-      `File.cp/3` writes onto the copy, made by the toolchain's
-      `File.do_cp_file/4` (never a package's own `File.copy/3`, which may
-      copy part of a file), are observed as `own_tree_copies`
-      (phoenix's `copy_core_components/1`), carrying the refusal they would
-      otherwise be: `NccWorker.Portability` refuses each unless the copy
-      changed no byte of that dependency's verified tree (judge revision
-      27).
-    * Foreign priv (`ForeignPriv.decide/3`, with the job's `foreign_priv`
-      flag and an open gate only): kino's reviewed `Kino.JS` calls into its
-      build `priv/assets/<d>` are observed as `foreign_priv`, carrying the
-      refusal they would otherwise be; any other read, listing or stat
-      there refuses (`compile-time read of kino's asset archives: `), any
-      other write there refuses as before. The judge settles them
-      (`ForeignPriv.settle/2`).
-    * Differential builds (the job's `differential` flag,
-      `Context.differential`): a host read refusal of the scheduler count
-      (`system_info(schedulers_online | schedulers)`) or of HOME
-      (`init:get_argument(home)`) anywhere, or of the plain arguments
-      outside every window in the shape Mix's evaluation of a rebar3
-      dependency's `rebar.config.script` has (a dispatcher stack, no user
-      frame, erl_eval first, the tracer's `rebar_script` flag), is observed
-      as `varied_reads`, carrying the
-      refusal it would be, for `NccWorker.Portability.Differential` to
-      settle; a `mix.exs` read stays R4's. A stat of the empty path
-      (`File.exists?("")`) is ignored: `enoent` on every host.
-    * A user `set_cwd` refuses: it changes what every later relative path
-      names.
-    * A call into a natively built dependency refuses in the package's
-      window and outside every window, and is observed in another
-      dependency's window, where it is observed (`native_calls`) and the
-      judge taints that dependency for it (R3). So is a call into a holder
-      module of a relocation's second build (`root_holder`, observed as
-      `holder_calls`, `NccWorker.Portability.Relocate`).
-    * A host read whose first user frame is in a closure dependency's
-      `mix.exs` goes to R4 (`MixExsSlice`): allowed ones are observed as
-      `mix_exs_allowed`. Integrity, writes, links, `set_cwd`, native
-      loading and running a program (`os:cmd`, `open_port`, and so
-      `System.cmd`/`Port.open`) never go to R4: they are not observations a
-      slice can follow, and refuse directly. Looking a program up
-      (`os:find_executable`) is an observation and does go to R4.
-    * A probe of a module the tracer loaded (whether it is loaded, or can
-      be), a call into one, and listing the loaded modules are judged by
-      `NccWorker.Portability.Probes`; a nested compile only marks its
-      window for it. So is a probe of a module of an installed OTP or
-      Elixir application off every compile's code path (`otp_app`), which
-      refuses off the prober's path: Mix prunes a dependency's path to its
-      closure's applications, Mix.install does not.
-    * Mix state (`mix_state`, precompiled judge refinements item 2): the
-      target read (`Mix.target/0,1`, `Mix.State.get`/`fetch` of `:target`,
-      `:ets.lookup`/`lookup_element` of `Mix.State`'s `:target`, by the
-      table's name or its id) refuses wherever it is made, a dependency's
-      `mix.exs` included (a literal one there is native by the static scan
-      already). Only the Mix functions that read the target for Mix's own
-      work are Mix's (`ncc_tracer_stack:target_read_by_mix/2`); anything
-      else, Mix's fun-calling helpers included, is the package's read.
-      `Mix.Project.build_path`, `app_path`, `compile_path`, `manifest_path`,
-      `consolidation_path`, `deps_config` and `config` (the last four design
-      S24: they reach the build paths from a Mix frame, or hold them) are
-      observed as `mix_project_paths` and refuse nothing; one of the
-      package's own, or one made in its window, makes its `native_clean`
-      false (`NccWorker.Portability`) (refusing them would refuse
-      legitimate Mix compilers). A read of the table's whole content
-      (`:ets.tab2list/1`, `select`, `match`, `match_object`, `foldl`,
-      `take` and the rest, by name or by the id the tracer found at the
-      start) is a target read too (S24 round 3). A write to Mix's state
-      (`fun` `"write"`: its functions, its project cache, its table by name
-      or id, and `:ets.whereis/1`, `:ets.info/1,2` of it and `:ets.all/0`;
-      S24 round 4, Mix.ProjectStack's writers; round 5, a `GenServer` or
-      `:gen_server` call or cast to its server not made by its own API) is
-      observed as
-      `mix_state_writes`. Any other `mix_state` function could not be
-      judged.
-    * Deferred code (`deferred`, S24 round 4): a timer that applies a
-      function or sends a message, a logger or event handler, a process
-      state replaced or code changed by a system message. Observed as
-      `deferred_calls`; `NccWorker.Portability`'s reviewed rules refuse
-      their drop and clearance after one.
-    * Our generated project's own `mix.exs` (owner `:wrapper`) is ignored.
+  Stage 2 of the compile-time trace: decides what one user-extent event means
+  for the window it fell in. Each event is ignored, observed (kept for a later
+  judge), refused, or could not be judged. Called by `NccWorker.Portability`.
 
   Fail closed: an event whose stack the tracer could not judge (extent
-  `unjudged`), whose extent or channel this module does not know, or whose
-  shape is not an event's, could not be judged (`{:unjudged, reason}`), never
-  allowed. That check comes before every rule, the `:wrapper` owner's
-  included: an unjudged event is never ignored, wherever it is attributed.
+  `unjudged`), whose extent or channel is unknown, or whose shape is not an
+  event's could not be judged, never allowed. That check runs before every
+  rule, including the `:wrapper` owner's (our generated `mix.exs`, otherwise
+  ignored).
+
+  Rules by channel; an event no rule allows refuses:
+
+    * Config and Elixir-version reads are observed for `ConfigReads` and
+      `ElixirVersion`. In a closure dependency's `mix.exs` an Elixir-version
+      read goes to `MixExsSlice`: one that can reach a compile-relevant key
+      refuses, unless its line holds only direct literal comparisons. A
+      module-body `System.version/0` read from verified, compiled source
+      carries `"invariant"` when `PatchInvariant.site/2` passes.
+    * OS identity: `otp_release` and keys constant within an OTP major are
+      allowed. Ignored: path internals' own OS reads
+      (`:ncc_tracer_channels.path_os_frames/0`, never a function that runs a
+      fun it was given), epp's predefined macros, OTP's big-integer
+      `wordsize` read, `pubkey_os_cacerts:on_load/0`, and the type checker
+      sizing its pool. `endian` and other OS-type reads are compile inputs
+      (`endian_reads`, `os_type_reads` with a `scope`). Every other key
+      refuses, naming the key and the calling function (`via`).
+    * OTP code loading: `erl_prim_loader`'s link reads, flagged
+      `code_loading` by the tracer on a pinned stack, are ignored; the beam
+      read after them is judged as a read.
+    * Environment reads are compile inputs (`env_reads`); env and config
+      writes are observed. Init arguments, programs, network, crypto and
+      native loading refuse.
+    * Integrity (trace API, `system_flag`, another process's state,
+      unsticking a module, the tracer's API) refuses everywhere, `mix.exs`
+      included.
+    * Install locations: only `lib_dir`/`priv_dir` of a closure app or an
+      OTP/Elixir app.
+    * Reads: `Context.readable?/2` of the real path; relative paths against
+      `Context.cwd/2`. In a dependency whose tree matched its tarball, the
+      read must still see the tarball's bytes (`Context.tree_check/3`), or
+      it cannot be judged. Reads of a natively built dependency's `ebin`
+      (`native_beam_reads`) and of a dependency's own source `priv` through
+      Mix's link (`own_priv_reads`) are observed with the refusal they would
+      be, for `NccWorker.Portability` to settle.
+    * Writes: only under the window's own `ebin`. Any link refuses, even
+      there: the judge resolves paths after the build. The package's own
+      writes into its own build `priv` (`priv_writes`, `priv_probes`) and a
+      dependency's Mix alias copying a file of its own tree
+      (`own_tree_copies`) are observed with their refusal for the judge.
+    * Foreign priv: reviewed `Kino.JS` calls are observed (`ForeignPriv`);
+      any other access to kino's asset archives refuses.
+    * Differential builds: host reads a variant build changes (scheduler
+      count, HOME, a `rebar.config.script`'s plain arguments) are observed
+      as `varied_reads`; a stat of `""` is ignored.
+    * A user `set_cwd` refuses: it changes what every later relative path
+      names.
+    * A call into a natively built dependency or a relocation holder module
+      refuses in the package's window and outside every window; in another
+      dependency's window it is observed (`native_calls`, `holder_calls`)
+      and the judge taints that dependency.
+    * A host read from a closure dependency's `mix.exs` goes to
+      `MixExsSlice` (`mix_exs_allowed` when allowed). Integrity, writes,
+      links, `set_cwd`, native loading and running a program never do: a
+      slice cannot follow them. Looking a program up does.
+    * Probes of modules the tracer loaded, and of installed OTP or Elixir
+      applications, go to `NccWorker.Portability.Probes`.
+    * Mix state: a target read refuses everywhere. `Mix.Project` path reads
+      (`mix_project_paths`) and writes to Mix's state (`mix_state_writes`)
+      are observed; any other Mix state access cannot be judged.
+    * Deferred code (timers, handlers, a replaced process state) is
+      observed as `deferred_calls`.
   """
 
   alias Compatibility.Portability, as: Reasons
@@ -216,16 +84,13 @@ defmodule NccWorker.Portability.Events do
     Probes
   }
 
-  # Shared with the tracer, which counts these path-handling reads rather
-  # than writing them (`:ncc_tracer_channels.path_os_read/3`): the rule
-  # below and the tracer's drop must name the same first frames.
+  # Shared with the tracer's drop of path-handling reads: both must name the
+  # same first frames.
   @path_frames :ncc_tracer_channels.path_os_frames()
   @host_channels ~w(env programs network crypto native)
   @probe_channels ~w(probe app_probe app_call loaded_modules)
-  # Host reads R4 may allow when made from a dependency's mix.exs. Of the
-  # `programs` channel only the lookup: running a program (`os:cmd`,
-  # `open_port`, so `System.cmd` and `Port.open`) does things the trace
-  # cannot follow, so it refuses directly.
+  # Host reads R4 may allow in a dependency's mix.exs. Of `programs` only the
+  # lookup: running a program does things the trace cannot follow.
   @slice_channels ~w(os_identity env network crypto install file_read)
   @slice_programs ~w(os:find_executable/1 os:find_executable/2)
   @extents ~w(frame dispatcher truncated lineage)
@@ -234,13 +99,11 @@ defmodule NccWorker.Portability.Events do
   @max_mix_exs_bytes 1024 * 1024
   @mix_paths ~w(build_path app_path compile_path manifest_path consolidation_path deps_config
                 config)
-  # Judge revision 21: the calls `File.mkdir_p/1` makes above the package's
-  # own `priv`, and the writes that set no file's bytes (a directory, a
-  # removal, a file's metadata).
+  # `File.mkdir_p/1`'s probes above the package's own `priv`, and writes
+  # that set no file's bytes.
   @mkdir_p {"Elixir.File", "do_mkdir_p", 1}
   @type_probe {"elixir_utils", "read_file_type", 2}
-  # Judge revision 23: the reads that hand their caller a file's bytes and
-  # nothing about the file (no size, time, owner or listing).
+  # Reads that return a file's bytes and nothing else about the file.
   @content_reads ~w(file:read_file/1 file:read_file/2 prim_file:read_file/1
                     prim_file:read_file/2 file:open/2 prim_file:open/2 file:consult/1
                     erl_prim_loader:get_file/1)
@@ -248,31 +111,22 @@ defmodule NccWorker.Portability.Events do
                   prim_file:del_dir/1 file:delete/1 prim_file:delete/1 file:write_file_info/2
                   file:write_file_info/3 prim_file:write_file_info/2 prim_file:write_file_info/3
                   file:change_mode/2 file:change_time/2 file:change_time/3)
-  # Judge revision 27: the copies that set one file's bytes to another's,
-  # the write `File.cp/3` then makes of the source's mode onto the copy
-  # (`File.write_stat/3`), the one function that makes all three for
-  # `File.cp/3` and `File.cp_r/3` (`File.do_cp_file/4`: `:file.copy/2` onto
-  # `{dest, [:exclusive]}`, then `File.copy/2`'s whole-file `:file.copy/3`,
-  # then the source's mode), the frame Mix's alias runner leaves when a fun
-  # of the project's aliases tail-called one, and the bottom frame of the
-  # process `elixir -S mix` runs its tasks in (`Kernel.CLI`'s exec fun),
-  # Elixir 1.17 to 1.20.
+  # `File.cp/3`'s whole-file copies and mode write, as `File.do_cp_file/4`
+  # makes them; Mix's alias runner frame; the bottom frame of the process
+  # `elixir -S mix` runs tasks in (Elixir 1.17 to 1.20).
   @copies ~w(file:copy/2 file:copy/3)
   @copy_modes ~w(file:write_file_info/3)
   @cp_file {"Elixir.File", "do_cp_file", 4}
   @run_alias {"Elixir.Mix.Task", "run_alias", 6}
   @mix_main {"Elixir.Kernel.CLI", "-exec_fun/2-fun-0-"}
 
-  # Compile-time env reads are build inputs (compile-time inputs spec):
-  # observed with what they returned, never refused. os:getenv/2 reaches
-  # os:getenv/1 through a remote call, whose event is the read.
+  # Env reads are build inputs, never refused. os:getenv/2's read is the
+  # os:getenv/1 event it makes.
   @env_reads ~w(os:getenv/1)
   @env_all ~w(os:getenv/0 os:env/0)
 
-  # Item 5d: keys constant within an OTP major on every supported platform
-  # (BEAM; SMP and threads since OTP 21; private heaps). The client checks
-  # the OTP major. Exact atom keys only: `term_bin` renders a tuple key
-  # (`{allocator, ...}`) as something never in this list.
+  # Constant within an OTP major on every supported platform; the client
+  # checks the major. Exact atom keys only.
   @same_within_major ~w(machine smp_support threads heap_type)
   # The `system_info` keys a differential build's `+S` changes.
   @varied_schedulers ~w(schedulers_online schedulers)
@@ -282,16 +136,12 @@ defmodule NccWorker.Portability.Events do
                        file:read_link_info/2 prim_file:read_file_info/1
                        prim_file:read_file_info/2 prim_file:read_link_info/1
                        prim_file:read_link_info/2)
-  # Elixir's type checker sizing its pool of verification processes: the
-  # frame (shared with the tracer, which sets a canary on its module) and
-  # the bottom frame of the process `:proc_lib.start_link/3` starts for it.
+  # Elixir's type checker sizing its verification pool (shared with the
+  # tracer), in a process proc_lib started.
   @checker_pool_frames :ncc_tracer_channels.checker_pool_frames()
   @proc_lib_init %{"module" => "proc_lib", "function" => "init_p_do_apply", "arity" => 3}
-  # The toolchain functions whose own `:os.type/0` read keeps only the
-  # family (`{major, _} = :os.type()`) and that run no package code: their
-  # read is an `os_type` input without the name. Shared with the tracer,
-  # which sets a pattern on each so a reload of the module fails the check;
-  # pinned on the running toolchain by `NccWorker.Tracer.OsFamilyCallersTest`.
+  # Toolchain functions that keep only the OS family and run no package
+  # code. Shared with the tracer; pinned by `OsFamilyCallersTest`.
   @os_family_callers :ncc_tracer_channels.os_family_callers()
 
   @type decision ::
@@ -311,8 +161,6 @@ defmodule NccWorker.Portability.Events do
         }
 
   @doc false
-  # The callers whose `:os.type/0` read is recorded as the family alone, as
-  # `{module, function, arity}` text (`os_type_scope/1`).
   @spec os_family_callers() :: [{String.t(), String.t(), non_neg_integer()}]
   def os_family_callers, do: @os_family_callers
 
@@ -416,16 +264,9 @@ defmodule NccWorker.Portability.Events do
     |> varied(event, ctx, owner)
   end
 
-  # Judge revision 35: an `os:type/0` read whose top frame is a closure
-  # dependency's `mix.exs` code (the user frame is the read's caller, its
-  # module one that file defines), on a line whose every read reaches the
-  # family alone and that calls nothing else
-  # (`MixExsSlice.os_family_line?/2`: circuits_uart's `case :os.type() do
-  # {:win32, _} -> ...; _ -> ... end`), is scope "family". The frame alone
-  # cannot tell a read on the line from a callee's tail call to
-  # `:os.type()` made from it, which is why the line may hold no other
-  # call. Anything short of that keeps "full": another caller, a read
-  # outside `mix.exs`, a file the slice refuses or cannot read.
+  # A dependency's `mix.exs` reading `:os.type()` itself on a line that keeps
+  # only the family narrows to "family". The line may hold no other call:
+  # the frame cannot tell a read on it from a callee's tail call.
   defp os_family(
          {:observe, "os_type_reads", %{"scope" => "full"} = read},
          %{"mfa" => "os:type/0"} = event,
@@ -453,8 +294,7 @@ defmodule NccWorker.Portability.Events do
 
   defp mix_exs_family?(_event, _ctx, _owner, _slices), do: false
 
-  # The read's caller is the user frame itself: the `mix.exs` code that made
-  # the call, not a function it called, on the line the frame names.
+  # The user frame made the call itself, on the line it names.
   defp own_frame?(%{"line" => line} = user, %{} = caller, "user")
        when is_integer(line) and line > 0 do
     keys = ~w(module function arity file line)
@@ -464,15 +304,8 @@ defmodule NccWorker.Portability.Events do
 
   defp own_frame?(_user, _caller, _kind), do: false
 
-  # Differential builds (the job's `differential` flag,
-  # `NccWorker.Portability.Differential`): a host read refusal of a value a
-  # variant build changes is observed as `varied_reads` instead, carrying
-  # the refusal it would be, for the variants to settle. A dependency's
-  # `mix.exs` read stays R4's (its refusal says "in mix.exs"). The scheduler
-  # count and HOME anywhere; the plain arguments only as Mix's evaluation of
-  # a rebar3 dependency's `rebar.config.script` reads them, outside every
-  # window (a compile, or a helper a mix.exs loads, can test them against a
-  # literal no variant guesses).
+  # The plain arguments only outside every window: a compile or a mix.exs
+  # helper can test them against a literal no variant guesses.
   defp varied({:refuse, @host_read_prefix <> _ = reason} = refusal, event, ctx, owner) do
     case ctx.differential && varied_read(event, owner) do
       read when is_binary(read) ->
@@ -493,9 +326,7 @@ defmodule NccWorker.Portability.Events do
   defp varied_read(%{"mfa" => "init:get_argument/1", "arg" => %{"name" => "home"}}, _owner),
     do: "home"
 
-  # Review B3: only the shape Mix's evaluation of a rebar.config.script has:
-  # a dispatcher stack, no user frame, erl_eval first, and the tracer's
-  # `rebar_script` flag (`:ncc_tracer_stack.rebar_script_read/2`).
+  # Only the shape of Mix evaluating a rebar3 dependency's rebar.config.script.
   defp varied_read(
          %{
            "mfa" => "init:get_plain_arguments/0",
@@ -525,21 +356,14 @@ defmodule NccWorker.Portability.Events do
   defp channel("config", event, _ctx, _owner),
     do: {:observe, "config_reads", Map.put(traced_summary(event), "returned", event["returned"])}
 
-  # Writes a compile makes to the environment or the application env
-  # (compile-time inputs spec, section 1): observed for `CompileInputs`,
-  # which tells a read of the build's own value from a read of the host's.
   # Writing changes nothing outside the compile, so it never refuses.
   defp channel("env_write", event, _ctx, _owner), do: {:observe, "env_writes", env_write(event)}
 
   defp channel("config_write", event, _ctx, _owner),
     do: {:observe, "config_writes", summary(event)}
 
-  # Item 2's gap: Mix state read through a module name. The target refuses
-  # wherever it is made, a dependency's `mix.exs` included: a literal
-  # `Mix.target` there already makes the dependency native by the static
-  # scan (`BuildCache.reads_target?/1`), so an exemption would only help the
-  # reads that scan cannot see. The build paths are observed only (see the
-  # moduledoc). Any other function could not be judged.
+  # No `mix.exs` exemption for the target: a literal `Mix.target` there is
+  # native by the static scan already, so one would only help hidden reads.
   defp channel("mix_state", %{"arg" => %{"fun" => "target"}} = event, _ctx, _owner),
     do: {:refuse, host_read(event)}
 
@@ -547,15 +371,10 @@ defmodule NccWorker.Portability.Events do
        when fun in @mix_paths,
        do: {:observe, "mix_project_paths", summary(event)}
 
-  # S24 fix round 2 (R1-I1): a write to Mix's own state (its project cache,
-  # its table). Observed only: the reviewed rules refuse their drop and
-  # clearance after one (`NccWorker.Portability`).
+  # Observed only: `NccWorker.Portability` refuses drop and clearance after one.
   defp channel("mix_state", %{"arg" => %{"fun" => "write"}} = event, _ctx, _owner),
     do: {:observe, "mix_state_writes", summary(event)}
 
-  # S24 round 4 (review R3-B1): code a package left to run later (a timer, a
-  # handler, a replaced process state). Observed only: the reviewed rules
-  # refuse their drop and clearance after one (`NccWorker.Portability`).
   defp channel("deferred", event, _ctx, _owner),
     do: {:observe, "deferred_calls", summary(event)}
 
@@ -568,9 +387,7 @@ defmodule NccWorker.Portability.Events do
   # Marks its window (`Context.nested`); refuses nothing by itself.
   defp channel("nested_compile", _event, _ctx, _owner), do: :ignore
 
-  # A module compile (S23 review round 1, B1): `Context.module_compiles`
-  # keeps one that no module body made in its own file; refuses nothing by
-  # itself.
+  # `Context.module_compiles` keeps it; refuses nothing by itself.
   defp channel("module_compile", _event, _ctx, _owner), do: :ignore
 
   defp channel(channel, event, ctx, owner) when channel in @probe_channels,
@@ -579,11 +396,8 @@ defmodule NccWorker.Portability.Events do
   defp channel(other, event, _ctx, _owner),
     do: unjudged("unknown channel #{other}: #{event["mfa"]}")
 
-  # The Erlang preprocessor's predefined macros (`?MACHINE`, `?OTP_RELEASE`,
-  # the OS family): read by an epp server, a process `Record.extract/2`
-  # (`from_lib:`) and `-include` start from a module body, so user by
-  # lineage. Only these reads, and only with no user frame on a stack seen
-  # whole down to epp's own server loop (the tracer's `bottom` frame).
+  # epp's predefined macros (`?MACHINE`, `?OTP_RELEASE`, the OS family), only
+  # with no user frame on a whole stack down to epp's server loop.
   defp epp_predef?(%{"extent" => "lineage", "user" => nil, "bottom" => bottom} = event) do
     match?(%{"module" => "epp", "function" => f} when f in @epp_server, bottom) and
       epp_read?(event)
@@ -598,17 +412,12 @@ defmodule NccWorker.Portability.Events do
 
   defp epp_read?(_event), do: false
 
-  # The byte order (`System.endianness/0`, nx picking a float layout): a
-  # compile input, never a refusal, whoever reads it and from wherever. Its
-  # value is the machine's alone, the tracer's start line records it, and
-  # `CompileInputs` turns the read into an `endian` item the client compares
-  # with its own. Only the exact atom key: a tuple key renders otherwise.
+  # The byte order is a compile input the client compares with its own,
+  # never a refusal.
   defp os_identity(%{"mfa" => "erlang:system_info/1", "arg" => %{"key" => "endian"}} = e),
     do: {:observe, "endian_reads", summary(e)}
 
-  # OTP's own conversion of a big integer (`binary_to_integer/1` on a long
-  # literal traps to erlang:big_binary_to_int/2) sizes its chunks by the
-  # word size: 8 on every supported host, and not part of the result.
+  # OTP's big-integer conversion sizes chunks by word size; never in the result.
   defp os_identity(%{
          "mfa" => "erlang:system_info/1",
          "arg" => %{"key" => "wordsize"},
@@ -616,12 +425,8 @@ defmodule NccWorker.Portability.Events do
        }),
        do: :ignore
 
-  # Item 5a: the os_type read erl_prim_loader:pathtype/1 makes while OTP
-  # loads a module into the calling process, which the tracer flags only on
-  # that read's pinned stack shape (`:ncc_tracer_stack.code_loading_read/4`).
-  # Deliberate defence in depth: a real pathtype os_type read is already
-  # accepted as path handling (its first frame is a path frame), so this
-  # clause only matters if that list ever loses the frame.
+  # Defence in depth: pathtype's own read already passes as path handling;
+  # this clause matters only if that frame list ever loses it.
   defp os_identity(%{
          "mfa" => "erlang:system_info/1",
          "arg" => %{"key" => "os_type", "code_loading" => true}
@@ -638,17 +443,9 @@ defmodule NccWorker.Portability.Events do
        when key in @same_within_major,
        do: :ignore
 
-  # `Module.ParallelChecker.init/1` defaults `:max_concurrency` to
-  # `max(:erlang.system_info(:schedulers_online), 2)` when `get/0` starts a
-  # checker for a module defined outside a parallel compile: a dependency's
-  # `mix.exs` with code outside a plain `defmodule`, which Mix evaluates in
-  # its window, or a nested compile in a package process. The value only
-  # caps how many cache and check processes run at once (Elixir 1.19 and
-  # 1.20, pinned by `NccWorker.Tracer.CheckerPoolTest`). The read is ignored
-  # only from that frame, the toolchain's code calling it directly, in a
-  # process proc_lib started, on a whole stack with no package frame. The
-  # same read from anywhere else refuses (codepagex's `Task.async_stream/3`,
-  # a module body's `System.schedulers_online/0`).
+  # `Module.ParallelChecker` sizes its pool by the scheduler count, which
+  # caps concurrency only and reaches no beam (pinned by `CheckerPoolTest`).
+  # The same read from any other frame refuses.
   defp os_identity(
          %{
            "mfa" => "erlang:system_info/1",
@@ -668,16 +465,9 @@ defmodule NccWorker.Portability.Events do
        else: {:refuse, host_read(e)}
   end
 
-  # OTP's `pubkey_os_cacerts:on_load/0` (OTP 26 to 29), which code_server
-  # runs in a process of its own when public_key's CA module loads (rebar3
-  # fetching a plugin from Hex over TLS): `{win32, _} -> load_nif(); _ -> ok`.
-  # The value decides only whether OTP loads its Windows NIF and reaches
-  # nothing else. Only that frame calling the read itself on code_server's
-  # stack, the tracer having found the frame's module to be the installed
-  # OTP's (`first_kind` "toolchain": its md5 and the beam under the OTP
-  # root). `caller_kind`, the same frame looked at again, can come out
-  # "user" while code_server still holds the load pending (no md5 yet), so
-  # it proves nothing either way.
+  # OTP's `pubkey_os_cacerts:on_load/0` only picks whether to load its
+  # Windows NIF. `caller_kind` can read "user" while code_server holds the
+  # load pending, so only `first_kind` counts.
   defp os_identity(%{
          "mfa" => "os:type/0",
          "first_kind" => "toolchain",
@@ -691,34 +481,20 @@ defmodule NccWorker.Portability.Events do
   defp os_identity(%{"mfa" => "os:type/0"} = e), do: path_handling(e, &os_type_read/1)
   defp os_identity(e), do: path_handling(e, &{:refuse, host_read(&1)})
 
-  # A path internal's own read (the tracer's `path_os_frames/0`) is ignored;
-  # any other is `otherwise`'s to decide.
   defp path_handling(%{"first" => %{"module" => m, "function" => f, "arity" => a}} = e, otherwise) do
     if {m, f, a} in @path_frames, do: :ignore, else: otherwise.(e)
   end
 
   defp path_handling(e, otherwise), do: otherwise.(e)
 
-  # The OS type (`:os.type/0`, `system_info(os_type)`; kino's `File.rm_rf!/1`
-  # in `Kino.JS.__before_compile__/1`): a compile input, never a refusal,
-  # whoever reads it and from wherever (judge revision 17). The tracer's
-  # start line records the value and `CompileInputs` turns the reads into
-  # one `os_type` item the client compares with its own. `scope` says what
-  # of the value the read can reach (`os_type_scope/1`).
+  # The OS type is a compile input the client compares with its own, never a
+  # refusal.
   defp os_type_read(e),
     do: {:observe, "os_type_reads", Map.put(summary(e), "scope", os_type_scope(e))}
 
-  # `family`: the toolchain's `File.rm_rf/1` called `:os.type/0` itself, and
-  # it keeps only the family (`{major, _} = :os.type()`, Elixir 1.17 to
-  # 1.20), to pick how it lists and deletes. `covered`: OTP's `os:type/0`
-  # reading `system_info(os_type)`, whose own `os:type/0` event (always
-  # traced) says who got the value. Anything else can reach the whole tuple
-  # here; `owned/4` then narrows a "full" `os:type/0` read made by a closure
-  # dependency's `mix.exs` itself on a line that keeps only the family to
-  # "family" too (`os_family/5`, judge revision 35).
-  # The caller is the frame right below the read, before any wrapper is
-  # stripped, and `caller_kind` the tracer's verdict on its module's loaded
-  # code: a package's own `File` is never the toolchain's.
+  # `covered`: OTP's `os:type/0` reading `system_info(os_type)`, whose own
+  # traced event says who got the value. `caller_kind` keeps a package's own
+  # `File` from passing as the toolchain's.
   defp os_type_scope(%{"mfa" => "os:type/0", "caller_kind" => "toolchain"} = e) do
     if Enum.any?(@os_family_callers, &caller?(e, &1)), do: "family", else: "full"
   end
@@ -741,9 +517,7 @@ defmodule NccWorker.Portability.Events do
       else: {:refuse, host_read(e)}
   end
 
-  # Record.extract/2's `from:` asks the code path for the file before it
-  # reads it from where it is (Record.Extractor.from_file/1); the read that
-  # follows is judged as a read.
+  # `Record.extract/2`'s `from:` lookup; the read that follows is judged.
   defp install(
          %{
            "arg" => %{"what" => "where_is_file"},
@@ -759,9 +533,8 @@ defmodule NccWorker.Portability.Events do
        ),
        do: :ignore
 
-  # The type checker formatting an undefined-module warning lists the
-  # modules on the code path for its hint (the tracer's `checker`): only
-  # its warnings see that, unless the window holds a nested compile.
+  # The type checker's undefined-module hint reaches only its warnings,
+  # unless the window holds a nested compile.
   defp install(%{"arg" => %{"what" => "all_available", "checker" => true}} = e, ctx, owner) do
     case Map.fetch(ctx.nested, owner) do
       :error ->
@@ -774,17 +547,10 @@ defmodule NccWorker.Portability.Events do
 
   defp install(e, _ctx, _owner), do: {:refuse, host_read(e)}
 
-  # Item 5a: the link reads erl_prim_loader:real_path/4 makes of every path
-  # prefix while OTP loads a module into the calling process, flagged by the
-  # tracer only on that read's pinned stack shape. Only this MFA: get_cwd is
-  # never flagged, and the beam read that follows is still judged as a read.
+  # OTP's code loading resolving a beam path; get_cwd is never flagged.
   defp file_read(%{"mfa" => "prim_file:read_link/1", "arg" => %{"code_loading" => true}}, _, _),
     do: :ignore
 
-  # Differential builds: `File.exists?("")` (ex_cldr's
-  # `Cldr.Config.production_data_location/0` with its variable unset) asks
-  # the empty path, which names no file on any host: `enoent`, whatever the
-  # cwd. Only a stat; the variable read before it stays a compile input.
   defp file_read(%{"mfa" => mfa, "arg" => %{"path" => ""}}, %{differential: true}, _owner)
        when mfa in @empty_path_stats,
        do: :ignore
@@ -805,16 +571,9 @@ defmodule NccWorker.Portability.Events do
 
   defp file_read(e, _ctx, _owner), do: {:refuse, host_read(e)}
 
-  # Readable by `Context.readable?/2` and, for a closure dependency whose
-  # tree matched its tarball before the compile, still the tarball's (item
-  # 5e, `Context.tree_check/3`). A tree changed since that check is no
-  # refusal (it was the tarball's when checked) but cannot be judged. A path
-  # such a tree's tarball does not hold, read while that dependency's own
-  # mix.exs is evaluated (`Context.absent_from_tree?/3`: a wildcard over
-  # `guides/` the package left out), is decided by the same check: absent
-  # when checked, absent on the user's side. A missing path under any
-  # dependency's priv refuses first (`Context.missing_under_priv?/2`). A
-  # relocation's holder beam read by another window is a holder call first.
+  # A tree changed since its tarball check cannot be judged; it was the
+  # tarball's when checked. A path the tarball lacks, read by that
+  # dependency's own mix.exs, is absent on the user's side too.
   defp readable(e, ctx, path, owner) do
     real = Context.resolve(ctx, path, owner)
 
@@ -852,18 +611,8 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # Judge revision 23: a dependency's own compile (its window, never its
-  # `mix.exs`, never another dependency's window) reading the bytes of a
-  # file in its own source `priv` through the link Mix made from its build
-  # `priv` (`Context.linked_priv_file/3`, the real path): rustler's
-  # `Mix.Tasks.Rustler.New` embedding its templates. Only a content read
-  # (`@content_reads`), never a probe or a listing. Observed, with the
-  # refusal it was before and the file relative to the source dir: the
-  # judge allows it only when that dependency's whole source tree is its
-  # verified tarball's after the compile and holds the file
-  # (`NccWorker.Portability`). A read of another dependency's `priv`, a
-  # `priv` of its own (a directory, which a compile may have written) and a
-  # path that resolves out of the source `priv` keep their treatment.
+  # Content reads only: the judge allows one only when the dependency's
+  # source tree is still its verified tarball's and holds the file.
   defp own_priv_read(%{"mfa" => mfa, "arg" => arg} = e, ctx, owner, real)
        when mfa in @content_reads and is_map(arg) do
     if arg["listing"] != true and Context.dep?(ctx, owner) and
@@ -873,14 +622,8 @@ defmodule NccWorker.Portability.Events do
 
   defp own_priv_read(_e, _ctx, _owner, _real), do: nil
 
-  # Judge revision 21: whether a directory above the package's own `priv`
-  # is one (`Context.above_own_priv?/3`), asked by the package's own compile
-  # through the toolchain's `elixir_utils:read_file_type/2` (`File.dir?/1`,
-  # which `File.mkdir_p/1` calls on each of them), which hands its caller
-  # the file type alone, never a size, a time or an owner. Observed, with
-  # the refusal it was before: allowed only together with the second build
-  # (`NccWorker.Portability`), whose build dir has none of these
-  # directories, so a path the package named itself is refused there.
+  # `File.mkdir_p/1`'s type check returns the file type alone. Allowed only
+  # with the second build, whose build dir lacks these directories.
   defp type_probe?(%{"mfa" => "file:read_file_info/2"} = e, ctx, owner, path) do
     own_compile?(e, ctx, owner) and toolchain_caller?(e, @type_probe) and
       Context.above_own_priv?(ctx, path, owner)
@@ -888,11 +631,8 @@ defmodule NccWorker.Portability.Events do
 
   defp type_probe?(_e, _ctx, _owner, _path), do: false
 
-  # Judge revision 15: a read in a natively built dependency's `ebin` (the
-  # 1.20 type checker reading a remote module's beam) is the judge's to
-  # decide once it knows whether that dependency's own compile was clean
-  # (`NccWorker.Portability`). The refusal it would be today travels with
-  # it: anything short of a clean dependency gives exactly that.
+  # The judge decides once it knows whether that dependency's compile was
+  # clean; anything short of that gives the refusal carried here.
   defp native_beam_read(e, app, refusal),
     do: Map.merge(summary(e), %{"app" => app, "ts" => e["ts"], "refusal" => refusal})
 
@@ -906,8 +646,6 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # Only while the dependency's own mix.exs is evaluated (its first user
-  # frame is there), and only in that dependency's tree.
   defp absent_in_mix_exs?(e, ctx, owner, real) do
     case Context.mix_exs(ctx, e, owner) do
       path when is_binary(path) ->
@@ -929,10 +667,6 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # Foreign priv spec 3.2 and 3.5 (`ForeignPriv.decide/3`): a reviewed Kino.JS
-  # call is observed with the refusal it would otherwise be; any other read
-  # under kino's priv/assets refuses as a read of its archives, any other
-  # write as the write outside ebin it always was.
   defp foreign({:accept, item}, e, refusal),
     do:
       {:observe, "foreign_priv", e |> summary() |> Map.merge(item) |> Map.put("refusal", refusal)}
@@ -967,27 +701,10 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # Judge revision 27: a Mix alias of the dependency's own project copying
-  # one file of its own source tree onto another (phoenix's `compile:
-  # [&copy_core_components/1, "compile"]`, which copies
-  # `installer/templates/phx_web/components/core_components.ex.eex` onto
-  # `priv/templates/phx.gen.live/core_components.ex.eex`), and the source's
-  # mode `File.cp/3` writes onto the copy after it. Only in the process Mix
-  # runs the dependency's tasks in (`mix_alias?/3`), so the copy is done
-  # before Mix goes on, and never in a natively built dependency
-  # (`Context.own_tree_path/3`). Observed, with the refusal it was before:
-  # the judge allows a copy only when the verified tarball holds both files
-  # with the same bytes and the whole tree is still exactly the tarball's
-  # after the compile, and the mode write only onto such a copy
-  # (`NccWorker.Portability`), so no byte of the tree ever changed. Only
-  # as the toolchain's `File.do_cp_file/4` makes them (`@cp_file`, the
-  # frame right below the call): the trace keeps neither a copy's byte
-  # count nor the modes it opens either file with, so a package's own
-  # `:file.copy/3` or `File.copy/3` could cut a file short, append to it or
-  # write it compressed, and a package's own `File.write_stat/3` set any
-  # mode, and still look like this copy. `"path"`
-  # and `"source"` (the copy's, `nil` for the mode write) are relative to
-  # the dependency's source dir. Anything else refuses.
+  # The judge allows a copy only when the tarball holds both files with the
+  # same bytes and the tree is unchanged after the compile. Only as
+  # `File.do_cp_file/4` makes it: the trace keeps no byte count or open
+  # modes, so a package's own copy could truncate or append unseen.
   defp own_tree_copy(%{"mfa" => mfa} = e, ctx, owner, [target])
        when mfa in @copies or mfa in @copy_modes do
     with true <- toolchain_caller?(e, @cp_file),
@@ -1009,11 +726,8 @@ defmodule NccWorker.Portability.Events do
 
   defp own_tree_copy(e, _ctx, _owner, outside), do: {:refuse, outside_ebin(e, outside)}
 
-  # A copy's source, in the dependency's own tree, never its destination
-  # (`File.cp/3` compares the two with `Path.expand/1` only, so through
-  # Mix's link from the build `priv` it copies a file onto itself, which
-  # empties it), and readable as a read of it (`copy_source/3`); the mode
-  # write has none.
+  # Never onto itself: through Mix's `priv` link `File.cp/3` can copy a file
+  # onto itself, which empties it.
   defp copied_from(
          %{"mfa" => mfa, "arg" => %{"from_kind" => "read", "from" => from, "path" => to}} = e,
          ctx,
@@ -1030,19 +744,9 @@ defmodule NccWorker.Portability.Events do
 
   defp copied_from(_e, _ctx, _owner), do: nil
 
-  # Made in the process `elixir -S mix` runs its tasks in (its stack seen
-  # whole, so the bottom frame is where it started, and the very process
-  # the window's sentinel fired in, `Context.driver/2`: `Kernel.CLI.run/1`
-  # is public, so package code can start another process with that bottom
-  # frame and run it beside the compiler's workers), by a fun of the
-  # window's own project aliases Mix's alias runner called: one that
-  # tail-called the call (Mix's runner the first frame, no package frame
-  # left), or one whose frame is in that dependency's own `mix.exs`. Only
-  # in that dependency's own window (`Context.window_of/2`), where Mix
-  # runs it in that dependency's source dir: a fun of one dependency's
-  # `mix.exs` (its owner) that another's alias runs copies, by a relative
-  # path, in the other's tree, which `Context.own_tree_path/3` would
-  # resolve in the owner's.
+  # The very driver process (`Context.driver/2`): `Kernel.CLI.run/1` is
+  # public, so the bottom frame alone proves nothing. Only in the owner's
+  # own window, so relative paths resolve in its own tree.
   defp mix_alias?(%{"bottom" => %{"module" => m, "function" => f}} = e, ctx, owner)
        when {m, f} == @mix_main,
        do:
@@ -1072,13 +776,8 @@ defmodule NccWorker.Portability.Events do
 
   defp outside_ebin(e, [bad | _]), do: "compile-time write outside ebin: #{e["mfa"]} #{show(bad)}"
 
-  # Judge revision 21: the package's own compile writing into its own build
-  # `priv` (`Context.own_priv/2`; kino's `Kino.JS.__before_compile__/1`
-  # packing each module's assets there). Observed, with the refusal it was
-  # before: the judge allows it only when a second build reproduces that
-  # `priv` byte for byte (`NccWorker.Portability`), and refuses it anywhere
-  # else. A copy's source is judged as a read first. `"path"` is the file
-  # relative to `priv`, for every target the write names.
+  # The judge allows it only when a second build reproduces that `priv`
+  # byte for byte.
   defp own_priv_write(e, ctx, owner, outside) do
     case copy_source(e, ctx, owner) do
       :ignore ->
@@ -1097,21 +796,15 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # The file whose bytes the write sets: its target (a rename's or a copy's
-  # destination), when that is in the package's own `priv`.
   defp own_target(%{"arg" => %{"path" => path}}, ctx, owner),
     do: Context.own_priv_path(ctx, path, owner)
 
-  # Only the package's own compile, never its `mix.exs`, which Mix evaluates
-  # outside any compile, and never a dependency's window.
+  # Never its `mix.exs`: Mix evaluates that outside any compile.
   defp own_compile?(e, ctx, owner),
     do: owner == ctx.package and Context.mix_exs(ctx, e, owner) == nil
 
-  # `File.mkdir_p/1` (Elixir 1.20) tries `:file.make_dir/1` on every
-  # directory from `/` down: above the package's own `priv` each one is
-  # there already, so the call creates nothing and only says it exists. Only
-  # the toolchain's own `File` makes it (`caller_kind`: never a package's
-  # module of that name).
+  # `File.mkdir_p/1` (Elixir 1.20) tries `make_dir` from `/` down; above the
+  # own `priv` it creates nothing and only learns the directory exists.
   defp mkdir_p_probe?(%{"mfa" => "file:make_dir/1", "arg" => %{"path" => path}} = e, ctx, owner),
     do: toolchain_caller?(e, @mkdir_p) and Context.above_own_priv?(ctx, path, owner)
 
@@ -1129,19 +822,13 @@ defmodule NccWorker.Portability.Events do
 
   defp copy_source(_event, _ctx, _owner), do: :ignore
 
-  # Observed (`native_calls`) in another dependency's window: the judge
-  # taints that dependency for it (`NccWorker.Portability`, R3).
   defp native_closure(event, ctx, owner) do
     if is_binary(owner) and owner != ctx.package,
       do: {:observe, "native_calls", summary(event)},
       else: {:refuse, "calls natively built dependency at compile time: " <> event["mfa"]}
   end
 
-  # S4: a call into a holder module, a module whose beams hold its build's
-  # deps or build path (patterned only in a relocation's second build,
-  # `NccWorker.Portability.Relocate`). Observed (`holder_calls`) in another
-  # dependency's window, where the judge taints that dependency for it; a
-  # refusal in the package's window and outside every window.
+  # A holder module's beams hold its build's paths (`Portability.Relocate`).
   defp root_holder(event, ctx, owner) do
     if is_binary(owner) and owner != ctx.package,
       do: {:observe, "holder_calls", summary(event)},
@@ -1168,12 +855,7 @@ defmodule NccWorker.Portability.Events do
   defp sliced(event, path, line, {:refuse, why}),
     do: {:refuse, "compile-time host read in mix.exs: #{event["mfa"]} #{why} (#{path}:#{line})"}
 
-  # R4 for an Elixir-version read in a dependency's mix.exs: ignored unless
-  # it can reach a compile-relevant key (or the slice cannot tell). One that
-  # can, on a line of direct literal comparisons only
-  # (`MixExsSlice.direct_version_line?/3`), is observed for
-  # `ElixirVersion`, marked `"series"`: its result must be the same over the
-  # build's whole minor.
+  # `"series"`: the result must be the same over the build's whole minor.
   defp version_in_mix_exs(event, path, slices) do
     line = get_in(event, ["user", "line"])
 
@@ -1200,26 +882,9 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # Judge revision 37: a `System.version/0` read the module body of a
-  # closure dependency's source file made itself (the user frame is an
-  # `elixir_compiler_N` frame and the read's caller, frame for frame), in
-  # the Mix VM of a trace that holds for the whole compile
-  # (`Context.forms_kept`: no other code loaded under an Elixir or OTP
-  # module, no package write in a build dir but an ebin, no module-body
-  # beam in an ebin), in a window where package code compiled nothing
-  # itself (`Context.nested`), compiled no module under an Env no module
-  # body of its file made and loaded no module itself
-  # (`Context.module_compiles`), from a file the owner's Elixir compiler
-  # compiled in that window, by the trace (`Context.elixir_compiled`) and by
-  # its manifest (`CompiledSources`; a module body's frame takes its file
-  # from the Env, which `:elixir_module.compile/6`, `@file` and
-  # `Module.eval_quoted/4` set; a forged name is a file whose own read never
-  # ran), that is a member
-  # of the dependency's tree that matched its verified tarball before the
-  # compile and still has that member's bytes (so the analysed source is the
-  # compiled one), on a line `PatchInvariant.site/2` passes, carries
-  # `"invariant"`: the line's read count and forms, which `ElixirVersion`
-  # checks against every read the window has at that site.
+  # Only when the analysed source is provably the compiled one: a module
+  # body's file comes from a forgeable Env, so the trace and the manifest
+  # must both name it and its bytes must be the verified tarball's.
   defp invariant(summary, event, ctx, owner, slices) do
     with {real, sha} <- version_source(event, ctx, owner),
          {:ok, compiled} <-
@@ -1241,8 +906,6 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # The real path and verified sha256 of the source file a module-body
-  # read names, when the read can be judged by its line at all; else nil.
   defp version_source(
          %{"mfa" => "System.version/0", "user" => %{} = user, "caller" => caller} = event,
          ctx,
@@ -1266,10 +929,8 @@ defmodule NccWorker.Portability.Events do
 
   defp version_source(_event, _ctx, _owner), do: nil
 
-  # The files the owner's Elixir compile compiled in its window (review
-  # round 1, B1): a module body under any other `file` came from a compile
-  # that named it (`:elixir_module.compile/6` with an `Env` of that file,
-  # `@file` and a `defmodule` at run time), whose own line never ran.
+  # A module body under any other `file` came from a compile that named it,
+  # whose own line never ran.
   defp compiled_sources(ctx, owner) do
     case Context.build_dir(ctx, owner) do
       build when is_binary(build) -> CompiledSources.read(build)
@@ -1277,10 +938,7 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # The file still a regular file at its real path (no link on the way, no
-  # `.` or `..`: a member name has none), with the verified member's bytes.
-  # The size bound only keeps a large member out of memory: `PatchInvariant`
-  # parses a quarter of it at most.
+  # Path from a verified tarball member; no link on the way, bytes re-checked.
   # sobelow_skip ["Traversal.FileModule"]
   defp invariant_analysis(real, sha) do
     with ^real <- Context.realpath(real),
@@ -1309,8 +967,7 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # A closure dependency's own mix.exs, at a real path the Context resolved;
-  # read only up to a bound (MixExsSlice refuses anything larger anyway).
+  # A closure dependency's mix.exs at a real path the Context resolved.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_bounded(path) do
     case File.open(path, [:read, :binary], &IO.binread(&1, @max_mix_exs_bytes)) do
@@ -1321,8 +978,6 @@ defmodule NccWorker.Portability.Events do
     end
   end
 
-  # Item 5c: the key or name the read asked for, the path, and the frame
-  # that made the call when it is not the package frame `where/1` names.
   # The prefix stays exact: the portal withdraws on it.
   defp host_read(event, path \\ nil) do
     "compile-time host read: " <>
@@ -1335,12 +990,8 @@ defmodule NccWorker.Portability.Events do
   defp detail(%{"channel" => "env", "arg" => %{"name" => name}}) when is_binary(name),
     do: " (#{name})"
 
-  # A RAM file's open (`file:open/2` with `ram`; `:erl_tar.extract({:binary,
-  # bytes}, ...)`), which the tracer records without its "path", the file's
-  # contents. A read refuses as every read of a path no rule allows does, a
-  # write as a write outside ebin (`outside_ebin/2`), as they did while the
-  # contents were taken for a path: a reviewed tool's unpack is set apart
-  # before that (`NccWorker.Portability`, `@reviewed_unpacks`).
+  # A RAM file has no path, only contents; a reviewed tool's unpack is set
+  # apart earlier (`NccWorker.Portability`, `@reviewed_unpacks`).
   defp detail(%{"channel" => "file_read", "arg" => %{"ram" => true}}),
     do: " (an in-memory file)"
 
@@ -1387,9 +1038,7 @@ defmodule NccWorker.Portability.Events do
     })
   end
 
-  # R4 on a read in a dependency's mix.exs: one that cannot reach a
-  # compile-relevant key is no input by itself (`CompileInputs` takes it
-  # back when its file also writes the environment).
+  # A mix.exs read that reaches no compile-relevant key is no input by itself.
   defp slice_allowed?(event, ctx, owner, slices),
     do: match?({:observe, "mix_exs_allowed", _}, in_mix_exs(event, ctx, owner, slices, :none))
 

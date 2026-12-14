@@ -1,25 +1,20 @@
 defmodule Portal.Workers.SystemAbiBackfill do
   @moduledoc """
-  Oban worker (queue `:maintenance`, the admin Maintenance page's "Backfill
-  system ABI" button, no cron) that gives target builds published before
-  their ABI facts were recorded what matching them on another release of
-  their system needs. Each perform:
+  Oban worker (queue `:maintenance`, the admin "Backfill system ABI" button, no
+  cron) that backfills what older published target builds need to match on
+  another release of their system. Each perform:
 
-    1. reads the ELF facts (`Portal.Precompiled.ElfFacts.store_for/1`) of up
-       to 500 published target results with a file manifest (an `ebin`
-       list, with or without priv files) and a null `native`, by id,
-       marking each `elf_checked_at` so a result whose blob
-       cannot be read is not read again; it snoozes 60 s while more remain;
-    2. fills the toolchain and OTP of published passing target results from
-       their release's `catalog_system_abi` row (`fill_release_facts/1`);
-    3. queues `Portal.Workers.SystemAbiRun`s, eight pairs each and at most
-       ten per perform, for the releases of published native, portable
-       results that have no library table yet, snoozing 60 s while more
-       remain.
+    1. reads the ELF facts (`Portal.Precompiled.ElfFacts.store_for/1`) of up to
+       500 published target results with a file manifest and a null `native`,
+       marking `elf_checked_at` so an unreadable blob is not read again;
+    2. fills toolchain and OTP of passing target results from their release's
+       `catalog_system_abi` row (`fill_release_facts/1`);
+    3. queues `Portal.Workers.SystemAbiRun`s (eight pairs each, at most ten per
+       perform) for releases with no library table yet.
 
-  It is `:ok` when nothing remains. The ELF blobs are in the web host's
-  `Portal.ArtifactStore`, which is why it runs on `:maintenance`; the runs
-  it queues go to the build nodes.
+  It snoozes 60 s while work remains and returns `:ok` when none does. It runs
+  on `:maintenance` because the ELF blobs live in the web host's
+  `Portal.ArtifactStore`; the runs it queues go to build nodes.
   """
 
   use Oban.Worker,
@@ -93,11 +88,7 @@ defmodule Portal.Workers.SystemAbiBackfill do
     |> Repo.update_all(set: [elf_checked_at: DateTime.utc_now()])
   end
 
-  # Published target results with a file manifest whose facts were never
-  # read (an empty priv makes a beam-only build: not native, portable),
-  # one past the batch so the caller knows whether more remain. Carried
-  # copies are read too: they publish the same files as the result they
-  # copy, and were copied before it had facts.
+  # Carried copies too: they publish the same files and were copied before facts.
   defp elf_candidates do
     from(s in "catalog_system_results",
       join: r in "catalog_runs",
@@ -117,9 +108,8 @@ defmodule Portal.Workers.SystemAbiBackfill do
     |> Repo.all()
   end
 
-  # The toolchain only from a row whose toolchain a lock resolved (a
-  # requirement row's is a requirement), both columns together; OTP from any
-  # row that has one. A value a build already recorded is never replaced.
+  # Toolchain only from a lock-resolved row (a requirement row's is a range).
+  # A value a build already recorded is never replaced.
   @fill_toolchain """
   UPDATE catalog_system_results s
   SET toolchain_pkg = a.toolchain_pkg, toolchain_version = a.toolchain_version
@@ -150,7 +140,7 @@ defmodule Portal.Workers.SystemAbiBackfill do
   `pairs` (`%{"system", "version"}`).
   """
   @spec fill_release_facts(:all | [SystemAbiRun.pair()]) :: :ok
-  # The statements are module constants; the values are bound parameters.
+  # Statements are module constants; values are bound parameters.
   # sobelow_skip ["SQL.Query"]
   def fill_release_facts(pairs \\ :all) do
     keys =
@@ -163,8 +153,6 @@ defmodule Portal.Workers.SystemAbiBackfill do
     :ok
   end
 
-  # Releases of published native, portable results whose row has no library
-  # table (or that have no row at all), by name and version.
   defp missing_releases do
     from(s in "catalog_system_results",
       join: r in "catalog_runs",

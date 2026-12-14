@@ -1,37 +1,27 @@
 defmodule Portal.Pins.FirmwareBuild do
   @moduledoc """
-  The firmware path of a pinned build (`Portal.Workers.PinnedBuild`, lock-driven
-  builds spec, phase 2): a native pin set built as a firmware build of one
-  target at its exact system release, on this node's worker image
-  (`Portal.Builder.docker_image/0`), queue `:builds`.
+  The firmware path of a pinned build (`Portal.Workers.PinnedBuild`): a native
+  pin set built as a firmware build of one target at its exact system release,
+  on this node's worker image, queue `:builds`.
 
-  The worker gets no `mode`, `systems_filter: [target]`, `systems_override:
-  %{target => "== <system_version>"}`, `optional_deps: "pinned"` and the set
-  as `pins` (`NccWorker.Pins`), and nothing else a firmware run may carry:
-  no argus, no firmware world. While `deterministic_builds_enabled` is on it
-  asks for the target's deterministic sibling too (`Portal.Deterministic`). It runs outside `Portal.Workers.Build`: no
-  Run, no scan request, no tooling skip, no build-cache promotion, and a
-  timeout is no Run either. A package's latest version is never touched.
+  The worker gets `systems_filter: [target]`, `systems_override`, `optional_deps:
+  "pinned"` and the set as `pins`, and nothing else: no argus, no firmware world.
+  It runs outside `Portal.Workers.Build`: no Run, no scan request, no tooling
+  skip, no build-cache promotion. A package's latest version is never touched.
 
   Exit-code contract, as `Portal.Workers.ToolchainBuild`'s:
 
-      worker   0  -> a written result → a Nerves cache warm for its misses
-                     and the Hex tarballs it downloaded (both best effort,
-                     as a firmware build does), then
-                     `Portal.Workers.Ingest` `kind: "pinned"` with the
-                     target and release, on this node's queue
+      worker   0  -> result written → best-effort Nerves cache warm and Hex
+                     tarball promotion, then `Portal.Workers.Ingest`
+                     `kind: "pinned"` on this node's queue
       worker  11  -> lock policy violation → `fail` row, cancel
       worker  10  -> no result → retry; the last attempt an `error` row
-      worker 137  -> OOM-killed → retry once at the same memory (no lower
-                     concurrency, as `Portal.Workers.Build` takes, nor a
-                     bigger queue, as `ToolchainBuild` takes); a second
-                     OOM leaves an `error` row, which `Portal.Pins.from_lock/2`
-                     queues again. Accepted for phase 2's volume
+      worker 137  -> OOM-killed → retry at the same memory; a second OOM leaves
+                     an `error` row, which `Portal.Pins.from_lock/2` queues again
       host 20/21  -> runner error → retry, the same
       wall clock  -> a `fail` row ("build timed out after Ns"), cancel
 
-  A host that refuses builds (disk, scratch, egress filter, memory limit,
-  no image digest) defers the job and takes this node off the queue
+  A host that refuses builds defers the job and takes this node off the queue
   (`Portal.Builder.AutoPause`), as every build job does.
   """
 
@@ -75,8 +65,6 @@ defmodule Portal.Pins.FirmwareBuild do
   end
 
   @doc false
-  # The `Portal.Builder.build/2` args of a firmware pinned job. Public for
-  # tests.
   @spec build_args(map(), String.t(), String.t(), String.t()) :: map()
   def build_args(args, run_id, image, digest) do
     target = args["target"]
@@ -115,8 +103,7 @@ defmodule Portal.Pins.FirmwareBuild do
   defp handle({:ok, %{exit_code: exit_code} = build}, job, run_id, digest),
     do: retry(job, run_id, digest, "worker/runner exit #{exit_code}", excerpt_from(build.log))
 
-  # A build that ran past the wall clock never finishes on a rebuild either;
-  # it is a verdict, recorded once.
+  # A timeout never finishes on a rebuild either: a verdict, recorded once.
   defp handle({:error, {:build_timeout, seconds, _container}}, job, run_id, digest) do
     Logger.warning("Pinned build #{describe(job)} exceeded the #{seconds}s wall clock")
     builder().cleanup(run_id)
@@ -149,8 +136,7 @@ defmodule Portal.Pins.FirmwareBuild do
     {:error, error || message}
   end
 
-  # Before ingest, which consumes the scratch dir. Neither may cost the
-  # build its result.
+  # Before ingest consumes the scratch dir; neither may cost the build its result.
   defp warm_and_promote(result, run_id, digest, job) do
     safely(fn ->
       case NervesCache.request_warm(result, digest) do
@@ -193,8 +179,6 @@ defmodule Portal.Pins.FirmwareBuild do
     end
   end
 
-  # Every terminal path above cleans up by returning; an exception would
-  # skip them and leave the scratch dir and no row behind.
   defp with_crash_cleanup(job, run_id, fun) do
     fun.()
   rescue
@@ -236,12 +220,10 @@ defmodule Portal.Pins.FirmwareBuild do
 
   defp describe(%Oban.Job{args: args}), do: PinnedBuild.describe(args)
 
-  # Names the run's scratch dir and container on this node.
   defp run_id(package, version),
     do:
       "pin-#{package}-#{version}-#{System.system_time(:millisecond)}-" <>
         "#{System.unique_integer([:positive])}"
 
-  # Injectable for tests via `config :portal, :build_runner`, as in `Build`.
   defp builder, do: Application.get_env(:portal, :build_runner, Builder)
 end

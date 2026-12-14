@@ -15,10 +15,9 @@ defmodule Portal.Builders.Images do
         "platforms": {"x86_64": "sha256:<...>", "aarch64": "sha256:<...>"}}}
 
   `index` and `platforms` are optional: without them `digest` is the one
-  (x86_64) image, as in a file from before multi-arch images. Missing or malformed, every reader answers nil
-  and `Portal.Builders.Routing` keeps work local; nothing here ever raises.
-  No path is built in: with `NCC_IMAGES_JSON` unset the file counts as
-  missing, so remote building stays off.
+  (x86_64) image. Missing or malformed, every reader answers nil and
+  `Portal.Builders.Routing` keeps work local; nothing here raises. With
+  `NCC_IMAGES_JSON` unset the file counts as missing, so remote building is off.
   """
 
   @digest ~r/\Asha256:[0-9a-f]{64}\z/
@@ -118,8 +117,7 @@ defmodule Portal.Builders.Images do
     with {:ok, doc} <- load(),
          %{"version" => version, "releases" => %{} = releases} <- Map.get(doc, "agent"),
          true <- is_binary(version) do
-      # The agent downloads and runs what these name (after checking the
-      # sha256): only https URLs and well-formed digests leave this file.
+      # The agent downloads and runs these: only https URLs and valid digests pass.
       releases =
         for {arch, %{"url" => url, "sha256" => sha}} <- releases,
             is_binary(url) and String.starts_with?(url, "https://") and

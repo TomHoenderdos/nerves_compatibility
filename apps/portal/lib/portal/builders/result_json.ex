@@ -1,24 +1,19 @@
 defmodule Portal.Builders.ResultJson do
   @moduledoc """
-  The one bounded reader for a `result.json`, shared by the local build
-  path (`Portal.Builder.read_result_json/1`) and the remote upload path
-  (`Portal.Builders.Upload.write_outputs/2`). Both read a file written by
-  the worker container running untrusted package code, so neither trusts
-  its size or its shape:
+  The one bounded reader for a `result.json`, shared by the local build path
+  (`Portal.Builder`) and the remote upload path (`Portal.Builders.Upload`).
+  Untrusted package code can write the file, so neither its size nor its shape
+  is trusted:
 
-    * the size is checked twice — once by `stat`, once by how many bytes
-      are actually read (`max_bytes + 1`, so a file that grows between the
-      two can't slip extra bytes past the cap)
-    * the decoded JSON is walked breadth-first, over an explicit work list
-      rather than by recursing on the caller's own stack, and refused if it
-      nests past `max_depth`
+    * the size is checked by `stat` and again by reading `max_bytes + 1`, so a
+      file that grows in between cannot pass the cap
+    * the decoded JSON is walked over an explicit work list and refused past
+      `max_depth`
 
-  Either refusal reaches its caller the same way a missing or unparsable
-  file does: there is no result, never a reason why.
+  A refusal reaches the caller like a missing file: no result, no reason.
   """
 
-  # Matches `Portal.Builders.Upload.caps/0`'s `max_result_bytes` default, so
-  # the local path enforces the same cap unless told otherwise.
+  # Same as `Portal.Builders.Upload`'s `max_result_bytes` default.
   @max_bytes 8_388_608
   @max_depth 64
 
@@ -59,10 +54,8 @@ defmodule Portal.Builders.ResultJson do
   defp within_bytes(size, max) when size <= max, do: :ok
   defp within_bytes(_size, _max), do: {:error, :too_large}
 
-  # Opened and read fresh rather than trusting the stat above: this is the
-  # read that actually bounds what lands in memory, regardless of how the
-  # file changes between the two. Reading one byte past `max` turns "it grew"
-  # into a clean refusal instead of a silently truncated decode.
+  # This read is what bounds memory; one byte past `max` turns "it grew" into
+  # a refusal, not a truncated decode.
   # `path` is the same caller-built path already checked by `stat_size/1`.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_capped(path, max) do
@@ -91,9 +84,7 @@ defmodule Portal.Builders.ResultJson do
     end
   end
 
-  # Breadth-first over an explicit work list: a maliciously deep (not just
-  # wide) structure can't blow the native call stack, because the self-call
-  # here is in tail position and costs no frame of its own.
+  # Tail-recursive over a work list, so a malicious deep structure cannot blow the stack.
   defp within_depth(term, max), do: walk([{term, 0}], max)
 
   defp walk([], _max), do: :ok

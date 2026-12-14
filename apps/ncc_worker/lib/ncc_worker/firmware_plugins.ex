@@ -1,27 +1,18 @@
 defmodule NccWorker.FirmwarePlugins do
   @moduledoc """
-  The rebar3 plugin releases each passing firmware target's `mix firmware`
-  ran, recorded as the target's `rebar3_plugins` so the portal can find the
-  firmware results that ran one, as the toolchain judge's record lets it
-  find the toolchain builds (stream S5's `compile_observations.rebar3_plugins`,
-  whose entry shape this keeps). A record only: nothing here judges a
-  plugin, and statuses, firmware images and files never change.
+  The rebar3 plugin releases each passing firmware target's `mix firmware` ran, recorded
+  as the target's `rebar3_plugins` (same entry shape as the toolchain judge's
+  `compile_observations.rebar3_plugins`), so the portal can find the results that ran
+  one. A record only: nothing here judges a plugin or changes a status or file.
 
-  rebar3 installs a dependency's `plugins` inside the `rebar3 bare compile`
-  Mix runs in the dependency's own dir, here the target's deps dir
-  (`MIX_DEPS_PATH`, `deps_<target>`), at
-  `<app>/_build/<profile>/plugins/<name>` (another profile links to the
-  default profile's dir), and keeps the release's tarball in its cache,
-  `<cache>/hex/hexpm/packages/<name>-<version>.tar`, where `<cache>` is the
-  build env's `REBAR_CACHE_DIR`, else `$HOME/.cache/rebar3`.
+  rebar3 installs plugins at `<app>/_build/<profile>/plugins/<name>` in the target's
+  deps dir and caches the tarball at `<cache>/hex/hexpm/packages/<name>-<version>.tar`
+  (`REBAR_CACHE_DIR`, else `$HOME/.cache/rebar3`).
 
-  Each entry is a release, `%{"name", "version", "sha256", "owners"}`: its
-  name and version as its `hex_metadata.config` gives them, the sha256 of
-  its cached tarball (the Hex outer checksum), and the apps it was installed
-  for, sorted; entries sorted by name and version. A release whose files
-  cannot be read, or a link that leaves its app's `_build`, is recorded with
-  a `nil` version, and one with no cached tarball with a `nil` sha256: a
-  plugin that ran is never left out. Nothing is cut either.
+  Each entry is `%{"name", "version", "sha256", "owners"}` (sha256 is the Hex outer
+  checksum; owners are the apps it was installed for), sorted. An unreadable release
+  gets a `nil` version and one without a cached tarball a `nil` sha256: a plugin that
+  ran is never left out.
   """
 
   alias NccWorker.Portability.HexFiles
@@ -101,8 +92,7 @@ defmodule NccWorker.FirmwarePlugins do
     end
   end
 
-  # `{name, real dir | :odd}` of every plugin under `app/_build/*/plugins`,
-  # one per name: a profile's link to the default profile's dir is that dir.
+  # A profile's link to the default profile's dir counts as that dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp installed(app) do
     build = Path.join(app, "_build")
@@ -136,8 +126,7 @@ defmodule NccWorker.FirmwarePlugins do
     end
   end
 
-  # A plugin's own dir, or a link to a plugin dir of the same name under
-  # the same `_build`; anything else is odd.
+  # Only a link to a same-name plugin dir under the same `_build` is accepted.
   # sobelow_skip ["Traversal.FileModule"]
   defp entry(build, path, name) do
     case File.lstat(path) do

@@ -2,26 +2,20 @@ defmodule Portal.HexCache do
   @moduledoc """
   The host side of the shared Hex cache (`Portal.Builder.hex_cache/0`).
 
-  Builds mount the cache read-only and fetch what it lacks into their own
-  per-run `HEX_HOME` at `work/hex-home` (`NccWorker.HexCache`), reporting
-  those downloads, and the cached tarballs their lock used, as
-  `hex_cache` in `result.json`. After the container has exited and before
-  ingest, `Portal.Workers.Build` calls `promote/3`: each download goes into
-  the cache only once its own bytes hash to the outer checksum Hex.pm
-  publishes for the release (`Compatibility.HexCache.promote/5`, which lists
-  every check), and each used tarball's times are refreshed so
-  `Portal.Workers.Sweep` keeps evicting by last use. The checksum the worker
-  reported and the path it named are never used: the source path is rebuilt
-  from the run id and the validated name and version.
+  Builds mount the cache read-only and report their own downloads and the
+  cached tarballs they used as `hex_cache` in `result.json`. After the
+  container exits and before ingest, `Portal.Workers.Build` calls `promote/3`:
 
-  The checksum is the one the signed registry on `repo.hex.pm` lists
-  (`Portal.HexDeps.outer_checksum/3`), which is what Hex itself checks a
-  tarball against. It comes from the CDN, is cached per package for an hour
-  and spends none of the hex.pm API quota `Portal.BuildCache.Promotion`
-  uses; a rate limit or an outage skips the rest of the promotion. Each
-  lookup fails fast (`Compatibility.HexCache.lookup_timeout_ms/0`).
-  `config :portal, Portal.HexCache, release_checksum: fun` replaces it in
-  tests.
+    * a download enters the cache only once its bytes hash to the outer
+      checksum in the signed registry on `repo.hex.pm`
+      (`Compatibility.HexCache.promote/5` lists every check);
+    * the worker's reported checksum and path are never used: the source path
+      is rebuilt from the run id and the validated name and version;
+    * used tarballs get their times refreshed so `Portal.Workers.Sweep` evicts
+      by last use.
+
+  The registry lookup is CDN-only, cached an hour, spends no hex.pm API quota,
+  and fails fast; a rate limit or outage skips the rest of the promotion.
   """
 
   alias Portal.Builder
@@ -88,8 +82,7 @@ defmodule Portal.HexCache do
     end
   end
 
-  # `packages` and `packages/hexpm` below the operator's root, and the file
-  # itself, by `lstat`: the cache's one writer creates nothing else.
+  # By `lstat`: the cache's one writer creates no symlinks.
   # sobelow_skip ["Traversal.FileModule"]
   defp real_file?(root, path) do
     dirs = [Path.join(root, "packages"), Compatibility.HexCache.packages_dir(root)]

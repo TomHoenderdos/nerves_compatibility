@@ -6,38 +6,21 @@ defmodule Portal.Precompiled.Batches do
 
   ## Unchanged packages are not rendered again
 
-  Rendering a package reads its runs, results, memberships and toolchain
-  builds and checks each of its blobs on disk. Done for every package in every
-  batch, that took ~15 minutes on production (3,935 packages, ~240 ms each)
-  against a 15-minute schedule, so every other cron slot found the previous
-  job still running and was skipped.
+  Rendering every package every batch took longer than the 15-minute schedule. So
+  a batch remembers, per package, its row fingerprint
+  (`Portal.Catalog.precompiled_fingerprints/0`, read before and after the renders
+  and kept only when both agree), the manifest sha it stored, and the blobs this
+  host lacked. The next batch reuses the sha when the fingerprint is equal, none of
+  those blobs has arrived, and the stored manifest still hashes to its name. Equal
+  inputs give equal bytes. The memo is in this node's memory only, so the first
+  batch after a restart or deploy renders everything.
 
-  A batch now remembers, per package, the fingerprint of its rows
-  (`Portal.Catalog.precompiled_fingerprints/0`, read before and after the
-  renders, and remembered only when the two agree), the manifest shas it stored,
-  and the package's blobs this host lacked. The next batch reuses those shas
-  when the fingerprint is equal, none of those blobs has arrived since, and
-  each stored manifest still hashes to its name; anything else renders the
-  package again. Equal inputs give equal bytes, so a reused sha names exactly
-  what a render would store now. The memo lives in this node's memory only, so
-  the first batch after a restart renders everything, as every batch used to.
-  A deploy is such a restart: blue/green starts the new release on the other
-  colour with an empty memo.
-
-  The fingerprint covers every database input of a manifest, the stream's
-  manifest format (`Portal.Precompiled.Stream.format/1`, so a switch renders every
-  package again at the next batch, even without a restart), the four
-  settings that decide one included (`host_native_enabled`,
-  `deterministic_builds_enabled`, `foreign_priv_enabled` and
-  `relocated_enabled`, through a count of their changes, so one turned on
-  and off again within a batch still reads as a change). A
-  manifest's other inputs are application config: the withheld list
-  (`Portal.Precompiled.Withheld`, in the fingerprint by value), the artifact
-  store's path and the code itself. They change only with a restart, which
-  empties the memo. An operator who changes the withheld list on a running
-  node (`Application.put_env/3` over rpc) and back within one batch could
-  leave a manifest rendered under the other list remembered, so change it
-  through the release's config and restart instead.
+  The fingerprint covers every database input, the stream's manifest format
+  (`Portal.Precompiled.Stream.format/1`), a change count of the four settings
+  that decide inclusion, and the withheld list by value. Other inputs (store path,
+  code) change only with a restart. Change the withheld list through config and a
+  restart, not `Application.put_env/3` over rpc: toggling it within a batch could
+  leave a stale memo entry.
 
   ## Two streams
 
@@ -47,39 +30,25 @@ defmodule Portal.Precompiled.Batches do
 
   ## Renders run in lanes
 
-  A full render rendered 14,350 packages on production in 1,000 to 2,300
-  seconds, one at a time, and every deploy needs one. A render is mostly CPU
-  in this node, so the packages to render go through `Portal.Precompiled.Lanes`,
-  four at once by default (`config :portal, Portal.Precompiled.Batches,
-  lanes:`, `NCC_PRECOMPILED_BATCH_LANES`). A render's memory grows with its
-  manifest (the largest, near 50 MB of manifest, peaked near 0.9 GB), so a
-  package whose manifest the newest batch named at 1 MB or more
-  (`heavy_bytes:`) is heavy, weighing those bytes, and heavy packages render
-  at once only while they weigh 24 MB or less together
-  (`heavy_budget_bytes:`); a heavier one, or one the newest batch did not
-  name under the current manifest format (`ManifestRefs.current/1`), renders
-  as the only heavy one. A lane also starts beside running ones only while
-  the service uses less than 70% of its cgroup's `memory.high`
-  (`memory_high_fraction:`, `Portal.CgroupMemory`), so the batch holds back
-  before the kernel throttles the whole node. The lanes share the node's
-  database pool, holding a connection only while a query runs, so they open
-  no connection to Postgres. Results do not depend on the lanes: each package's
-  manifest is its own render, and the batch maps them by name.
+  Renders are CPU-bound, so they run through `Portal.Precompiled.Lanes`, four at
+  once by default (`lanes:`, `NCC_PRECOMPILED_BATCH_LANES`). Memory grows with the
+  manifest (near 0.9 GB for the largest), so a package the newest batch named at
+  `heavy_bytes:` (1 MB) or more is heavy, and heavy packages render together only
+  within `heavy_budget_bytes:` (24 MB). A package the newest batch did not name
+  under the current manifest format (`ManifestRefs.current/1`) renders as the only
+  heavy one. A lane starts beside running ones only while the service uses less
+  than `memory_high_fraction:` (70%) of its cgroup's `memory.high`
+  (`Portal.CgroupMemory`), so the batch holds back before the kernel throttles the
+  node. Lanes share the node's database pool. Results do not depend on the lanes.
 
-  Content origins (`Portal.Precompiled.Content`) are read for every batch and
-  go into the payload only; no manifest depends on them, so they are not part
-  of the fingerprint and a change takes effect at the next batch without
-  invalidating the memo. The systems table (`Portal.Precompiled.SystemAbi`)
-  is the same: rendered for every batch, named in the payload as `systems`,
-  and stored in the transaction that inserts the batch. So is the release
-  index (S10 round 5, `Portal.Catalog.ReleaseIndex.render_docs/0`): named
-  as `release_index`, its read set in 256 shards and one definer set per
-  probed module, each a document served by its sha.
+  ## Payload extras
 
-  Every payload also carries `otp_compiler_floors`
-  (`Portal.Precompiled.OtpFloors`): per OTP major, the lowest OTP whose
-  compiler a build may come from. A client that does not know the key
-  ignores it (the 1.0 client reads only the keys it knows).
+  Content origins (`Portal.Precompiled.Content`), the systems table
+  (`Portal.Precompiled.SystemAbi`, `systems`), the release index
+  (`Portal.Catalog.ReleaseIndex.render_docs/0`, `release_index`) and
+  `otp_compiler_floors` (`Portal.Precompiled.OtpFloors`) are rendered every batch.
+  No manifest depends on them, so they are not in the fingerprint. Clients ignore
+  keys they do not know.
   """
   require Ash.Query
   require Logger
@@ -104,18 +73,14 @@ defmodule Portal.Precompiled.Batches do
   # Each stream's memo (`Stream.memo/1`) holds
   # `{name, fingerprint, sha | nil, absent_shas}` per package.
 
-  # Packages rendered at once; the manifest bytes (as the newest batch named
-  # them) from which a package renders as heavy; and the most
-  # manifest bytes of heavy packages rendered at once, unless one alone weighs
-  # more. See the moduledoc.
+  # See "Renders run in lanes" in the moduledoc.
   @lanes 4
   @heavy_bytes 1_048_576
   @heavy_budget 24 * 1_048_576
   @memory_high_fraction 0.7
 
-  # A batch is signed every 15 minutes; clients refuse one older than 24 hours
-  # anyway (freshness bound), so a longer lifetime only widens the window in
-  # which an old, validly signed batch can be replayed.
+  # Clients refuse batches older than 24 hours anyway; a longer lifetime only
+  # widens the replay window of an old, validly signed batch.
   @ttl_hours 24
 
   @doc """
@@ -177,11 +142,8 @@ defmodule Portal.Precompiled.Batches do
     started = System.monotonic_time(:millisecond)
     lanes = lanes()
 
-    # Read before any manifest and again after the last one: a package is
-    # remembered only when both reads agree, so no write that landed while it
-    # was rendered, even one undone again by the second read, can leave a
-    # memo entry vouching for bytes its fingerprint does not describe. The
-    # package list is read beside the first read, also before any manifest.
+    # Fingerprints are read before and after rendering; a package is remembered only
+    # when both agree, so no concurrent write leaves a memo entry for other bytes.
     names_task = Task.async(&Catalog.packages_with_precompiled_files/0)
     fingerprints = fingerprints(stream)
     names = names_task |> Task.await(:infinity) |> batchable()
@@ -195,26 +157,17 @@ defmodule Portal.Precompiled.Batches do
 
     manifests = Enum.reduce(reused ++ rendered, %{}, &put_package/2)
 
-    # Nothing rendered, nothing to remember: skip the second full read.
     if rendered != [], do: remember(rendered, fingerprints(stream), stream)
     forget_all_but(names, stream)
 
-    # Rendered once per batch; no manifest depends on it, so a new system
-    # release changes this sha and the batch's, and no manifest's.
     systems = systems_table()
 
-    # S10 round 5: the release index's read set and probed modules' definer
-    # sets, rendered for every batch from one read of the index, so a
-    # client decides each declared probe item against the batch it trusts.
     release_index = Portal.Catalog.ReleaseIndex.render_docs()
 
     issued = DateTime.utc_now()
     expires = DateTime.add(issued, @ttl_hours, :hour)
-    # No locking: this runs from one Oban cron job with a uniqueness
-    # constraint, so concurrent calls do not occur in production,
-    # and `unique_sequence` turns any race into an error, not duplicate data.
-    # `Portal.Workers.BatchRetention` never deletes the newest row, so the
-    # sequence read here never goes back while old batches are deleted.
+    # No lock: one unique cron job runs this, and `unique_sequence` turns a race
+    # into an error. `BatchRetention` never deletes the newest row.
     previous = latest(stream)
     sequence = if previous, do: previous.sequence + 1, else: 1
 
@@ -303,13 +256,8 @@ defmodule Portal.Precompiled.Batches do
     end
   end
 
-  # Each `{name, fingerprint}` as `{name, sha}` when the memo vouches for its
-  # manifest, else as it is, to be rendered. Each remembered
-  # manifest is read back and hashed, so the checks run in `lanes` processes,
-  # each handed one share of the packages: a process gets a copy of what its
-  # function closes over, made one after another by the process that starts
-  # it, so no function here closes over the fingerprint map (~2 MB on
-  # production), and no process is started per package.
+  # One process per lane, never per package, and none closes over the ~2 MB
+  # fingerprint map: each process would copy it.
   defp split_remembered([], _lanes, _stream), do: {[], []}
 
   defp split_remembered(items, lanes, stream) do
@@ -347,12 +295,6 @@ defmodule Portal.Precompiled.Batches do
   # Refreshed like a stored manifest, so the GC keeps it until this batch names it.
   defp reusable?(sha), do: Manifests.intact?(sha) and ArtifactStore.reuse?(sha)
 
-  # Renders and stores each package in `Portal.Precompiled.Lanes`, by the
-  # size the newest batch named its manifest at: a render's memory grows
-  # with its manifest, so the heavy ones running at once are bounded by the
-  # sum of those sizes.
-  # Each item is `{name, fingerprint}`, so a lane is handed its own package's
-  # fingerprint only (see `split_remembered/3`).
   defp render_packages([], _lanes, _stream), do: []
 
   defp render_packages(items, lanes, stream) do
@@ -368,9 +310,6 @@ defmodule Portal.Precompiled.Batches do
     |> Enum.map(&elem(&1, 1))
   end
 
-  # One package's manifest from one catalog load. A manifest that fails to
-  # store is worth a warning (`store/2`); a failed store is not remembered,
-  # so the next batch renders and stores the package again.
   defp render_package({name, fingerprint}, stream) do
     %{manifest: manifest, absent: absent} =
       Manifests.render_with_absent(name, Stream.format(stream))
@@ -378,11 +317,8 @@ defmodule Portal.Precompiled.Batches do
     %{name: name, fingerprint: fingerprint, sha: store(name, manifest), absent: absent}
   end
 
-  # A package with stored files can still have no manifest, which is expected,
-  # not news: every build it has lacks what a client matches on (a run from
-  # before its package checksum or compile_env was recorded), or it is kino
-  # (`Portal.Precompiled.ForeignPriv.target?/1`) while the
-  # `foreign_priv_enabled` setting is off (phase 0b). The batch leaves it out.
+  # A package with files but no manifest is expected (no build a client can match,
+  # or a setting is off); the batch leaves it out.
   defp put_package({_name, nil}, acc), do: acc
   defp put_package({name, sha}, acc), do: Map.put(acc, name, sha)
   defp put_package(%{sha: sha}, acc) when sha in [nil, :error], do: acc
@@ -401,15 +337,8 @@ defmodule Portal.Precompiled.Batches do
     end
   end
 
-  # The bytes of each of `names`' manifests in the newest batch. A package
-  # that batch did not name, or whose manifest is not in the store, has no
-  # size, and so renders as heavy.
-  #
-  # Only a sha some batch named under the current format weighs
-  # (`ManifestRefs.current/1`): the newest batch can be one an older release
-  # signed, whose `manifests` named documents of a retired shape, far smaller
-  # than what the render builds now. Weighed by those, the biggest renders
-  # would start together; unknown, each renders as the only heavy one.
+  # Only shas named under the current format weigh (`ManifestRefs.current/1`): an
+  # older format's far smaller manifests would let the biggest renders start together.
   defp last_sizes(names, stream) do
     case latest(stream) do
       nil -> %{}
@@ -437,11 +366,6 @@ defmodule Portal.Precompiled.Batches do
     end
   end
 
-  # How many packages render at once, `config :portal, Portal.Precompiled.Batches,
-  # lanes:` (`NCC_PRECOMPILED_BATCH_LANES`), from how many manifest bytes a
-  # package renders as heavy (`heavy_bytes:`), and how many manifest bytes of
-  # heavy packages render at once (`heavy_budget_bytes:`). Anything but a
-  # positive integer, or a string of one, keeps the default.
   defp lanes, do: positive(:lanes, @lanes)
   defp heavy_bytes, do: positive(:heavy_bytes, @heavy_bytes)
   defp heavy_budget, do: positive(:heavy_budget_bytes, @heavy_budget)
@@ -481,16 +405,11 @@ defmodule Portal.Precompiled.Batches do
     end
   end
 
-  # Additive: a client that does not know `content` ignores it, and without
-  # origins the payload is byte-for-byte what it was before the field existed.
   defp put_content(doc, stream) do
     origins = if Stream.content?(stream), do: Content.origins(), else: []
     if origins == [], do: doc, else: Map.put(doc, "content", origins)
   end
 
-  # The systems table (`Portal.Precompiled.SystemAbi`) as `{sha, body}`, or
-  # nil while it has no rows. Additive like `content`: a client that does not
-  # know `systems` ignores it, and without rows the payload is what it was.
   defp systems_table do
     case SystemAbi.table() do
       table when map_size(table) == 0 -> nil
@@ -510,10 +429,7 @@ defmodule Portal.Precompiled.Batches do
   defp store_release_index(nil), do: :ok
   defp store_release_index({_object, docs}), do: Portal.Catalog.ReleaseIndex.store_docs(docs)
 
-  # The package fingerprints (`Catalog.precompiled_fingerprints/0`) with the
-  # stream's manifest format (`Stream.format/1`): a manifest is rendered in the
-  # format of its batch, so a remembered one is reused only in that format,
-  # and a switch renders every package again at the next batch.
+  # The stream's format is part of the fingerprint, so a format switch renders everything again.
   defp fingerprints(stream), do: {Stream.format(stream), Catalog.precompiled_fingerprints()}
 
   defp fingerprint({format, fingerprints}, name) do
@@ -523,8 +439,6 @@ defmodule Portal.Precompiled.Batches do
     end
   end
 
-  # Packages whose fingerprint changed during the batch are left for the next
-  # one to render again, and so is a package whose manifest failed to store.
   defp remember(rendered, fingerprints_after, stream) do
     memo = Stream.memo(stream)
 
@@ -538,7 +452,6 @@ defmodule Portal.Precompiled.Batches do
     :ok
   end
 
-  # A package that has nothing to publish any more leaves the memo.
   defp forget_all_but(names, stream) do
     keep = MapSet.new(names)
     memo = Stream.memo(stream)

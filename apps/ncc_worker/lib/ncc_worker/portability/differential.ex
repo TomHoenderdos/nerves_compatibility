@@ -1,80 +1,48 @@
 defmodule NccWorker.Portability.Differential do
   @moduledoc """
-  Differential builds (the job's `differential` flag,
-  `NCC_INPUT.judge.differential`): a compile-time read of a value the trace
-  cannot follow, but the worker can change, is settled by building the
-  package's closure again with that value changed and comparing what the
-  package would publish (`docs/superpowers` S2 design note).
+  Differential builds (`NCC_INPUT.judge.differential`): a compile-time read the
+  trace cannot follow, but the worker can vary, is settled by building the
+  package's closure again with that value changed and comparing the output.
 
-  `NccWorker.Portability.Events` observes those reads as `varied_reads`
-  instead of refusing them, carrying the refusal each would be: the
-  scheduler count (`system_info(schedulers_online | schedulers)`) and HOME
-  (`init:get_argument(home)`) anywhere, the plain arguments only as Mix's
-  evaluation of a rebar3 dependency's `rebar.config.script` reads them
-  (outside every window, the tracer's `rebar_script` flag). Then:
+  `NccWorker.Portability.Events` records these reads as `varied_reads`, each with
+  the refusal it would be: the scheduler count and HOME anywhere, and the plain
+  arguments only as Mix's evaluation of a rebar3 dependency's
+  `rebar.config.script` reads them.
 
-    * `hold/2` turns a passing verdict with any of them into a
-      could-not-judge that carries what the pass would have said
-      (`differential`), and what its compile read, so a caller that judges
-      a trace alone never publishes it. A verdict `PrivRepro` holds as well
-      is could-not-judge for good: the two are not settled together;
-    * `settle/6` (`NccWorker.Portability.run/3`) first holds a read of
-      the plain arguments to the reviewed scripts: every scripted release
-      of the lock must be one (`NccWorker.Portability.ReviewedScripts`, by
-      Hex name, version and the sha256 of every script file; review N1,
-      N2), since the trace cannot tell which script read them. One that is
-      not, an unverifiable tarball, or none at all, refuses. No script runs
-      a second time;
-    * then two variant builds, each the traced judge compile of the
-      package's closure at a fresh build root of a random name (made
-      exclusively, of the first build root's length where one fits, so a
-      root in a literal reads as the first's, and still empty once the
-      container is swept), after a gap of a little over a second, with its
-      own trace dir, and with the varied values at either end of their
-      domain: `low` with `+S 1:1`, a short HOME (`/tmp/h<4 hex>`, shorter
-      than `/home/nerves`) and no extra plain arguments, `high` with
-      `+S 240:240` (even, no power of two, divisible by 2, 3, 4, 5, 6, 8,
-      10, 12, 15 and 16: parity, a power-of-two test and those
-      divisibilities answer otherwise than for 1), a long HOME and the
-      command words a Mix user's line can hold (`@words`, after the task;
-      no proof of anything). Each must pass the judge, its own varied
-      reads held as the first's were, and read nothing the first build did
-      not (review B1: a compile input, config item, varied read, or env or
-      config read, by what it names, never its value; review N6: a
-      declared-absent probe or a rebar3 plugin release, the lists the
-      portal and the client decide on and the pass keeps as the first
-      build's; a truncated probe list on either side refuses);
-    * the package's app in each must be the first build's
-      (`NccWorker.Portability.DifferentialBeams.compare_app/3`), and the
-      first build must hash the same before the check and after the last
-      variant.
+    * `hold/2` turns a pass with such reads into a could-not-judge that carries
+      the pass (`differential`), so a caller that judges a trace alone never
+      publishes it. A verdict `PrivRepro` holds as well stays could-not-judge:
+      the two are not settled together.
+    * `settle/6` accepts a plain-arguments read only when every scripted release
+      of the lock is in `NccWorker.Portability.ReviewedScripts` (Hex name,
+      version, sha256 of every script file), since the trace cannot tell which
+      script read them. No script runs a second time.
+    * Then two variant builds, each a traced judge compile at a fresh,
+      exclusively made build root of the first root's length (so a root in a
+      literal reads as the first's), after a gap of over a second: `low` with
+      `+S 1:1`, a short HOME and no extra plain arguments; `high` with
+      `+S 240:240`, a long HOME and `@words`. Each must pass and read nothing
+      the first build did not (inputs, config items, varied, env and config
+      reads, by name, never value; declared-absent probes and rebar3 plugins,
+      which the portal and the client decide on; a truncated probe list
+      refuses).
+    * The package's app in each must be the first build's
+      (`NccWorker.Portability.DifferentialBeams.compare_app/3`), and the first
+      build must hash the same before and after.
 
-  Then the verdict is the pass it held, with `observations["differential"]`
-  (the reads, the variants, the reviewed script releases) and
-  `trace_stats["differential"]` `"same"`. A different app, a variant that
-  refused or read more, or a script whose config differs refuses: the
-  reason is the first read's own refusal, then what differed, so it stays
-  the host read it was. A variant that did not finish is transient
-  could-not-judge (`"not_finished"`), anything else that could not be
-  judged is `"not_judged"`. Variant dirs are removed either way. Never
-  raises.
+  A pass gets `observations["differential"]` and `trace_stats["differential"]`
+  `"same"`. A difference refuses with the first read's own refusal, then what
+  differed. A variant that did not finish is `"not_finished"`; anything else
+  unjudged is `"not_judged"`. Variant dirs are removed either way. Never raises.
 
-  No finite set of values proves a value cannot reach a build. Two
-  variants at the ends of the domain catch a value copied into the output
-  and every monotone use of it that changes at or below 240, and 1 against
-  240 catches parity, a power-of-two test and divisibility by 2, 3, 4, 5,
-  6, 8, 10, 12, 15 or 16. The residual (review R7) is anything that answers
-  the same at 1, at 240 and at the builder's own count. For example: a test
-  against one exact value (`n == 12`); a threshold above 240; a window that
-  holds none of the three (`n in 9..64` on an 8-CPU builder); divisibility
-  by a k that divides none of them (7, 9, 32 on an 8-CPU builder); a bit
-  test (`Bitwise.band(n, 4) != 0`: false at 1, 8 and 240); `rem(n, 7) == 1`
-  on an 8-CPU builder; primality. Likewise a HOME of one exact value or
-  prefix, and a condition that pairs one read's low end with another's high
-  end, since the values move together (low, low; high, high). Two varied reads
-  at one site (a helper or macro several callers reach) are one read, so a
-  variant reaching that site from a new caller is not "read more" (review
-  R2): the value is varied there anyway, so this is the pairing residual.
+  Residual: no finite set of values proves a value cannot reach a build. 1
+  against 240 catches a copied value, monotone uses that change at or below
+  240, parity, a power-of-two test and divisibility by 2, 3, 4, 5, 6, 8, 10,
+  12, 15 and 16. It misses anything that answers the same at 1, 240 and the
+  builder's own count (an exact value, a threshold above 240, a window holding
+  none of the three, a bit test, primality), an exact HOME, and a condition
+  that pairs one read's low end with another's high end. Two varied reads at
+  one site count as one, so a new caller reaching it is not "read more".
   """
 
   alias Compatibility.Portability, as: Reasons
@@ -84,20 +52,15 @@ defmodule NccWorker.Portability.Differential do
   @hold_problem "varied host reads wait for differential builds"
   @together "varied host reads and own priv writes are not settled together"
   @max_reads 50
-  # The reads a pass records in `observations["differential"]`.
   @max_recorded 20
-  # Mix task words a Mix user's command line holds, as rebar3 command names,
-  # and what `iex -S mix` puts there, after the task in the `high` variant.
-  # No proof of anything: the reviewed scripts are (`ReviewedScripts`).
+  # Words a Mix user's command line can hold. No proof of anything: the
+  # reviewed scripts are.
   @words ~w(compile test deps.compile deps.get release docs run xref dialyzer eunit ct
             escript.build phx.server prod --force iex +iex --no-halt)
 
-  # 1 is the smallest count; 240 = 2^4 x 3 x 5 is even, no power of two, and
-  # divisible by 2, 3, 4, 5, 6, 8, 10, 12, 15 and 16, so parity, a
-  # power-of-two test and those divisibilities answer for 240 what they do
-  # not for 1, whatever the builder's own count (review B4, N3). HOME: `low`
-  # a short one under `/tmp` (shorter than the worker's `/home/nerves`),
-  # `high` a long one.
+  # 240 = 2^4 x 3 x 5: parity, a power-of-two test and small divisibilities
+  # answer for 240 what they do not for 1. The short HOME is shorter than
+  # `/home/nerves`.
   @variants [
     low: %{schedulers: 1, home: :short, plain_args: []},
     high: %{schedulers: 240, home: "home-of-a-much-longer-name", plain_args: @words}
@@ -186,11 +149,8 @@ defmodule NccWorker.Portability.Differential do
     end
   end
 
-  # Review N1, N2 (coordinator ruling): a plain-arguments read takes the
-  # route only when every scripted release of the lock is a reviewed one
-  # (`ReviewedScripts`, by Hex name, version and script sha256); the trace
-  # cannot tell which script read them, so one other refuses the read. No
-  # script runs here.
+  # The trace cannot tell which script read the plain arguments, so one
+  # unreviewed scripted release refuses the read.
   defp scripts(held) do
     cond do
       not Enum.any?(held.reads, &(&1["read"] == "plain_args")) ->
@@ -222,12 +182,8 @@ defmodule NccWorker.Portability.Differential do
     end)
   end
 
-  # `dir` (the variant's trace dir, log and long HOME) and `root` (its
-  # build path) are fresh: random names (`differential_name:`, tests), made
-  # exclusively, so a dir that exists already (a stale build of the package
-  # someone placed there, which Mix would not compile again) is never used
-  # nor removed; `root` is checked empty again once the container is swept
-  # (`run/3`'s `fresh:`). They are the only dirs this function removes.
+  # Dirs are made exclusively: one that exists (a planted stale build Mix
+  # would not recompile) is never used nor removed.
   # sobelow_skip ["Traversal.FileModule"]
   defp variant(held, project_dir, package, opts, run, name, values) do
     # The real path: Mix links a build dir's `include`, `priv` and `src` by
@@ -264,12 +220,10 @@ defmodule NccWorker.Portability.Differential do
     end
   end
 
-  # 48 random bits, 12 hex digits: short enough for a variant root of the
-  # worker's `/work/proj/_build/host` length under `/tmp`.
+  # 12 hex digits: short enough for a variant root of the worker's
+  # `/work/proj/_build/host` length under `/tmp`.
   defp random_name, do: Base.encode16(:crypto.strong_rand_bytes(6), case: :lower)
 
-  # An empty dir made now, or an unjudged outcome; `made` is removed when
-  # `path` cannot be made.
   # sobelow_skip ["Traversal.FileModule"]
   defp fresh(path, made \\ nil) do
     case File.mkdir(path) do
@@ -282,10 +236,6 @@ defmodule NccWorker.Portability.Differential do
     end
   end
 
-  # The variant's HOME, for `fun`: under `dir` for a long one; for `:short`,
-  # a fresh `h<4 hex>` made exclusively under `/tmp`
-  # (`differential_short_root:`, tests), another name tried when one
-  # exists, and removed afterwards.
   # sobelow_skip ["Traversal.FileModule"]
   defp with_home(:short, _dir, opts, fun) do
     base = Keyword.get(opts, :differential_short_root, @short_root)
@@ -312,9 +262,8 @@ defmodule NccWorker.Portability.Differential do
 
   defp first_root(build), do: build |> Path.dirname() |> Path.dirname()
 
-  # A root directly under `base`, named from `stem`, of exactly `first`'s
-  # byte length when one fits (the worker's `/work/proj/_build/host` under
-  # `/tmp` does), else `base/<stem>-build`, which no other path names.
+  # The first root's byte length when it fits, so a root in a literal reads
+  # as the first's.
   defp variant_root(base, stem, first) do
     pad = byte_size(first) - byte_size(base) - 1 - byte_size(stem)
 
@@ -323,13 +272,6 @@ defmodule NccWorker.Portability.Differential do
       else: Path.join(base, stem <> "-build")
   end
 
-  # The first build's opts with the variant's values: its build root (the
-  # env's `MIX_BUILD_PATH`, and the extra env's when it names one), its
-  # HOME (Mix's and Hex's homes kept where they were), its scheduler count
-  # (`ERL_ZFLAGS`, which every VM the compile starts reads), its plain
-  # arguments, its own trace dir and log, judge mode, the tree snapshot the
-  # first build was judged on and neither a second build, relocation builds
-  # (S4: a variant that R2 refuses refuses) nor variants of its own.
   defp variant_opts(opts, dir, root, home, values, trees) do
     env = Keyword.fetch!(opts, :env)
 
@@ -376,8 +318,8 @@ defmodule NccWorker.Portability.Differential do
     )
   end
 
-  # Where Mix or Hex lives when the env names no home of its own: under the
-  # first build's HOME, which the variant's HOME would move.
+  # Pin Mix and Hex homes to the first build's HOME, which the variant's
+  # HOME would move.
   defp keep_home(env, name, dir) do
     cond do
       value(env, name) != nil -> env
@@ -396,19 +338,15 @@ defmodule NccWorker.Portability.Differential do
     end
   end
 
-  # `ERL_ZFLAGS` comes last on the command line, so its `+S` wins over the
-  # builder's `ERL_FLAGS` (measured); every VM the compile starts reads it.
-  # No busy-waiting schedulers (review R3): with 240 of them on a few vCPUs a
-  # spinning scheduler costs CPU and nothing else.
+  # `ERL_ZFLAGS` comes last, so its `+S` wins over the builder's `ERL_FLAGS`.
+  # No busy-wait: 240 spinning schedulers on a few vCPUs only cost CPU.
   defp zflags(env, n) do
     own = "+S #{n}:#{n} +sbwt none +sbwtdcpu none +sbwtdio none"
     flags = Enum.join(Enum.reject([value(env, "ERL_ZFLAGS"), own], &is_nil/1), " ")
     List.keystore(env, "ERL_ZFLAGS", 0, {"ERL_ZFLAGS", flags})
   end
 
-  # Review R3: the count the variant's Mix VM ran with, as the tracer's start
-  # line records it (`trace_stats["schedulers_online"]`), must be the one
-  # asked for, else the variant varied nothing and the build refuses.
+  # A variant that did not run with the asked count varied nothing.
   defp ran_with(built, name, asked) do
     case get_in(built, [:observations, "trace_stats", "schedulers_online"]) do
       ^asked ->
@@ -443,22 +381,9 @@ defmodule NccWorker.Portability.Differential do
     end
   end
 
-  # Review B1: a varied value may gate another read (a count above a
-  # threshold reading an env var). A variant that read anything the first
-  # build did not, whose value no input of the first build records, refuses:
-  # a compile input or a config item (`compile_inputs`, `compile_env`) by
-  # what it names, never its value (HOME read by name differs in value
-  # alone), a varied read, or an env or config read its observations list.
-  # Never added with the builder's value (coordinator ruling). A first
-  # build whose observed list reached its cap cannot tell.
-  #
-  # Review N6: likewise every observation list the portal or the client
-  # decides on, which the pass keeps as the first build's: a
-  # `declared_absent` probe (the module-index gate,
-  # `Portal.Catalog.ModuleIndex`) and a `rebar3_plugins` release (the plugin
-  # watch, `Portal.Precompiled.PluginWatch`) only a variant made would never
-  # be decided on. A `truncated` probe list on either side cannot be
-  # compared, and refuses.
+  # A varied value may gate another read, so a variant that reads more
+  # refuses; never add its read with the builder's value. Probes and plugins
+  # count too: the pass keeps the first build's lists for the portal gates.
   defp read_no_more(held, built, name) do
     case variant_reads(built) do
       {:ok, theirs} -> read_no_more(more(held, theirs), name)
@@ -479,7 +404,6 @@ defmodule NccWorker.Portability.Differential do
 
   defp read_no_more(:ok, _name), do: :ok
 
-  # What a variant read: its pass's inputs, or the ones its own hold kept.
   defp variant_reads(%{status: :pass} = built),
     do: reads_of(built[:compile_inputs], built[:compile_env], [], built)
 
@@ -498,10 +422,7 @@ defmodule NccWorker.Portability.Differential do
   @env_cap 50
   @config_cap 200
 
-  # The env and config reads a verdict's observations list, by what they
-  # name, and whether a list reached its cap (`NccWorker.Portability`'s);
-  # its declared-absent probes as recorded, and the rebar3 plugin releases
-  # it ran, by name, version and checksum.
+  # Caps match `NccWorker.Portability`'s observation lists.
   defp observed(verdict) do
     obs = Map.get(verdict, :observations) || %{}
     env = list(obs["env_reads"])
@@ -519,8 +440,6 @@ defmodule NccWorker.Portability.Differential do
     }
   end
 
-  # A probe as the gate reads it: its `declared` and `declared_apps` as
-  # sets, so their order is not a difference.
   defp probe_identity(item) do
     Map.new(item, fn
       {key, value} when is_list(value) -> {key, Enum.sort(value)}
@@ -536,11 +455,6 @@ defmodule NccWorker.Portability.Differential do
     Map.take(arg, ["app", "key", "all"])
   end
 
-  # The first thing a variant read that the first build did not, in this
-  # order: a compile input, a config item, a varied read, an env read, a
-  # config read (the last two `:capped` when the first's list was full), a
-  # declared-absent probe (`:truncated` when either list was), a rebar3
-  # plugin release.
   defp more(held, theirs) do
     Enum.find_value(
       [
@@ -632,9 +546,8 @@ defmodule NccWorker.Portability.Differential do
   defp identity(item) when is_map(item), do: Map.drop(item, @value_keys)
   defp identity(item), do: item
 
-  # A read by its site, never its module: a module body's is
-  # `elixir_compiler_<n>`, numbered in the order the parallel compiler ran
-  # the bodies, which another scheduler count changes.
+  # By site, never module: a module body's `elixir_compiler_<n>` follows the
+  # compile order, which another scheduler count changes.
   defp read_identity(read) when is_map(read),
     do: Map.take(read, ~w(owner read mfa arg file line))
 
@@ -651,8 +564,8 @@ defmodule NccWorker.Portability.Differential do
   defp describe_input(%{"kind" => kind}), do: "#{kind} input"
   defp describe_input(_item), do: "an input"
 
-  # Passed, or held for differential builds of its own, which it does not
-  # get: then its only problem is the hold.
+  # A variant gets no differential builds of its own: held with only the
+  # hold as problem counts as passed.
   defp passed?(%{status: :pass}), do: true
 
   defp passed?(%{differential: held} = built) when is_map(held),
@@ -705,8 +618,6 @@ defmodule NccWorker.Portability.Differential do
       else: verdict
   end
 
-  # The first read's own refusal (of `kind` when the script check found
-  # it), then what the differential found.
   defp refuse(verdict, held, why, kind) do
     first = Enum.find(held.reads, hd(held.reads), &(kind == nil or &1["read"] == kind))
     reason = if why, do: first["refusal"] <> "; " <> why, else: first["refusal"]

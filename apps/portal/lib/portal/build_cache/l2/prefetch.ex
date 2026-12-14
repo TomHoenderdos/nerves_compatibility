@@ -1,10 +1,9 @@
 defmodule Portal.BuildCache.L2.Prefetch do
   @moduledoc """
-  The download loop behind `Portal.BuildCache.L2.prefetch/3`: list the
-  slug, pick the objects the local slug directory lacks, fetch them newest
-  first under the budget, verify, extract and publish each. Why it syncs the
-  listing, what it trusts and what it checks are in `Portal.BuildCache.L2`'s
-  moduledoc.
+  The download loop behind `Portal.BuildCache.L2.prefetch/3`: list the slug, pick the
+  objects the local slug directory lacks, fetch them newest first under the budget,
+  then verify, extract and publish each. What it trusts and checks is in
+  `Portal.BuildCache.L2`'s moduledoc.
   """
   require Logger
   alias Compatibility.BuildCache
@@ -18,12 +17,10 @@ defmodule Portal.BuildCache.L2.Prefetch do
   @extracted_budget_bytes @budget.extracted_bytes
   @budget_ms @budget.ms
   @object_timeout_ms 120_000
-  # Under this much time left a GET is not started: it would be cut short and
-  # logged as a failure for nothing.
+  # Less time left than this: a GET would only be cut short and logged as failed.
   @min_get_ms 1_000
   @max_failures_in_a_row 5
-  # `:eacces` and `:eperm` from the extraction itself are the archive's
-  # doing (modes it applied), so `{:tar, _}` leaves them out; see `classify/1`.
+  # `{:tar, :eacces | :eperm}` is excluded: the archive's own modes cause it.
   @local_posix [
     :enospc,
     :eacces,
@@ -64,9 +61,7 @@ defmodule Portal.BuildCache.L2.Prefetch do
   @spec run(Config.t(), Path.t(), String.t(), keyword()) :: map()
   def run(cfg, slug_dir, slug, opts) do
     prefix = slug <> "/"
-    # The listing spends the same budget as the downloads: up to 50 pages,
-    # each with its own receive timeout, would otherwise hold the build long
-    # before the first GET.
+    # The listing shares the budget: 50 slow pages could hold the build otherwise.
     deadline = System.monotonic_time(:millisecond) + Keyword.get(opts, :budget_ms, @budget_ms)
 
     case bounded_list(cfg, prefix, deadline) do
@@ -100,9 +95,7 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # The same shape as `Client.get/4`: a task killed at the deadline, and
-  # nothing inside it can take the caller down. Also the listing behind a
-  # remote builder's offer (`Portal.BuildCache.L2.Remote`).
+  # As `Client.get/4`: a task killed at the deadline that cannot take the caller down.
   @doc false
   @spec bounded_list(Config.t(), String.t(), integer()) :: {:ok, [map()]} | {:error, term()}
   def bounded_list(cfg, prefix, deadline) do
@@ -145,7 +138,6 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # `state` is `{:go, failures_in_a_row}` or `:stop`.
   defp fetch_candidate({hex, obj}, {counts, state}, cfg, slug_dir, budget) do
     remaining_ms = budget.deadline - System.monotonic_time(:millisecond)
 
@@ -171,9 +163,7 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # Before every object: the downloads and their extracted trees land on the
-  # cache filesystem, which may not be scratch's. A filesystem `df` cannot
-  # measure is not refused. Logged once, since it stops the loop.
+  # The cache filesystem may not be scratch's. One `df` cannot measure is not refused.
   defp low_disk?(slug_dir, budget) do
     case budget.free_bytes.(slug_dir) do
       free when is_integer(free) and free < budget.min_free ->
@@ -189,8 +179,6 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # Extraction is charged with the pre-scan's decompressed size; once the
-  # build has extracted its budget the remaining objects are skipped.
   defp charge_extracted({counts, state}, budget) do
     if counts.extracted_bytes >= budget.extracted do
       Logger.info(
@@ -234,11 +222,8 @@ defmodule Portal.BuildCache.L2.Prefetch do
 
   defp bump(counts, field), do: Map.update!(counts, field, &(&1 + 1))
 
-  # One object: GET into a staging tarball, verify, extract into a staging
-  # dir beside the entry, publish by rename unless the entry arrived
-  # meanwhile. Both staging names are removed whatever happened.
-  # `slug_dir` is the per-image directory under the operator's cache root and
-  # `hex` a validated 64-hex key, so every path here is host-built.
+  # `slug_dir` is under the operator's cache root and `hex` a validated 64-hex
+  # key, so every path here is host-built.
   # sobelow_skip ["Traversal.FileModule"]
   defp download_one(cfg, slug_dir, hex, obj, deadline) do
     dest = Path.join(slug_dir, hex)
@@ -259,10 +244,7 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # Staging names built by `download_one/5`. The GET and the extraction
-  # each get what is left of the build's budget, at most 120 s. Verifying,
-  # extracting and publishing are `Compatibility.BuildCache.Install`'s, the
-  # same code a remote builder runs.
+  # `Compatibility.BuildCache.Install` is the same code a remote builder runs.
   defp fetch_and_publish(cfg, obj, tar, staging, dest, deadline) do
     with {:ok, %{bytes: bytes} = got} <- get(cfg, obj, tar, deadline),
          :ok <- Install.verify_sha(got.sha256_computed, got.sha256_header) do
@@ -276,8 +258,7 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # A body longer than the listing said means the object was replaced after
-  # the listing, not that it is wrong: a plain failure, not a refusal.
+  # Longer than listed: replaced after the listing, so a failure, not a refusal.
   defp get(cfg, obj, tar, deadline) do
     case Client.get(cfg, obj.key, tar, max_bytes: obj.size, timeout_ms: object_timeout(deadline)) do
       {:error, :too_large} -> {:error, :larger_than_listed}
@@ -285,9 +266,7 @@ defmodule Portal.BuildCache.L2.Prefetch do
     end
   end
 
-  # An extraction that runs out of time is the archive's fault only when it
-  # had the full per-object time; cut short by the build's budget, it is the
-  # budget that ran out, and the object is not marked bad for it.
+  # A timeout is the archive's fault only when it had the full per-object time.
   defp budget_spent({:unpack, :timeout}, timeout) when timeout < @object_timeout_ms,
     do: :budget_spent
 
@@ -300,8 +279,6 @@ defmodule Portal.BuildCache.L2.Prefetch do
       |> max(0)
       |> min(@object_timeout_ms)
 
-  # A refused object is marked bad so this node does not fetch it again for
-  # a day; a failed transfer is only counted.
   defp failed(object, hex, reason) do
     {kind, _} = class = classify(reason)
 

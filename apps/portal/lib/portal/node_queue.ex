@@ -1,30 +1,21 @@
 defmodule Portal.NodeQueue do
   @moduledoc """
-  This node's own Oban queue, `node_<slug>`, for the work that has to run on
-  the node whose disk it touches:
+  This node's own Oban queue, `node_<slug>`, for work that must run on the node
+  whose disk it touches:
 
-    * `Portal.Workers.Ingest` of a local build. `Portal.Workers.Build`,
-      `Portal.Workers.ToolchainBuild` and `Portal.Workers.HostNativeBuild`
-      hand their result over through the run's scratch dir on this node's
-      disk, so the ingest has to run here. While several build hosts shared
-      one `:ingest` queue, any of them could take it, find no `result.json`
-      and give up: 19 of 42 builds on 2026-10-10 lost their result that way.
-    * `Portal.Workers.Sweep`, which reclaims this node's scratch trees and
-      caches, queued here every hour by this node itself
-      (`Portal.Oban.NodeSweep`). While it was a cron job on the shared
-      `:ingest` queue, each hour's sweep ran on whichever builder fetched it
-      first, and the other builders' disks went unswept.
+    * `Portal.Workers.Ingest` of a local build: builds hand their result over
+      through the run's scratch dir on this node. On a shared queue another host
+      could take the ingest and find no `result.json`.
+    * `Portal.Workers.Sweep`, queued hourly by this node itself
+      (`Portal.Oban.NodeSweep`), so every builder's disk gets swept.
 
-  Every node that runs builds runs its node queue, as wide as the `node`
-  entry of `OBAN_QUEUES` (default 2); a node that runs no builds (the web
-  host) has none, and so never sweeps directories it does not have. A sweep
-  takes at most one of the slots: it is unique per queue.
+  Every build node runs its node queue, as wide as the `node` entry of
+  `OBAN_QUEUES` (default 2). A node that runs no builds (the web host) has none.
+  A sweep is unique per queue, so it takes at most one slot.
 
-  `Portal.Workers.WarmNerves` keeps a queue of its own per node, with limit 1
-  (`Portal.Workers.WarmNerves.local_queue/1`). Oban without Pro has no
-  per-worker limit inside a queue, so on this one up to its width in warms
-  could run side by side, each a container writing the one read-write Nerves
-  cache, and each, minutes long, would hold an ingest's slot.
+  `Portal.Workers.WarmNerves` has its own per-node queue with limit 1: Oban without
+  Pro has no per-worker limit, and parallel warms would all write the one Nerves
+  cache and hold ingest slots for minutes.
 
   An `ingest:N` entry in `OBAN_QUEUES`, from before the node queue, is read
   as `node:N` and logged at boot: no node runs a shared ingest queue.
@@ -82,8 +73,7 @@ defmodule Portal.NodeQueue do
 
   defp node_queues(_queues, nil, _node), do: []
 
-  # The atoms come from the node name the release was started with, not from
-  # any request: one per build host, created once at boot.
+  # Atoms come from the boot node name, never a request: one per host, once at boot.
   # sobelow_skip ["DOS.StringToAtom"]
   defp node_queues(queues, limit, node) do
     warn_if_unnamed(node)
@@ -113,9 +103,8 @@ defmodule Portal.NodeQueue do
     end
   end
 
-  # A single unnamed node (dev, one-host installs) is fine. Several build hosts
-  # without names would all be `nonode@nohost` and share one "node" queue --
-  # the cross-host ingest this exists to prevent -- so say so at boot.
+  # Several unnamed build hosts would share one `nonode@nohost` queue: the
+  # cross-host ingest this module exists to prevent.
   defp warn_if_unnamed(:nonode@nohost) do
     Logger.warning(
       "this node runs builds without a node name; its queue " <>

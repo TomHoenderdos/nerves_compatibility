@@ -4,27 +4,22 @@ defmodule Portal.PrecompiledDocs do
   `/precompiled/docs` serves them: those of the newest stable release,
   rendered once per version.
 
-  One process owns them. It asks the Hex registry for the newest release at
-  most once per check interval (10 minutes; `Portal.HexDeps` caches the
-  registry for an hour), fetches and renders a new release once, and keeps
-  the last good version when Hex or the release fails. With no version yet, a
-  failed check is retried sooner: after 30 seconds, then 60, 120 and so on up
-  to the interval, so a Hex outage at boot does not cost ten minutes of 503.
-  Every next check is counted from the end of the one before, which can take
-  minutes against an unreachable Hex.
+  One process owns them. It checks Hex for the newest release at most every
+  10 minutes, renders a new release once, and keeps the last good version
+  when Hex or the release fails. With no version yet, a failed check backs
+  off from 30 seconds up to the interval, so a Hex outage at boot does not
+  cost ten minutes of 503.
 
-  `current/1` reads the docs from the process's ETS table without a call.
-  Only a caller with no version to serve yet waits for the process, at most
-  15 seconds, so concurrent first requests share one fetch and one render.
+  `current/1` reads the docs from an ETS table without a call. Only a caller
+  with no version yet waits for the process (at most 15 seconds), so
+  concurrent first requests share one fetch and one render.
 
-  `Portal.PrecompiledDocs.Render` can raise, run for minutes and multiply its
-  input on hostile Markdown, and whoever publishes the package controls the
-  Markdown. So each page renders in its own process, under a heap cap and a
-  deadline, and a page that raises, runs out, or renders to more than 2 MB is
-  `:failed` while the others serve. Its URL then points at HexDocs. The next
-  two checks of the same release render its failed pages again; after that a
-  page stays failed until a new release, since a hostile page fails every
-  time and each attempt can cost seconds and a 200 MB heap.
+  Whoever publishes the package controls the Markdown, and hostile Markdown
+  can make `Portal.PrecompiledDocs.Render` raise, run for minutes or blow up.
+  So each page renders in its own process under a heap cap and a deadline;
+  a page that raises, runs out, or renders to more than 2 MB is `:failed`
+  and links to HexDocs. Failed pages get two more tries per release, since a
+  hostile page fails every time and each attempt can cost a 200 MB heap.
 
   Only the web host reads the release at boot (`fetch_at_boot?/1`); any other
   node reads it on its first request, if one ever comes.
@@ -235,8 +230,6 @@ defmodule Portal.PrecompiledDocs do
     end
   end
 
-  # The pages of the current release that failed and have retries left,
-  # rendered again; the good ones are kept as they are.
   defp render_failed(%{docs: %{pages: pages}} = state) do
     failed = for {slug, :failed} <- pages, retries_left?(state, slug), do: slug
 

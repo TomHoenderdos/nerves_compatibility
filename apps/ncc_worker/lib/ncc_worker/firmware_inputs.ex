@@ -1,158 +1,61 @@
 defmodule NccWorker.FirmwareInputs do
   @moduledoc """
-  A firmware target's compile-time inputs (judge revision 19): what a
-  passing target's compile read that a client must check, recorded as the
-  target's `compile_inputs` and `compile_env`, so a client compares them
-  instead of refusing every build whose package reads the environment at
-  compile time (its rule 8: circuits_i2c's `CIRCUITS_I2C_I2CDEV`, which the
-  package's own `mix.exs` sets from the Nerves target and its
-  `:default_backend` config right before it compiles).
+  A firmware target's compile-time inputs: what a passing target's compile read that a
+  client must check, recorded as `compile_inputs` and `compile_env`. A client then
+  compares them instead of refusing every package that reads the environment at compile
+  time (client rule 8, e.g. circuits_i2c's `CIRCUITS_I2C_I2CDEV`).
 
-  `mix firmware` is not traced. For each passing target whose package's own
-  `lib/` reads an env variable at module level (`env_reads?/1`, the shape
-  the client's rule 8 scans for), once every other pass is over and one
-  target at a time:
+  `mix firmware` is not traced. For each passing target whose package's `lib/` reads an
+  env variable at module level (`env_reads?/1`), one target at a time, after every
+  other pass:
 
-    1. Nerves's build env for the target (`mix ncc.nerves_env` in the
-       target's own deps and build dirs): the variables `mix firmware` set
-       up before it compiled anything, its `NERVES_TOOLCHAIN` and
-       `NERVES_SYSTEM` among them;
-    2. the traced judge compile of the package's closure for the target
-       as its firmware build compiled it (below), from the run's own
-       `deps/` (`NccWorker.Portability.target_inputs/3`), which records
-       every read a client must check and passes only when nothing else
-       was read;
-    3. the binding: the beams that compile wrote for the package carry the
-       code (`:beam_lib.md5/1`) and the attributes chunk of the published
-       ones, module for module,
-       and its `.app` is the published one byte for byte, so what the trace
-       recorded is what the published files were compiled from.
+    1. Nerves's build env for the target (`mix ncc.nerves_env`);
+    2. a traced compile of the closure from the run's `deps/`
+       (`NccWorker.Portability.target_inputs/3`), which passes only when every read
+       it saw is recordable;
+    3. the binding: the traced beams match the published ones module for module (code
+       md5 and attributes chunk) and the `.app` byte for byte.
 
-  The binding cannot tell a compile that read otherwise and wrote the same
-  beams: a package that can tell the trace from the firmware build could
-  read an env variable only in the build, bake the same value in the trace
-  without reading it, and leave that read out of what the trace records.
-  So the trace runs as the build ran, wherever a package can look without
-  the trace seeing it:
+  The binding cannot see a compile that read differently and wrote the same beams. So
+  the trace runs as the build ran, wherever a package could tell the difference:
 
-    * at the build's paths (`in_build_layout/4`): the project dir (also
-      the cwd), the target's build dir (`MIX_BUILD_PATH`, `_build/<target>`,
-      the published build moved aside for the trace's) and deps dir
-      (`MIX_DEPS_PATH`, `deps_<target>`, holding the run's `deps/` for the
-      trace, the target's own moved aside): `__DIR__`,
-      `Mix.Project.build_path/0`, `deps_path/0`, `app_path/0` and the
-      source paths in the beams are the build's;
-    * in the target's build env as it is (`MIX_TARGET`, `MIX_ENV`,
-      `MIX_BUILD_PATH`, `MIX_DEPS_PATH`, its own `HEX_HOME`), under the
-      build's own command (`firmware_command/0`: `fakeroot`, with its
-      `FAKEROOTKEY` and `LD_PRELOAD`, and `System.argv/0` `["firmware"]`),
-      `MIX_OS_DEPS_COMPILE_PARTITION_COUNT` unset in both (the worker never
-      sets it, nerves_bootstrap clears it, the tracer will not start with
-      it);
-    * with Nerves's variables put in the env only once every dependency's
-      `mix.exs` has been evaluated (`NccWorker.Tracer`'s `late_env:`), as
-      `mix firmware`'s `nerves_bootstrap.init` loads the deps and then
-      exports them, and the deps then loaded again, as the compile's own
-      `deps.loadpaths` loads them: a `mix.exs`'s module body sees them
-      unset, its `project/0` set at that second load and when its project
-      is pushed to compile, and a rebar3 dependency is compiled with its
-      `rebar.config.script` evaluated with them set;
-    * no node name in either, and each dependency compiled by Mix's own
-      `Mix.Tasks.Deps.Compile.compile_single/3`.
+    * at the build's paths (`in_build_layout/4`), so `__DIR__`, the Mix project paths
+      and beam source paths are the build's;
+    * in the target's build env, under the build's command (`firmware_command/0`:
+      `fakeroot`, argv `["firmware"]`);
+    * with Nerves's variables exported only after every dependency's `mix.exs` is
+      evaluated (`late_env:`), as `nerves_bootstrap` does;
+    * with no node name, each dependency compiled by `Mix.Tasks.Deps.Compile`.
 
-  What still differs, and why it records no other inputs than the build
-  read:
+  What still differs records no other input: the tracer's own variables (`NCC_*`,
+  `ERL_AFLAGS`, the fakeroot key) read as unrecordable or `env_all`; probes of the
+  tracer itself refuse. Not closed: `:persistent_term`, the process list, clocks, the
+  resolver and stack depth; a package must look for these on purpose.
 
-    * the Nerves roots, at links of their own, and the variables that name
-      them: what the binding proves (above);
-    * the tracer's variables (`NCC_TRACE_*`), the `-pa`/`-s` it adds to
-      `ERL_AFLAGS` for child VMs, and `fakeroot`'s session key: reading a
-      `NCC_*` name records an unrecordable value, any other of them a value
-      naming the trace dir or the session, and the whole environment
-      `env_all`, so a client never matches a package that looked;
-    * the tracer itself, where a package's look is judged and refuses:
-      probing a module it loaded or listing the loaded modules (`Probes`),
-      reading the code path, another process's dictionary, backtrace or
-      mailbox, or touching tracing or the system flags;
-    * not traced, and so not closed here: `:persistent_term` (the tracer's
-      collector, where `mix firmware` holds Nerves's build plan), the
-      process list, the clock and file times (the trace runs later), the
-      resolver (`:inet_db`'s `lookup`, Erlang's own in the trace, so its
-      window sweeps can clear what a download left, `ncc_tracer`), and
-      the stacks: the tracer's backtrace depth of 64 frames (8 in the
-      build), and a stack the compile takes of itself (`__STACKTRACE__`)
-      or of the Mix process (`Process.info/2`'s `current_stacktrace`), in
-      which the trace's driver stands in for `mix firmware`'s tasks. A
-      package has to look for these on purpose; closing them needs
-      patterns the tracer does not have.
+  The toolchain and system dirs sit at other paths in the trace (`move/4`), so the
+  binding also proves the code does not depend on them; a client then compares such a
+  variable with those paths cut out (`set_by: "nerves"`), even on another system
+  release. The paths must be artifact dirs of the one `NERVES_ARTIFACTS_DIR`.
 
-  The trace runs with the toolchain and system dirs at other paths than the
-  firmware build had them, their artifact names (and so their versions)
-  included (`move/4`: a link per dir, every Nerves variable rewritten to
-  them), so the binding also proves the package's code does not depend on
-  those paths: a client then compares a variable that names them
-  (`CROSSCOMPILE`) with those paths cut out (`set_by: "nerves"`), and may
-  do so on another release of its system. The paths
-  must be artifact dirs of the one artifacts dir (`NERVES_ARTIFACTS_DIR`),
-  which `NccWorker.FirmwareBuildRoot` keeps out of the published files.
+  Rollback: `NCC_INPUT.firmware_inputs: false` or `NCC_FIRMWARE_INPUTS=0` (`enabled?/1`).
+  Only a target that publishes its own first build is judged; anything that does not
+  hold leaves it without `compile_inputs`. Statuses and firmware images never change.
 
-  `NCC_INPUT.firmware_inputs: false` turns it off (the rollback, which the
-  portal sends while its own `NCC_FIRMWARE_INPUTS=0`; an older portal sends
-  nothing, which is on), and so does `NCC_FIRMWARE_INPUTS=0` in the
-  worker's own env: no target gets inputs, as before (`enabled?/1`).
+  ## The firmware judge
 
-  Only a target that publishes its own first build is judged: one that kept
-  its optional dependencies, or publishes variants, was compiled against
-  another closure than the run's, which the trace compiles. Anything that
-  does not hold leaves the target as it was, without `compile_inputs`, and
-  a client refuses its build as before. Statuses and firmware images never
-  change.
+  With `ctx.judge` (`NCC_INPUT.firmware_judge: true`) every such target is traced and
+  gets `firmware_judge: %{status, reason, classes}`:
 
-  ## The firmware judge (stream S8)
-
-  With `ctx.judge` (`judge_enabled?/1`: only when `NCC_INPUT.firmware_judge`
-  is `true`, a portal node's NCC_FIRMWARE_JUDGE=1) every such target is
-  traced, whatever its package reads, and its verdict is kept as the
-  target's `firmware_judge`: `%{status, reason, classes}`. The classes come
-  from every refusal text of the verdict, not only its first reason
-  (`NccWorker.FirmwareJudge.texts/1`), and from every probe its trace kept
-  for a compile input (`probe_refusals`): a refused verdict keeps no item.
-
-    * `"pass"`: the trace passed and its beams bind; the files publish.
-    * `"skipped"`: the verdict refused for a probe, a rebar3 plugin or hook,
-      or a dependency's taint by one (`NccWorker.FirmwareJudge.classes/1`,
-      listed in `classes`), whether or not the beams bind: the target's own
-      `footprint.file_manifest` is removed, so nothing of it is archived or
-      published, as `NccWorker.FirmwareBuildRoot` withholds a baked build
-      path. A target that publishes its `.app` alone, of a package with no
-      source to compile and a `mix.exs` that runs no dependency code, takes
-      no `"taint"` (`NccWorker.FirmwareAppOnly`, stream S12: nerves_pack
-      has no `lib/`, and Mix writes its `.app` from its own project).
-    * `"unjudged"`: any other refusal, no verdict (the trace did not run or
-      finish, the beams do not bind, the run's or the judge's budget is
-      spent), or a target built against another closure; the files
-      publish, as every firmware target's did before.
-
-  A `"skipped"` verdict that only a natively built dependency's source tree
-  refused, with the classes `["probe"]` from nothing but the probes its
-  trace kept for compile inputs, also keeps `causes`, the tree's releases
-  as `%{app, version}` (`NccWorker.FirmwareJudge.causes/2`, stream S17);
-  its classes and withholding are as above. The portal scopes the
-  refusal's older judge passes by them.
-
-  A `"pass"` also keeps the trace's `compile_inputs` and `compile_env`, as
-  for an env-reading package, whatever its package reads (stream S11): a
-  compile-time read the `.app` does not list, an OS type a module attribute
-  bakes or Logger's purge config, otherwise reaches the published beams with
-  no client check. `compile_env` is the `.app`'s own items, then the trace's
-  config reads it does not list (`merged_env/2`). The inputs pass's rollback
-  (`enabled?/1`) keeps them out. A target the judge alone traces starts
-  only within its own budget (`judge_budget/1`: `NCC_INPUT.firmware_judge_budget_sec`,
-  default 1800 s, counted from the start of this pass).
-
-  The portal holds a target the judge refused, every later build of it that
-  is no judge pass (`Portal.Precompiled.Holds`): an unjudged target is
-  published here as before, and held there.
+    * `"pass"`: the trace passed and the beams bind; the files publish, with the
+      trace's `compile_inputs` and `compile_env` (`merged_env/2`).
+    * `"skipped"`: refused for a probe, a rebar3 plugin or hook, or a dependency's
+      taint (`NccWorker.FirmwareJudge.classes/1`): `footprint.file_manifest` is removed,
+      so nothing is published. An `.app`-only target takes no `"taint"`
+      (`NccWorker.FirmwareAppOnly`). A refusal only by native source trees keeps
+      `causes` (`NccWorker.FirmwareJudge.causes/2`), which the portal scopes by.
+    * `"unjudged"`: no verdict, unbound beams, a spent budget (`judge_budget/1`,
+      default 1800 s from this pass's start) or another closure; the files publish
+      and the portal holds them (`Portal.Precompiled.Holds`).
   """
 
   alias Compatibility.CompileInputs
@@ -176,7 +79,6 @@ defmodule NccWorker.FirmwareInputs do
   # Set by the trace itself or the worker: never taken from Nerves's env.
   @own_env ~r/\A(MIX_|HEX_|NCC_)/
   @env_read ~r/System\s*\.\s*(get_env|fetch_env!?)\s*\(|:os\s*\.\s*getenv\s*\(/
-  # `nerves_toolchain_aarch64_nerves_linux_gnu-15.3.1`, `nerves_system_rpi4-2.2.2`.
   @artifact_name ~r/\A[a-z][a-z0-9_]*-[0-9][0-9A-Za-z.+_-]*\z/
 
   @typedoc """
@@ -238,8 +140,7 @@ defmodule NccWorker.FirmwareInputs do
     if passing == [] or not (judge? or reader?) do
       {systems, []}
     else
-      # Stream S12: the trace keeps the probes it would refuse as compile
-      # inputs only when a pass records them (`put_one/4`).
+      # Probes become compile inputs only when a pass records them.
       ctx = Map.put(ctx, :probe_inputs, inputs?)
 
       how = %{
@@ -260,9 +161,7 @@ defmodule NccWorker.FirmwareInputs do
     e in LayoutNotRestored -> {:error, {:firmware_inputs_layout_not_restored, e.message}}
   end
 
-  # A target the run's `deps/` did not build (optional deps kept, variants
-  # published): its inputs are never recorded, and the judge cannot speak
-  # for it.
+  # The run's `deps/` did not build this target, so the trace cannot speak for it.
   defp put_target(systems, name, _target_env, false, {_record, _ctx, %{judge?: true}}),
     do: unjudged(systems, name, "closure differs from the run's")
 
@@ -277,10 +176,6 @@ defmodule NccWorker.FirmwareInputs do
     end
   end
 
-  # The judge's own budget for the targets it alone traces (an env-reading
-  # package's are traced for their inputs as before): `ctx.judge_budget_sec`
-  # (`judge_budget/1` of the run's input), counted from the start of this
-  # pass, `put/3`, not of the run.
   @judge_budget_sec 1800
 
   defp judge_deadline(ctx),
@@ -308,10 +203,7 @@ defmodule NccWorker.FirmwareInputs do
       else: {:error, "run budget exhausted"}
   end
 
-  # What the tracer would still run (`NccWorker.Tracer.timeout_sec/2`, its
-  # ceiling below the 2 h at which `Portal.Builder` kills the container and
-  # the run is lost): a target whose trace could not start does not start
-  # its Nerves env either.
+  # The tracer's ceiling stays below the 2 h at which `Portal.Builder` kills the run.
   defp budget_left?(nil), do: true
 
   defp budget_left?(started_at) do
@@ -338,11 +230,6 @@ defmodule NccWorker.FirmwareInputs do
   @spec judge_enabled?(map()) :: boolean()
   def judge_enabled?(input) when is_map(input), do: Map.get(input, :firmware_judge) == true
 
-  # A pass whose beams bind keeps what its trace read, for an env reader and,
-  # with the judge on, for every package (stream S11): the trace's
-  # `compile_inputs`, and its config reads after the `.app`'s own
-  # (`merged_env/2`). Only the inputs pass's rollback (`enabled?/1`) keeps
-  # them out.
   defp put_one(systems, name, {:ok, %{compile_inputs: inputs, compile_env: env}}, how)
        when is_list(inputs) do
     {systems, inputs_lines} =
@@ -396,8 +283,7 @@ defmodule NccWorker.FirmwareInputs do
     {systems, not_recorded(name, "no inputs", how) ++ judge_lines}
   end
 
-  # Stream S12: the dependencies whose taint refused the target, which the
-  # portal scopes the refusal by (`Portal.Precompiled.FirmwareRefusal`).
+  # The portal scopes the refusal by these (`Portal.Precompiled.FirmwareRefusal`).
   defp put_taints(systems, name, taints) do
     case systems[name] do
       %{firmware_judge: %{} = judge} = result ->
@@ -408,10 +294,7 @@ defmodule NccWorker.FirmwareInputs do
     end
   end
 
-  # Stream S17: the releases whose source trees alone refused the target
-  # (`NccWorker.FirmwareJudge.causes/2`), which the portal scopes the
-  # refusal's judge passes by (`Portal.Precompiled.FirmwareRefusal`). Only on
-  # a refusal whose classes are exactly `["probe"]`, as the judge wrote it.
+  # The portal scopes the refusal by these (`Portal.Precompiled.FirmwareRefusal`).
   defp put_causes(systems, name, causes) do
     case systems[name] do
       %{firmware_judge: %{status: "skipped", classes: ["probe"]} = judge} = result ->
@@ -422,21 +305,15 @@ defmodule NccWorker.FirmwareInputs do
     end
   end
 
-  # Stream S12: a dependency's taint reaches only what the package compiled.
-  # A target whose published files are its `.app` alone, from a mix.exs that
-  # runs no dependency code (`NccWorker.FirmwareAppOnly`), cannot carry it.
+  # A taint reaches only compiled code; an `.app`-only target cannot carry it.
   defp without_foreign_taint(classes, result, how) do
     if "taint" in classes and FirmwareAppOnly.app_only?(result, how.dep_dir),
       do: classes -- ["taint"],
       else: classes
   end
 
-  # The published `.app`'s own `compile_env`, then every config read of the
-  # trace it does not list (`NccWorker.Portability.ConfigReads.merge/2`, as R5
-  # lists a toolchain build's). Logger's compile-time purge keys, which every
-  # `Logger` macro reads with `Application.get_env/3` and no `.app` lists, come
-  # in this way. A `.app` whose list could not be read stays `nil`, which no
-  # client matches.
+  # Logger's purge keys come in this way: no `.app` lists them. A `nil` list matches
+  # no client.
   defp merged_env(result, env), do: ConfigReads.merge(result[:compile_env], env || [])
 
   defp not_recorded(name, why, %{reader?: true}),
@@ -452,9 +329,7 @@ defmodule NccWorker.FirmwareInputs do
 
   defp judged(systems, name, _how, {"unjudged", why, []}), do: unjudged(systems, name, why)
 
-  # A refusal in a firmware channel withholds the target's own files, as R2
-  # does (`NccWorker.FirmwareBuildRoot`): its `footprint.file_manifest` goes,
-  # its status, firmware image and log stay.
+  # Withholds the files as `NccWorker.FirmwareBuildRoot` does; status and image stay.
   defp judged(systems, name, _how, {"skipped", reason, classes}) do
     systems =
       systems
@@ -482,7 +357,6 @@ defmodule NccWorker.FirmwareInputs do
     %{result | beam_scan: Map.put(scan, "footprint", Map.delete(footprint, "file_manifest"))}
   end
 
-  # A passing target that publishes its own first build and nothing else.
   defp eligible?(result) do
     result[:deps_lock] == nil and List.wrap(result[:published_variants]) == []
   end
@@ -545,8 +419,7 @@ defmodule NccWorker.FirmwareInputs do
     target_inputs = Keyword.get(opts, :target_inputs, &Portability.target_inputs/3)
     _ = File.rm_rf(dir)
     File.mkdir_p!(dir)
-    # Where the trace's build is kept for the binding: a name nothing the
-    # trace ran can know, so none of it can have put a build there.
+    # A name the traced code cannot know, so it cannot have planted a build there.
     kept = Path.join(dir, "traced-" <> Base.url_encode64(:crypto.strong_rand_bytes(12)))
 
     try do
@@ -554,7 +427,6 @@ defmodule NccWorker.FirmwareInputs do
            {:ok, nerves} <- nerves_env.(ctx.project_dir, env, dir),
            {:ok, artifacts, roots} <- roots(nerves),
            {:ok, moved, roots} <- move(nerves, artifacts, roots, dir),
-           # Named before the move, while it is there to resolve.
            moved_from = moved_from(layout),
            {:ok, verdict, traced} <-
              in_build_layout(layout, dir, kept, fn ->
@@ -567,13 +439,11 @@ defmodule NccWorker.FirmwareInputs do
       e in LayoutNotRestored -> reraise e, __STACKTRACE__
       e -> {:error, "firmware inputs: " <> Exception.message(e)}
     after
-      # A published build that could not be put back stays where it is.
       unless lexists?(stash(dir)), do: File.rm_rf(dir)
     end
   end
 
-  # Step 1, in the target's own deps and build dirs, which hold Nerves.
-  # `elixir` and `timeout` from the PATH, a literal argument list, no shell.
+  # Literal argument list from the PATH, no shell.
   # sobelow_skip ["Traversal.FileModule", "CI.System"]
   defp nerves_env(project_dir, env, dir) do
     ebin = Path.join(dir, "ebin")
@@ -602,7 +472,7 @@ defmodule NccWorker.FirmwareInputs do
   end
 
   @doc false
-  # `mix ncc.nerves_env`'s file: `name NUL value NUL` per variable.
+  # `name NUL value NUL` per variable.
   @spec pairs(binary()) :: {:ok, [{String.t(), String.t()}]} | {:error, String.t()}
   def pairs(bin) do
     case String.split(bin, <<0>>) do
@@ -636,9 +506,6 @@ defmodule NccWorker.FirmwareInputs do
   end
 
   @doc false
-  # The toolchain and system paths Nerves set, each an artifact dir of one
-  # artifacts dir (`NERVES_ARTIFACTS_DIR` when the worker set one): the
-  # dirs `NccWorker.FirmwareBuildRoot` keeps out of the published files.
   @spec roots([{String.t(), String.t()}], String.t() | nil) ::
           {:ok, String.t(), [{String.t(), String.t()}]} | {:error, String.t()}
   # sobelow_skip ["Traversal.FileModule"]
@@ -667,17 +534,8 @@ defmodule NccWorker.FirmwareInputs do
   end
 
   @doc false
-  # The proof that the package's compile does not depend on the roots'
-  # paths, the artifact names in them included: a client cuts the whole
-  # path away, and takes a build made on another release of its system,
-  # whose toolchain and system dirs carry other versions in their names.
-  # So the traced compile runs with each root at a link of its own whose
-  # path shares nothing with the root's (`<dir>/nerves-moved/<n>`), and
-  # `bound/3` then requires its beams to be the published ones, compiled
-  # with the roots where and as they were. Every Nerves variable is
-  # rewritten root by root, cut as a client cuts it
-  # (`Compatibility.CompileInputs.split/2`); none may still name the
-  # artifacts dir.
+  # A client cuts these paths away and may take a build from another system release,
+  # so the trace runs with the roots elsewhere and `bound/3` must still match.
   @spec move([{String.t(), String.t()}], String.t(), [{String.t(), String.t()}], String.t()) ::
           {:ok, [{String.t(), String.t()}], [{String.t(), String.t()}]} | {:error, String.t()}
   # sobelow_skip ["Traversal.FileModule"]
@@ -712,15 +570,8 @@ defmodule NccWorker.FirmwareInputs do
       else: {:ok, nerves, moved_roots}
   end
 
-  # Step 2: the closure from the run's own `deps/`, which the run's lock
-  # and tree snapshots describe, compiled for the target as its firmware
-  # build compiled it: in its build env as it is, under the same command
-  # (`firmware_command/0`), at its own paths (`in_build_layout/4` has laid
-  # them out), with Nerves's variables exported once every dependency is
-  # loaded (`late_env:`). The compile writes the build's own dirs, so a
-  # process it left running that the tracer could not kill (`Tracer.left_running/0`,
-  # as `NccWorker.HostTrace` reads them) could go on writing them once they
-  # are back: that fails the run, as a dir that cannot be put back does.
+  # A process the trace left running could keep writing the build's dirs once they are
+  # back, so it fails the run.
   defp trace(target_inputs, {name, target, env}, nerves, roots, {ctx, moved_from}, dir) do
     {wrapper, argv} = firmware_command()
 
@@ -767,8 +618,6 @@ defmodule NccWorker.FirmwareInputs do
        when is_list(inputs),
        do: {:ok, %{compile_inputs: inputs, compile_env: env || [], probes: probe_texts(verdict)}}
 
-  # Stream S17: a refusal by a dependency's source tree alone also names
-  # the releases (`NccWorker.FirmwareJudge.causes/2`).
   defp outcome(%{status: :skip, reason: reason} = verdict, package) do
     texts = FirmwareJudge.texts(verdict)
 
@@ -780,15 +629,11 @@ defmodule NccWorker.FirmwareInputs do
 
   defp outcome(%{reason: reason}, _package), do: {:error, reason || "not judged"}
 
-  # Stream S12: the refusal each probe item of a pass replaced, as its
-  # owner's text (`"<app>: <refusal>"`, the verdict's `probe_refusals`,
-  # `NccWorker.Portability`); observations never carry it.
   defp probe_texts(verdict),
     do: for(t <- List.wrap(Map.get(verdict, :probe_refusals)), is_binary(t), uniq: true, do: t)
 
-  # A pass whose beams do not bind publishes without its compile inputs, so
-  # one that kept probes as inputs (stream S12) is the refusal they
-  # replaced: the target is withheld, as before the probes were inputs.
+  # Unbound beams publish without inputs, so probes kept as inputs turn back into the
+  # refusal they replaced.
   defp unbound(:ok, _verdict), do: :ok
   defp unbound({:error, why}, %{probes: [_ | _] = texts}), do: {:skip, why, texts}
   defp unbound(error, _verdict), do: error
@@ -805,13 +650,8 @@ defmodule NccWorker.FirmwareInputs do
   @type layout :: %{build: String.t(), deps: String.t(), host_deps: String.t()}
 
   @doc false
-  # The target's build dir and deps dir (its env's `MIX_BUILD_PATH` and
-  # `MIX_DEPS_PATH`, `deps/` when it set none) and the run's own `deps/`:
-  # real dirs inside the project, none inside another. Its env must be the
-  # target's own, and its deps dir not the run's `deps/`: the trace compiles
-  # in that tree, where the published build's `priv` links lead, so what the
-  # compile writes in source would be published (the worker gives every
-  # target its own).
+  # The deps dir must not be the run's `deps/`: the published `priv` links lead there,
+  # so what the trace writes in source would be published.
   @spec layout(String.t(), String.t(), [{String.t(), String.t()}]) ::
           {:ok, layout()} | {:error, String.t()}
   def layout(project_dir, target, env) do
@@ -845,10 +685,8 @@ defmodule NccWorker.FirmwareInputs do
     ]
   end
 
-  # The run's `deps/` as the compiles before the trace wrote it, expanded and
-  # real: the trace compiles it at the target's deps dir, so an absolute path
-  # a build wrote into it, rebar3's link from the `prod` profile to a plugin
-  # dir, names the old place (S8 pilot, F382; `RebarPlugins`).
+  # Absolute paths written into `deps/` (rebar3's `prod` plugin links) name its old
+  # place, which the trace must know.
   defp moved_from(%{host_deps: host_deps}) do
     Enum.uniq(Enum.reject([host_deps, Context.realpath(host_deps)], &is_nil/1))
   end
@@ -875,19 +713,8 @@ defmodule NccWorker.FirmwareInputs do
   defp stash(dir), do: Path.join(dir, "published")
 
   @doc false
-  # Runs `fun` (the trace) in the project laid out at the paths the
-  # target's firmware build used, so whatever path its compile can see
-  # (`__DIR__`, `Mix.Project.build_path/0`, `deps_path/0`, a source path in
-  # a beam) is the build's: the published build moved aside
-  # (`<dir>/published`), leaving its path for the trace to build into, and
-  # the run's own `deps/` at the target's deps dir, whose own tree is moved
-  # aside too. Renames only, within the run's work dir. Afterwards the
-  # trace's build is at `kept` (removed if it cannot be moved there) and
-  # every dir is back; whatever the trace left at a path one was moved from
-  # is removed first. Returns `{:ok, result, kept}` for a `{:ok, result}` of
-  # `fun`, its result as it is otherwise. A move that cannot be undone raises
-  # `LayoutNotRestored`: nothing may go on to publish files from a project
-  # laid out otherwise than the build left it.
+  # Renames only. A move that cannot be undone raises `LayoutNotRestored`: nothing may
+  # publish from a project laid out otherwise than the build left it.
   @spec in_build_layout(layout(), String.t(), String.t(), (-> result)) ::
           {:ok, term(), String.t()} | result | {:error, String.t()}
         when result: term()
@@ -938,7 +765,6 @@ defmodule NccWorker.FirmwareInputs do
     if lexists?(build) and File.rename(build, kept) != :ok, do: File.rm_rf(build)
   end
 
-  # Most recent move first.
   # sobelow_skip ["Traversal.FileModule"]
   defp undo!(done) do
     Enum.each(done, fn {from, to} ->
@@ -951,9 +777,6 @@ defmodule NccWorker.FirmwareInputs do
     end)
   end
 
-  # Step 3: the traced compile's beams for the package (under `kept`, where
-  # `in_build_layout/4` left them) against the published build's, by the
-  # code and the attributes each holds.
   defp bound(kept, build_path, package) do
     traced = Path.join([kept, "lib", package, "ebin"])
 
@@ -971,11 +794,8 @@ defmodule NccWorker.FirmwareInputs do
   end
 
   @doc false
-  # Every beam in `ebin` by module, with the md5 of its code and its
-  # attributes chunk as it is (`module_info(:attributes)`: persisted
-  # attributes, which the md5 leaves out); `%{}` when any cannot be read.
-  # The other chunks the md5 leaves out (`CInf`, `Dbgi`, `Docs`) hold the
-  # source path and compile options, which nothing running reads.
+  # The md5 skips `Attr`, so it is compared too. `CInf`, `Dbgi` and `Docs` are not:
+  # nothing running reads them.
   @spec fingerprints(String.t()) :: %{atom() => {binary(), binary() | :missing_chunk}}
   def fingerprints(ebin) do
     ebin
@@ -994,7 +814,7 @@ defmodule NccWorker.FirmwareInputs do
     end)
   end
 
-  # The `.app` Mix wrote (its env defaults are compile-time values too).
+  # Its env defaults are compile-time values too.
   # sobelow_skip ["Traversal.FileModule"]
   defp app_file(ebin, package) do
     case File.read(Path.join(ebin, package <> ".app")) do

@@ -1,58 +1,40 @@
 defmodule NccWorker.Portability.PrivRepro do
   @moduledoc """
-  Judge revision 21: the second build that lets a package's own compile
-  write into its own build `priv`.
+  The second build that lets a package's own compile write into its own
+  build `priv`.
 
-  `Events` observes those writes (`priv_writes`) and the probes
-  `File.mkdir_p/1` makes of the directories above that `priv`
-  (`priv_probes`) instead of refusing them, for the package's own compile
-  only: never its `mix.exs`, never a dependency's window, never another
-  package writing into the package's `priv` (a kino_db compile packing its
-  assets into kino's). Whatever the package wrote there is published as
-  its priv files, so it must be what a user's own compile writes. The trace
-  shows every read that compile made was a recorded input or allowed; what
-  it cannot show is a value no read returns: the clock, a random number,
-  the path it was built at. So the package is built a second time:
+  `Events` observes those writes (`priv_writes`) and `File.mkdir_p/1`'s
+  probes of the dirs above that `priv` (`priv_probes`) instead of refusing
+  them, for the package's own compile only: never its `mix.exs`, a
+  dependency's window, or another package writing into this `priv`. What it
+  writes there is published, so it must be what a user's compile writes.
+  The trace cannot show a value no read returns (the clock, a random
+  number, the build path), so the package is built a second time:
 
-    * `hold/2` turns a passing verdict with any such observation into a
-      could-not-judge that carries what the pass would have said
-      (`priv_repro`), so a caller that judges a trace alone
-      (`NccWorker.Portability.judge/5`) never publishes it;
-    * `settle/6` (`NccWorker.Portability.run/3`) waits a little over a
-      second, then runs the traced compile of the package's closure again
-      in judge mode into a fresh build path under the system temp dir,
-      which must share no directory with the first build's but `/` (the
-      worker's `/tmp` and `/work`), else the verdict is could-not-judge;
-    * that second trace must pass the judge, its own priv writes and
-      probes held as the first's were: a path the package named itself
-      (above the first build, or the first build's `priv`) is no directory
-      above the second's own `priv`, so it refuses there;
-    * the two `priv` trees must be the same: the same relative paths, only
-      directories and regular files, the same permission bits and the same
-      bytes. A file that holds the time, a random value or the build path
-      differs. One exception: a `.tar` or `.tar.gz` whose two copies differ
-      in their members' times and the gzip header's `MTIME` and `OS` alone
-      (`TarTimes`: `:erl_tar` stamps members with the wall clock, as kino's
-      asset archives are), which `priv_tar_times` names and
-      `trace_stats["priv_repro"]` marks `"same_but_tar_times"`; the first
-      build's bytes are published;
-    * the first build's package dir must hash the same before and after
-      the second build ran.
+    * `hold/2` turns a pass with such an observation into a could-not-judge
+      that carries the pass (`priv_repro`), so a caller that judges a trace
+      alone (`NccWorker.Portability.judge/5`) never publishes it;
+    * `settle/6` waits a little over a second, then runs the traced compile
+      again in judge mode under the temp dir, which must share no directory
+      with the first build but `/`, else could-not-judge;
+    * that second trace must pass the judge, its own priv writes held as the
+      first's were;
+    * the two `priv` trees must be the same: paths, only dirs and regular
+      files, permission bits, bytes. The one exception is a `.tar` or
+      `.tar.gz` that differs only in member times and the gzip `MTIME` and
+      `OS` (`TarTimes`: `:erl_tar` stamps the wall clock), named in
+      `priv_tar_times`; the first build's bytes are published;
+    * the first build's package dir must hash the same before and after.
 
-  Then the verdict is the pass it held, with `built_priv`: the files the
-  package's own compile wrote, which `NccWorker.StaticPriv` publishes
-  although its Hex tarball does not carry them. Two different `priv` trees
-  refuse with `Compatibility.Portability.priv_not_reproduced/0`, a second
-  build refused names its reason after it, and a second build that could
-  not be judged, or a first build that changed, is could-not-judge
-  (transient when the second compile did not finish). The second build's
-  directory is removed either way. Never raises.
+  Then the verdict is the held pass, with `built_priv` for
+  `NccWorker.StaticPriv`. Different trees refuse with
+  `Compatibility.Portability.priv_not_reproduced/0`; a refused second build
+  names its reason; anything else is could-not-judge (transient when the
+  second compile did not finish). The second build dir is always removed.
+  Never raises.
 
-  Clock values coarser than the gap (a date) and values the same on every
-  build of one machine are not caught by building twice; the trace already
-  refuses or records every read of the host, and a root both builds share
-  (a source path under the project dir, the OTP install) refuses first
-  (`hold/2`, `NccWorker.Portability.PrivRoots`).
+  Building twice misses values coarser than the gap (a date) and values the
+  same on every build of one machine; the trace and `PrivRoots` cover those.
   """
 
   alias Compatibility.Portability, as: Reasons
@@ -138,8 +120,7 @@ defmodule NccWorker.Portability.PrivRepro do
 
   def settle(verdict, _project_dir, _package, _opts, _run, _digest), do: verdict
 
-  # `root` is a fresh directory this function names under the temp dir, and
-  # the only one it removes.
+  # `root` is the only directory this removes.
   # sobelow_skip ["Traversal.FileModule"]
   defp reproduce(verdict, held, project_dir, package, opts, run, digest) do
     base = Keyword.get_lazy(opts, :repro_root, &System.tmp_dir!/0)
@@ -172,10 +153,8 @@ defmodule NccWorker.Portability.PrivRepro do
     end
   end
 
-  # The second build's root and the first build share no directory but `/`
-  # (real paths, compared by their first component), so no directory above
-  # one build's `priv` is above the other's: a probe the package aimed at a
-  # path of its own choosing is refused in one of them.
+  # No shared directory but `/`, so a probe the package aims at a path of its
+  # own choosing is refused in one of the two builds.
   defp disjoint?(base, build) when is_binary(base) and is_binary(build) do
     case {Context.realpath(base), Context.realpath(build)} do
       {"/" <> a, "/" <> b} -> top(a) != top(b)
@@ -187,11 +166,8 @@ defmodule NccWorker.Portability.PrivRepro do
 
   defp top(path), do: path |> String.split("/", parts: 2) |> hd()
 
-  # The first build's opts with a fresh build path under `root`, its own
-  # trace dir and log there, judge mode, the tree snapshot the first build
-  # was judged on (`trees`; one taken now would be after the first compile,
-  # which wrote leex and yecc output into `deps/<d>/src`, `Trees`) and no
-  # second build of its own.
+  # Reuses the first build's `trees`: a snapshot taken now would include the
+  # leex and yecc output the first compile wrote into `deps/<d>/src`.
   defp second_opts(opts, root, trees) do
     build_path = Path.join(root, "build")
 
@@ -233,8 +209,7 @@ defmodule NccWorker.Portability.PrivRepro do
   defp unfinished?(second),
     do: get_in(second, [:observations, "trace_stats", "judge_compile"]) != "finished"
 
-  # Passed, or held for its own second build, which it does not get: then
-  # its only problem is the hold.
+  # A second build held for its own repro counts as passed.
   defp second_passed?(%{status: :pass}), do: true
 
   defp second_passed?(%{priv_repro: held} = second) when is_map(held),
@@ -257,8 +232,6 @@ defmodule NccWorker.Portability.PrivRepro do
   defp same_digest?({{:ok, digest}, {:ok, digest}}), do: true
   defp same_digest?(_digests), do: false
 
-  # Every difference must be a `.tar` or `.tar.gz` file whose times alone
-  # differ (`TarTimes`); those are named in `priv_tar_times`.
   defp compare(verdict, held, first_priv, second_priv) do
     with {:ok, first} <- tree(first_priv),
          {:ok, second} <- tree(second_priv) do
@@ -283,8 +256,6 @@ defmodule NccWorker.Portability.PrivRepro do
     |> Enum.filter(&(Map.get(first, &1) != Map.get(second, &1)))
   end
 
-  # Both regular files with the same permission bits, each still the bytes
-  # the walk hashed, that differ in their tar times alone.
   defp times_only?(rel, first, second, first_priv, second_priv) do
     with {:file, perm, sum_a} <- Map.get(first, rel),
          {:file, ^perm, sum_b} <- Map.get(second, rel),
@@ -296,7 +267,6 @@ defmodule NccWorker.Portability.PrivRepro do
     end
   end
 
-  # A file the walk read and hashed, read again under the same caps.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_hashed(path, sum) do
     with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes <-
@@ -320,9 +290,7 @@ defmodule NccWorker.Portability.PrivRepro do
     %{verdict | observations: obs}
   end
 
-  # `rel => {:dir, mode} | {:file, mode, sha256}` for everything under
-  # `dir`, read with `lstat` so a link is seen as one (and refused). No
-  # `dir` at all is an empty tree. Bounded in entries and bytes.
+  # `lstat`, so a link is seen as one and refused.
   # sobelow_skip ["Traversal.FileModule"]
   defp tree(dir) do
     case File.lstat(dir) do
@@ -378,8 +346,7 @@ defmodule NccWorker.Portability.PrivRepro do
   defp halted({:cont, {:error, _} = error}), do: {:halt, error}
   defp halted(cont), do: cont
 
-  # Its bytes, no more than the size `lstat` gave: a file that grew since is
-  # not the file that was walked.
+  # A file that grew since `lstat` is not the file that was walked.
   # sobelow_skip ["Traversal.FileModule"]
   defp file(path, rel, size, mode, tree, bytes) do
     case File.open(path, [:read, :raw, :binary], &IO.binread(&1, size + 1)) do
@@ -433,9 +400,7 @@ defmodule NccWorker.Portability.PrivRepro do
   defp update_problems(%{observations: obs} = verdict, fun),
     do: %{verdict | observations: Map.put(obs, "problems", fun.(obs["problems"] || []))}
 
-  # `trace_stats["priv_repro"]`: `"same"` (or `"same_but_tar_times"`,
-  # `put_tar_times/2`), `"differs"`, `"not_finished"`
-  # (transient: the portal builds it again) or `"not_judged"`.
+  # `"not_finished"` is transient: the portal builds it again.
   defp put_repro(%{observations: obs} = verdict, outcome) do
     stats = Map.put(obs["trace_stats"] || %{}, "priv_repro", outcome)
     %{verdict | observations: Map.put(obs, "trace_stats", stats)}

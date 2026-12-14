@@ -1,27 +1,17 @@
 defmodule Portal.Workers.ReleaseIndexRefresh do
   @moduledoc """
-  Runs the module index per release (`Portal.Catalog.ReleaseIndex.refresh/1`,
-  queue `:intake`), S10 round 5.
+  Runs the per-release module index (`Portal.Catalog.ReleaseIndex.refresh/1`,
+  queue `:intake`).
 
-    * `%{"incremental" => true}`: the releases the registry lists that the
-      index has not tried; `Portal.Workers.UpdateCheck` queues it hourly
-      when there are any (`Portal.Catalog.ReleaseIndex.queue_incremental/1`).
-    * `%{}` (daily cron, and the first run, started by hand once a release
-      with this worker is deployed, after a dry run): the same, and the
-      releases that failed before are tried again.
+    * `%{"incremental" => true}`: releases the index has not tried yet, queued
+      hourly by `Portal.Workers.UpdateCheck` when there are any.
+    * `%{}` (daily cron): the same, plus a retry of releases that failed.
 
-  At most one of each waiting (`unique` over available and scheduled jobs,
-  not an executing one, so a run a deploy killed can be inserted again at
-  once), and one running (re-review R5-1): a run that starts while another
-  refresh has executed for less than the job timeout does not read, since
-  it would start where the running one is and read the same releases. An
-  incremental one is cancelled (the running run, or the next hourly one,
-  reads what it would), a daily one waits 15 minutes and looks again. A
-  run a deploy killed stays `executing` until `Oban.Plugins.Lifeline`
-  rescues it; after the timeout it no longer counts. A stopped run keeps
-  what it stored; the next one reads the rest.
-  The first run reads every release of every Hex package (184,566 on
-  2026-11-26); its measurement is in the S10 report (§13).
+  `unique` covers only available and scheduled jobs, so a run a deploy killed
+  can be inserted again at once. Only one refresh reads at a time: while
+  another has executed for less than the job timeout, an incremental run is
+  cancelled and a daily one snoozes 15 minutes, since both would read the same
+  releases. A stopped run keeps what it stored; the next one reads the rest.
   """
 
   use Oban.Worker,
@@ -50,7 +40,6 @@ defmodule Portal.Workers.ReleaseIndexRefresh do
     end
   end
 
-  # Another refresh of either kind that started within the job timeout.
   defp another_running?(%Oban.Job{id: id}) do
     since = DateTime.add(DateTime.utc_now(), -@timeout_minutes, :minute)
     worker = Oban.Worker.to_string(__MODULE__)

@@ -11,12 +11,10 @@ defmodule NccAgent.HexCache do
   (`NccAgent.HexRegistry`, `Compatibility.HexCache`), as the local host does
   (`Portal.HexCache`).
 
-  `prepare/1` still removes `hex.config` and the registry cache (`cache.bin`,
-  `cache.ets` before Hex 2.6) before every run.
-  Builds from before the read-only mount wrote the cache, and could have
-  left either for a later build to trust; the worker no longer reads them,
-  so the scrub only keeps an older worker image safe. The dir is per slot
-  (`NccAgent.Config.path/2`).
+  `prepare/1` removes `hex.config` and the registry cache before every run:
+  an older, writable-mount build could have left either for a later build
+  to trust, and an older worker image would still read them. The dir is per
+  slot (`NccAgent.Config.path/2`).
   """
 
   require Logger

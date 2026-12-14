@@ -2,47 +2,24 @@ defmodule Portal.HexRegistry do
   @moduledoc """
   Reads the hex.pm package registry from `repo.hex.pm`.
 
-  ## Why the repository and not the API
+  The repository, not `/api/packages`: Hex's team asked us not to poll their
+  API, while `repo.hex.pm` sits behind a CDN and exists to be polled.
 
-  The obvious way to notice new releases is `GET /api/packages?sort=updated_at`,
-  and that is what this started as. Hex's own team asked us not to: the API is
-  served from their application, while `repo.hex.pm` sits behind a CDN and
-  exists precisely to be polled. Two requests here replace a paged walk of the
-  API and cost hex.pm nothing.
-
-  The protocol is [registry v2][spec]. Each resource is a gzipped, signed
-  protobuf; `Compatibility.HexRootKeys` verifies it with hex.pm's root keys
-  and its signed key lists, and `:hex_core` decodes it, so nothing here
-  parses protobuf by hand.
+  The protocol is [registry v2][spec]: gzipped, signed protobuf, verified by
+  `Compatibility.HexRootKeys` and decoded by `:hex_core`.
 
   [spec]: https://github.com/hexpm/specifications/blob/main/registry-v2.md
 
-  ## Why both resources
-
-  Neither one answers the question on its own:
-
-    * `/names` gives every package name and the timestamp it last changed --
-      which is how we order work, but it carries no versions.
-    * `/versions` gives every released version of every package -- which is how
-      we learn the latest one, but it carries no timestamps.
-
-  Joining them yields the whole registry in the shape the update check wants.
-  About 360 KB each at the time of writing, for ~22,000 packages, with a
-  one-hour `cache-control` that matches the hourly schedule.
-
-  ## Whole registry, not a window
-
-  Because one request describes every package, there is no cutoff to choose and
-  no state to keep. A caller diffs the registry against its own records and sees
-  everything that has drifted, however long ago it moved -- not just what
-  changed since some watermark. That is what lets `Portal.Workers.UpdateCheck`
-  be stateless without silently skipping releases.
+  Both resources are needed: `/names` has each package's last-change timestamp
+  but no versions, `/versions` every release but no timestamps. Together they
+  describe the whole registry, so a caller diffs it against its own records
+  and sees every drift, however old; that keeps `Portal.Workers.UpdateCheck`
+  stateless without skipping releases.
   """
 
   require Logger
 
   @repo_url "https://repo.hex.pm"
-  # `/names` and `/versions` are about 360 KB each, gzipped.
   @max_bytes 16 * 1024 * 1024
 
   @typedoc "One registry package: the newest version published, and when it last changed."
@@ -81,16 +58,8 @@ defmodule Portal.HexRegistry do
     end
   end
 
-  # `compressed: false` and `decode_body: false` are both load-bearing. A
-  # registry resource is gzip *content* that `:hex_core` expects to gunzip
-  # itself; if Req advertises gzip and the CDN answers with a
-  # `content-encoding` header, Req unwraps it first and the decode below fails
-  # on a body that is already valid protobuf.
-  #
-  # Every request, the key lists' included, follows no redirect (only
-  # repo.hex.pm serves the registry), is not retried (a failure waits for
-  # the next tick) and is capped while it streams in (`Portal.HexDeps.capped/1`),
-  # and again here for a client that ignores `:into`.
+  # `compressed: false` and `decode_body: false`: `:hex_core` gunzips the body itself.
+  # No redirect (only repo.hex.pm serves it), no retry (the next tick retries).
   defp fetch(path, opts) do
     client = Keyword.get(opts, :client, Req)
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
@@ -121,11 +90,7 @@ defmodule Portal.HexRegistry do
     end
   end
 
-  # The key lists come through `fetch/2` too, with the same request. A
-  # failed fetch of them is reported as unavailable; any other refusal, a
-  # body that is not gzip included, as undecodable, so a truncated CDN
-  # response defers the check to the next tick rather than crashing the
-  # worker.
+  # A truncated CDN response defers the check to the next tick, never crashes the worker.
   defp unpack(resource, {body, headers}, opts) do
     get = fn path ->
       with {:ok, {key_list, _headers}} <- fetch(path, opts), do: {:ok, key_list}
@@ -166,7 +131,6 @@ defmodule Portal.HexRegistry do
     end)
   end
 
-  # `retired` is a list of indexes into `versions` in the protobuf.
   defp put_all_versions(entry, %{versions: versions} = package) do
     retired = package |> Map.get(:retired, []) |> MapSet.new()
 
@@ -178,21 +142,13 @@ defmodule Portal.HexRegistry do
     Map.merge(entry, %{versions: versions, retired: retired_versions})
   end
 
-  # `/versions` lists a package's releases in ascending semver order -- verified
-  # against the live registry, where none of ~22,000 packages was out of order --
-  # so the last entry is the newest.
-  #
-  # Retired versions are left in. They are still published releases, and hex's
-  # own `latest_version` counts them, so dropping them here would make our
-  # comparison disagree with the value we store. A retired version we do pick up
-  # still resolves through `Portal.HexPm` before anything is built.
+  # `/versions` is ascending, so the last is newest. Retired versions stay in: hex's
+  # own `latest_version` counts them.
   defp latest(%{versions: versions}) when is_list(versions), do: List.last(versions)
   defp latest(_package), do: nil
 
-  # `updated_at` is `optional` in the protobuf. Every package carries one today,
-  # but a missing one must not be invented: callers order by this field, and a
-  # fabricated epoch timestamp would jump the package to the front of the queue.
-  # `nil` says "unknown" and lets the caller decide.
+  # Never invent a missing timestamp: callers order by it, and an epoch would jump
+  # the package to the front of the queue.
   defp timestamp(%{updated_at: %{seconds: seconds}}) when is_integer(seconds) do
     case DateTime.from_unix(seconds) do
       {:ok, datetime} -> datetime

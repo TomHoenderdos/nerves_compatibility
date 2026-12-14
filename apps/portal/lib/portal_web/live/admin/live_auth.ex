@@ -1,24 +1,18 @@
 defmodule PortalWeb.Admin.LiveAuth do
   @moduledoc """
-  What every admin LiveView does around its own work: re-check the admin on
-  each click and bulk action, refuse the way the `/admin` gate does, and keep
-  untrusted event and URL params from crashing the page.
+  Shared by every admin LiveView: re-check the admin on each click and bulk
+  action, refuse the way the `/admin` gate does, and keep untrusted event and
+  URL params from crashing the page.
 
-  The re-check is the point. `live_session :admin`'s `on_mount` runs the admin
-  policy when the page mounts, and the socket keeps the user it found there.
-  A click or a bulk action is checked again here against the user as the
-  database has them now (`PortalWeb.Plugs.RequireAdmin.check_session/3`), as
-  the controller pages these replace checked every request: an admin demoted
-  or stripped of their passkey while the page is open is refused on the next
-  click, not when the socket happens to reconnect. Cinder's own paging and
-  filtering, which never pass through here, are cut off by disconnecting the
-  socket instead (`Portal.Accounts.disconnect_live_sockets/1`).
+  `on_mount` checks only once, so each action is checked again against the
+  user as the database has them now
+  (`PortalWeb.Plugs.RequireAdmin.check_session/3`): a demoted admin is refused
+  on the next click. Cinder paging, which never passes here, is cut off by
+  disconnecting the socket (`Portal.Accounts.disconnect_live_sockets/1`).
 
   Each page keeps `:user_id`, `:login_method` and `:session_started_at` from
-  its session in its assigns for this; nothing here reads them from anywhere
-  else. The start time is what refuses a click from a page whose sessions
-  were revoked (`Portal.Accounts.revoke_sessions/1`) and that missed the
-  disconnect.
+  its session in its assigns; the start time refuses clicks from a page whose
+  sessions were revoked and that missed the disconnect.
   """
 
   import Phoenix.Component, only: [assign: 3]

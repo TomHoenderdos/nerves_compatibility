@@ -1,40 +1,23 @@
 defmodule PortalWeb.SiteHeader do
   @moduledoc """
-  The public-page header, in the nerves-project.org look (`.n-header`,
-  `docs/DESIGN_SYSTEM.md` section 6). `PortalWeb.Layouts.site/1` renders this;
-  no other layout does. Not imported into `PortalWeb.html_helpers/0` (that
-  would be circular, since this module `use`s `PortalWeb, :html`).
+  The public-page header (`.n-header`, `docs/DESIGN_SYSTEM.md` section 6),
+  rendered only by `PortalWeb.Layouts.site/1`. Not imported into
+  `PortalWeb.html_helpers/0`: this module `use`s `PortalWeb, :html`.
 
-  One row that never wraps: the logo, then the main nav (Packages, Failures,
-  Stats, Precompiled), then GitHub and the account links. "Request a scan"
-  is not here: `/packages` and the footer link it. When the row no longer
-  fits it folds in five steps, each a container query on the bar in
-  `site.css`:
+  One row that never wraps. As it narrows it folds in five container-query
+  steps (`site.css`): 1. Failures and Stats move into the burger card;
+  2. GitHub drops its word; 3. GitHub moves; 4. the account links move;
+  5. Precompiled moves. Packages never moves.
 
-    1. Failures and Stats leave the bar and the burger (`#site-menu-toggle`)
-       appears; its card (`#site-menu`) holds them.
-    2. The GitHub link drops its word.
-    3. GitHub leaves the bar.
-    4. The account links (Sign in, or Settings, Log out and Admin) leave
-       the bar.
-    5. Precompiled leaves the bar; the bar keeps the logo, Packages and the
-       burger.
-
-  The card holds its own copy of every link that can leave the bar, each
-  hidden until the step that takes the bar's copy away, so at any width a
-  link shows in one place only. A bar copy carries `n-bar__stepN` and its
-  card copy `n-menu__stepN`, N being the step that moves it. "Packages"
-  never leaves the bar and has no copy. The account links set how long the
-  row is, so each account state folds at its own bar widths;
-  `account_class/1` names the state.
+  The card holds its own copy of each movable link, shown only from the step
+  that hides the bar copy (`n-bar__stepN` / `n-menu__stepN`), so a link shows
+  in one place at any width. The account links set the row length, so each
+  account state (`account_class/1`) folds at its own widths.
   """
 
   use PortalWeb, :html
 
-  # {label, href, atoms that mark this link active, the step that moves it
-  # from the bar into the card}. "Failures" answers to both `:clusters` and
-  # `:failing` until those pages merge (DESIGN_SYSTEM.md open question 3).
-  # "Packages" is not here: it stays in the bar at every width.
+  # {label, href, active atoms, fold step}.
   @nav_links [
     {"Failures", "/failure_clusters", [:clusters, :failing], 1},
     {"Stats", "/stats", [:stats], 1},
@@ -129,8 +112,6 @@ defmodule PortalWeb.SiteHeader do
     """
   end
 
-  # The GitHub link, once in the bar and once in the card; `class` names
-  # the step.
   attr :class, :string, required: true
 
   defp github_link(assigns) do
@@ -149,8 +130,6 @@ defmodule PortalWeb.SiteHeader do
     """
   end
 
-  # Sign in, or Settings / Log out / Admin: once in the bar and once in the
-  # card.
   attr :active, :atom, required: true
   attr :current_user, :any, required: true
 
@@ -182,8 +161,6 @@ defmodule PortalWeb.SiteHeader do
     """
   end
 
-  # The account links set how wide the row is, so each state folds at its
-  # own bar widths (`site.css`, "Site header"). Signed out has no class.
   defp account_class(nil), do: nil
 
   defp account_class(user) do

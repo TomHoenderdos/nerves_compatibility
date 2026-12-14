@@ -1,28 +1,19 @@
 defmodule PortalWeb.Admin.MaintenanceLive do
   @moduledoc """
-  Admin Maintenance tab: the hex.pm update check, bulk rebuilds with their
-  sweeps in a Cinder table, precompiled signing, the toolchain backlog and
-  how much of the most downloaded packages the toolchain builds cover
-  (`Portal.Catalog.Coverage`) and the two coverage metrics over every
-  package (`Portal.Catalog.CoverageMetrics`), as the last
-  `Portal.Workers.CoverageRefresh` stored them: the page and its buttons ask Hex nothing, and the refresh button
-  only queues that job.
+  Admin Maintenance tab: the hex.pm update check, bulk rebuilds and their
+  sweeps (a Cinder table), precompiled signing, toolchain settings and backlog,
+  and coverage (`Portal.Catalog.Coverage`, `Portal.Catalog.CoverageMetrics`).
+  Coverage shows what `Portal.Workers.CoverageRefresh` stored: a page load must
+  never ask Hex, so the refresh button only queues that job.
 
-  The sweeps' counts follow along live from two `Portal.AdminEvents` topics.
-  On `:sweeps`, `Portal.BulkRebuild` announces a sweep that starts or is
-  cancelled, and `Portal.AdminEvents.SweepTelemetry` each sweep job attempt
-  Oban records. On `:builders`, `Portal.Builders.Leases` announces each
-  lease state change: a remote build's job completes once it has written its
-  lease, so from then on `Portal.BulkRebuild.status/1` counts it by that
-  lease alone. Both topics share one throttle window, so the table refetches
-  at most once per window however the events mix, and a sweep of thousands
-  of jobs costs two refreshes a second, not thousands.
+  Sweep counts update live from `Portal.AdminEvents` topics `:sweeps` and
+  `:builders` (lease changes, since a remote build's job completes once it has
+  written its lease). Both share one throttle window, so a sweep of thousands
+  of jobs costs a few refreshes, not thousands.
 
-  Each click and each bulk action re-runs the admin policy against a freshly
-  loaded user, as the controller actions this replaces did on every request.
-
-  Revoking a run, repairing file modes and the toolchain sweep stay plain
-  forms posting to `PortalWeb.PageController`, which redirects back here.
+  Each click and bulk action re-runs the admin policy against a freshly loaded
+  user. Revoking a run, repairing file modes and the toolchain sweep stay plain
+  forms posting to `PortalWeb.PageController`.
   """
   use PortalWeb, :live_view
 
@@ -61,20 +52,13 @@ defmodule PortalWeb.Admin.MaintenanceLive do
        session_started_at: started_at,
        bulk_targets: BulkRebuild.targets(),
        counts_version: 0,
-       # Newest first, as `Portal.BulkRebuild.recent/1` listed them. Cinder
-       # takes the query's sort as the table's default and drops it once a
-       # header sort is chosen.
        sweeps_query: Ash.Query.sort(Portal.Catalog.BulkSweep, inserted_at: :desc, id: :desc),
-       # Built once, here: it closes over the session the page was opened
-       # with, so it can re-check the admin when the bulk bar calls it.
+       # Closes over the session so the bulk bar can re-check the admin.
        bulk_cancel: as_admin_bulk(&BulkRebuild.bulk_cancel/2, user_id, login_method, started_at)
      )
      |> load_panels()}
   end
 
-  # What the cards above and below the sweeps show. Read on mount and again
-  # after the update check is queued, as the controller page read it on every
-  # render.
   defp load_panels(socket) do
     assign(socket,
       update_check: Portal.Admin.update_check_status(),
@@ -84,8 +68,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
         health: Portal.Precompiled.Health.status()
       },
       toolchains: toolchain_settings(),
-      # The stored report: computing it asks Hex about every ranked
-      # package, which a page load must not (`Portal.Workers.CoverageRefresh`).
+      # Stored: computing it asks Hex about every ranked package.
       coverage: Coverage.latest(),
       coverage_metrics: CoverageMetrics.latest(),
       build_cache_l2: Portal.BuildCache.L2.status()
@@ -93,11 +76,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     |> load_toolchain_counts()
   end
 
-  # The per-toolchain counts are slow on a large catalog: the backlog count
-  # runs the sweep's candidate query once per toolchain (tens of seconds in
-  # production). The page renders without them and fills them in once the
-  # LiveView is connected, so neither the HTTP render nor the socket mount
-  # waits for them.
+  # Async after connect: the backlog count takes tens of seconds in production.
   defp load_toolchain_counts(socket) do
     if connected?(socket) do
       start_async(socket, :toolchain_counts, &toolchain_count_rows/0)
@@ -106,8 +85,6 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     end
   end
 
-  # The cheap part of the Toolchains card: the settings and the configured
-  # worlds. `rows` stays `nil` until `toolchain_count_rows/0` answers.
   defp toolchain_settings do
     %{
       builder_version: Portal.Toolchains.builder_version(),
@@ -125,7 +102,6 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     }
   end
 
-  # In configured order, which a map of counts would lose.
   defp toolchain_count_rows do
     counts = Portal.Catalog.toolchain_counts()
     worlds = Portal.Catalog.toolchain_world_counts()
@@ -152,9 +128,6 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     {:noreply, Cinder.UrlSync.handle_params(sane_page(params), uri, socket)}
   end
 
-  # No redirect after these, unlike the controller actions they replace: a
-  # LiveView event is not re-sent when the page reloads, so a refresh cannot
-  # start a second sweep of forced builds.
   @impl true
   def handle_event("bulk_rebuild", params, socket) do
     as_admin(socket, fn socket, user ->
@@ -187,9 +160,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     end)
   end
 
-  # The button carries the state it offers to switch to, which is what the
-  # admin saw: a second click on a stale page repeats the same intent rather
-  # than flipping it back.
+  # The button sends the target state, so a click on a stale page cannot flip it back.
   def handle_event("toggle_world_variants", params, socket) do
     as_admin(socket, fn socket, user ->
       enabled = params["enabled"] == "true"
@@ -364,9 +335,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     end
   end
 
-  # A lease change is throttled under `:sweeps` too, so a lease storm and a
-  # job storm share one window and its single trailing
-  # `{:admin_refresh, :sweeps}`.
+  # Lease changes share the `:sweeps` throttle window.
   @impl true
   def handle_info({:admin_changed, topic}, socket) when topic in [:sweeps, :builders] do
     case Portal.AdminEvents.throttle(socket, :sweeps) do
@@ -378,8 +347,6 @@ defmodule PortalWeb.Admin.MaintenanceLive do
   def handle_info({:admin_refresh, :sweeps}, socket),
     do: {:noreply, refresh_sweeps(socket)}
 
-  # Cinder sends the action's own `{:ok, result}` unwrapped, as `result`.
-  # Cancelling cannot refuse a sweep, so this reads as the single cancel does.
   def handle_info({:bulk_done, %{result: %{ok: n}}}, socket),
     do: done(socket, :info, "Cancelled #{n} waiting jobs.")
 
@@ -414,11 +381,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
   defp gap_reason(:failed), do: "Build failed"
   defp gap_reason(:no_optional_deps_build), do: "Built without optional deps"
 
-  # Cinder renders its rows with a `:for`, and LiveView re-renders only the
-  # rows whose record changed. `:counts` is loaded fresh on every refetch, so
-  # a sweep whose jobs moved already renders as a different `BulkSweep`; the
-  # counter is kept anyway; it costs nothing and guards against any case
-  # where Ash returns an `==` struct despite changed job state underneath.
+  # The counter guards against Ash returning an `==` struct for changed counts.
   defp refresh_sweeps(socket) do
     socket
     |> update(:counts_version, &(&1 + 1))
@@ -1264,8 +1227,6 @@ defmodule PortalWeb.Admin.MaintenanceLive do
     """
   end
 
-  # One on/off setting in the world builds fold: what it does, and a switch
-  # that sends the state it offers to switch to (see the toggle events).
   attr :id, :string, required: true
   attr :title, :string, required: true
   attr :toggle_id, :string, required: true
@@ -1313,10 +1274,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
   # Unused in the markup; see `refresh_sweeps/1`.
   attr :version, :integer, required: true
 
-  # `:counts` is loaded once for the whole page by `Cinder.collection`'s
-  # `query_opts` (`Portal.Catalog.Calculations.SweepCounts`), not called here
-  # per row. Remaining is the one number that is exact, so it stands out, as
-  # its column did in the controller page's table.
+  # `:counts` is loaded once per page (`SweepCounts`), not per row.
   defp sweep_counts(assigns) do
     assigns =
       assign(assigns,

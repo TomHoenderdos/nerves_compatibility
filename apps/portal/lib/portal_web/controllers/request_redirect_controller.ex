@@ -1,8 +1,7 @@
 defmodule PortalWeb.RequestRedirectController do
   @moduledoc """
-  `/requests/:id` used to be a page of its own. The package page now shows a
-  package's builds, so this only sends links already shared -- in confirmation
-  panels, admin pages, people's bookmarks -- to the package they were about.
+  `/requests/:id`: sends links already shared (confirmations, admin pages,
+  bookmarks) to the package page, which now shows a package's builds.
   """
 
   use PortalWeb, :controller

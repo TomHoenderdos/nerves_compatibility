@@ -1,10 +1,9 @@
 defmodule Portal.Catalog.RelocationMark do
   @moduledoc """
-  Sets `relocation_run_id` in every write of a toolchain build: the write's
-  own `run_id` when it sets a `relocation` record, else nil. The record then
-  counts only while that run is still the row's
-  (`Portal.Precompiled.Relocated.counted/1`): a release that does not know
-  these columns rewrites `run_id` and leaves them.
+  Sets `relocation_run_id` on every toolchain build write: the write's own
+  `run_id` when it sets a `relocation` record, else nil. The record counts only
+  while that run is still the row's (`Portal.Precompiled.Relocated.counted/1`),
+  so a release that rewrites `run_id` but not these columns cannot keep it alive.
   """
   use Ash.Resource.Change
 

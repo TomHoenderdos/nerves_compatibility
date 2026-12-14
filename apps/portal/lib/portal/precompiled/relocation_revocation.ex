@@ -7,24 +7,18 @@ defmodule Portal.Precompiled.RelocationRevocation do
   (`relocation_run_id = run_id`). Revoking a row hides its earlier builds
   too, a plain one beside a relocated one included.
 
-  Counts first: `dry_run: true` is the default and writes nothing, and its
-  listing is cut at `limit:` (50). Acting needs a filter. A revoked build
-  gets `revoked_at` and `revoked_reason` (`reason/0`) and leaves the
-  manifest at the next batch with its files. `undo/1` puts back exactly one
-  act's rows. Nothing runs it on its own. Turning `relocated_enabled` off is
-  the lever for all of them at once without revoking any.
+  `dry_run: true` is the default and writes nothing; its listing is cut at
+  `limit:` (50). Acting needs a filter. A revoked build leaves the manifest
+  at the next batch. `undo/1` puts back exactly one act's rows. Nothing runs
+  it on its own. Turning `relocated_enabled` off takes all of them out at
+  once without revoking any.
 
-  A row revoked with `ToolchainBuild.probe_revocation/0` at or before its
-  cutover is one a passing rebuild that records probe inputs un-revokes
-  (`Portal.Catalog.Ingestion`), which proves the probe cause gone, not this
-  one. So an act also takes such a row when it matches and restamps it: its
-  reason becomes `reason/0` and its `revoked_at` stays the probe
-  revocation's, so `undo/1`, which matches the act's own timestamp, never
-  serves a build that revocation took. Listed rows carry `restamp: true`
-  for these, so a dry run counts them apart, and `undo/1` never puts a
-  restamp back. An act lists exactly the rows it wrote: one a recorded
-  rebuild un-revoked after the act read it is revoked at the act's
-  timestamp, and one another writer revoked meanwhile is left out.
+  A row revoked by `ToolchainBuild.probe_revocation/0` at or before its
+  cutover would be un-revoked by a passing rebuild that records probe
+  inputs, which proves only the probe cause gone. So an act restamps such a
+  row: its reason becomes `reason/0` but its `revoked_at` stays, so `undo/1`
+  (which matches the act's timestamp) never serves it. Listed rows carry
+  `restamp: true` for these. An act lists exactly the rows it wrote.
   """
 
   import Ecto.Query
@@ -116,12 +110,8 @@ defmodule Portal.Precompiled.RelocationRevocation do
   end
 
   @doc false
-  # Writes a listing's rows at `at` and returns those it changed, so an act
-  # lists exactly what it wrote. The rows are read before they are written
-  # (`rows/1` takes no lock), so each UPDATE checks its row again: a fresh
-  # row another writer revoked meanwhile is left alone, and a restamp also
-  # takes a row a recorded rebuild's ingest un-revoked meanwhile (S18), which
-  # it revokes at `at` (S18 re-review 2, S1).
+  # `rows/1` takes no lock, so each UPDATE checks its row again: a row another
+  # writer revoked meanwhile is left alone, one a rebuild un-revoked is revoked.
   def take(rows, at) do
     {restamps, fresh} = Enum.split_with(rows, & &1.restamp)
     ids = Enum.map(fresh, & &1.id)
@@ -147,8 +137,6 @@ defmodule Portal.Precompiled.RelocationRevocation do
   defp verb(%{restamp: true}), do: "restamped"
   defp verb(_row), do: "revoked"
 
-  # A row the probe revocation took keeps its `revoked_at` (moduledoc); one
-  # a recorded rebuild un-revoked since the read is revoked at `at`.
   defp restamp([], _at), do: []
 
   defp restamp(ids, at) do
@@ -170,7 +158,6 @@ defmodule Portal.Precompiled.RelocationRevocation do
     written
   end
 
-  # An unrevoked row, or one the probe revocation took (moduledoc).
   defp takeable, do: dynamic([t], is_nil(t.revoked_at) or ^probe_revoked())
 
   defp probe_revoked do

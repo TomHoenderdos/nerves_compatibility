@@ -3,44 +3,26 @@ defmodule NccAgent.BuildCache do
   A remote builder's read-only copy of the portal's shared L2 build cache.
 
   Before a lease's container starts, `prepare/4` asks the portal which L2
-  objects of the lease's image it lacks (`NccAgent.Client.build_cache/4`,
-  `POST /builder/v1/jobs/:lease_id/build-cache`), downloads them through the
-  short-lived presigned GET URLs in that answer, and extracts them into
+  objects of the lease's image it lacks (`NccAgent.Client.build_cache/4`),
+  downloads them through short-lived presigned URLs, and extracts them into
   `<data>/build-cache/<slug>/<key>`, which `NccAgent.Job` mounts read-only at
-  `/build-cache` with `NCC_BUILD_CACHE` set, exactly as `Portal.Builder` does
-  on a home host (`Compatibility.Builder.Argv`). The agent holds no S3 key
-  and never writes the bucket; the portal never promotes a remote run's
-  cache candidates.
+  `/build-cache` as on a home host. The agent holds no S3 key and never
+  writes the bucket; the portal never promotes a remote run's candidates.
 
-  Every object goes through the same code the portal's own prefetch runs
-  (`Compatibility.BuildCache.Install`, `Compatibility.BuildCache.Tarball`,
-  `Compatibility.BuildCache.Tree`): the downloaded body's SHA-256 must equal
-  the one the portal listed over the mTLS builder API, the gzip stream is
-  pre-scanned against 1 GiB before extraction, the tar table screened
-  (regular files and directories, safe names, bounded size), extraction runs
-  in a heap- and time-bounded process, Mix's `priv`/`include` links come
-  only from a validated `.ncc-links.json`, and the result is walked with
-  Promotion's rules, made the agent's own and readable, never writable, by
-  the build user (dirs 0755, files 0644 or 0755), and renamed into
-  place. Keys and the slug are validated before they name a path; a URL is
-  never logged (its query string is a credential for 15 minutes).
+  Every object goes through the portal's own install code
+  (`Compatibility.BuildCache.Install`, `.Tarball`, `.Tree`): SHA-256 against
+  the portal's listing, bounded extraction, validated links, and modes the
+  build user can read but never write. Keys and slugs are validated before
+  they name a path. A URL is never logged: its query is a credential.
 
-  The budget is the portal's (`Compatibility.BuildCache.prefetch_budget/0`):
-  2 GiB downloaded, 4 GiB extracted and 5 minutes in all, the offer request
-  included. Free space under `@min_free_bytes` on the data dir's filesystem
-  stops it, a transport error or timeout ends it, and so do five failures in
-  a row. Two slots never fetch into one slug at once: the second builds with
-  what is already there.
+  Budget: `Compatibility.BuildCache.prefetch_budget/0`. Low disk, a
+  transport error or timeout, or five failures in a row stop it. Two slots
+  never fill one slug at once; the second builds with what is there.
+  Nothing here fails a lease.
 
-  Nothing here fails a lease. `prepare/4` returns the slug dir to mount when
-  it holds at least one entry, nil otherwise, and one summary line for
-  `runner.log`.
-
-  Each slug stops growing at `NCC_BUILD_CACHE_MAX_GB` (`slug_full?/3`:
-  nothing is evicted from a slug another slot may be building from).
-
-  A slug dir no build has used for `@stale_after_days` days (the image it
-  names is gone) is removed the next time any build prepares its cache.
+  A slug stops growing at `NCC_BUILD_CACHE_MAX_GB` and is never evicted
+  from, since another slot may be building from it. A slug unused for
+  `@stale_after_days` days is removed whole.
   """
 
   require Logger
@@ -58,8 +40,6 @@ defmodule NccAgent.BuildCache do
   @min_free_bytes 10 * 1024 * 1024 * 1024
   @stale_after_days 7
   @max_have 20_000
-  # A prune renames a slug dir to this prefix before removing it; a crash
-  # between the two leaves one behind for the next prune.
   @pruning ".pruning-"
 
   @type counts :: %{
@@ -86,8 +66,7 @@ defmodule NccAgent.BuildCache do
       {:ok, slug} ->
         root = Config.path(config, :build_cache)
         dir = Path.join(root, slug)
-        # In use from here on, whether or not this slot gets the lock: a
-        # slot that mounts what another one filled must not see it pruned.
+        # Even without the lock: a slot mounting another's fill must not see it pruned.
         mark_in_use(dir)
         prune(root, slug)
         line = with_lock(slug, fn -> fill(req, claim["lease_id"], dir, slug, config, opts) end)
@@ -106,8 +85,7 @@ defmodule NccAgent.BuildCache do
       {nil, "build cache: skipped after an error; building without it"}
   end
 
-  # The slug the portal names the image by (`Portal.Builder.cache_slug/1`):
-  # the platform digest the claim pinned, made safe for a directory name.
+  # Must match `Portal.Builder.cache_slug/1`.
   defp slug(%{"image" => %{"digest" => digest}}) when is_binary(digest) do
     slug = Argv.safe_name(digest)
     if BuildCache.shareable_slug?(slug), do: {:ok, slug}, else: :error
@@ -122,8 +100,7 @@ defmodule NccAgent.BuildCache do
     end
   end
 
-  # The per-slug lock, never waited for: `{:ok, fun.()}` or `:busy`. Both
-  # the fill and the prune of a slug run under it.
+  # Never waited for. Both fill and prune of a slug run under it.
   defp try_lock(slug, fun) do
     lock = {{__MODULE__, slug}, self()}
 
@@ -138,9 +115,7 @@ defmodule NccAgent.BuildCache do
     end
   end
 
-  # Updates the slug dir's mtime if it exists. `:file.change_time/2` rather
-  # than `File.touch/1`, which would create a file where a prune just
-  # renamed the dir away.
+  # Not `File.touch/1`, which would create a file where a prune just renamed the dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp mark_in_use(dir) do
     _ = :file.change_time(String.to_charlist(dir), :calendar.local_time())
@@ -176,8 +151,6 @@ defmodule NccAgent.BuildCache do
     end
   end
 
-  # `slug_used` is what the slug holds already, measured once under the lock;
-  # what this fill extracts is added to it as it goes.
   defp budget(opts, config, dir) do
     defaults = BuildCache.prefetch_budget()
 
@@ -207,8 +180,7 @@ defmodule NccAgent.BuildCache do
     end
   end
 
-  # Staging dirs and tarballs a crash left behind. Runs under the slug's
-  # lock, so no fetch of this agent is using them.
+  # Under the slug's lock, so no fetch is using them.
   # sobelow_skip ["Traversal.FileModule"]
   defp remove_leftovers(dir) do
     for name <- File.ls!(dir),
@@ -216,9 +188,6 @@ defmodule NccAgent.BuildCache do
         do: File.rm_rf(Path.join(dir, name))
   end
 
-  # The offer, checked entry by entry: a key, a lowercase SHA-256, a size
-  # within the object cap and an http(s) URL. Anything else is dropped, as
-  # is a key already local or offered twice.
   @doc false
   @spec candidates(term(), MapSet.t()) :: [map()]
   def candidates(entries, have) when is_list(entries) do
@@ -269,7 +238,6 @@ defmodule NccAgent.BuildCache do
     |> elem(0)
   end
 
-  # `state` is `{:go, failures_in_a_row}` or `:stop`.
   defp fetch(entry, {counts, state}, dir, budget) do
     cond do
       state == :stop or remaining(budget) < @min_get_ms or
@@ -287,13 +255,8 @@ defmodule NccAgent.BuildCache do
     end
   end
 
-  # The per-slug cap (`NCC_BUILD_CACHE_MAX_GB`). Reaching it stops the
-  # fetching rather than evicting: another slot's container may be reading
-  # any entry of this slug through its read-only mount at this moment, and
-  # deleting files under a running build would turn a cache hit into a
-  # wrong result. The slug is retired whole once its image is unused for a
-  # week (`prune/2`). One object may take the slug past the cap by at most
-  # its own extracted size. A slug whose size cannot be measured is full.
+  # Stop rather than evict: deleting files under a running build would turn
+  # a cache hit into a wrong result. An unmeasurable slug counts as full.
   defp slug_full?(dir, counts, budget) do
     full? =
       is_nil(budget.slug_used) or budget.slug_used + counts.extracted_bytes >= budget.max_slug
@@ -308,7 +271,6 @@ defmodule NccAgent.BuildCache do
   end
 
   @doc false
-  # Bytes `dir` takes on disk by `du -sk`, nil when it cannot tell.
   @spec disk_usage(Path.t()) :: non_neg_integer() | nil
   # sobelow_skip ["CI.System"]
   def disk_usage(dir) do
@@ -366,16 +328,14 @@ defmodule NccAgent.BuildCache do
 
   defp bump(counts, field), do: Map.update!(counts, field, &(&1 + 1))
 
-  # The store is unwell (or the budget gone): do not wait on it once more
-  # per object. A wrong object, or a local I/O error, is that object's.
+  # The store is unwell or the budget gone; other errors are that object's.
   defp stop?(reason) when reason in [:timeout, :budget_spent], do: true
   defp stop?({:status, status}) when status in [401, 403] or status >= 500, do: true
   defp stop?({tag, _}) when tag in [:exit, :exception], do: true
   defp stop?(%{__exception__: true}), do: true
   defp stop?(_reason), do: false
 
-  # `dir` is the validated slug dir and `entry.key` a validated 64-hex key,
-  # so every path here is the agent's own.
+  # `dir` is the validated slug dir and `entry.key` a validated 64-hex key.
   # sobelow_skip ["Traversal.FileModule"]
   defp download_one(entry, dir, budget) do
     dest = Path.join(dir, entry.key)
@@ -410,23 +370,17 @@ defmodule NccAgent.BuildCache do
     end
   end
 
-  # The agent owns the tree and the build user only reads it: dirs 0755,
-  # files 0644 plus the execute bits the portal's own L2 install keeps
-  # (`Tree.strip_modes/1`, then `Tree.readable_modes/1`). On a home host the
-  # cache belongs to the uid the container runs as, but the worker never
-  # writes it: it restores an entry with `cp -a` into its own build dir,
-  # where the copy is the build user's, with these modes, and writable by
-  # it. So nothing needs the build user to own the shared copy, and owned
-  # by root it stays unwritable to builds even without the read-only mount.
+  # Owned by the agent, readable by the build user: the worker only copies
+  # entries out, so root ownership keeps them unwritable even without the
+  # read-only mount.
   defp readable_by_build_user(staging) do
     with :ok <- Tree.readable_modes(staging), do: Fs.own_tree(staging)
   end
 
   defp object_timeout(budget), do: budget |> remaining() |> min(@object_timeout_ms)
 
-  # The GET runs in a task killed at `timeout`: Req's receive timeout
-  # measures inactivity, not total time. The body is streamed into `tar`,
-  # hashed on the way, and refused past the listed size.
+  # A task killed at `timeout`: Req's receive timeout measures inactivity,
+  # not total time.
   defp get(entry, tar, timeout) do
     task =
       Task.async(fn ->
@@ -505,9 +459,7 @@ defmodule NccAgent.BuildCache do
       "(#{counts.bytes} bytes)"
   end
 
-  # Slug dirs untouched for `@stale_after_days` days: no build has run that
-  # image for a week, and every build touches its own before it starts.
-  # Only names that are slugs are considered.
+  # Every build touches its slug before it starts, so an old mtime means unused.
   # sobelow_skip ["Traversal.FileModule"]
   defp prune(root, keep) do
     cutoff = System.os_time(:second) - @stale_after_days * 86_400
@@ -527,8 +479,6 @@ defmodule NccAgent.BuildCache do
     :ok
   end
 
-  # A slug another slot holds the lock on (filling it, about to mount it)
-  # is skipped this time.
   defp prune_locked(root, name, cutoff),
     do: try_lock(name, fn -> prune_one(root, name, cutoff) end)
 
@@ -540,11 +490,8 @@ defmodule NccAgent.BuildCache do
     )
   end
 
-  # Under the slug's lock, so no slot is filling it, and checked again
-  # there: a slot marks its slug in use before it asks for the lock, so a
-  # slug whose mtime is still old has no build starting on it. The rename
-  # takes it out of every later prepare's sight at once; only then is it
-  # removed.
+  # Rechecked under the lock: slots mark a slug in use before locking. The
+  # rename hides it from later prepares before the slow removal.
   # sobelow_skip ["Traversal.FileModule"]
   defp prune_one(root, name, cutoff) do
     path = Path.join(root, name)
@@ -559,7 +506,6 @@ defmodule NccAgent.BuildCache do
   end
 
   @doc false
-  # Bytes free on `dir`'s filesystem by `df -Pk`, nil when it cannot tell.
   @spec free_bytes(Path.t()) :: non_neg_integer() | nil
   # sobelow_skip ["CI.System"]
   def free_bytes(dir) do
@@ -575,8 +521,7 @@ defmodule NccAgent.BuildCache do
     _ -> nil
   end
 
-  # A presigned query string is a credential until it expires: should an
-  # error ever carry a URL, its query is cut before it reaches a log line.
+  # A presigned query string is a credential until it expires.
   @doc false
   @spec show(term()) :: String.t()
   def show(term) do

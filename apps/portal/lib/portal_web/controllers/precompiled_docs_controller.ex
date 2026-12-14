@@ -1,16 +1,12 @@
 defmodule PortalWeb.PrecompiledDocsController do
   @moduledoc """
-  `/precompiled/docs` (the README) and `/precompiled/docs/:guide`: the
-  guides of the newest `precompiled` release, from `Portal.PrecompiledDocs`.
-  Self-contained documents like `/precompiled`, under its policy: no layout,
-  no script of their own, no session.
+  `/precompiled/docs` (the README) and `/precompiled/docs/:guide`: the guides
+  of the newest `precompiled` release (`Portal.PrecompiledDocs`), as
+  self-contained documents under the `/precompiled` policy.
 
-  A guide is served only when it is one the portal knows
+  A guide is served only when the portal knows its slug
   (`Portal.PrecompiledDocs.Source.slugs/0`) and the release has it; the
-  parameter is only ever a key into the release's pages. With no release
-  read yet, every page answers 503 and points at HexDocs. Each page names
-  its one URL as canonical, and `/precompiled/docs/readme` redirects to the
-  README's.
+  parameter is only a key. With no release read yet, every page answers 503.
   """
 
   use PortalWeb, :controller
@@ -21,7 +17,6 @@ defmodule PortalWeb.PrecompiledDocsController do
 
   def index(conn, _params), do: serve(conn, "readme")
 
-  # The README has one URL, `/precompiled/docs`, as Render's links say.
   def show(conn, %{"guide" => "readme"}) do
     conn
     |> put_status(:moved_permanently)
@@ -30,8 +25,7 @@ defmodule PortalWeb.PrecompiledDocsController do
 
   def show(conn, %{"guide" => slug}), do: serve(conn, slug)
 
-  # A slug the portal does not know is 404 before the store is asked, so a
-  # junk URL never waits on, or starts, a Hex check.
+  # 404 before the store is asked, so a junk URL never starts a Hex check.
   defp serve(conn, slug) do
     conn = PrecompiledHomeController.allow_analytics(conn)
 

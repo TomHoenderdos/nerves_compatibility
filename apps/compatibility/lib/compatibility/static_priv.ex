@@ -3,60 +3,31 @@ defmodule Compatibility.StaticPriv do
   Whether a package's priv files are static data its own Hex tarball carries,
   so a toolchain build may publish them to every OS and architecture.
 
-  One rule set with two callers. The worker judges the built `priv` inside
-  the build container (`NccWorker.StaticPriv`), and the portal judges the
-  build's manifest again on the host at ingest
+  One rule set, two callers: the worker in the build container
+  (`NccWorker.StaticPriv`) and the portal again at ingest
   (`Portal.Catalog.ToolchainPriv`), against a tarball it fetched itself,
-  because a process the build left behind could still change the files after
-  the worker looked. Both read the files and the tarball into memory first and
-  hand them here; nothing in this module touches the filesystem.
+  because a leftover build process could change the files after the worker
+  looked. Callers hand in bytes; this module touches no filesystem.
 
-  A priv file is static only when it is:
+  A priv file is static only when it is exactly once a regular entry at
+  `priv/<path>` in `contents.tar.gz`, byte for byte that entry, with its
+  permission bits and no setuid, setgid or sticky bit. All files together
+  are at most 500 files and 10 MiB. Hex unpacks with the header's mode, so
+  such a file, native code and execute bit included, is what every user's
+  own compile has. Native code is told by name or by magic (ELF, Mach-O, PE,
+  `ar`); only a file the build made is refused for it.
 
-    * in the tarball's `contents.tar.gz` at `priv/<path>`, exactly once, as a
-      regular entry
-    * byte for byte that entry
-    * of that entry's mode (its permission bits, `mode &&& 0o7777`), with no
-      setuid, setgid or sticky bit
+  A file the package's own compile wrote into its own `priv` (kino's asset
+  archives) is static without a tarball entry, but only when the caller lists
+  it in `built`, after the trace proved a second build wrote it the same.
+  Such a file must not be in the tarball at all (a compile that overwrote a
+  shipped file voids the release's word about it), must not be native code,
+  and may be executable only as a `#!` script. A malformed `built` list
+  refuses every file.
 
-  and the files hold at most 500 files and 10 MiB together, which bounds what
-  is read and what a client downloads. Hex unpacks every entry with its tar
-  header's mode, so such a file is what every user's own compile has: its
-  execute bit, and native code it ships verbatim (file_system's
-  `inotifywait.exe`, a package's prebuilt dylibs), are the same on every OS
-  and architecture. A manifest publishes the mode as 0755 when it has any
-  execute bit and 0644 otherwise (`Portal.Catalog.publish_mode/1`), so a
-  client installs the file executable exactly when the user's own unpack
-  does. Native code is told by name (`.so`, `.dylib`, `.dll`, `.a`, `.o`,
-  `.node`, a versioned `.so.N`) or by magic (ELF, Mach-O thin in both
-  widths and byte orders, fat in both byte orders, PE, `ar`); only a file
-  the build made is refused for it.
-
-  One kind of file is static without being in the tarball: one the package's
-  own compile wrote into its own build `priv`, such as the asset archives
-  kino writes under `priv/assets`. The caller names those (`built`, their
-  paths below `priv`) only when the compile-time trace showed the writes came
-  from the package's own compile and a second traced build wrote them the
-  same: byte for byte, or for a `.tar`/`.tar.gz` all but its times
-  (`NccWorker.Portability`, judge revision 21). Such a file has
-  no tarball entry to compare against, so the rule for it is the other way
-  round: it must not be in the tarball at all, since a compile that wrote over
-  a file the release ships has made the release's word about that file
-  meaningless, whatever the bytes. It is held to the caps, and it must not be
-  native code, by its name or by the magic of its own bytes. It may carry an
-  execute bit only as a script, bytes that start with `#!`, and no setuid,
-  setgid or sticky bit. Being
-  listed says nothing about a file that is not, and a list that
-  is not one of paths refuses every file. The tarball is still needed, since
-  only the tarball can say a file is not in it.
-
-  The tarball is bounded before it is unpacked, since anyone can publish one:
-  at most 8 MiB as served, a `contents.tar.gz` that inflates to at most
-  64 MiB, counted on the bytes actually inflated (`inflate/2`) and not on what
-  the tar headers declare, and at most 20,000 tar entries, counted before
-  `:erl_tar` lists them. No Hex package with a publishable priv comes near
-  any of these; `hex_core` itself reads tarballs of up to 16 MiB that inflate
-  to 128 MiB. Anything that cannot be read or judged is not static.
+  Anyone can publish a tarball, so it is bounded before unpacking: 8 MiB as
+  served, 64 MiB actually inflated, 20,000 entries counted before `:erl_tar`
+  lists them. Anything unreadable is not static.
   """
 
   import Bitwise
@@ -66,8 +37,7 @@ defmodule Compatibility.StaticPriv do
   @max_tarball_bytes 8 * 1024 * 1024
   @max_contents_bytes 64 * 1024 * 1024
   @max_entries 20_000
-  # The most one `:zlib.safeInflate/2` call returns, with room to spare: it
-  # stops once it has passed a small threshold (16 KiB on OTP 28).
+  # Above one `:zlib.safeInflate/2` step (16 KiB on OTP 28).
   @inflate_chunk_bytes 64 * 1024
 
   @native_extensions ~w(.so .dylib .dll .a .o .node)
@@ -153,9 +123,6 @@ defmodule Compatibility.StaticPriv do
       else: same_as_tarball(file, entries)
   end
 
-  # A file the package's own compile wrote: the tarball, which was asked for
-  # its path like any other's, must not have it at all, and the build made
-  # it, so it must not be native code, and an execute bit makes it a script.
   defp written_by_compile(%{path: path, bytes: bytes, mode: mode}, entries) do
     cond do
       Map.has_key?(entries, "priv/" <> path) ->
@@ -266,9 +233,6 @@ defmodule Compatibility.StaticPriv do
 
   defp inflate_loop(_z, _other, _acc, _size, _max_bytes), do: {:error, :corrupt}
 
-  # The tarball's entries at the files' `priv/` paths, as
-  # `path => {type, mode, bytes}` (bytes only for a regular entry), or a
-  # refusal for a tarball that is too large, malformed or not there.
   defp tarball_entries(_tarball, []), do: {:ok, %{}}
   defp tarball_entries(nil, _paths), do: unchecked()
 
@@ -294,10 +258,7 @@ defmodule Compatibility.StaticPriv do
     _ -> unchecked()
   end
 
-  # A Hex tarball is an outer tar of `VERSION`, `CHECKSUM`, `metadata.config`
-  # and `contents.tar.gz`, the package's files. The outer tar is not
-  # compressed, so it is no larger than the tarball, which both callers
-  # cap at 8 MiB first.
+  # The outer Hex tar is uncompressed and callers cap it at 8 MiB first.
   # sobelow_skip ["DOS.Tar"]
   defp contents_tar(tarball) do
     case :erl_tar.extract({:binary, tarball}, [:memory, {:files, [~c"contents.tar.gz"]}]) do
@@ -319,9 +280,7 @@ defmodule Compatibility.StaticPriv do
     end
   end
 
-  # Walks the tar's 512-byte headers by the sizes they declare, which is how
-  # `:erl_tar` walks them too, and stops counting past the cap. The inflated
-  # size is already bounded, so this is at most a few hundred thousand steps.
+  # Counts headers before `:erl_tar` builds a table of them.
   defp count_entries(tar), do: count_entries(tar, 0, 0)
 
   defp count_entries(_tar, _offset, count) when count > @max_entries,
@@ -414,7 +373,6 @@ defmodule Compatibility.StaticPriv do
     end
   end
 
-  # The mode Hex unpacks the entry with is the mode the file must have.
   defp same_mode(mode, shipped, path) do
     if perm(mode) == perm(shipped),
       do: plain_mode(mode, path),

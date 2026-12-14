@@ -182,10 +182,7 @@ defmodule Compatibility.Index.LatestByPackage do
       :beam_scan,
       :dependency_scans,
       :systems,
-      # True when this entry was synthesized from another package's
-      # dependency_scans (by convert_results.extract_dependency_packages)
-      # rather than produced by a direct worker scan. Detail page uses
-      # this to show a "not yet scanned" banner.
+      # Synthesized from another package's dependency_scans, not scanned itself.
       is_dependency: false
     ]
   end
@@ -203,8 +200,7 @@ defmodule Compatibility.Index.LatestByPackage do
   Loads and validates a latest_by_pkg.json file.
   """
   @spec load(Path.t()) :: {:ok, t()} | {:error, term()}
-  # Local-file loader for operator-selected index/metadata paths. No HTTP route calls this API.
-  # Callers accepting web input must validate paths before invoking this loader.
+  # Operator-selected local paths only; web callers must validate first.
   # sobelow_skip ["Traversal.FileModule"]
   def load(path) do
     with {:ok, content} <- File.read(path),
@@ -258,11 +254,9 @@ defmodule Compatibility.Index.LatestByPackage do
          } = pkg_data
        )
        when is_binary(desc) and is_binary(version) and is_binary(last_run) and is_map(systems) do
-    # Parse dependencies (optional, default to empty list)
     dependencies = Map.get(pkg_data, "dependencies", []) |> parse_dependencies()
     dependency_scans = Map.get(pkg_data, "dependency_scans", %{})
 
-    # Parse footprint (optional, default to zeros)
     footprint =
       case parse_footprint(Map.get(pkg_data, "footprint")) do
         {:ok, fp} -> fp
@@ -272,7 +266,6 @@ defmodule Compatibility.Index.LatestByPackage do
     beam_scan =
       package_beam_scan(pkg_data)
 
-    # Extract package_name and version if available (schema 3)
     package_name = Map.get(pkg_data, "package_name")
     version_field = Map.get(pkg_data, "version")
     native_components = parse_native_components(Map.get(pkg_data, "native_components"))
@@ -307,16 +300,7 @@ defmodule Compatibility.Index.LatestByPackage do
 
   defp parse_package(_), do: {:error, :invalid_package}
 
-  # Normalize native_components from JSON: keys come back as strings and
-  # language values should become atoms so downstream code can match on them.
-  #
-  # The value distinguishes three semantic states:
-  #   nil            — the worker never populated the field (package predates
-  #                    the feature, or detection couldn't run). Downstream
-  #                    code treats this as "unknown".
-  #   %{nif: nil, ports: []}  — scanned; no NIF or port detected. Distinct
-  #                    from "unknown" because we *did* look.
-  #   %{...}         — scanned; at least one of nif/ports was detected.
+  # nil means never scanned (unknown); a map means scanned, even if nothing was found.
   defp parse_native_components(nil), do: nil
 
   defp parse_native_components(%{} = nc) do
@@ -344,16 +328,9 @@ defmodule Compatibility.Index.LatestByPackage do
   defp atomize_lang(a) when a in @native_languages, do: a
   defp atomize_lang(_), do: nil
 
-  # Directories whose contents are tool-owned build scratch (rebar3's
-  # _build, elixir_ls cache, etc.) rather than source — filtering here on
-  # the READ side covers results produced before NccWorker.SourceScanner
-  # learned to skip them on the write side. Keep this list in sync with
-  # the worker's @ignored_top_dirs.
+  # Tool-owned build scratch, not source. Keep in sync with the worker's @ignored_top_dirs.
   @source_changes_ignored_top_dirs ~w(_build .rebar3 .elixir_ls .git .fetch .hex)
 
-  # source_changes comes back as %{"changed"=>bool, "added"=>[...], ...}.
-  # Strip ignored-dir paths, return nil when the real change set is empty
-  # so downstream code can `if @package.source_changes` cleanly.
   defp parse_source_changes(nil), do: nil
 
   defp parse_source_changes(%{} = sc) do
@@ -397,7 +374,7 @@ defmodule Compatibility.Index.LatestByPackage do
             | acc
           ]
 
-        # Backward compatibility: if runtime is missing, assume true
+        # A missing runtime means true.
         %{"name" => name, "requirement" => req, "optional" => opt}
         when is_binary(name) and is_binary(req) and is_boolean(opt) ->
           app = Map.get(dep, "app")
@@ -544,7 +521,6 @@ defmodule Compatibility.Index.LatestByPackage do
      }}
   end
 
-  # Handle dependency packages that only have file_manifest and per_system
   defp parse_footprint(%{"per_system" => per_system_map}) when is_map(per_system_map) do
     per_system =
       per_system_map

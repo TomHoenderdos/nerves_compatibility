@@ -6,9 +6,8 @@ defmodule Portal.Catalog.FailureClassifier do
 
   @fallback "Other / unclassified"
 
-  # Ordered — first match wins. A timeout comes first: the target the wall
-  # clock cut off was mid-compile, and its log can match anything below.
-  # The text is `Portal.Catalog.BuildTimeout.message/1`'s.
+  # First match wins. Timeout first: a target cut off mid-compile can match
+  # anything below.
   @rules [
     {"Build timeout", ~r/exceeded the \d+s wall-clock limit/},
     {"Too big for the root partition", ~r/file size assertion failed/},

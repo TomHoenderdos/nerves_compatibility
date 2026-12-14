@@ -2,26 +2,23 @@ defmodule NccAgent.Slot do
   @moduledoc """
   One build slot: verify the egress ruleset, claim, run the job, repeat.
 
-  The claim is a long poll, so an empty answer (204) claims again at once
-  (but at most once a second, in case the portal answers early). Errors
-  back off from 30 s, doubling up to 5 min, and reset after a good claim.
-  Every claim is preceded by `NccAgent.Egress.verify/0`. When it fails the
-  slot reinstalls the ruleset once and verifies again; still failing, it
-  claims nothing, reports `egress: "missing"` through `/status` and checks
-  again in 60 s. Before that, `NccAgent.HostCheck.check/1`: a docker
-  daemon without the `runsc` runtime or the nofile default the builds need
-  gets no claim either, and the slot reports `egress: "host_unready"` and
-  checks again in 60 s. A portal whose worker image has no platform digest
-  for this VM's architecture answers the claim `no_image_for_arch`: the slot
-  logs it and claims again in 60 s, without the error backoff. A VM whose
-  architecture CI publishes no image for at all (`Compatibility.Arch`) never
-  claims: it logs "unsupported architecture", reports no free slots through
-  `/status` and checks again in 60 s. Once
-  `NccAgent.Updater.updating?/0` is set no slot claims again.
+  The claim is a long poll: an empty answer claims again at once (at most
+  once a second). Errors back off from 30 s, doubling up to 5 min.
 
-  The job runs in a task so the slot stays responsive: it traps exits,
-  and when the VM stops (an update, systemd) `terminate/2` ends the job,
-  kills its container and hands the lease back with exit code `20`.
+  No claim, and a check again in 60 s, while any of these holds:
+
+    * `NccAgent.HostCheck.check/1` fails (no `runsc`, wrong nofile default):
+      reports `host_unready`;
+    * the egress ruleset does not verify after one reinstall: reports
+      `missing`;
+    * the portal has no image for this architecture, or CI publishes none
+      (`Compatibility.Arch`): reports no free slots.
+
+  Once `NccAgent.Updater.updating?/0` is set no slot claims again.
+
+  The job runs in a task so the slot stays responsive. When the VM stops,
+  `terminate/2` ends the job, kills its container and hands the lease back
+  with exit code `20`.
   """
   use GenServer, shutdown: 90_000
 
@@ -102,9 +99,7 @@ defmodule NccAgent.Slot do
     {:noreply, %{state | job: nil}}
   end
 
-  # `Job.run/3` rescues what it can; a task killed from outside still hands
-  # its lease back now rather than when the reaper notices, and its
-  # container does not get to run on unattended.
+  # A killed task still hands its lease back now, not when the reaper notices.
   def handle_info(
         {:DOWN, ref, :process, _pid, reason},
         %{job: %{task: %Task{ref: ref}} = job} = state
@@ -121,7 +116,6 @@ defmodule NccAgent.Slot do
     {:noreply, %{state | job: nil}}
   end
 
-  # The job task's link: its result arrives as the message above.
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}
   def handle_info(_msg, state), do: {:noreply, state}
 
@@ -150,9 +144,6 @@ defmodule NccAgent.Slot do
     end
   end
 
-  # No worker image or agent release exists for this architecture, so a
-  # claim could only be refused: the slot reports itself alive with no free
-  # slots and checks again in a minute.
   defp unsupported_arch(n, arch) do
     Logger.error(
       "slot #{n}: unsupported architecture #{arch} (supported: #{Enum.join(Compatibility.Arch.supported(), ", ")}); not claiming"
@@ -181,8 +172,7 @@ defmodule NccAgent.Slot do
     end
   end
 
-  # A failed verify gets one reinstall (Docker restarting rewrites its
-  # chains, an operator may flush them) before the slot gives up.
+  # One reinstall: a Docker restart rewrites its chains.
   defp ensure_egress do
     with {:error, why} <- Egress.verify() do
       Logger.warning("egress ruleset not in place, reinstalling: #{why}")
@@ -207,8 +197,7 @@ defmodule NccAgent.Slot do
       {:ok, claim} ->
         start(req, claim, n)
 
-      # Not an error to back off from: nothing changes until the portal
-      # deploys an image with this architecture, so check once a minute.
+      # No backoff: nothing changes until the portal deploys such an image.
       {:error, {:no_image_for_arch, arch}} ->
         Logger.warning(
           "slot #{n}: the portal has no worker image for #{arch}; not claiming, checking again in #{div(@egress_retry_ms, 1000)} s"
@@ -221,8 +210,6 @@ defmodule NccAgent.Slot do
     end
   end
 
-  # Not a build failure: the host is not set up for builds, so the slot
-  # takes none and says so on the Builders tab.
   defp host_unready(why) do
     Logger.error("builder host not ready; not claiming: #{why}")
 
@@ -245,8 +232,7 @@ defmodule NccAgent.Slot do
     :egress_missing
   end
 
-  # The job gets the slot's number: its Hex cache is per slot
-  # (`NccAgent.Config.path/2`), so no other slot's build writes it.
+  # The Hex cache is per slot (`NccAgent.Config.path/2`).
   defp start(req, claim, n) do
     config = Map.put(Config.get(), :slot, n)
 
@@ -276,8 +262,6 @@ defmodule NccAgent.Slot do
      }}
   end
 
-  # The VM is about to restart into a new release: the lease goes back to
-  # the queue now rather than when the portal reaps it.
   defp hand_back(req, claim, version) do
     Logger.info("lease #{claim["lease_id"]} handed back for #{version}")
 

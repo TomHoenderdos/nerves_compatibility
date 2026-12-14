@@ -1,24 +1,16 @@
 defmodule Portal.Workers.WarmNerves do
   @moduledoc """
-  Oban worker that fills this host's Nerves cache (isolation spec, section 1).
+  Oban worker that fills this host's Nerves cache. `Portal.Workers.Build` asks
+  for one through `Portal.NervesCache.request_warm/3` with the pairs that passed
+  the host-side limits. It runs the worker container in `mode: "warm_nerves"`
+  (`NccWorker.WarmNerves`), the only container that mounts the cache read-write.
 
-  `Portal.Workers.Build` asks for one through `Portal.NervesCache.request_warm/3`
-  with the pairs that passed the host-side limits. The job runs the worker
-  container in `mode: "warm_nerves"` with those pairs
-  (`Portal.Builder.build/2`), the one container that mounts the cache
-  read-write; it runs only the template project and `nerves`-owned packages,
-  and renames complete artifacts into place (`NccWorker.WarmNerves`).
-
-  It runs on this node's own warm queue, `local_queue/0`, with concurrency 1:
-  on the host whose cache missed, and never beside another warm. Not on the
-  node queue (`Portal.NodeQueue`) beside the ingests and the sweep: Oban
-  without Pro has no per-worker limit inside a queue, so there several warms
-  could run at once, and each, a container minutes long, would hold an
-  ingest's slot. Jobs are unique on digest and pairs for a day over every
-  state but discarded and cancelled (Oban's `:successful` group), which is the
-  repeat bound: a run that reports the same misses again cannot churn the
-  download, while a warm that failed can be retried at once. The default `fields` include the queue, so two hosts
-  warm their own caches.
+  It runs on this node's own warm queue (`local_queue/0`, concurrency 1), not
+  the node queue: Oban without Pro has no per-worker limit, so several
+  minutes-long warms there would hold ingest slots. Jobs are unique on digest
+  and pairs for a day over Oban's `:successful` states, so repeated misses
+  cannot churn the download while a failed warm can retry at once. Unique
+  `fields` include the queue, so each host warms its own cache.
   """
 
   use Oban.Worker,
@@ -43,8 +35,7 @@ defmodule Portal.Workers.WarmNerves do
   builds (`Portal.NodeQueue.build_node?/1`).
   """
   @spec with_local_queue(keyword(), node()) :: keyword()
-  # The atom comes from the node name the release was started with, not from
-  # any request: one per build host, created once at boot.
+  # The atom comes from the node name at boot, never from a request.
   # sobelow_skip ["DOS.StringToAtom"]
   def with_local_queue(oban_config, node \\ node()) do
     queues = Keyword.get(oban_config, :queues)
@@ -107,10 +98,7 @@ defmodule Portal.Workers.WarmNerves do
   defp outcome({:ok, %{exit_code: code}}, _pairs, _job),
     do: {:error, "warm container exited #{code}"}
 
-  # Host conditions, as for a build: the disk and the scratch root resolve
-  # themselves, the filter and the memory limit are an operator's to fix.
-  # Either way the job waits and this node's warm queue pauses until they
-  # pass (`Portal.Builder.AutoPause`).
+  # Host conditions: wait with this node's warm queue paused (`AutoPause`).
   defp outcome({:error, reason}, _pairs, job) do
     case AutoPause.check_for(reason, "warm_nerves") do
       nil -> {:error, reason}
@@ -121,6 +109,5 @@ defmodule Portal.Workers.WarmNerves do
   defp describe([]), do: "the template"
   defp describe(pairs), do: Enum.map_join(pairs, ", ", &"#{&1["name"]} #{&1["version"]}")
 
-  # Builder module is injectable for tests via `config :portal, :build_runner`.
   defp builder, do: Application.get_env(:portal, :build_runner, Builder)
 end

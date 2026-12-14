@@ -2,41 +2,23 @@ defmodule Portal.HexDeps do
   @moduledoc """
   Reads one package's releases and their dependency lists from `repo.hex.pm`.
 
-  This is the per-package resource of [registry v2][spec], the same signed,
-  gzipped protobuf protocol `Portal.HexRegistry` reads for `/names` and
-  `/versions`, and it is served from the CDN for the same reason: Hex's team
-  asked the project to poll the repository, not the API.
-  `Compatibility.HexRootKeys` verifies it with hex.pm's root keys and
-  `:hex_core` decodes it; nothing here parses protobuf. Each cached answer
-  carries the key list generation read before it was fetched
-  (`Compatibility.HexRootKeys.generation/1`), and one of an older
-  generation is a miss: a key revoked by hex.pm's key lists drops what was
-  verified under it, whichever reader on the node found the revocation.
+  This is the per-package resource of [registry v2][spec], read from the CDN
+  because Hex's team asked the project to poll the repository, not the API.
+  `Compatibility.HexRootKeys` verifies it with hex.pm's root keys and `:hex_core`
+  decodes it. Each cached answer carries the key list generation read before the
+  fetch, so a key revocation drops what was verified under it.
 
   [spec]: https://github.com/hexpm/specifications/blob/main/registry-v2.md
 
-  ## Why a cache
+  Decoded answers are kept in a node-local ETS table for an hour, the resource's
+  own `cache-control`, because `Portal.NativeClosure` sees the same dependencies
+  in almost every closure. Concurrent misses may each fetch once; that costs a
+  CDN request, never a wrong answer. Errors are not cached unless the caller
+  passes `negative_cache: true` (under a key no other caller reads), because a
+  CDN hiccup must not be remembered for an hour by a caller that needs the answer.
 
-  `Portal.NativeClosure` walks a dependency closure per package. Across a sweep
-  of thousands of packages the same few hundred dependencies (`jason`,
-  `telemetry`, `plug`, ...) recur in almost every closure. Decoded answers are
-  kept for an hour -- the resource's own `cache-control` -- reducing repeated
-  fetches. Sequential walks and staggered seed jobs make repeats rare; when
-  concurrent callers miss the same cache key, each may fetch once, and that is
-  accepted because the only cost is an extra CDN request, never a wrong answer.
-  Errors are not cached by default: a CDN hiccup must not be remembered for
-  an hour by a caller that needs the answer. A caller that only wants to
-  bound its load, such as `Portal.Catalog.VersionBackfill`, passes
-  `negative_cache: true` and has errors kept for the same hour, under a key
-  of their own that no other caller reads.
-
-  The table is node-local and owned by this process, like
-  `PortalWeb.WebAuthnSession`'s.
-
-  Reads ignore an expired entry, but only the sweep removes it: once per TTL
-  the process deletes every row whose expiry has passed. Without it a
-  full-registry seed would leave every package it touched -- on the order of
-  150-250 MB -- resident for the life of the node.
+  An hourly sweep deletes expired rows; without it a full-registry seed would
+  keep 150-250 MB resident for the life of the node.
   """
 
   use GenServer
@@ -253,9 +235,6 @@ defmodule Portal.HexDeps do
     {:noreply, state}
   end
 
-  # Rows are `{name, releases, expires_at, generation}`, or
-  # `{{:negative, name}, error, expires_at, generation}`; delete every one
-  # that has expired.
   defp sweep do
     now = now()
     :ets.select_delete(@table, [{{:_, :_, :"$1", :_}, [{:"=<", :"$1", now}], [true]}])
@@ -284,8 +263,7 @@ defmodule Portal.HexDeps do
         Logger.warning("Hex registry /packages/#{name} is over #{max_bytes} bytes")
         {:error, :hex_registry_unavailable}
 
-      # The CDN answers 403/404 for a package that does not exist. That is a
-      # fact about the package, not an outage, so it must not trigger a retry.
+      # 403/404 is a fact about the package, not an outage: no retry.
       {:ok, %{status: status}} when status in [403, 404] ->
         {:error, :not_found}
 
@@ -299,11 +277,8 @@ defmodule Portal.HexDeps do
     end
   end
 
-  # `compressed: false` and `decode_body: false` for the reason documented in
-  # `Portal.HexRegistry`: `:hex_core` gunzips the body itself.
-  # No redirect: the resource is served from repo.hex.pm and nowhere else.
-  # The body is capped while it streams in (`capped/1`), and again by the
-  # callers for a client that ignores `:into`.
+  # `:hex_core` gunzips the body itself. No redirect: the resource is served
+  # from repo.hex.pm only. Callers cap again for a client that ignores `:into`.
   defp request(path, opts) do
     client = Keyword.get(opts, :client, Req)
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
@@ -323,9 +298,6 @@ defmodule Portal.HexDeps do
     client.get("#{@repo_url}#{path}", request_opts)
   end
 
-  # hex.pm's key lists (`keys/intermediate`, `keys/signing`), for
-  # `Compatibility.HexRootKeys`: the same request, cap and timeouts as the
-  # package resource.
   defp key_list(path, opts) do
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
 
@@ -340,8 +312,6 @@ defmodule Portal.HexDeps do
   end
 
   @doc false
-  # A Req `:into` that collects the body and stops the download once it is
-  # over `max_bytes`, leaving `:too_large` as the body.
   @spec capped(pos_integer()) :: (term(), term() -> term())
   def capped(max_bytes) do
     fn {:data, data}, {req, resp} ->
@@ -353,9 +323,7 @@ defmodule Portal.HexDeps do
     end
   end
 
-  # A failed fetch of the key lists is an outage; any other refusal (a bad
-  # signature, a body that is not gzip, a file for another package) is
-  # undecodable.
+  # A failed key list fetch is an outage; any other refusal is undecodable.
   defp unpack(name, body, headers, opts) do
     get = &key_list(&1, opts)
 
@@ -372,9 +340,7 @@ defmodule Portal.HexDeps do
     end
   end
 
-  # Optional protobuf fields are simply absent from the decoded map. An absent
-  # `repository` means the dependency lives in the same repository as the
-  # package -- hexpm -- and an absent `optional` means required.
+  # Absent protobuf fields: `repository` means hexpm, `optional` means required.
   defp normalise(release) do
     %{
       version: release.version,
@@ -395,7 +361,6 @@ defmodule Portal.HexDeps do
     }
   end
 
-  # Why a release was retired, as Hex names it, or nil when it was not:
   # `Portal.Pins` refuses a release retired as "security" or "invalid".
   defp retired_reason(%{reason: reason}) do
     case reason do

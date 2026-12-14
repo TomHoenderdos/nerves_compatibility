@@ -1,49 +1,29 @@
 defmodule Portal.Workers.PinnedBuild do
   @moduledoc """
-  Oban worker for one pinned build (lock-driven builds spec): a package
-  version built against exactly the closure in `pins`
-  (`Compatibility.Pins`), on one of two paths by `target`.
+  Oban worker for one pinned build: a package version built against exactly
+  the closure in `pins` (`Compatibility.Pins`), on one of two paths by
+  `target`. Enqueued by `Portal.Pins.from_lock/2`.
 
-    * `"pure_elixir"` (phase 1, queue `:toolchain`): a pure-BEAM set on one
-      toolchain image, as `mode: "toolchain"`, `optional_deps: "pinned"`.
-      It is `Portal.Workers.ToolchainBuild`'s code path, not a copy:
-      `perform/1` checks the set and hands the job to
-      `ToolchainBuild.perform/1`, which runs the same image, sandbox, memory
-      routing, deterministic sibling request and exit-code handling, and
-      differs only in the input it sends (`pins`), the ingest it enqueues
-      (`kind: "pinned"`, `Portal.Catalog.Ingestion.ingest_pinned/2`) and the
-      row it writes when no ingest will (`write_row/5`).
-    * a `nerves_system_*` (phase 2, queue `:builds`): a native set as a
-      firmware build of that one target at its exact release
-      (`system_version`), `Portal.Pins.FirmwareBuild`, on this node's own
-      worker image and never through `Portal.Workers.Build`: no Run, no
-      scan request, and a package's latest version is never touched.
+    * `"pure_elixir"` (queue `:toolchain`): `Portal.Workers.ToolchainBuild`'s
+      own code path, not a copy. It differs only in the input it sends
+      (`pins`), the ingest it enqueues (`kind: "pinned"`) and the row it
+      writes when no ingest will (`write_row/5`).
+    * a `nerves_system_*` (queue `:builds`): a firmware build of that one
+      target at its exact `system_version` (`Portal.Pins.FirmwareBuild`),
+      never through `Portal.Workers.Build`: no Run, no scan request, and a
+      package's latest version is never touched.
 
-  Its own worker name keeps it apart from every reader of toolchain and
-  firmware build jobs, and its own `unique` keys (the pinned identity) from
-  their backlogs'.
+  Its own worker name and `unique` keys keep it apart from toolchain and
+  firmware build jobs and their backlogs.
 
-  Args: `package`, `version`, `toolchain` (`"1.20/29"`), `image` (the
-  toolchain path's), `builder_version`, `target` (`targets/0`),
-  `system_version` (a firmware target's release, `"2.1.2"`; absent for
-  `pure_elixir`), `pin_hash` and `pins`, and `sibling_backfill: true` on a
-  set `Portal.Pins.from_lock/2` queued only for its missing deterministic
-  sibling. Enqueued by `Portal.Pins.from_lock/2`.
+  A job of an older `builder_version` (`Portal.Toolchains.stale?/1`), a set
+  that does not validate, a hash that is not the job's, or an unknown or
+  inexact target is cancelled before anything runs.
 
-  A job of an older `builder_version` than the current one
-  (`Portal.Toolchains.stale?/1`) is cancelled before the path is picked,
-  and `write_row/5` writes no row for one, on either path.
-
-  A set that does not validate, whose hash is not the job's, of a target
-  this release does not build, or of a firmware target without one exact
-  release, is cancelled before anything runs.
-
-  A sibling backfill's rebuild replaces the key's row only with a pass
-  whose sibling held. Any other outcome, a fail, a skip, an error, a
-  timeout, another toolchain or a pass without its sibling, leaves the
-  row, its files, memberships and status as they were and records only the
-  attempt (`Portal.Catalog.Ingestion.backfill_attempted/2`); its ingest and
-  the rows written here when no ingest will both take that rule.
+  A sibling backfill (`sibling_backfill: true`) replaces the key's row only
+  with a pass whose deterministic sibling held. Any other outcome leaves the
+  row, its files and status as they were and records only the attempt
+  (`Portal.Catalog.Ingestion.backfill_attempted/2`).
   """
 
   use Oban.Worker,
@@ -86,9 +66,6 @@ defmodule Portal.Workers.PinnedBuild do
   @spec firmware_targets() :: [String.t()]
   def firmware_targets, do: Portal.BulkRebuild.targets()
 
-  # A job of an older `builder_version` is cancelled before the path is
-  # picked, so neither path builds or writes a row of a frozen version
-  # (`Portal.Toolchains.stale?/1`).
   @impl Oban.Worker
   def perform(%Oban.Job{args: args} = job) do
     if Portal.Toolchains.stale?(args["builder_version"]),
@@ -110,8 +87,6 @@ defmodule Portal.Workers.PinnedBuild do
     end
   end
 
-  # A firmware target is built at one exact release, a `pure_elixir` one at
-  # none.
   defp check_target("pure_elixir", version) when version in [nil, ""], do: {:ok, :toolchain}
 
   defp check_target(target, version) do
@@ -127,8 +102,6 @@ defmodule Portal.Workers.PinnedBuild do
   def backoff(%Oban.Job{} = job), do: ToolchainBuild.backoff(job)
 
   @doc false
-  # The pinned identity of a job's args, as `Ingestion.ingest_pinned/2` and
-  # `Ingestion.lock_pinned_identity/1` take it.
   @spec identity(map()) :: map()
   def identity(args) do
     %{
@@ -144,13 +117,8 @@ defmodule Portal.Workers.PinnedBuild do
   end
 
   @doc false
-  # The row `ToolchainBuild` or `Portal.Pins.FirmwareBuild` writes when no
-  # ingest will (exit 11's or a timeout's `fail`, a last attempt's `error`),
-  # under the identity's lock. An `error` never replaces a pass or skipped
-  # row, and a `fail` never a served pass, as a failed compile never does at
-  # ingest (`Ingestion.pinned_row/4`): a stale attempt, whose job a later
-  # attempt finished, must not take that build down. The kept row records
-  # the attempt instead.
+  # An `error` never replaces a pass or skipped row, and a `fail` never a
+  # served pass: a stale attempt must not take a finished build down.
   @spec write_row(map(), atom(), String.t(), String.t(), String.t() | nil) :: :ok
   def write_row(args, status, reason, run_id, image_digest) do
     if Portal.Toolchains.stale?(args["builder_version"]) do
@@ -176,14 +144,10 @@ defmodule Portal.Workers.PinnedBuild do
     exception -> Logger.error("Pinned row for #{describe(args)}: #{Exception.message(exception)}")
   end
 
-  # A package the catalog does not hold yet is created with its name alone,
-  # as an ingest creates one: without the row, the next `from_lock` would
-  # queue the same build again.
+  # Without the package row, the next `from_lock` would queue the build again.
   defp write_locked(args, identity, status, reason, run_id, image_digest) do
     {:ok, package_id} = Ingestion.ensure_package_id(args["package"])
 
-    # A failed write raises, as the other writes here do: `write_row/5`
-    # rolls back and logs it.
     case backfill_kept(args, package_id, identity) do
       {:ok, _row} -> :ok
       {:error, error} -> raise Ash.Error.to_error_class(error)
@@ -191,8 +155,6 @@ defmodule Portal.Workers.PinnedBuild do
     end
   end
 
-  # A sibling backfill's rebuild that wrote no result keeps the key's row
-  # and records only the attempt (`Ingestion.backfill_attempted/2`).
   defp backfill_kept(args, package_id, identity) do
     if backfill?(args), do: Ingestion.backfill_attempted(package_id, identity)
   end

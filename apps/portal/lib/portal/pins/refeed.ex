@@ -1,25 +1,17 @@
 defmodule Portal.Pins.Refeed do
   @moduledoc """
-  Feeds the stored project locks again when their Nerves system releases
-  (stream S11). A pinned firmware build is built and served at its lock's
-  exact system release; before this, nothing fed a lock again after the
-  operator's one feed, so the projects that float to a new release missed
-  every pinned build (2026-11-25, rpi4 and rpi5 2.2.3).
+  Feeds the stored project locks again when their Nerves system releases. A pinned
+  firmware build is served only at its lock's exact system release, so projects
+  that float to a new release would otherwise miss every pinned build.
 
-  `offer/1` runs in `Portal.Workers.UpdateCheck`, on its registry snapshot:
-  for each system a stored lock names (`Portal.Pins.Locks`), when the
-  newest stable release on Hex is newer than some stored lock's own release
-  and that lock was not fed again at it, it queues one
-  `Portal.Workers.PinRefeed` for the system, the release and the set of
-  those locks (`pending`, a hash of their sha256s). The job is unique on
-  all three in every state but cancelled and discarded (review S2): a lock
-  stored after the release's job completed makes a new set and is fed
-  too, and a job that was cancelled (the ABI row a day late) or ran out of
-  attempts is offered again on the next check. The job checks the release,
-  bounds the work and feeds.
+  `offer/1` runs in `Portal.Workers.UpdateCheck` on its registry snapshot. For each
+  system a stored lock names (`Portal.Pins.Locks`), when Hex's newest stable release
+  is newer than some lock's release and that lock was not fed at it, it queues one
+  `Portal.Workers.PinRefeed` for the system, release and lock set (`pending/1`).
+  The job is unique on all three except when cancelled or discarded: a lock stored
+  later makes a new set, and a cancelled or exhausted job is offered again.
 
-  `NCC_PIN_REFEED=0` (`config :portal, Portal.Pins.Refeed, enabled:`) offers
-  nothing, and a job already queued feeds nothing (review S1).
+  `NCC_PIN_REFEED=0` offers nothing, and a job already queued feeds nothing.
   """
 
   alias Portal.Pins.Locks
@@ -56,7 +48,6 @@ defmodule Portal.Pins.Refeed do
   end
 
   @doc false
-  # The `pending` key of a job for `locks` (`%{sha256}` each).
   @spec pending([map()]) :: String.t()
   def pending(locks) do
     locks

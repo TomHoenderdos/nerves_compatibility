@@ -1,93 +1,49 @@
 defmodule NccWorker.Tracer.Report do
   @moduledoc """
-  Reads what one traced judge compile wrote (`NccWorker.Tracer`):
-  `trace-main.jsonl` from the Mix VM and one `trace-child-<app>-<pid>.jsonl`
-  per other BEAM the compile started (rebar3). Reading never raises.
+  Reads what one traced judge compile wrote (`NccWorker.Tracer`): `trace-main.jsonl`
+  from the Mix VM and one `trace-child-<app>-<pid>.jsonl` per other BEAM the compile
+  started (rebar3). Reading never raises.
 
-  Anything that says the trace cannot be trusted is collected in `problems`,
-  and any problem makes the judge refuse to judge (`NccWorker.Portability`).
-  A check the tracer wrote passes only with an explicit `true`. Problems:
+  Anything that says the trace cannot be trusted goes into `problems`, and any problem
+  makes the judge refuse to judge (`NccWorker.Portability`). A check the tracer wrote
+  passes only with an explicit `true`. Problems:
 
-    * a missing, oversized, empty or unparsable file or line, a line kind
-      the reader does not know;
-    * not exactly one `start`, one `closure` and one `end` line, any line
-      after the `end`, no `stats` line or one without an integer
-      `unjudged`, `unjudged > 0`;
-    * an `end` whose status is not `"ok"`, or whose `final_sentinel`,
-      `depth_ok`, `integrity_ok` or `delivered` is not true, or whose
-      `overflow` is not false, or whose `late_loaded` (modules the tracer
-      loaded only after it started) is not an empty list; any `overflow`
-      line;
-    * a window or native-pattern quiet interval left open or closed without
-      being opened, a window close whose `depth_ok`, `integrity_ok` or
-      `delivered` is not true, a sentinel whose `depth_ok` or `integrity_ok`
-      is not true, a quiet close whose `delivered` is not true;
+    * a missing, oversized, empty or unparsable file or line, or an unknown line kind;
+    * not exactly one `start`, `closure` and `end` line, any line after the `end`, no
+      `stats` line, or an `unjudged` that is not an integer or is above 0;
+    * an `end` whose status is not `"ok"`, whose `final_sentinel`, `depth_ok`,
+      `integrity_ok` or `delivered` is not true, whose `overflow` is not false, or whose
+      `late_loaded` is not empty; any `overflow` line;
+    * a window or quiet interval left open or closed without opening; a window close,
+      sentinel or quiet close whose checks are not true;
     * windows that are not exactly the closure's dependencies, in its order;
     * any `unencodable`, `collector_down` or `watcher_down` line;
-    * a `sweep` line (the driver's sweep before a window closes) whose
-      `result` is not `"ok"`, and, when the start line says the worker
-      asked for them (`window_sweep: true`), a window without an `"ok"`
-      sweep of its own;
-    * in the child trace of a closure app (of any app but `unknown` when
-      the closure line is missing): any of the line-level problems above,
-      and a child VM whose tracer modules (`start.tracer`, their md5s) are
-      not the ones the Mix VM loaded, or whose code roots (`start.roots`,
-      the dirs whose code it takes for the toolchain's) include one the
-      Mix VM's do not: a child works its roots out from the environment
-      the compile may have changed.
+    * a `sweep` line whose `result` is not `"ok"` and, when the start line has
+      `window_sweep: true`, a window without an `"ok"` sweep of its own;
+    * no `config_env` line, a second one, or one after the `closure` line;
+    * in the child trace of a closure app (any app but `unknown` without a closure
+      line): the line-level problems above, tracer md5s that differ from the Mix VM's,
+      or a code root (`start.roots`) the Mix VM does not have, since a child takes its
+      roots from an environment the compile may have changed.
 
-  A child file of an app outside the closure (a stray `erl -eval` sub-VM of
-  elixir_make, whose app is `unknown`) is kept in `children` under its app
-  and adds no problem: the judge reads children only for closure apps.
+  A child of an app outside the closure (a stray `erl -eval` of elixir_make, app
+  `unknown`) is kept in `children` and adds no problem.
 
-  The Mix VM's `config_env` line, the application env before anything
-  compiled (`ncc_tracer_config`), is kept as `config_env`: its entries by
-  `{app, key}`, each value the base64url text the tracer wrote (never decoded
-  here), an oversized value as `:oversize`, and `:error` for an error line or
-  a malformed one. A truncated snapshot keeps `truncated: true` for the judge.
-  No such line, a second one, or one written after the `closure` line is a
-  problem: the driver writes it once, before any dependency's code has run.
-
-  Window closes keep the mapped-library snapshot they carry (`libs`), and a
-  child keeps its `libs` lines; `NccWorker.Portability.MappedLibs` judges
-  them.
-
-  The Mix VM's `erlang_compile` lines, one per return of Mix's
-  `Mix.Compilers.Erlang.compile_entries/6` (its `call_ts` and `ts`, its
-  `stale` count, `ext` and `result`), are kept in trace order as
-  `erlang_compiles`, for `NccWorker.Portability.Context.erlang_compiled/2`.
-  Its `elixir_compile` lines, the files each `Kernel.ParallelCompiler`
-  `compile_to_path/3` call was handed (`ts`, `files`), are kept in trace
-  order as `elixir_compiles`, for `NccWorker.Portability.Context`'s
-  `elixir_compiled` (judge revision 37). Its `compiler_option` lines, one
-  per ets write to the compiler options' table (`ts`, `fun`, `hook`: the
-  write can make code run in a later compile), are kept in trace order as
-  `compiler_options`, and each window keeps what its open and close lines
-  said of compiler hooks and package processes as `facts` (`%{open:,
-  close:}`, `nil` for a line with neither); `NccWorker.Portability`'s
-  reviewed rules read both (S24 round 4). A `built` entry also keeps
-  `early`, the app's modules first loaded before its window opened, or
-  `:unknown` (S24 round 5).
-
-  A `built` line follows each window: the digest of the dependency's `ebin`
-  and `priv` as its compile left them (`:ncc_tracer_digest`), kept per app in
-  `built`; a digest the tracer could not take is kept as `nil`, which the
-  judge treats as missing. So is one whose line is not right after its own
-  window's close (`error: "out_of_order"`) or is the app's second
-  (`"duplicate"`); `error` otherwise carries the tracer's reason.
+  Kept for the judge, in trace order: `config_env` (entries by `{app, key}`, values the
+  tracer's base64url text, never decoded here; `:oversize`; `:error` for a bad line;
+  `truncated`), window `libs` (`NccWorker.Portability.MappedLibs`), `erlang_compiles`,
+  `elixir_compiles`, `compiler_options` and each window's `facts`
+  (`NccWorker.Portability.Context` and the reviewed rules). `built` keeps per app the
+  digest of `ebin` and `priv` after its compile, and `early` (modules loaded before its
+  window opened, or `:unknown`). A digest that is missing, out of order or a duplicate
+  is `nil` with an `error`, which the judge treats as missing.
 
   ## Read budget
 
-  The main file and every child file share one budget, so a compile that
-  writes huge traces, or thousands of child files, cannot make the worker
-  hold them all in memory: at most `max_bytes:` bytes (default 64 MiB) and
-  `max_lines:` lines (default 500 000; every file counts one line on top of
-  its own) are read, line by line. A file that does not fit what is left is
-  not opened, and once the budget is spent nothing more is read. Exceeding it
-  sets `over_budget` and adds a problem, so the trace is "portability could
-  not be judged"; the judge also reports it as transient
-  (`NccWorker.Portability`), since the same package can fit on a later run
-  with less contention.
+  The main file and all child files share one budget: at most `max_bytes:` (64 MiB) and
+  `max_lines:` (500 000; each file costs one line more). A file that does not fit is not
+  opened. Exceeding it sets `over_budget` and adds a problem, which the judge reports as
+  transient: the package can fit on a later run with less contention.
   """
 
   @max_bytes 64 * 1024 * 1024
@@ -112,9 +68,7 @@ defmodule NccWorker.Tracer.Report do
             compiler_options: [],
             over_budget: false,
             problems: [],
-            # returns: call_id => value (or {:value_id, id}) of the main file's
-            # returned lines; values: value_id => value of its value lines. Both
-            # are resolved onto events in finalize/2.
+            # Both are resolved onto events in finalize/2.
             returns: %{},
             values: %{}
 
@@ -215,8 +169,6 @@ defmodule NccWorker.Tracer.Report do
   end
 
   # Every file costs one line of the budget, so empty files are bounded too.
-  # Only called with a budget not yet spent: the main file is read first,
-  # and `child_file/2` reads nothing once the budget is spent.
   defp read_lines(_path, %{lines: lines} = budget) when lines < 1, do: {[], spent(budget)}
   defp read_lines(path, budget), do: read_file(path, %{budget | lines: budget.lines - 1})
 
@@ -232,8 +184,7 @@ defmodule NccWorker.Tracer.Report do
     e -> {[{:problem, "#{Path.basename(path)} unreadable: #{Exception.message(e)}"}], budget}
   end
 
-  # Line by line, each line paid for before it is decoded. The file fit the
-  # bytes left when it was opened, so no single line is larger than that.
+  # Each line is paid for before it is decoded.
   # sobelow_skip ["Traversal.FileModule"]
   defp stream_lines(path, budget) do
     {items, budget} =
@@ -362,9 +313,7 @@ defmodule NccWorker.Tracer.Report do
 
   defp main_line({:line, l}, r), do: problem(r, other_problem(l))
 
-  # A built line belongs right after its own window's close: the driver
-  # writes it before the next window opens. A second one, or one anywhere
-  # else, makes the app's digest an error.
+  # A built line belongs right after its own window's close.
   defp built(r, app, l) do
     built =
       case {Map.has_key?(r.built, app), r.windows} do
@@ -381,9 +330,6 @@ defmodule NccWorker.Tracer.Report do
     Map.put(built, :early, early(l))
   end
 
-  # S24 round 5: the app's modules first loaded before its window opened
-  # (`:ncc_tracer`'s `early`), `:unknown` when the list was cut or is not
-  # there.
   defp early(%{"early" => list, "early_over" => false}) when is_list(list), do: list
   defp early(_l), do: :unknown
 
@@ -396,9 +342,7 @@ defmodule NccWorker.Tracer.Report do
 
   defp built_error(why), do: %{digest: nil, files: nil, error: why}
 
-  # Modules the tracer's own code calls that it could not load at start
-  # but found loaded at the end: if the tracer loaded one itself, mid-trace,
-  # a probe of it was never traced (`preloaded` on the start line).
+  # A module the tracer loaded itself mid-trace: a probe of it was never traced.
   defp late_loaded(r, %{"late_loaded" => []}), do: r
 
   defp late_loaded(r, %{"late_loaded" => [_ | _] = late}) do
@@ -422,8 +366,6 @@ defmodule NccWorker.Tracer.Report do
     |> pass_or(l, "depth_ok", "#{l["app"]}'s sentinel lost its backtrace depth", add)
   end
 
-  # The kinds either file can carry that only ever mean a broken trace, and
-  # any kind the reader does not know.
   defp other_problem(%{"kind" => "unencodable"}), do: "unencodable trace line"
   defp other_problem(%{"kind" => "collector_down"} = l), do: "trace collector died: #{reason(l)}"
   defp other_problem(%{"kind" => "watcher_down"} = l), do: "trace watcher died: #{reason(l)}"
@@ -432,7 +374,6 @@ defmodule NccWorker.Tracer.Report do
   defp reason(%{"reason" => reason}) when is_binary(reason), do: reason
   defp reason(l), do: inspect(l["reason"])
 
-  # A check the tracer wrote is passed only by an explicit `true`.
   defp check(r, line, key, why), do: pass_or(r, line, key, why, &problem/2)
 
   defp pass_or(acc, line, key, why, add) do
@@ -470,9 +411,6 @@ defmodule NccWorker.Tracer.Report do
     [stray | windows]
   end
 
-  # S24 round 4: what a window open or close says of compiler hooks and
-  # package processes (`NccWorker.Portability`'s reviewed rules), nil when the
-  # line has neither.
   defp facts(l) do
     case Map.take(l, ["compiler_hooks", "package_processes", "handlers"]) do
       empty when empty == %{} -> nil
@@ -480,7 +418,6 @@ defmodule NccWorker.Tracer.Report do
     end
   end
 
-  # The mapped-library snapshot a window close carries (`MappedLibs`).
   defp libs(l), do: Map.take(l, ["nif_check", "mapped_libs"])
 
   defp config_env(%{"entries" => entries, "truncated" => truncated})
@@ -515,8 +452,7 @@ defmodule NccWorker.Tracer.Report do
 
   defp child_file(path, {acc, budget}) do
     case read_lines(path, budget) do
-      # A file the budget cut short is left out: the report is
-      # could-not-judge anyway.
+      # Cut short by the budget: left out, the report cannot be judged anyway.
       {_lines, %{exceeded: true} = budget} -> {acc, budget}
       {lines, budget} -> {add_child(acc, path, lines), budget}
     end
@@ -554,7 +490,7 @@ defmodule NccWorker.Tracer.Report do
     Map.update(acc, app, child, &merge_child(&1, child))
   end
 
-  # The app the file name carries, for a file whose start line is lost.
+  # For a file whose start line is lost.
   defp file_app(path) do
     case Regex.run(~r/^trace-child-(.+)-\d+\.jsonl$/, Path.basename(path)) do
       [_, app] -> app
@@ -640,8 +576,6 @@ defmodule NccWorker.Tracer.Report do
     %{r | problems: r.problems ++ structural ++ child_problems(r)}
   end
 
-  # Every window the driver opened was swept before it closed, when the
-  # worker asked for sweeps.
   defp unswept(%{start: %{"window_sweep" => true}} = r) do
     swept = for %{app: app, result: "ok"} <- r.sweeps, into: MapSet.new(), do: app
 
@@ -652,21 +586,17 @@ defmodule NccWorker.Tracer.Report do
 
   defp unswept(_r), do: []
 
-  # The value a return-traced read returned (`ncc_tracer`'s `returned`
-  # lines, by call id), nil when its return was never seen: a read whose
-  # value is unknown is recorded as unrecordable downstream, never dropped.
+  # nil when the return was never seen: downstream records the read as
+  # unrecordable, never drops it.
   defp with_returned(%{"call_id" => id} = event, returns) when is_integer(id),
     do: Map.put(event, "returned", Map.get(returns, id))
 
   defp with_returned(event, _returns), do: event
 
-  # A returned line names a stored value (`value_id`, its value line is
-  # written once before the first read of it) or carries a marker itself.
   defp returned_ref(%{"value_id" => vid}) when is_integer(vid), do: {:value_id, vid}
   defp returned_ref(l), do: l["value"]
 
-  # Every value_id to its value, within the one file (ids restart per VM).
-  # One that names no value line is a problem: the trace is not whole.
+  # Within one file only: value ids restart per VM. An unknown id is a problem.
   defp resolve_returns(returns, values) do
     Enum.reduce(returns, {%{}, []}, fn
       {id, {:value_id, vid}}, {acc, unknown} ->
@@ -680,9 +610,6 @@ defmodule NccWorker.Tracer.Report do
     end)
   end
 
-  # An env or config write names the value it set by value_id, like a
-  # returned line: its arg gets the value back, nil (and a problem) when no
-  # value line has that id.
   defp resolve_written(events, values) do
     Enum.map_reduce(events, [], fn
       %{"arg" => %{"value_id" => vid} = arg} = event, unknown when is_integer(vid) ->
@@ -720,8 +647,6 @@ defmodule NccWorker.Tracer.Report do
   end
 
   @doc false
-  # A child's code roots are a subset of the Mix VM's; both must be lists of
-  # strings.
   @spec roots_within?(term(), term()) :: boolean()
   def roots_within?(child, main) when is_list(child) and is_list(main) do
     Enum.all?(child ++ main, &is_binary/1) and Enum.all?(child, &(&1 in main))
@@ -771,7 +696,6 @@ defmodule NccWorker.Tracer.Report do
   defp window_problems(%{depth_ok: true}), do: []
   defp window_problems(w), do: ["#{w.app}'s window lost its backtrace depth"]
 
-  # One window per closure dependency, in the closure's (Mix's) order.
   defp order(%{closure: %{"deps" => deps}, windows: windows}) when is_list(deps) do
     expected = for dep <- deps, do: dep["app"]
     actual = Enum.map(windows, & &1.app)

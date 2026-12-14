@@ -18,10 +18,8 @@ defmodule Portal.Builders.Routing do
   alias Portal.Repo
   alias Portal.Workers.{Build, RemoteBuild}
 
-  # `:auto` turns remote on once a builder able to claim (`capable_builder?/1`'s
-  # rule) was seen within the first window and off once none was seen within
-  # the second; in between it holds
-  # the stored `remote_auto_on`, so a builder's brief silence does not flap it.
+  # `:auto` turns on within the first window and off past the second; in between
+  # it holds `remote_auto_on`, so a builder's brief silence does not flap it.
   @seen_on_seconds 5 * 60
   @seen_off_seconds 15 * 60
   @local_modes ["toolchain", "host_native", "warm_nerves"]
@@ -78,8 +76,7 @@ defmodule Portal.Builders.Routing do
         true -> settings.remote_auto_on
       end
 
-    # Best effort: the stored flag only matters for the hold window, and an
-    # enqueue must not fail over it.
+    # Best effort: an enqueue must not fail over the stored flag.
     if decision != settings.remote_auto_on,
       do: _ = Portal.Settings.set_remote_auto_on(decision)
 
@@ -102,9 +99,7 @@ defmodule Portal.Builders.Routing do
   end
 
   # Last-seen alone is not enough: an agent that cannot claim still reports
-  # its status every minute, and counting it would route builds into leases
-  # nobody takes. The architecture must be one the image has a digest for,
-  # which a claim records on every attempt, `no_image_for_arch` included.
+  # every minute, and counting it would route builds to leases nobody takes.
   defp latest_ready_seen([]), do: nil
 
   defp latest_ready_seen(arches) do

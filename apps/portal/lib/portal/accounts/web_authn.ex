@@ -20,9 +20,8 @@ defmodule Portal.Accounts.WebAuthn do
   @rp_name "Nerves Compatibility Tracker"
   @max_nickname_length 60
 
-  # The Postgres unique index behind `Passkey`'s `:unique_credential_id`
-  # identity. Matched by name rather than by message text so a phrasing change
-  # in Ash cannot silently turn the duplicate contract back into a raw error.
+  # Matched by index name, not message text, so an Ash wording change cannot
+  # turn the duplicate contract back into a raw error.
   @credential_id_constraint "portal_passkeys_unique_credential_id_index"
 
   @spec opts(keyword()) :: keyword()
@@ -56,13 +55,9 @@ defmodule Portal.Accounts.WebAuthn do
       challenge: b64(challenge.bytes),
       rp_id: challenge.rp_id,
       rp_name: @rp_name,
-      # The WebAuthn user handle. The UUID's 16 raw bytes, well inside the
-      # 64-byte limit, and it is what a discoverable credential hands back at
-      # login time to say who is signing in.
+      # 16 raw UUID bytes (limit 64); a discoverable credential returns it at login.
       user_handle: b64(Ecto.UUID.dump!(user.id)),
       user_name: user.username,
-      # Derived, never re-littered: `opts/1` is the single source of truth for
-      # timeout, user verification and attestation.
       timeout: Keyword.fetch!(challenge_opts, :timeout),
       exclude_credentials: Enum.map(Passkeys.list_for_user(user), &b64(&1.credential_id))
     }
@@ -94,17 +89,8 @@ defmodule Portal.Accounts.WebAuthn do
     end
   end
 
-  # `wax_`'s CBOR decoder only unwraps `%CBOR.Tag{tag: :bytes}`; any other tag
-  # number nested in the attested credential data reaches an `Enum.reduce/3`
-  # over the bare `%CBOR.Tag{}` struct and raises `Protocol.UndefinedError`.
-  # `attestation_object` is fully attacker-controlled, so that raise is
-  # reachable by any authenticated user posting a hand-built payload. `with`
-  # matches return values and does not catch exceptions, so the crash would
-  # escape `register/3` and take the request with it.
-  #
-  # The rescue is deliberately wrapped around this one call rather than the
-  # function body, so bugs in our own decoding, storage or validation still
-  # surface as crashes instead of being laundered into a validation error.
+  # `wax_` raises on attacker-built CBOR (any tag but `:bytes`). The rescue wraps
+  # only this call, so bugs in our own code still crash rather than look like bad input.
   defp verify_attestation(attestation_object, client_data_json, challenge) do
     Wax.register(attestation_object, client_data_json, challenge)
   rescue
@@ -112,9 +98,7 @@ defmodule Portal.Accounts.WebAuthn do
       log_wax_crash("attestation", :malformed_attestation, exception)
       {:error, :malformed_attestation}
   catch
-    # Throws only. An `:exit` is a process-level signal — a lost database
-    # connection, a shutdown — and converting one into "your passkey is
-    # malformed" would blame the user for our outage and hide the real fault.
+    # Throws only: an `:exit` (lost DB connection, shutdown) is our fault, not the user's.
     :throw, value ->
       log_wax_crash("attestation", :malformed_attestation, {:throw, value})
       {:error, :malformed_attestation}
@@ -141,15 +125,8 @@ defmodule Portal.Accounts.WebAuthn do
     end
   end
 
-  # `ensure_unregistered/1` is a read-then-write and therefore racy; the unique
-  # index is what actually enforces one-registration-per-credential. When the
-  # race is lost the database speaks instead of the guard, and without this the
-  # caller would get a raw `%Ash.Error.Invalid{}` where every other path on this
-  # branch returns the `:already_registered` sentinel.
-  #
-  # Public only so the regression test can drive the constraint path directly:
-  # a genuine race cannot be forced inside the sandbox transaction, and the
-  # guard above intercepts every duplicate that is reachable single-threaded.
+  # `ensure_unregistered/1` is racy; the unique index enforces it, and this maps
+  # its error to `:already_registered`. Public so a test can drive that path.
   @doc false
   def normalize_create_error({:ok, passkey}), do: {:ok, passkey}
 
@@ -194,8 +171,6 @@ defmodule Portal.Accounts.WebAuthn do
     payload = %{
       challenge: b64(challenge.bytes),
       rp_id: challenge.rp_id,
-      # Derived, never re-littered: `opts/1` is the single source of truth for
-      # the timeout, exactly as in `registration_challenge/1`.
       timeout: Keyword.fetch!(challenge_opts, :timeout)
     }
 
@@ -217,11 +192,8 @@ defmodule Portal.Accounts.WebAuthn do
          {:ok, client_data_json} <- decode(params["client_data_json"]),
          {:ok, user} <- user_from_handle(params["user_handle"]),
          {:ok, passkey} <- passkey_for(user, credential_id),
-         # Read the stored key out here, deliberately outside the rescue in
-         # `verify_assertion/6`. `Passkeys.cose_key/1` is a `binary_to_term/2`
-         # over a column we wrote; if it raises, our storage is corrupt and the
-         # crash belongs in the logs as a crash, not laundered into
-         # `:malformed_assertion` under a line blaming a hand-crafted payload.
+         # Outside `verify_assertion/6`'s rescue: a raise here is corrupt storage
+         # and must crash, not become `:malformed_assertion`.
          credentials = [{passkey.credential_id, Passkeys.cose_key(passkey)}],
          {:ok, auth_data} <-
            verify_assertion(
@@ -238,28 +210,9 @@ defmodule Portal.Accounts.WebAuthn do
     end
   end
 
-  # The same hazard as `verify_attestation/3`, and the same shape of fix.
-  # `auth_data_bin` and `client_data_json` arrive from the client and are
-  # parsed before anything checks the signature, so a hand-built pair reaches
-  # `wax_`'s decoders on the strength of a valid credential id alone. Two
-  # raises are reachable there, neither of them ours:
-  #
-  #   * `Wax.ClientData.parse_raw_json/1` `case`s on the JSON's "type" with no
-  #     catch-all clause, so any string other than the two it knows raises
-  #     `CaseClauseError`, and it calls `Base.url_decode64!/2` on "challenge".
-  #   * authenticator data carrying the extension-data flag runs the same
-  #     `Enum.reduce/3` over a bare `%CBOR.Tag{}` that bites registration.
-  #
-  # `with` matches return values and does not catch exceptions, so either one
-  # would escape `authenticate/2` and take the request with it.
-  #
-  # A function-level `rescue` covers the whole body, so the body is nothing but
-  # the one call and every argument is computed by the caller. That is what
-  # keeps bugs in our own lookup, policy or storage crashing instead of being
-  # laundered into a validation error — `credentials` in particular carries a
-  # `binary_to_term/2` read of a column we wrote, and is built in
-  # `authenticate/2` for exactly this reason. `:exit` is deliberately not
-  # caught, for the reason given on `verify_attestation/3`.
+  # As `verify_attestation/3`: client data reaches `wax_`'s decoders before the
+  # signature is checked, and they raise on hand-built input. The body is only
+  # this call, so our own bugs still crash; `:exit` is not caught.
   defp verify_assertion(
          credential_id,
          auth_data_bin,
@@ -325,10 +278,8 @@ defmodule Portal.Accounts.WebAuthn do
   defp user_from_handle(handle) when is_binary(handle) do
     with {:ok, raw} <- decode(handle),
          {:ok, uuid} <- Ecto.UUID.load(raw),
-         # `get_user/1` answers `{:ok, nil}` for an id that matches nobody, and
-         # the user handle is as attacker-controlled as the rest of the
-         # assertion. Matching `%User{}` is what keeps that nil out of
-         # `passkey_for/2`, whose head would raise `FunctionClauseError` on it.
+         # The handle is attacker-controlled and `get_user/1` returns `{:ok, nil}`
+         # for nobody; matching `%User{}` keeps that nil out of `passkey_for/2`.
          {:ok, %User{} = user} <- Portal.Accounts.get_user(uuid) do
       {:ok, user}
     else
@@ -356,15 +307,8 @@ defmodule Portal.Accounts.WebAuthn do
   end
 
   defp nickname(_), do: "Passkey"
-  # `String.trim/1` only takes whitespace off the ends, so an interior newline
-  # survives it. The result is interpolated into `Logger.warning` when a
-  # passkey is registered, and that log is this feature's only audit record --
-  # a nickname carrying a newline would forge a line in it. Bidi format
-  # characters go too: they reorder the rendered text of a line without
-  # changing its bytes, which is the same forgery by another route. So do the
-  # line and paragraph separators, U+2028 and U+2029 -- Unicode line breaks
-  # that sit in categories Zl and Zp rather than Cc, so the control-character
-  # class alone lets them through.
+  # The nickname reaches the audit log: newlines, bidi format characters and
+  # U+2028/U+2029 (Zl, Zp) would forge or reorder log lines.
   defp strip_control(value), do: String.replace(value, ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u, "")
 
   @doc false

@@ -1,78 +1,38 @@
 defmodule NccWorker.HexHome do
   @moduledoc """
-  Gives every build target its own `HEX_HOME` while keeping the expensive part
-  of the cache shared.
+  Gives every build target its own `HEX_HOME` while keeping the tarball cache shared.
 
-  The container mounts one host directory at `/hex-cache` and points `HEX_HOME`
-  at it, so every concurrent build wrote to the same `cache.ets`. Hex kept its
-  registry in that single file and rewrote it wholesale from
-  `Hex.Registry.Server.persist/2`, which was not atomic and did not lock. Two
-  mix processes persisting at the same moment left one of them matching on
-  `{:error, :eaccess}`, and because that crash surfaces as a non-zero `mix`
-  exit, the package was recorded as failing to build. It read as a property of
-  the package, so the catalogue published false negatives: 15 of 552 builds on
-  the day this was found, spread over unrelated packages and single targets,
-  which is the signature of a race rather than of anything the packages had in
-  common.
+  Hex rewrites its registry cache wholesale, without a lock, so concurrent `mix`
+  processes on one `HEX_HOME` crashed each other and the package was recorded as a
+  false build failure. Targets share one project dir, so the home is per target, not
+  per container: one writer per file.
 
-  Per-target isolation rather than per-container: three targets share one
-  project directory inside a container and each runs its own `mix`, so a
-  container-wide `HEX_HOME` would only have narrowed the race, not closed it.
-  One writer per file closes it.
-
-  What stays shared is `packages/`, the 22k downloaded tarballs, by symlink.
-  Those are content-addressed, written once under a name that already encodes
-  the version, and re-downloading them is what the cache exists to avoid.
-  The registry cache is copied in instead, because it is the file being
-  written.
-
-  Hex 2.6 renamed that file: it writes `cache.bin` (a header, a CRC32 and one
-  term, replaced by rename), reads `cache.ets` only when there is no
-  `cache.bin`, and leaves `cache.ets` where it is; 2.5 and earlier read and
-  write only `cache.ets`, an ETS file. Hex 2.8, the first to verify hex.pm's
-  registry with root keys, keeps `cache.bin` in the same format and stores
-  the key lists in it too. Both are seeded and published, each
-  under its own name and never under the other's, so a Hex only ever finds
-  the format it reads. Sharing only `cache.ets` after the image moved to 2.6
-  shared nothing: every target fetched the whole registry again. The image
-  pins Hex, and `registry_file/1` names the file of each Hex release line this
-  was checked against, so a bump to one it does not know fails
+  `packages/` (content-addressed tarballs) is shared by symlink. The registry cache is
+  copied in, under every name in `@registries`, each under its own name: Hex 2.5 uses
+  `cache.ets`, 2.6 and later `cache.bin`. The image pins Hex, and `registry_file/1`
+  names the file of each checked release line, so an unknown Hex bump fails
   `NccWorker.DockerfileTest` until someone checks.
 
-  Publishing back is a copy to a temporary name in the shared directory
-  followed by `rename`, which is atomic within a filesystem: a reader either
-  sees the whole old file or the whole new one. Last writer wins, and a build
-  that started with a slightly older registry can only put back a registry that
-  is complete, never a torn one. `File.rename/2` is used rather than a plain
-  copy for exactly that reason, and the temporary file has to live in the
-  shared directory rather than in the build's own tree, because the two are
-  separate mounts and a cross-device rename fails with `:exdev`.
+  `publish/1` copies the registry back to a temporary name in the shared dir and then
+  renames it: atomic within one filesystem, so a reader never sees a torn file. The
+  temporary file must be in the shared dir because a cross-device rename fails.
 
-  The "shared" home is whatever `HEX_HOME` the worker runs with. For a build
-  that is no longer the host's `/hex-cache`, which is read-only, but the
-  run's own home that `NccWorker.HexCache` seeds from it: the targets share
-  that run's tarballs and registry, never another run's, and a download lands
-  in the run's dir for the host to verify and promote.
+  The "shared" home is the worker's own `HEX_HOME`, for a build the run's home that
+  `NccWorker.HexCache` seeds, never the read-only host mount.
 
-  Every failure path here returns `nil` or `:ok`. The worst case is a build
-  that falls back to the shared `HEX_HOME` and might hit the original race, or
-  one that leaves the shared registry a little staler than it found it. Neither
-  is worth failing a build over.
+  Every failure returns `nil` or `:ok`: falling back to the shared home or a stale
+  registry is not worth failing a build over.
   """
 
-  # Hex release line => the registry cache it reads and writes, from
-  # `Hex.Registry.Server`'s `@filename`. Add a line only after reading that
+  # From `Hex.Registry.Server`'s `@filename`. Add a line only after reading that
   # release's source.
   @registry_by_hex %{{2, 5} => "cache.ets", {2, 6} => "cache.bin", {2, 8} => "cache.bin"}
   # Newest first: the file the pinned Hex uses leads.
   @registries ["cache.bin", "cache.ets"]
   @config "hex.config"
 
-  # Not `.hex`: typedstruct's mix.exs (0.5.4) reads `<deps_path>/../.hex` to
-  # learn the version it was published at, and `File.read!/1` on a directory
-  # raises, which failed every project depending on it (15 packages on
-  # 2026-10-21). Hex writes no such file in a project, so the name is ours to
-  # choose; this one no package has a reason to look for.
+  # Not `.hex`: typedstruct's mix.exs reads `<deps_path>/../.hex` as a file and raises
+  # on a directory.
   @dir ".ncc-hex"
 
   @doc """
@@ -150,9 +110,7 @@ defmodule NccWorker.HexHome do
     end
   end
 
-  # The worker's own environment still points at the mounted cache: only the
-  # environments handed to `mix` are rewritten, so this keeps reading the
-  # original value however many private homes have been created.
+  # Only the envs handed to `mix` are rewritten, so this still reads the shared home.
   defp shared_root do
     case System.get_env("HEX_HOME") do
       dir when is_binary(dir) and dir != "" -> if File.dir?(dir), do: dir, else: nil

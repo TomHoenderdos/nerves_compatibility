@@ -1,41 +1,27 @@
 defmodule NccWorker.NativeBuild do
   @moduledoc """
-  Rule 2's reading of a native build file (precompiled judge refinements
-  spec, item 1): a `Makefile`, `CMakeLists.txt` or the like in a
-  dependency's tarball counts only when Mix runs `make` for it.
+  Rule 2's reading of a native build file: a `Makefile`, `CMakeLists.txt` or the like in
+  a dependency's tarball counts only when Mix runs `make` for it.
 
-  Mix picks the manager in `Mix.Dep.Loader` (Elixir 1.19.1-1.20.4): a
-  `manager:` option, else the first of `:mix`, `:rebar3` in the lock
-  entry's `managers` (the package's `build_tools`), else the parent's
-  manager, else the files (`infer_manager/1`). `computed/2` takes the
-  `build_tools` and the files only, so a dependency whose `build_tools`
-  name neither `mix` nor `rebar3` counts as `make` or unknown and stays
-  native. A tarball that lists no `build_tools` at all (erlang.mk
-  publishes so: dbus, eministat, fuse, worker_pool) gets `infer_manager/1`'s
-  answer from its own root member names (`manager/2`, design S24 A3), never
-  from the disk: Mix reads the files there, which the tree check holds to
-  that tarball, and a manager Mix chose otherwise (a rebar3 parent's) is
-  the "manager mismatch" the judge refuses.
+  Mix picks the manager in `Mix.Dep.Loader`: a `manager:` option, else the first of
+  `:mix`, `:rebar3` in the lock entry's `managers`, else the parent's, else the files
+  (`infer_manager/1`). `computed/2` uses only the `build_tools` and the files, so a
+  dependency naming neither `mix` nor `rebar3` stays native. A tarball with no
+  `build_tools` (erlang.mk packages) gets `infer_manager/1`'s answer from its own root
+  member names (`manager/2`), never from the disk. A manager Mix chose otherwise is the
+  "manager mismatch" `NccWorker.Portability` refuses.
 
-  The `build_tools` are read from the `metadata.config` of the
-  dependency's checksum-verified Hex tarball (`build_tools/1`), never from
-  `mix.lock`: a dependency's `mix.exs`, evaluated during the untraced
-  `deps.get`, could rewrite another dependency's `managers` there. Without
-  a verified, readable tarball that lists them, the dependency is never
-  declassified. What Mix actually
-  ran is the trace's closure line; `NccWorker.Portability` refuses
-  ("manager mismatch") when it differs from this for a dependency `split/1`
-  declassified.
+  The `build_tools` come from the checksum-verified Hex tarball (`build_tools/1`), never
+  from `mix.lock`: a dependency's `mix.exs`, evaluated during the untraced `deps.get`,
+  could rewrite another's `managers` there. Without a verified tarball listing them, a
+  dependency is never declassified.
 
-  `c_src`/`native`/`zig_src`/`go_src`, rebar `port_specs`/`port_env`, a
-  target read and a `nerves*` name stay native. The grep for a `mix.exs`
-  naming `elixir_make`, `rustler` and the like stays too, but it is only a
-  hint: the defences that hold are the trace refusing a compile-time
-  `open_port`/`os:cmd` (`programs`, which also catches a custom Mix
-  compiler that shells out), a `load_nif` call failing the static beam
-  scan, and `NccWorker.StaticPriv` refusing priv files the tarball does not
-  carry. Rule 1, the build cache and the Nerves classification keep
-  `NccWorker.BuildCache.dep_target_agnostic?/2`.
+  `c_src`/`native`/`zig_src`/`go_src`, rebar `port_specs`/`port_env`, a target read and a
+  `nerves*` name stay native. The `mix.exs` grep for `elixir_make`, `rustler` and the
+  like is only a hint: the defences that hold are the trace refusing compile-time
+  `open_port`/`os:cmd`, the static beam scan failing `load_nif`, and
+  `NccWorker.StaticPriv` refusing priv files the tarball does not carry. Rule 1, the
+  build cache and the Nerves classification keep `BuildCache.dep_target_agnostic?/2`.
   """
 
   alias NccWorker.{BuildCache, StaticPriv}
@@ -80,8 +66,7 @@ defmodule NccWorker.NativeBuild do
     end
   end
 
-  # `infer_manager/1` on the tarball's regular-file members, by exact root
-  # name: `test/fixtures/mix.exs` is no `mix.exs`.
+  # By exact root name: `test/fixtures/mix.exs` is no `mix.exs`.
   defp member_manager(bytes) when is_binary(bytes) do
     case Trees.members(bytes) do
       {:ok, members} -> infer(&Map.has_key?(members, &1))

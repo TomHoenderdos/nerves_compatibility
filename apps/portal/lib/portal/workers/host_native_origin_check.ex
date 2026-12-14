@@ -1,6 +1,6 @@
 defmodule Portal.Workers.HostNativeOriginCheck do
   @moduledoc """
-  Oban worker (queue `:intake`, the web host's, an hourly cron) that runs B1's
+  Oban worker (queue `:intake`, the web host's, an hourly cron) that runs the
   origin re-check (`Portal.HostNative.OriginCheck`): each served
   exact-origin build's upstream archive fetched again, its builds revoked on
   another sum or a missing asset. HTTP to third parties, not a compile.

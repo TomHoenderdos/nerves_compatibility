@@ -3,32 +3,20 @@ defmodule Portal.Catalog.BuildTimeout do
   Records a build that ran past the wall clock (`Portal.Builder`'s
   `{:build_timeout, seconds, container}`) as an ordinary catalog run.
 
-  A package that cannot finish inside the limit never will, so retrying it
-  only spent three times the limit per release and recorded nothing, and the
-  site kept showing the previous version's result. `Portal.Workers.Build`
-  calls `record/1` instead, once, and the run is final.
+  A package that cannot finish inside the limit never will, so a timeout is not
+  retried: `Portal.Workers.Build` calls `record/1` once and the run is final.
 
-  The container wrote no `result.json`, so the result is synthesized from
-  what it left in `out/logs`, the way `Portal.Catalog.ToolingSkip` builds
-  one, and goes through `Portal.Catalog.Ingestion`:
+  The result is synthesized from what the container left in `out/logs` and goes
+  through `Portal.Catalog.Ingestion`:
 
-    * The run's `log` says the build exceeded the limit.
-    * A full run's `overall_status` is `error` (`forced_status`), and every
-      system it would have built gets a `SystemResult`. One with a
-      `<system>.log` was reached: `error`, category `"Build timeout"`
-      (`Portal.Catalog.FailureClassifier` matches `message/1`). One without
-      was not: `skipped`.
-    * A targets run records only the targets it reached. The rest, with the
-      previous run's footprint and argus result, carry from the previous run
-      of the version as for any partial run, and `overall_status` is derived
-      from both. A target it never reached keeps its real result.
-    * An argus-only run builds no target, so it is not recorded here at all
-      (`Portal.Workers.Build`).
+    * A full run is `error`; each system with a `<system>.log` was reached and
+      is `error` (category `"Build timeout"`, matched by `FailureClassifier`),
+      the rest `skipped`.
+    * A targets run records only the targets it reached; the rest carry from
+      the previous run of the version. Argus-only runs are never recorded here.
     * The package keeps its stored description and native components.
-    * The newest log, `host.log` included, is the phase that was running when
-      the limit hit. When it is a target's, that log is stored as its
-      `SystemLog`, with the usual size limits. The other targets it reached
-      finished their builds, but their results never left the container.
+    * The newest log is the phase the limit cut off; when it is a target's, it
+      is stored as that target's `SystemLog`.
   """
 
   require Ash.Query
@@ -46,14 +34,12 @@ defmodule Portal.Catalog.BuildTimeout do
           required(:started_at) => DateTime.t(),
           required(:finished_at) => DateTime.t(),
           required(:output_dir) => Path.t(),
-          # The systems the run would have built, in build order.
+          # In build order.
           required(:systems) => [String.t()],
-          # "targets" for a targets run (see `Portal.Catalog.Ingestion`'s
-          # carry), nil for a full one. Argus only is never recorded.
+          # "targets" or nil for a full run.
           required(:scope) => String.t() | nil,
           optional(:scan_request_id) => String.t() | nil,
           optional(:arch) => String.t() | nil,
-          # Appended to the run's log: the runner log's excerpt.
           optional(:runner_excerpt) => String.t() | nil
         }
 
@@ -93,12 +79,10 @@ defmodule Portal.Catalog.BuildTimeout do
            Ingestion.ingest(result, %{
              run_id: attrs.run_id,
              image_digest: attrs.image_digest,
-             # No scans, so no blobs: the files dir is never read.
+             # No scans, so the files dir is never read.
              files_dir: System.tmp_dir!(),
              output_dir: attrs.output_dir,
              log_systems: List.wrap(cut_off(mtimes, ["host" | systems], reached)),
-             # A targets run measured and analysed nothing: the carried
-             # run's footprint and argus result stand.
              carry_run_data: attrs.scope == "targets",
              log: run_log(message, Map.get(attrs, :runner_excerpt)),
              scan_request_id: Map.get(attrs, :scan_request_id),
@@ -120,10 +104,6 @@ defmodule Portal.Catalog.BuildTimeout do
       "log_tail" => "Not reached before the build hit the wall-clock limit."
     }
 
-  # A targets run names only what it reached, so `Portal.Catalog.Ingestion`
-  # carries the rest from the previous run of the version and derives the
-  # status from both. A full run has nothing to carry from: every target it
-  # would have built is on the record, and the run is an error.
   defp put_systems(result, "targets", _systems, reached, message) do
     result
     |> Map.put("scope", "targets")
@@ -152,9 +132,7 @@ defmodule Portal.Catalog.BuildTimeout do
 
   defp run_log(message, _excerpt), do: message
 
-  # The newest log is the phase the limit cut off. Seconds can tie, and the
-  # worker runs the host phase first and the targets in list order, so a tie
-  # goes to the later one. Nil when that phase is not a target.
+  # Mtimes can tie; the worker runs phases in list order, so a tie goes to the later one.
   defp cut_off(mtimes, order, reached) do
     newest =
       order
@@ -168,8 +146,7 @@ defmodule Portal.Catalog.BuildTimeout do
     end
   end
 
-  # /out is written by a container running package code, so only a regular
-  # file counts; `Portal.Catalog.LogSanitizer` checks the file it reads again.
+  # Package code writes /out, so only a regular file counts.
   # Names come from the job, never the container.
   # sobelow_skip ["Traversal.FileModule"]
   defp log_mtimes(logs_dir, names) do

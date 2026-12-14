@@ -1,20 +1,14 @@
 defmodule PortalWeb.Admin.ReportsLive do
   @moduledoc """
   Admin Reports tab: the miss and fail reports testers send with
-  `mix precompiled.report`, and the top reason codes behind them
-  (`Portal.Reports.Report`, `Portal.Reports.Line`, `Portal.Reports.Summary`;
-  see `Portal.Reports.Payload` for what a report may carry).
+  `mix precompiled.report`, and their top reason codes (`Portal.Reports.Report`,
+  `Portal.Reports.Line`, `Portal.Reports.Summary`).
 
-  Read-only. Nothing here mutates, so no event re-checks the admin the way a
-  write would on another tab -- the `on_mount` hooks already guard every
-  connect and reconnect, and that is the whole check this page needs.
-  `?report=` opens one report's lines; an id nobody has, or that is not a
-  UUID, renders the list with nothing selected, the same as an unmatched
-  filter on the Not precompiled tab.
+  Read-only, so `on_mount` is the whole check. `?report=` opens one report; an
+  unknown or invalid id renders the list with nothing selected.
 
-  `contact` and `reporter_key` never reach this page: `@report_fields` and
-  `@line_fields` name everything a query here is allowed to select, and
-  nothing outside that list is shown.
+  `contact` and `reporter_key` never reach this page: queries select only
+  `@report_fields` and `@line_fields`.
   """
   use PortalWeb, :live_view
 
@@ -108,8 +102,6 @@ defmodule PortalWeb.Admin.ReportsLive do
     |> Ash.read!(domain: Portal.Reports)
   end
 
-  # Only `codes/0` are ever decided; any other code stays nil forever, which
-  # would otherwise read as a report still waiting.
   defp requeue_label(nil, reason_code) do
     if reason_code in Requeue.codes(), do: "pending", else: "not eligible"
   end

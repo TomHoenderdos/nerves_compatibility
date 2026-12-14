@@ -15,17 +15,10 @@ defmodule Portal.Catalog.Run do
     custom_indexes do
       index([:scan_request_id])
       index([:finished_at])
-      # Revoking a builder reads its open runs; the admin tab counts runs
-      # per builder.
       index([:builder_id])
 
-      # A package's runs newest first: the latest run
-      # (`Portal.Catalog.LatestRun`) is the first of them of the package's
-      # latest version, which `/packages` asks per page, and a partial run's
-      # carry source the first of its own version.
-      #
-      # It also replaces the plain `package_id` index, of which it is a strict
-      # prefix: lookups by package, and the foreign key, use it just as well.
+      # Serves `Portal.Catalog.LatestRun` and carry sources; also replaces the
+      # plain `package_id` index, of which it is a strict prefix.
       index([:package_id, {:desc, :finished_at}, {:desc, :inserted_at}],
         name: "catalog_runs_package_latest_index"
       )
@@ -95,11 +88,8 @@ defmodule Portal.Catalog.Run do
       public?(true)
     end
 
-    # The architecture the build ran on (`Compatibility.Arch`: `x86_64`,
-    # `aarch64`): the build host's for a local run, the builder's for a
-    # remote one. A version is built once, on whichever architecture got it
-    # (`Portal.Workers.RemoteBuild` dedups across them), so this says which.
-    # Nil for runs from before it was recorded.
+    # A version is built once on whichever architecture got it
+    # (`Portal.Workers.RemoteBuild` dedups), so this records which.
     attribute :arch, :string do
       public?(true)
     end
@@ -113,43 +103,29 @@ defmodule Portal.Catalog.Run do
       public?(true)
     end
 
-    # The Elixir and OTP versions the worker ran under, as reported by
-    # `NccWorker.Worker.detect_toolchain/0`. A stored `.beam` is only safely
-    # reusable against a matching OTP major, so anything that hands these blobs
-    # to a consumer has to be able to state what they were built with. The
-    # worker has always emitted this; it was simply dropped on ingest.
+    # A stored `.beam` is only reusable against a matching OTP major, so
+    # consumers must know what it was built with.
     attribute :toolchain, :map do
       public?(true)
     end
 
-    # The worker's advisory argus_beam result (`NccWorker.Argus`), verbatim.
-    # Nil for runs from images before argus, and never read by any status.
+    # Advisory only: never read by any status.
     attribute :argus, :map do
       public?(true)
     end
 
-    # The package's transitive dependency closure as this run's build locked
-    # it, `%{name => %{"version" => v, "checksum" => outer}}`, itself excluded
-    # (`NccWorker.DepsLock`). Dependencies' macros are expanded into the
-    # package's BEAMs, so the precompiled manifest publishes this and a client
-    # reuses a build only when its own lock matches. Nil for runs from images
-    # before it was recorded and for argus-only runs, which build nothing.
+    # Dependencies' macros expand into the package's BEAMs, so a client reuses
+    # a build only when its own lock matches this closure.
     attribute :deps_lock, :map do
       public?(true)
     end
 
-    # The package's own outer Hex checksum from the build's mix.lock
-    # (`NccWorker.DepsLock.package_checksum/2`). A client compares it with its
-    # own lock entry before using the run's files. Nil for older runs and
-    # argus-only runs.
+    # A client compares this with its own lock entry before using the files.
     attribute :package_checksum, :string do
       public?(true)
     end
 
-    # The package's declared dependencies as the build's lock listed them
-    # (`NccWorker.DepsLock.declared/2`), published as the manifest's
-    # `build.declared` for a client's ranking. Nil for runs before it was
-    # recorded.
+    # Published as the manifest's `build.declared` for a client's ranking.
     attribute :declared, {:array, :map} do
       public?(true)
     end
@@ -166,9 +142,7 @@ defmodule Portal.Catalog.Run do
       public?(true)
     end
 
-    # Set by an admin to pull the run's files from precompiled publication.
-    # Manifests and batches skip revoked runs; the next batch makes it take
-    # effect for every client.
+    # Manifests and batches skip revoked runs; clients see it with the next batch.
     attribute :revoked_at, :utc_datetime_usec do
       public?(true)
     end

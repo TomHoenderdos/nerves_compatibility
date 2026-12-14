@@ -2,14 +2,13 @@ defmodule Compatibility.ConfigVariants do
   @phx_new "1.8.16"
 
   @moduledoc """
-  The config variants a toolchain build is also made in (precompiled
-  portability spec, R7): named, pinned config overlays that the worker writes
-  into the plain project's `config/config.exs` before the traced compile.
+  The config variants a toolchain build is also made in: named, pinned
+  config overlays the worker writes into the plain project's
+  `config/config.exs` before the traced compile.
 
-  Nothing else differs from the `default` build: same image, same lock, the
-  dependency compiled as `prod`. A variant's `compile_env` is what its own
-  trace records (R5), never the overlay copied in. A client takes the variant
-  whose recorded values equal its project's config.
+  Nothing else differs from the `default` build. A variant's `compile_env` is
+  what its own trace records, never the overlay copied in. A client takes the
+  variant whose recorded values equal its project's config.
 
   The overlays are the app-independent `:phoenix` and `:phoenix_live_view`
   keys that `mix phx.new` #{@phx_new} writes for each env, merged as a

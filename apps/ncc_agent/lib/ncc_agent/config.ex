@@ -12,17 +12,11 @@ defmodule NccAgent.Config do
           build_user: String.t(),
           docker_bin: String.t(),
           egress_script: Path.t(),
-          # `NCC_DOCKER_DAEMON_JSON`: the daemon configuration `NccAgent.HostCheck`
-          # reads (and `priv/egress.sh` takes its resolvers from).
+          # Read by `NccAgent.HostCheck`; `priv/egress.sh` takes its resolvers from it.
           daemon_json: Path.t(),
-          # `NCC_HEX_CACHE_RW=1`: the one-release rollback to a read-write
-          # Hex cache mount (`Compatibility.Builder.Argv`).
+          # `NCC_HEX_CACHE_RW=1`: the one-release rollback to a read-write mount.
           hex_cache_rw: boolean(),
-          # `NCC_BUILD_CACHE_MAX_GB` (GiB, default 20): the most one image
-          # slug's read-only copy of the L2 build cache may grow to
-          # (`NccAgent.BuildCache`).
           build_cache_max_bytes: pos_integer(),
-          # The slot a job runs in, set by `NccAgent.Slot` on the job's copy.
           slot: pos_integer() | nil
         }
 
@@ -97,13 +91,8 @@ defmodule NccAgent.Config do
   def path(config, :csr), do: Path.join(config.data_dir, "client.csr")
   def path(config, :scratch), do: Path.join(config.data_dir, "scratch")
   def path(config, :nerves_cache), do: Path.join(config.data_dir, "nerves-cache")
-  # Read-only copies of the portal's L2 build cache, one dir per image slug
-  # (`NccAgent.BuildCache`); never written by a build.
   def path(config, :build_cache), do: Path.join(config.data_dir, "build-cache")
-  # One Hex cache per slot: the scrub before a run (`NccAgent.HexCache`)
-  # only holds when no other slot's container is writing the same dir
-  # meanwhile, as builds did before the mount was read-only. Each slot's
-  # promotion writes only its own dir too.
+  # One per slot: the pre-run scrub only holds when no other slot writes the dir.
   def path(%{slot: n} = config, :hex_cache) when is_integer(n),
     do: Path.join([config.data_dir, "hex-cache", "slot-#{n}"])
 
@@ -119,10 +108,8 @@ defmodule NccAgent.Config do
     end
   end
 
-  # docker-ncc's authz policy denies a build container without a memory
-  # limit, and under gVisor's kvm platform, which does not enforce the pids
-  # limit, it is the only bound on a fork bomb: the release refuses to start
-  # rather than hand docker every build to deny.
+  # docker-ncc denies a container without a memory limit (the only fork-bomb
+  # bound under gVisor kvm), so refuse to start rather than fail every build.
   defp memory_errors(memory) do
     if Compatibility.Builder.Argv.memory_limit?(memory),
       do: [],
@@ -131,9 +118,7 @@ defmodule NccAgent.Config do
       ]
   end
 
-  # The agent runs as root (systemd), so an unset NCC_BUILD_USER would run
-  # every build container as uid 0 on the bind mounts; the release refuses
-  # to start rather than do that quietly.
+  # The agent runs as root, so a default would build as uid 0 on the bind mounts.
   defp user_errors(user) do
     with [uid, gid] <- String.split(user, ":"),
          {uid, ""} when uid >= 0 <- Integer.parse(uid),

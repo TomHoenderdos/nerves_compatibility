@@ -64,9 +64,7 @@ defmodule Portal.Builders.CA do
     end
   end
 
-  # A hard link fails if the file appeared meanwhile, so two inits cannot
-  # both win and neither overwrites; the key goes live first and the
-  # certificate follows at once.
+  # A hard link fails if the file exists, so two racing inits never overwrite.
   # sobelow_skip ["Traversal.FileModule"]
   defp publish_ca(key_tmp, cert_tmp, key_path, cert_path) do
     case :file.make_link(String.to_charlist(key_tmp), String.to_charlist(key_path)) do
@@ -165,10 +163,8 @@ defmodule Portal.Builders.CA do
     end
   end
 
-  # Only the key the agent generates (`NccAgent.Identity`): a P-256 EC key.
-  # Signing whatever key a CSR carries would let a machine enrol with a
-  # short RSA key or an odd curve, and `X509.Certificate.new/5` raises on
-  # types it cannot encode.
+  # Only the P-256 key the agent generates: signing any CSR key would allow a
+  # short RSA key or an odd curve.
   @p256_curve {1, 2, 840, 10_045, 3, 1, 7}
 
   defp do_issue_client(csr_pem, name, builder_id) do
@@ -239,15 +235,13 @@ defmodule Portal.Builders.CA do
 
   defp check_host(host), do: if(valid_name?(host), do: :ok, else: {:error, :invalid_host})
 
-  # A CA dir the service cannot write (wrong owner, disk full) is an error
-  # the listener reports and runs without, never a crash of the application
-  # that also serves the public site.
+  # An unwritable CA dir is an error the listener runs without, never a crash
+  # of the app that also serves the public site.
   # sobelow_skip ["Traversal.FileModule"]
   defp issue_server_cert(host, ca_key, ca_cert, certfile, keyfile) do
     key = X509.PrivateKey.new_ec(:secp256r1)
 
-    # serverAuth only: the TLS layer then refuses this certificate as a
-    # client certificate, whether or not a builder row exists for it.
+    # serverAuth only, so TLS refuses it as a client certificate.
     cert =
       X509.Certificate.new(X509.PublicKey.derive(key), "/CN=#{host}", ca_cert, ca_key,
         template: :server,
@@ -258,8 +252,7 @@ defmodule Portal.Builders.CA do
         ]
       )
 
-    # Stage both before either goes live. A crash between the renames
-    # leaves a key that does not match the certificate, which
+    # A crash between the renames leaves a mismatched pair, which
     # server_cert_current?/4 treats as stale.
     key_tmp = stage_private(keyfile, X509.PrivateKey.to_pem(key))
     cert_tmp = stage(certfile, X509.Certificate.to_pem(cert), 0o644)
@@ -294,16 +287,13 @@ defmodule Portal.Builders.CA do
 
   defp stage_private(path, pem), do: stage(path, pem, 0o600)
 
-  # Write `pem` to a fresh sibling of `path` created exclusively, restrict it
-  # before any content lands, and return the temp path for the caller to
-  # rename into place.
+  # Restrict the mode before any content lands.
   # sobelow_skip ["Traversal.FileModule"]
   defp stage(path, pem, mode) do
     tmp = "#{path}.tmp-#{System.unique_integer([:positive])}"
     {:ok, io} = File.open(tmp, [:write, :exclusive, :binary])
     File.chmod!(tmp, mode)
-    # A short write (ENOSPC) must not leave a truncated key to be renamed
-    # into place and handed to the listener; the MatchError is the caller's.
+    # A short write (ENOSPC) must not leave a truncated key to rename into place.
     :ok = IO.binwrite(io, pem)
     :ok = File.close(io)
     tmp

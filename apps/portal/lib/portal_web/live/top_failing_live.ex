@@ -52,7 +52,6 @@ defmodule PortalWeb.TopFailingLive do
     {:noreply, push_patch(socket, to: ~p"/failing?#{query}")}
   end
 
-  # Real Nerves systems that have results, for the target filter.
   defp systems do
     (Catalog.stats_json()[:by_system] || %{})
     |> Map.keys()
@@ -165,9 +164,6 @@ defmodule PortalWeb.TopFailingLive do
     """
   end
 
-  # What the failing-targets pill says in words: its glyph and "3/9" alone
-  # do not. An `:error` row has at least one target our build could not
-  # judge among the failing ones.
   defp failing_label(%{status: :error} = row),
     do: "#{row.failing_count} of #{row.total_targets} targets fail or error"
 
@@ -176,8 +172,7 @@ defmodule PortalWeb.TopFailingLive do
   defp count(nil), do: "-"
   defp count(n) when is_integer(n), do: PrecompiledHomeHTML.delimit(n)
 
-  # The category most of the failing targets share; ties go to the one that
-  # sorts first, so the column is stable between renders.
+  # Ties go to the first in sort order, so the column is stable.
   defp top_category(targets) do
     targets
     |> Enum.map(& &1.failure_category)

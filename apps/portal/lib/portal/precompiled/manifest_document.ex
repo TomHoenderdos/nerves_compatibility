@@ -63,9 +63,8 @@ defmodule Portal.Precompiled.ManifestDocument do
 
   @lists [:plain, :checked, :closure]
 
-  # Places in the order their entries are listed (design 3.3). No sibling
-  # of a relocated build is ever served (`ManifestEntry.check/2`, I4); its
-  # place is here so one is logged when it is left out.
+  # Places in listing order. No sibling of a relocated build is ever served
+  # (`ManifestEntry.check/2`); its place is here so a dropped one is logged.
   @places Enum.map(@lists, &{:builds, &1}) ++
             [:host_native] ++
             for(kind <- [:foreign, :relocated], tag <- @lists, do: {:builds, {kind, tag}}) ++
@@ -145,10 +144,6 @@ defmodule Portal.Precompiled.ManifestDocument do
     end)
   end
 
-  # Format 2: the lists of `source` (a version's own builds, or its
-  # siblings), with the `foreign_priv` and `relocated` objects of the same
-  # lists. `builds` is always there; any other list or object only with a
-  # build in it.
   defp lists_object(pick, source) do
     pick
     |> lists(source, & &1)
@@ -204,9 +199,8 @@ defmodule Portal.Precompiled.ManifestDocument do
   defp field(%{} = map, key), do: Map.get(map, key)
   defp field(_other, _key), do: nil
 
-  # The sort within a place: target, Elixir, OTP, run id (host-native
-  # builds by triple first). A client's pick takes the first of equal
-  # builds, so this order decides which of them a client installs.
+  # A client's pick takes the first of equal builds, so this order decides
+  # which one a client installs.
   defp order(:host_native, %{"build" => build}),
     do: {build["triple"], build["elixir"], build["otp"], build["run_id"] || ""}
 

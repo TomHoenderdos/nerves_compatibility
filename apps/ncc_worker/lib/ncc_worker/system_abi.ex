@@ -151,8 +151,7 @@ defmodule NccWorker.SystemAbi do
     end
   end
 
-  # `nerves_toolchain_ctng` is the toolchain builder older systems also
-  # list; it is not the toolchain.
+  # `nerves_toolchain_ctng`, which older systems also list, builds toolchains; it is not one.
   defp toolchain_dep({dep, _requirement, _opts}) when is_atom(dep) or is_binary(dep) do
     dep = to_string(dep)
 
@@ -197,8 +196,7 @@ defmodule NccWorker.SystemAbi do
   (default `System.tmp_dir!/0`).
   """
   @spec rootfs_libs(Path.t(), keyword()) :: libs() | nil
-  # artifact_dir is the run's own Nerves artifacts dir, the extraction dir a
-  # fresh one under the run's own tmp.
+  # artifact_dir is the run's own Nerves artifacts dir; the extraction dir is fresh in its tmp.
   # sobelow_skip ["Traversal.FileModule"]
   def rootfs_libs(artifact_dir, opts \\ []) do
     squashfs = Path.join([artifact_dir, "images", "rootfs.squashfs"])
@@ -307,10 +305,8 @@ defmodule NccWorker.SystemAbi do
     |> Enum.all?(&match?({:ok, %File.Stat{type: :directory}}, File.lstat(Path.join(root, &1))))
   end
 
-  # Only the directory's own entries: the dynamic linker never searches its
-  # subdirectories (`priv/lib`, `engines-3`, `gconv`), so a library there is
-  # not one a NIF can load by soname. A directory that cannot be listed is a
-  # partial table, never a short one.
+  # Not recursive: the dynamic linker never searches subdirectories. A directory that cannot
+  # be listed is a partial table, never a short one.
   # sobelow_skip ["Traversal.FileModule"]
   defp scan(root, dir, acc) do
     case File.ls(Path.join(root, dir)) do
@@ -337,10 +333,8 @@ defmodule NccWorker.SystemAbi do
   defp add(acc, entry),
     do: %{acc | entries: [entry | acc.entries], count: acc.count + 1}
 
-  # Entries in scan order, `lib` before `usr/lib` as the dynamic linker
-  # searches them, so a name both have maps to the one it would load. A file
-  # is keyed by its soname and its name, a link by its own name, with the
-  # definitions of the file it resolves to wherever that is in the tree.
+  # `lib` before `usr/lib`, the dynamic linker's order, so a name both have maps to the one it
+  # would load.
   defp libs(root, entries) do
     {table, _cache} =
       Enum.reduce(entries, {%{}, %{}}, fn entry, {table, cache} ->
@@ -386,9 +380,8 @@ defmodule NccWorker.SystemAbi do
     end
   end
 
-  # Where a link inside the extracted tree points, as a path relative to
-  # it: an absolute target is read against the rootfs, and `..` stops at
-  # its root. nil for a dangling link or a loop.
+  # Stays inside the extracted tree: an absolute target is read against the rootfs, and `..`
+  # stops at its root. nil for a dangling link or a loop.
   defp resolve(root, rel), do: follow(root, [], Path.split(rel), 0)
 
   defp follow(_root, _done, _todo, hops) when hops > @max_hops, do: nil

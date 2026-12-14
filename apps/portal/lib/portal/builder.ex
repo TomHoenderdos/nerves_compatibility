@@ -2,19 +2,16 @@ defmodule Portal.Builder do
   @moduledoc """
   Host-side Docker invocation for a single package build.
 
-  Host-side replacement for the retired standalone runner. Keeps the `docker run`
-  invocation contract stable for the worker: same mounts (`/work`, `/out`, `/files`,
-  `/nerves-cache` ← nerves cache (read-only except for a warm run),
-  `/hex-cache` ← hex cache), `--user uid:gid`, `--pull=never`, the worker image,
-  `NCC_INPUT=/work/input.json`, container naming, and a wall-clock timeout.
+  Keeps the `docker run` contract stable for the worker: the mounts (`/work`, `/out`,
+  `/files`, `/nerves-cache` read-only except for a warm run, `/hex-cache`),
+  `--user uid:gid`, `--pull=never`, `NCC_INPUT=/work/input.json`, container naming
+  and a wall-clock timeout.
 
   This module never writes to the database. `Portal.Workers.Build` calls
-  `build/2`, interprets the returned exit code, and ingests the parsed
-  `result.json` into `Portal.Catalog`.
+  `build/2`, interprets the exit code, and ingests the parsed `result.json`.
 
-  The docker argv itself is `Compatibility.Builder.Argv.build/1`, shared with
-  remote builders so both run the same sandbox; this module resolves the
-  host's config into its input and runs the container.
+  The argv is `Compatibility.Builder.Argv.build/1`, shared with remote builders so
+  both run the same sandbox; this module only resolves host config into its input.
   """
 
   require Logger
@@ -24,32 +21,22 @@ defmodule Portal.Builder do
   alias Portal.Builder.{Cmd, Stop}
   alias Portal.Builders.ResultJson
 
-  # See `read_log/1`.
   @log_tail_bytes 1024 * 1024
 
   @total_timeout_ms :timer.hours(2)
   @zero_digest "sha256:0000000000000000000000000000000000000000000000000000000000000000"
 
-  # The build egress filter (isolation spec, section 3), declared in the
-  # builder host's configuration. The preflight looks for this marker, the
-  # comment on the ruleset's final drop, so a table that is present but older
-  # or emptied does not pass. Bump it together with that ruleset and the
-  # release's `:egress_table_hashes` when no build host may keep the old
-  # ruleset for a moment; a change that only adds drops keeps the marker, and
-  # the old ruleset's hashes stay in the list until every host lists the new.
+  # The preflight looks for the marker on the ruleset's final drop, so an old or
+  # emptied table fails. Bump it with the ruleset and `:egress_table_hashes`.
   @egress_table "ncc_egress"
   @egress_marker "ncc_egress_v1"
   @egress_icc_marker "ncc_egress_icc_v1"
 
-  # Listing an nftables table takes CAP_NET_ADMIN, which the portal does not
-  # have. On a builder a root helper answers every connection to this socket
-  # with `nft -s list` of the filter's tables and nothing else; the builder
-  # host's configuration runs it. `:egress_status_socket` overrides it.
+  # Listing nftables needs CAP_NET_ADMIN, which the portal lacks; a root helper
+  # on this socket answers with `nft -s list` of the filter tables only.
   @egress_status_socket "/run/ncc-egress/status.sock"
 
-  # A hung helper must not block a `:builds` slot forever; `probe_egress/1`
-  # bounds the whole read to this many milliseconds and fails closed past it.
-  # Overridable per call (`:timeout_ms`) so tests use a short bound.
+  # A hung helper must not hold a `:builds` slot; the probe fails closed past this.
   @egress_probe_timeout_ms :timer.seconds(10)
 
   # The helper's answer is two short tables; anything much longer is not one.
@@ -57,59 +44,36 @@ defmodule Portal.Builder do
 
   @type build_args :: %{
           required(:run_id) => String.t(),
-          # Required for every mode except "warm_nerves" and "system_abi",
-          # which build no package.
+          # Required for every mode except "warm_nerves" and "system_abi".
           optional(:package) => String.t(),
           optional(:version) => String.t(),
           optional(:image) => String.t(),
           optional(:image_digest) => String.t(),
           optional(:systems_filter) => [String.t()] | nil,
-          # For a pinned firmware build (`Portal.Pins.FirmwareBuild`): its
-          # one system at its exact release, `%{system => "== X.Y.Z"}`,
-          # `NCC_INPUT.systems_override`.
+          # Pinned firmware build: `%{system => "== X.Y.Z"}`.
           optional(:systems_override) => %{String.t() => String.t()} | nil,
           optional(:mode) => String.t() | nil,
-          # For `mode: "toolchain"`: the toolchain the run was queued for,
-          # e.g. `%{elixir: "1.19", otp: "28"}`.
           optional(:toolchain) => %{elixir: String.t(), otp: String.t()} | nil,
-          # For `mode: "host_native"`: the glibc Linux triple the build is
-          # for (`Compatibility.HostTriple`), `NCC_INPUT.triple`.
+          # `mode: "host_native"`: the glibc triple (`Compatibility.HostTriple`).
           optional(:triple) => String.t() | nil,
-          # For `mode: "toolchain"`: `"include"` runs the worker's optional
-          # dependencies pass, `"exclude"` builds without it, `"world"`
-          # resolves the closure of `:world_members`.
+          # Toolchain mode: "include", "exclude", "world" or "pinned".
           optional(:optional_deps) => String.t() | nil,
-          # For mode: "toolchain": a Compatibility.ConfigVariants name; nil is "default".
+          # A `Compatibility.ConfigVariants` name; nil is "default".
           optional(:config_variant) => String.t() | nil,
-          # For mode: "toolchain" and a firmware build (no mode): `true` also
-          # builds the deterministic siblings (`Portal.Deterministic`,
-          # `NCC_INPUT.deterministic`); any other value asks for none.
           optional(:deterministic) => boolean() | nil,
-          # For `optional_deps: "world"`: the world's name and its member
-          # package names (`Compatibility.Worlds`).
           optional(:world) => String.t() | nil,
           optional(:world_members) => [String.t()] | nil,
-          # For `optional_deps: "pinned"` (`Portal.Workers.PinnedBuild`): the
-          # set (`Compatibility.Pins`), `NCC_INPUT.pins`.
           optional(:pins) => map() | nil,
-          # For a firmware build (no `mode`): `%{"name", "members"}`, the
-          # firmware world the worker builds per passing target
-          # (`Portal.Settings.worker_firmware_world/1`). Never sent with a mode.
+          # Firmware builds only; never sent with a mode.
           optional(:firmware_world) => map() | nil,
           optional(:argus) => map() | nil,
-          # For `mode: "warm_nerves"`: `%{"name", "version"}` pairs to warm
-          # (`Portal.Workers.WarmNerves`); `[]` warms what the template resolves.
+          # `[]` warms what the template resolves.
           optional(:nerves_packages) => [%{String.t() => String.t()}] | nil,
-          # For `mode: "system_abi"`: at most eight `%{"system", "version"}`
-          # pairs whose ABI to read (`Portal.Workers.SystemAbiRun`).
+          # At most eight `%{"system", "version"}` pairs.
           optional(:system_abi) => [%{String.t() => String.t()}] | nil,
-          # TCP targets the worker probes before any `mix` (`Portal.EgressCheck`).
           optional(:egress_probe) => [%{String.t() => String.t() | pos_integer()}] | nil,
-          # NCC_INPUT.judge (precompiled judge refinements): judge options for a toolchain build.
           optional(:judge) => map() | nil,
-          # Per-call overrides of `NCC_BUILD_MEMORY` (or the run kind's limit,
-          # `memory_for/1`) and `NCC_BUILD_CONCURRENCY`: the retry of an
-          # OOM-killed build (`Portal.Workers.OomRetry`).
+          # Per-call overrides, used by the OOM retry (`Portal.Workers.OomRetry`).
           optional(:memory) => String.t() | pos_integer() | nil,
           optional(:build_concurrency) => pos_integer() | nil
         }
@@ -120,11 +84,8 @@ defmodule Portal.Builder do
           files_dir: Path.t(),
           output_dir: Path.t(),
           log: String.t(),
-          # The parsed `/out/resources.json` (`read_resources/1`), or nil.
           resources: map() | nil
         }
-
-  # ── Config ───────────────────────────────────────────────────────────────
 
   @doc "Configured worker docker image (tag or name@digest)."
   @spec docker_image() :: String.t()
@@ -478,8 +439,6 @@ defmodule Portal.Builder do
     |> Keyword.get(key, default)
   end
 
-  # ── Public API ─────────────────────────────────────────────────────────────
-
   @doc """
   Check that Docker is available; returns its server version.
   """
@@ -492,9 +451,8 @@ defmodule Portal.Builder do
     end
   end
 
-  # Every short docker call a build makes, under a deadline: a daemon stuck
-  # on one container can block every CLI call that touches it, and the
-  # caller is a `:builds` slot (`Portal.Builder.Cmd`).
+  # A daemon stuck on one container can block every CLI call that touches it,
+  # and the caller holds a `:builds` slot.
   @docker_cmd_timeout_ms :timer.minutes(1)
 
   defp docker_cmd(args) do
@@ -571,12 +529,8 @@ defmodule Portal.Builder do
       build_concurrency: Map.get(args, :build_concurrency)
     }
 
-    # Free space first: it is the cheapest check in the chain, and it is the
-    # condition most likely to be true during an incident. Ahead of
-    # `ensure_directories/1` so a refusal leaves nothing at all on disk, and
-    # ahead of `check_docker/0` so the log carries the disk error rather than a
-    # downstream `:enospc` from `IO.binwrite/2` — which is the exception that
-    # took the host down.
+    # Disk before `ensure_directories/1` and docker: a refusal leaves nothing on
+    # disk and logs the disk error, not a later `:enospc`.
     with :ok <- check_memory_override(job.memory),
          :ok <- distrust_rw_cache(job),
          :ok <- check_memory_limit(),
@@ -584,9 +538,7 @@ defmodule Portal.Builder do
          :ok <- check_scratch_exec(),
          :ok <- check_egress(),
          {:ok, _version} <- check_docker(),
-         # After docker answers: the label is read through it. A failure is
-         # a runner error, retried like docker being unavailable, never a
-         # reason to mount the cache read-write.
+         # A failed label read is retried, never a reason to mount the cache read-write.
          {:ok, hex_cache_mode} <- hex_cache_mode(job),
          job = Map.put(job, :hex_cache_mode, hex_cache_mode),
          job = gate_relocation(job),
@@ -821,8 +773,6 @@ defmodule Portal.Builder do
   @spec safe_name(String.t()) :: String.t()
   def safe_name(run_id), do: Argv.safe_name(run_id)
 
-  # ── Internals ──────────────────────────────────────────────────────────────
-
   # Directories are constructed by build/2 from operator configuration and the run ID.
   # sobelow_skip ["Traversal.FileModule"]
   defp ensure_directories(dirs) do
@@ -843,9 +793,7 @@ defmodule Portal.Builder do
   defp check_free_space(path, required) do
     case free_bytes(path) do
       nil ->
-        # A preflight that cannot measure must not block every build. This leaves
-        # the pre-existing failure mode (fill up, crash on :enospc) exactly as it
-        # was, so nothing regresses when `df` is unavailable.
+        # A preflight that cannot measure must not block every build.
         Logger.warning("Could not measure free space on #{path}; skipping preflight")
         :ok
 
@@ -857,11 +805,8 @@ defmodule Portal.Builder do
     end
   end
 
-  # The container's /tmp is bound from scratch, and fakeroot executes helpers
-  # in /tmp, so a scratch filesystem mounted noexec breaks every firmware build
-  # in a way that would be recorded as the package's failure. Probe it the way
-  # fakeroot will: write a script and run it. Nothing to measure means nothing
-  # to parse, and it is the same check on macOS and Linux.
+  # fakeroot runs helpers in /tmp, bound from scratch: a noexec scratch would fail
+  # every firmware build as the package's fault.
   @doc """
   The scratch preflight: `:ok` when a file in the scratch root can be
   executed, else `{:error, :scratch_noexec}`.
@@ -885,11 +830,7 @@ defmodule Portal.Builder do
   end
 
   @doc false
-  # Writes a one-line shell script into `dir` and executes it. `{:error, :eacces}`
-  # is what a noexec mount answers; anything else is reported as is.
-  # `dir` is the operator-configured scratch root and the file name is generated
-  # here; the executed script is the fixed two-line body written just above, so
-  # neither the command nor its contents come from a package or a request.
+  # `dir` is the operator's scratch root and the script body is fixed here.
   # sobelow_skip ["Traversal.FileModule", "CI.System"]
   def probe_exec(dir) do
     path = Path.join(dir, ".ncc-exec-probe-#{System.unique_integer([:positive])}")
@@ -950,8 +891,6 @@ defmodule Portal.Builder do
   defp memory_limit_ok?({_var, nil, :optional}), do: true
   defp memory_limit_ok?({_var, memory, _}), do: Argv.memory_limit?(memory)
 
-  # A caller's own `:memory` (`build_args`) must be a limit `docker run
-  # --memory` reads, or the build is refused before anything runs.
   defp check_memory_override(nil), do: :ok
 
   defp check_memory_override(memory) do
@@ -1027,7 +966,7 @@ defmodule Portal.Builder do
   end
 
   @doc false
-  # Tries and the pause between them: the first at boot, the last a minute on.
+  # About a minute of retries while the filter comes up after the portal.
   @spec boot_egress_retry() :: {pos_integer(), non_neg_integer()}
   def boot_egress_retry, do: {13, 5_000}
 
@@ -1046,16 +985,8 @@ defmodule Portal.Builder do
   end
 
   @doc false
-  # Reads the filter from the root status helper's socket (`:socket`,
-  # `@egress_status_socket` by default): `nft -s list` of `inet ncc_egress`
-  # and the bridge icc table, written by the helper, which takes no input,
-  # then closed. Passes only a complete listing whose normalised sha256
-  # (`egress_listing_sha256/1`) is in `:expected_hashes`, by default the
-  # release's `:egress_table_hashes`, or in `:superseded_hashes` (default
-  # `:egress_table_hashes_superseded`), which passes with a warning: a table
-  # that is present but weakened has another hash. The whole read is bounded by `:timeout_ms` and
-  # `@egress_status_max_bytes`: a wedged or runaway helper fails closed
-  # instead of blocking the caller's `:builds` slot.
+  # Passes only a complete listing whose hash is expected (or superseded, with a
+  # warning): a weakened table has another hash. A wedged helper fails closed.
   @spec probe_egress(keyword()) :: :ok | {:error, term()}
   def probe_egress(opts \\ []) do
     socket =
@@ -1115,9 +1046,7 @@ defmodule Portal.Builder do
       hash in expected ->
         :ok
 
-      # A host still on the ruleset the current one replaced builds on, but
-      # says so on every check, so the transition window shows in the logs
-      # until its configuration lists the current ruleset.
+      # Still builds, but warns on every check until the host has the new ruleset.
       hash in superseded ->
         Logger.warning(
           "build egress filter is the superseded ruleset (#{hash}); " <>
@@ -1151,8 +1080,6 @@ defmodule Portal.Builder do
   end
 
   @doc false
-  # The table, its forward hook, the final drop of the ruleset version this
-  # release expects, and the bridge table's drop between containers.
   @spec egress_table_complete?(String.t()) :: boolean()
   def egress_table_complete?(listing) do
     String.contains?(listing, "table inet #{@egress_table}") and
@@ -1162,8 +1089,7 @@ defmodule Portal.Builder do
       String.contains?(listing, ~s(drop comment "#{@egress_icc_marker}"))
   end
 
-  # `~/.ncc-scratch` does not exist until the first build creates it, and `df` on
-  # a missing path exits non-zero.
+  # The scratch root exists only after the first build, and `df` fails on a missing path.
   defp existing_ancestor("/"), do: "/"
   defp existing_ancestor("."), do: "."
 
@@ -1207,12 +1133,9 @@ defmodule Portal.Builder do
     |> maybe_put("firmware_judge_budget_sec", Map.get(job, :firmware_judge_budget_sec))
   end
 
-  # Only a firmware build (no mode) builds targets to put a world on.
   defp firmware_world(%{mode: mode}) when mode != nil, do: nil
   defp firmware_world(job), do: Map.get(job, :firmware_world)
 
-  # A warm run fills the Nerves cache and a system ABI run reads system
-  # releases; neither builds a package.
   defp job_package("warm_nerves", _args), do: nil
   defp job_package("system_abi", _args), do: nil
 
@@ -1276,9 +1199,7 @@ defmodule Portal.Builder do
     container_name = container_name(job.run_id)
     log_command(args, log_file, note)
 
-    # A timeout has its own tag: `Portal.Workers.Build` records it as the
-    # build's result rather than retrying it, and must not tell it apart from
-    # other failures by matching on a message.
+    # Its own tag: `Portal.Workers.Build` records a timeout as the result, not a retry.
     case run_docker(args, log_file, container_name, timeout_ms) do
       {:ok, exit_code} -> {:ok, exit_code}
       {:timeout, seconds} -> {:error, {:build_timeout, seconds, container_name}}
@@ -1286,9 +1207,6 @@ defmodule Portal.Builder do
   end
 
   @doc false
-  # Builds the docker run argument list. The flags, mounts and env are
-  # `Compatibility.Builder.Argv`'s, shared with remote builders; this resolves
-  # the host's configuration, paths and user into its input.
   @spec build_docker_args(map(), Path.t(), Path.t(), Path.t()) :: [String.t()]
   def build_docker_args(job, work_dir, output_dir, files_dir) do
     scratch = Path.dirname(work_dir)
@@ -1316,10 +1234,8 @@ defmodule Portal.Builder do
     })
   end
 
-  # S4: the second and third roots of a relocation
-  # (`Compatibility.Relocation.bases/0`) are under `/home/ncc-relocate` and
-  # `/Users`, per-run scratch dirs bound there only for a job that sends the
-  # judge `relocate`.
+  # Relocation's second and third roots (`Compatibility.Relocation.bases/0`),
+  # bound from per-run scratch only for a job that sends `relocate`.
   defp relocate_dirs(%{judge: %{"relocate" => true}}, scratch),
     do: %{second: Path.join(scratch, "relocate-home"), third: Path.join(scratch, "users")}
 
@@ -1390,8 +1306,6 @@ defmodule Portal.Builder do
     end
   end
 
-  # `which` is `:hex_cache` (`Argv.hex_cache_label/0`) or `:relocate`
-  # (`Argv.relocate_label/0`).
   defp image_label(ref, which) do
     key = {__MODULE__, which, ref}
 
@@ -1404,8 +1318,6 @@ defmodule Portal.Builder do
     end
   end
 
-  # Only an answer is kept, and only for a digest-pinned ref; a failure is
-  # asked about again next time.
   defp keep_answer({:ok, _label} = answer, key, true) do
     :persistent_term.put(key, answer)
     answer
@@ -1427,8 +1339,7 @@ defmodule Portal.Builder do
     end
   end
 
-  # One argv, no shell; `ref` is the configured image and its digest, and
-  # `label` one of `Argv`'s fixed label names.
+  # One argv, no shell; `ref` is the configured image and `label` a fixed name.
   # sobelow_skip ["CI.System"]
   defp inspect_label(ref, label) do
     format = "{{index .Config.Labels \"#{label}\"}}"
@@ -1439,12 +1350,8 @@ defmodule Portal.Builder do
     end
   end
 
-  # Under the NCC_NERVES_CACHE_RW=1 rollback the container writes the Nerves
-  # cache, so `Portal.NervesCache.trusted_marker/1` stops being true the moment
-  # it starts. Removing it here, before any such container exists, makes the
-  # next read-only deploy wipe the cache instead of trusting what rw builds
-  # left, however the rollback ends (env unset plus restart, or a deploy). A
-  # marker that cannot be removed refuses the build rather than run it rw.
+  # Under the rw rollback containers write the Nerves cache, so drop the trusted
+  # marker first: the next read-only deploy then wipes the cache, never trusts it.
   # The marker is the operator-configured cache root's fixed sibling.
   # sobelow_skip ["Traversal.FileModule"]
   defp distrust_rw_cache(job) do
@@ -1459,17 +1366,8 @@ defmodule Portal.Builder do
     end
   end
 
-  # The cache is mounted per worker image rather than as one flat directory.
-  # Artifacts are only interchangeable between builds that used the same Elixir,
-  # OTP and Nerves toolchain, and the image is what pins all three, so making it
-  # part of the path means a rebuilt image starts from an empty cache instead of
-  # inheriting entries it cannot vouch for. The worker's own cache key covers
-  # everything below that line; this covers the line itself.
-  #
-  # Created here rather than by the deployment: the directory is per image, so
-  # its name is not known until a build runs. A failure to create it disables the
-  # cache for that build instead of failing it, since a cache that cannot be
-  # written is a slowdown and not an error.
+  # One cache per worker image: the image pins Elixir, OTP and the Nerves
+  # toolchain, so a rebuilt image starts empty. A mkdir failure only skips the cache.
   # The operator owns the cache root; build_cache_slug_dir maps the image
   # digest to one component.
   # sobelow_skip ["Traversal.FileModule"]
@@ -1486,11 +1384,7 @@ defmodule Portal.Builder do
     end
   end
 
-  # Before the container runs, pull what the shared L2 cache has for this
-  # image that the local cache lacks (`Portal.BuildCache.L2.prefetch/3`),
-  # bounded, so the build never waits on it for long. Never an error: the
-  # cache is an optimisation. The summary line is logged and returned for
-  # `runner.log`, where it follows the docker header; "" when L2 is off.
+  # Never an error: the L2 cache is an optimisation, and the prefetch is bounded.
   defp prefetch_build_cache(job) do
     with dir when is_binary(dir) <- build_cache_dir(job),
          true <- L2.enabled?() do
@@ -1517,9 +1411,6 @@ defmodule Portal.Builder do
       "of #{counts.candidates} candidates (#{counts.bytes} bytes)"
   end
 
-  # `prefetch_min_free_bytes/0` before the prefetch starts; the prefetch
-  # repeats it before every object. A cache root `df` cannot measure is not
-  # refused.
   defp prefetch_space?(dir) do
     case free_bytes(dir) do
       nil -> true
@@ -1527,8 +1418,7 @@ defmodule Portal.Builder do
     end
   end
 
-  # Local images (no registry slash) use the tag directly; remote images use
-  # name@digest for reproducibility.
+  # Registry images run as name@digest for reproducibility; local ones by tag.
   defp image_ref(%{image_name: name, image_digest: digest}) do
     if String.contains?(name, "/"), do: "#{name}@#{digest}", else: name
   end
@@ -1542,10 +1432,8 @@ defmodule Portal.Builder do
   def worker_image_ref(image_digest),
     do: image_ref(%{image_name: docker_image(), image_digest: image_digest})
 
-  # Matching our own uid keeps bind-mounted output owned by us, and it is the
-  # one user the build daemon's authorization policy lets a container run as.
-  # `:run_as_user` (`NCC_BUILD_USER`) overrides it for a host whose daemon
-  # maps users differently.
+  # Our own uid keeps bind-mounted output ours, and is the only user the build
+  # daemon's authz policy allows.
   @doc "The `--user` every container this module starts runs as."
   @spec run_as_user() :: String.t()
   def run_as_user do
@@ -1565,22 +1453,18 @@ defmodule Portal.Builder do
     {String.trim(uid), String.trim(gid)}
   end
 
-  # Docker container names must match [a-zA-Z0-9][a-zA-Z0-9_.-]*. The "ncc-"
-  # prefix guarantees a valid leading char.
+  # Docker names must start with [a-zA-Z0-9]; the prefix guarantees it.
   defp container_name(run_id), do: "ncc-#{safe_name(run_id)}"
 
   # log_file is the fixed runner.log path under the run scratch directory from build/2.
-  # `note` follows the header: `Portal.Catalog.LogSanitizer` strips the header
-  # only when it opens the file.
+  # `note` goes after the header: `LogSanitizer` strips the header only at file start.
   # sobelow_skip ["Traversal.FileModule"]
   defp log_command(args, log_file, note),
     do: File.write!(log_file, command_log_header(args) <> note)
 
   @doc false
-  # Public only so `Portal.Catalog.LogSanitizer`'s tests can assert against the
-  # real header instead of a hand-copied one. The sanitizer strips this block
-  # before the excerpt reaches the public request page, and it carries the full
-  # docker argv and the host mount paths.
+  # Public for `LogSanitizer`'s tests: the sanitizer must strip this block (full
+  # argv, host paths) before the excerpt reaches a public page.
   @spec command_log_header([String.t()]) :: String.t()
   def command_log_header(args) do
     timestamp = DateTime.utc_now() |> DateTime.to_iso8601()
@@ -1639,15 +1523,9 @@ defmodule Portal.Builder do
   # caller's scratch cleanup does not race a container docker can kill.
   @stop_await_ms :timer.seconds(45)
 
-  # Nothing here waits on docker beyond `@stop_await_ms`. A gVisor sandbox can hang so that `docker
-  # kill` never returns, and a `System.cmd/3` of it once held this process,
-  # the Oban job's, for thirteen hours: the job was rescued and retried
-  # elsewhere while this node's producer still listed it as running, which
-  # blocked the next deploy's drain. The `docker run` client is SIGKILLed
-  # (closing its port alone leaves it blocked on the daemon), and the
-  # container is stopped by `Portal.Builder.Stop` in a task of its own,
-  # every docker call there under its own deadline; a stop that takes longer
-  # than `@stop_await_ms` goes on without this process.
+  # A hung gVisor sandbox can make `docker kill` never return, so the job's
+  # process never waits past `@stop_await_ms`. SIGKILL the client (closing the
+  # port leaves it blocked on the daemon) and stop the container in its own task.
   defp stop_timed_out(port, container_name, log_device) do
     Cmd.kill(port)
 
@@ -1667,12 +1545,8 @@ defmodule Portal.Builder do
     Stop.start(container_name, config(:stop_await_ms, @stop_await_ms))
   end
 
-  # output_dir is constructed from the configured scratch root and a sanitized run ID.
-  # Capped the same way the remote upload path is (`Portal.Builders.ResultJson`):
-  # the container runs untrusted package code and writes this file directly
-  # into a host-mounted directory, with no upload step to bound it first. Over
-  # cap, too deep, or a symlink left by package code are all the same
-  # "unreadable" outcome as a missing result.json.
+  # Package code can write this file, so it is read with the remote upload's
+  # caps; over cap, too deep or a symlink reads as missing.
   defp read_result_json(output_dir) do
     path = Path.join(output_dir, "result.json")
 
@@ -1682,8 +1556,7 @@ defmodule Portal.Builder do
     end
   end
 
-  # Written by the worker into the same host-mounted `/out` as `result.json`,
-  # so read the same bounded way; the honest file is a few hundred bytes.
+  # Same untrusted `/out` as `result.json`; the honest file is a few hundred bytes.
   @resources_max_bytes 64 * 1024
 
   defp read_resources_json(output_dir) do
@@ -1693,23 +1566,9 @@ defmodule Portal.Builder do
     end
   end
 
-  # The tail, never the whole file. This runs on the ingest path, where the only
-  # two consumers are a 16 KB sanitized excerpt and a `catalog_runs.log` column
-  # nothing in the app reads — and `runner.log` is written by streaming docker's
-  # output, so its size is decided by a third-party build rather than by us. A
-  # package stuck in a retry loop can emit gigabytes; `File.read/1` allocated
-  # every byte of that inside the ingest transaction, three at a time on a
-  # three-wide ingest queue, only for both consumers to throw nearly all of it
-  # away.
-  #
-  # 1 MB is far above any honest log — production averages ~41 KB per run — and
-  # it is the end that matters: whatever killed the runner is the last thing it
-  # printed.
-  #
-  # `lstat` before opening, so the file is refused rather than followed if it is
-  # a symlink. `/out` is a read-write bind mount and the container runs as the
-  # invoking host user, so package code can leave `runner.log` pointing at any
-  # file that user can read.
+  # Only the tail: package output sets the log size (gigabytes in a retry loop),
+  # and the end shows what killed the run. 1 MB is far above an honest log.
+  # `lstat` first: package code can leave `runner.log` as a symlink to a host file.
   defp read_log(log_file) do
     with {:ok, %File.Stat{type: :regular, size: size}} <- File.lstat(log_file),
          {:ok, fd} <- :file.open(log_file, [:read, :binary, :raw]) do

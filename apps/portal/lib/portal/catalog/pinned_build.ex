@@ -1,39 +1,22 @@
 defmodule Portal.Catalog.PinnedBuild do
   @moduledoc """
-  One pinned build (lock-driven builds spec, section 3): a package version
-  compiled against exactly one closure from a project's `mix.lock`
-  (`Compatibility.Pins`), on the toolchain path (`target` `"pure_elixir"`)
-  in phase 1, and on one Nerves system's exact release (`nerves_system_*`,
-  `system_version`) in phase 2.
+  One pinned build: a package version compiled against exactly one closure
+  from a project's `mix.lock` (`Compatibility.Pins`), on the toolchain path
+  (`target` `"pure_elixir"`) or on one Nerves system's exact release.
 
-  Neither a `Run` nor a `Portal.Catalog.ToolchainBuild` variant: a run
-  becomes the package's latest run and moves `latest_version`, and a variant
-  is an atom from a fixed list that every SQL reader of toolchain builds
-  (backlog, closure drift, coverage, stats) reads. Nothing that reads runs
-  or toolchain builds sees a pinned build, so it never shadows a default
-  build, and it is served only as a `closure_only` manifest entry
-  (`Portal.Catalog.precompiled_manifest/1`), which a client takes only when
-  it compares the whole env closure, and a device never.
+  Deliberately neither a `Run` nor a `Portal.Catalog.ToolchainBuild` variant:
+  nothing that reads runs or toolchain builds sees it, so it never moves
+  `latest_version` or shadows a default build. It is served only as a
+  `closure_only` manifest entry, which a client takes only when it compares the
+  whole env closure, and a device never.
 
-  The identity is `(package_id, version, pin_hash, target, system_version,
-  toolchain, builder_version, config_variant)`: a new build of the same key
-  replaces the row (`:upsert`), and a `builder_version` bump keeps the old
-  row beside the new one. `pins` is the set as requested and `deps_lock` the
-  closure as built, equal to it on a pass (`Portal.Catalog.Ingestion`
-  rechecks). Files are `Portal.Catalog.ArtifactMembership` rows owned by
-  `pinned_build_id`; a deterministic sibling is a
-  `Portal.Catalog.DeterministicBuild` owned by it. `sibling_attempted`
-  records whether that sibling was tried for, held or not: by a run whose
-  result carried one, or by a sibling backfill `Portal.Pins.from_lock/2`'s
-  `deterministic: true` queued for the row, which marks it when it queues
-  the job. No write lowers it again, so a served pass is queued for its
-  sibling once.
-
-  `revoked_at` withdraws one build (every revocation lever names it),
-  `unpublished_at` a withdrawal by a count-first tool. `reporters` and
-  `last_demand_at` are for demand (spec phase 3); the ABI columns (`native`,
-  `portable`, `elf_needs`, `toolchain_pkg`, `toolchain_version`,
-  `system_libs`, `otp_full`) for firmware builds (phase 2).
+  A rebuild of the same identity replaces the row (`:upsert`); a
+  `builder_version` bump keeps the old row beside the new one. `pins` is the
+  set as requested, `deps_lock` the closure as built (equal on a pass;
+  `Portal.Catalog.Ingestion` rechecks). `sibling_attempted` records that the
+  deterministic sibling was tried for; no write lowers it, so a served pass is
+  queued for its sibling once. `revoked_at` withdraws one build,
+  `unpublished_at` a withdrawal by a count-first tool.
   """
 
   use Ash.Resource,
@@ -114,15 +97,12 @@ defmodule Portal.Catalog.PinnedBuild do
       accept(@identity ++ @mutable)
       upsert?(true)
       upsert_identity(:unique_identity)
-      # A rebuild clears `attempted_at` with the verdict it replaces; it never
-      # writes `revoked_at` or `unpublished_at`, so a withdrawal holds.
+      # Never writes `revoked_at` or `unpublished_at`, so a withdrawal holds.
       upsert_fields((@mutable -- [:sibling_attempted]) ++ [:attempted_at, :foreign_priv_run_id])
       change(set_attribute(:attempted_at, nil))
       change(Portal.Catalog.ForeignPrivMark)
 
-      # A recorded sibling attempt is never lowered: on a conflict it is the
-      # row's own OR the new write's, so a backfill `Portal.Pins.from_lock/2`
-      # marked when it queued it stays marked whatever writes the row next.
+      # Never lowered: a backfill marked when queued stays marked.
       change(fn changeset, _context ->
         attempted = Ash.Changeset.get_attribute(changeset, :sibling_attempted) == true
 
@@ -138,9 +118,6 @@ defmodule Portal.Catalog.PinnedBuild do
       change(set_attribute(:attempted_at, &DateTime.utc_now/0))
     end
 
-    # A sibling backfill's rebuild that brought no pass with its sibling
-    # (`Portal.Catalog.Ingestion.backfill_attempted/2`): the one column it
-    # writes on the row it leaves standing.
     update :sibling_attempted do
       change(set_attribute(:sibling_attempted, true))
     end
@@ -180,7 +157,6 @@ defmodule Portal.Catalog.PinnedBuild do
       constraints(one_of: [:pass, :skipped, :error, :fail])
     end
 
-    # `otp_compiler` as `Portal.Catalog.ToolchainBuild`'s.
     for name <- [
           :reason,
           :elixir,
@@ -201,10 +177,8 @@ defmodule Portal.Catalog.PinnedBuild do
     attribute(:compile_env, {:array, :map}, public?: true)
     attribute(:compile_env_rule, :integer, public?: true)
     attribute(:compile_inputs, {:array, :map}, public?: true)
-    # S10 fix round 1, as `Portal.Catalog.ToolchainBuild`'s: a passing host
-    # build's in-memory modules; nil on a firmware target.
+    # Nil on a firmware target.
     attribute(:defined_modules, {:array, :string}, public?: true)
-    # Foreign priv spec 4.1, as `Portal.Catalog.ToolchainBuild`'s.
     attribute(:foreign_priv, {:array, :map}, public?: true)
     attribute(:foreign_priv_rule, :string, public?: true)
     attribute(:foreign_priv_run_id, :string, public?: true)
@@ -221,9 +195,6 @@ defmodule Portal.Catalog.PinnedBuild do
     attribute(:rule1_reason, :string, public?: true)
     attribute(:manager, :string, public?: true)
     attribute(:compile_observations, :map, public?: true)
-    # Whether the row's deterministic sibling was tried for, held or not
-    # (`Portal.Catalog.Ingestion`, `Portal.Pins.from_lock/2`); never lowered.
-    # A row of a release before it reads as no attempt.
     attribute(:sibling_attempted, :boolean, allow_nil?: false, default: false, public?: true)
     attribute(:reporters, :integer, allow_nil?: false, default: 0, public?: true)
     attribute(:last_demand_at, :utc_datetime_usec, public?: true)
@@ -234,11 +205,8 @@ defmodule Portal.Catalog.PinnedBuild do
 
     attribute(:revoked_reason, :string, public?: true)
     attribute(:unpublished_reason, :string, public?: true)
-    # The row's other holds (`Portal.Precompiled.Holds`), as on
-    # `Portal.Catalog.SystemResult`: served only when it has none.
+    # Served only when it has no holds (`Portal.Precompiled.Holds`).
     attribute(:other_holds, {:array, :map}, public?: true)
-    # A firmware target's judge verdict (`NccWorker.FirmwareInputs`), as on
-    # `Portal.Catalog.SystemResult`; nil on the toolchain path.
     attribute(:firmware_judge, :map, public?: true)
 
     create_timestamp(:inserted_at)

@@ -2,15 +2,12 @@ defmodule Portal.Catalog.SystemLog do
   @moduledoc """
   The full sanitized build log for one *failed* system result.
 
-  A separate table rather than columns on `Portal.Catalog.SystemResult`, and
-  that is structural rather than stylistic. The dashboard, badge and JSON paths
-  read `catalog_system_results` whole; blob columns they never render are what
-  drove a single page load to gigabytes and ran the node out of memory — see
-  the comment above the field lists in `Portal.Catalog`. Keeping log bodies in
-  their own table means no query on those paths can reach one by accident.
+  A separate table so no dashboard, badge or JSON query on
+  `catalog_system_results` can load a log body by accident: blob columns there
+  once ran the node out of memory.
 
-  One row per failed system result, enforced by a unique index. Passing builds
-  store nothing: they are 97% of the log bytes and almost none of the value.
+  One row per failed system result (unique index). Passing builds store
+  nothing: they are most of the log bytes and almost none of the value.
   """
 
   use Ash.Resource, domain: Portal.Catalog, data_layer: AshPostgres.DataLayer
@@ -38,14 +35,11 @@ defmodule Portal.Catalog.SystemLog do
     attribute :body, :string do
       allow_nil?(false)
       public?(true)
-      # Ash's :string type trims and drops empty strings by default. A log body
-      # is stored verbatim: trailing newlines are real content, and an empty
-      # sanitized log (an empty build log) must not silently become nil and
-      # violate allow_nil?.
+      # Stored verbatim: Ash would trim it and turn an empty log into nil.
       constraints(trim?: false, allow_empty?: true)
     end
 
-    # Size of the log *before* truncation, so the page can say what was dropped.
+    # Size before truncation, so the page can say what was dropped.
     attribute :byte_size, :integer do
       public?(true)
     end

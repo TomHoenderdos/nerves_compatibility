@@ -3,51 +3,32 @@ defmodule Portal.Catalog.ToolchainPriv do
   The host's own check of a passing toolchain build's priv files, at ingest
   (`Portal.Catalog.Ingestion.ingest_toolchain/2`).
 
-  The worker judges the built `priv` inside the build container
-  (`NccWorker.StaticPriv`), where a process the build left behind could still
-  change the files after it looked, and what it reports is the container's
-  word. So before any file of a build with priv files is published, the host
-  applies the same rules (`Compatibility.StaticPriv`) to the files the build
-  handed over, against a tarball it fetched itself:
+  The worker judges `priv` inside the container, where a leftover process could
+  still change the files and its report is the container's word. So before any
+  priv file is published, the host applies the same rules (`Compatibility.StaticPriv`)
+  to the handed-over files, against a tarball it fetched itself:
 
-    1. The release's outer checksum comes from the signed registry
-       (`Portal.HexDeps.outer_checksum/3`, verified against hex.pm's public
-       key), and the build's `package_checksum`, from its lock, must be it.
-    2. The tarball's bytes (`Portal.HexDeps.tarball/3`) are read once into
-       memory and must hash to that checksum.
-    3. Every priv file is read from the run's files dir, at most
-       `Compatibility.StaticPriv.max_files/0` of them and
-       `Compatibility.StaticPriv.max_bytes/0` together, and must hash to the
-       SHA-256 its manifest entry names; those bytes, with the manifest's
-       mode, are what the rules judge.
+    1. The outer checksum comes from the signed registry
+       (`Portal.HexDeps.outer_checksum/3`), and the lock's `package_checksum` must be it.
+    2. The tarball (`Portal.HexDeps.tarball/3`) must hash to that checksum.
+    3. Every priv file is read from the run's files dir, within
+       `StaticPriv.max_files/0` and `StaticPriv.max_bytes/0`, and must hash to its
+       manifest SHA-256; those bytes and the manifest mode are what the rules judge.
 
-  A priv file is an entry whose path is under `priv/`, whichever key of the
-  manifest lists it; the key is the container's word as much as the path is.
+  A priv file is any manifest entry whose path is under `priv/`, whatever key lists it.
 
-  A file the package's own compile wrote into its own build priv (kino's
-  asset archives) is not in the tarball. The worker publishes one only when
-  its trace showed the package's own compile alone wrote it and a second
-  traced build wrote it the same (byte for byte, or a tar archive but for
-  its times; judge revision 21), and lists
-  it in the build's `built_priv`, by its manifest path. Those files, and only
-  those, are judged against that list rather than the tarball: the tarball
-  must not carry them at all, the caps hold for them, and they must not be
-  native code by name or magic, nor executable unless a script
-  (`Compatibility.StaticPriv.check/3`). Every other file must be its tarball
-  entry byte for byte and mode for mode.
-  A missing or nil `built_priv` lists none, as a build from before the list
-  does; anything but a list of plain paths under `priv/` refuses the build
-  before any file is read.
-  A build without priv files fetches nothing. A failed rule, a checksum that
-  is not the registry's, or a release the registry does not list is a
-  refusal: `{:refused, reason}`, logged as a security event with the package,
-  version and, where there is one, the file and both hashes. Hex being
-  unreachable or slow is not news about the build: `{:error, reason}`, so the
-  ingest job runs again.
+  Files the package's own compile wrote (kino's asset archives) are not in the
+  tarball. The worker lists them in `built_priv` only after two traced builds wrote
+  them the same. Only those are judged against that list: absent from the tarball,
+  within the caps, not native code, not executable unless a script. Every other file
+  must match its tarball entry byte for byte and mode for mode. A nil or missing
+  `built_priv` lists none; anything but plain paths under `priv/` refuses the build.
 
-  `opts[:hex_outer_checksum]` and `opts[:hex_tarball]` (each
-  `fn name, version -> ... end`) replace the two Hex reads; by default they
-  are those of `config :portal, :hex_deps` (`Portal.HexDeps`).
+  A failed rule, a checksum that is not the registry's, or an unlisted release is
+  `{:refused, reason}`, logged as a security event. Hex unreachable or slow is
+  `{:error, reason}`, so the ingest job retries.
+
+  `opts[:hex_outer_checksum]` and `opts[:hex_tarball]` replace the two Hex reads.
   """
 
   require Logger
@@ -113,9 +94,7 @@ defmodule Portal.Catalog.ToolchainPriv do
     end
   end
 
-  # Every entry listed under `priv`, and every entry whose path is a priv
-  # file under whichever other key lists it: a client writes a file at its
-  # path, so a `priv/` path under `ebin` lands in priv like any other.
+  # A client writes a file at its path, so a `priv/` path under `ebin` lands in priv too.
   defp priv_entries(%{"status" => "pass", "file_manifest" => %{} = manifest}) do
     for {key, entries} <- manifest,
         is_list(entries),
@@ -129,9 +108,7 @@ defmodule Portal.Catalog.ToolchainPriv do
   defp priv_path?(%{"path" => "priv/" <> _}), do: true
   defp priv_path?(_entry), do: false
 
-  # The job's package and version key the row (`Ingestion`, which has already
-  # checked that the result names the same ones), so they are the release the
-  # files must come from. Nothing here reads the result's own identity.
+  # The job's package and version, never the result's own identity.
   defp release(opts) do
     Compatibility.HexCache.pair(%{"name" => opts.package, "version" => opts.version})
   end
@@ -177,8 +154,7 @@ defmodule Portal.Catalog.ToolchainPriv do
     {:error, {:priv_unchecked, reason}}
   end
 
-  # Step 3. The manifest is the container's, so each entry is checked for
-  # shape before its path or hash names anything on the host.
+  # Step 3. Each entry's shape is checked before it names anything on the host.
   defp read_files(entries, files_dir) do
     if length(entries) > StaticPriv.max_files() do
       StaticPriv.too_many()
@@ -213,12 +189,7 @@ defmodule Portal.Catalog.ToolchainPriv do
 
   defp malformed, do: {:error, "ships a priv manifest entry that names no plain file", []}
 
-  # The priv files the build says the package's own compile wrote, as the
-  # rules take them: their paths below `priv`. A build from a worker before
-  # the list, or with none, says nil or nothing, which is none. The list is
-  # the container's word as much as the manifest is, so every entry must be
-  # a plain path under `priv/` before it names anything; it is checked
-  # before any file is read or Hex is asked.
+  # The list is the container's word, so it is checked before any file is read.
   defp built_priv(%{"built_priv" => nil}), do: {:ok, []}
 
   defp built_priv(%{"built_priv" => built}) when is_list(built) do
@@ -236,18 +207,14 @@ defmodule Portal.Catalog.ToolchainPriv do
   defp built_priv(%{"built_priv" => _malformed}), do: StaticPriv.malformed_built()
   defp built_priv(_build), do: {:ok, []}
 
-  # A relative path of printable segments, none of them `.` or `..`.
   defp plain_path?(path) do
     String.valid?(path) and byte_size(path) <= 1024 and String.printable?(path) and
       not String.contains?(path, ["\\", <<0>>]) and
       Enum.all?(String.split(path, "/"), &(&1 not in ["", ".", ".."]))
   end
 
-  # The run's files dir holds each blob under its SHA-256. A retry after the
-  # blobs were moved into the artifact store reads them there, where `put/2`
-  # verified them; either way the bytes are hashed again below.
-  # A blob in neither is the same retryable error the ingest gives a file it
-  # cannot stage.
+  # A retry after blobs moved into the artifact store reads them there; the bytes
+  # are hashed again either way.
   defp read_blob(files_dir, sha, budget) do
     case read_capped(Path.join(files_dir, sha), budget) do
       :enoent -> read_capped(ArtifactStore.blob_path(sha), budget) |> blob_or_refusal(sha)
@@ -356,7 +323,6 @@ defmodule Portal.Catalog.ToolchainPriv do
 
   defp too_large_tarball, do: {:error, "ships priv files whose Hex tarball is over 8 MiB", []}
 
-  # A Hex read that raises or exits is an answer like any other failure.
   defp call(fun, name, version) do
     fun.(name, version)
   catch

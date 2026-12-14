@@ -17,7 +17,6 @@ defmodule NccAgent.Docker do
   @kill_timeout_ms 60_000
   @images_timeout_ms 60_000
   @rmi_timeout_ms 60_000
-  # What a short command's answer keeps of its output, for error messages.
   @output_bytes 65_536
 
   @doc "Pulls `image_ref`, for at most 30 minutes."
@@ -77,11 +76,7 @@ defmodule NccAgent.Docker do
     :ok
   end
 
-  # The ref every currently present `ncc-*` container was created with:
-  # `docker ps` prints back exactly what `docker run` was given, which for a
-  # registry pull is this same `repo@digest` string. `-a` so one still
-  # starting (`created`) counts too. A docker failure answers no
-  # containers, which prunes nothing extra rather than something in use.
+  # `-a` so a container still starting counts too.
   defp container_images(config) do
     args = ["ps", "-a", "--filter", "name=ncc-", "--format", "{{.Image}}"]
 
@@ -91,10 +86,7 @@ defmodule NccAgent.Docker do
     end
   end
 
-  # Every digest-addressed ref docker currently has for `repo`. An image
-  # kept only by a floating tag (no digest on file) prints `<none>` and is
-  # left alone: it is not one this module ever created, so it is not this
-  # module's to remove.
+  # An image with no digest (`<none>`) was not pulled by us and is left alone.
   defp repo_images(config, repo) do
     args = ["images", "--no-trunc", "--format", "{{.Repository}}@{{.Digest}}", repo]
 
@@ -192,9 +184,7 @@ defmodule NccAgent.Docker do
     end
   end
 
-  # Only the daemon saying the container does not exist counts as gone: a
-  # daemon that is down or hung answers with another error, and the
-  # container may well be running under it.
+  # Only "No such" counts as gone: a down or hung daemon may still run it.
   defp inspect_container(config, name) do
     args = ["container", "inspect", "--format", "{{.State.Status}}", name]
 
@@ -323,7 +313,6 @@ defmodule NccAgent.Docker do
     end
   end
 
-  # A short command with a deadline, keeping the start of its output.
   defp cmd(config, args, timeout_ms) do
     port = open(config, args)
     deadline = System.monotonic_time(:millisecond) + timeout_ms

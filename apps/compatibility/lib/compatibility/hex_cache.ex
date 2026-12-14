@@ -2,57 +2,35 @@ defmodule Compatibility.HexCache do
   @moduledoc """
   The shared Hex tarball cache and its one writer.
 
-  Every build mounts the cache read-only at `/hex-cache`
-  (`Compatibility.Builder.Argv`). The worker seeds a per-run `HEX_HOME` from
-  it, one symlink per cached tarball, and Hex downloads what is missing into
-  that per-run dir (`NccWorker.HexCache`). `result.json` lists those
-  downloads under `hex_cache.misses` and the cached tarballs the run's lock
-  used under `hex_cache.hits`. After the container has exited, the host calls
-  `promote/5` and `touch/3`; nothing else writes the cache.
-
-  Only after the container has exited: everything under the run's work dir
-  is the container's, and these checks hold only while nothing can change
-  it between a check and the read.
-
-  The layout is the one Hex itself uses under `HEX_HOME`:
-  `<root>/packages/hexpm/<name>-<version>.tar`.
+  Every build mounts the cache read-only at `/hex-cache`. The worker seeds a
+  per-run `HEX_HOME` from it and reports downloads as `hex_cache.misses` and
+  used tarballs as `hex_cache.hits` (`NccWorker.HexCache`). After the
+  container has exited, so nothing can change the run's files between a
+  check and the read, the host calls `promote/5` and `touch/3`. Nothing else
+  writes the cache. The layout is Hex's: `<root>/packages/hexpm/<name>-<version>.tar`.
 
   ## What `promote/5` checks
 
-  Once per call, every directory from the trusted work dir (`:trusted`) down
-  to `source_dir` is a real directory by `File.lstat/1`: the container could
-  have made `hex-home`, `packages` or `hexpm` a link to anywhere the host can
-  read. A link there refuses every miss of the call. Then, per miss:
+  Once per call, every directory from the trusted work dir down to
+  `source_dir` must be real by `File.lstat/1`; a link refuses every miss.
+  Then, per miss:
 
-    1. The name and version are Hex's (`pair/1`): a lowercase package name
-       and a version `Version.parse/1` accepts. Every path below is built from
-       those two, never from a path the worker reported.
-    2. The run's file is a regular file with one link and at most
-       `:max_bytes` (16 MiB, hex_core's tarball limit), by `File.lstat/1`.
-    3. Hex publishes an outer checksum for the release (`lookup`, called
-       with the name and version; both hosts read the signed registry). An
-       unknown release is refused; any other lookup failure, a rate limit
-       included, skips this miss and every later one in the call, since that
-       is Hex being unreachable, not the build's fault. Each request of a
-       lookup must answer within `lookup_timeout_ms/0`, a lookup makes at
-       most three and is cut off at three times that, and the budget is
-       checked again once it has answered, so a call overruns its budget by
-       at most `max_overrun_ms/0`.
-    4. The SHA-256 of the bytes read equals that checksum. The checksum the
-       worker reported is never used. Because what is written is exactly the
-       bytes that were hashed, a file swapped after the `lstat` can only ever
-       land the tarball Hex serves for that release.
-    5. `<root>/packages` and `<root>/packages/hexpm` are real directories
-       (created when absent, never followed through a symlink). The bytes go
-       to a fresh temporary file there (`O_EXCL`), mode `0644`, which is then
-       renamed over `<name>-<version>.tar`. A reader sees the old file or the
-       new one, never a partial one. An existing entry is replaced: the run
-       downloaded the tarball because Hex rejected or lacked the cached one.
+    1. Name and version are Hex's (`pair/1`). Every path is built from them,
+       never from a path the worker reported.
+    2. The run's file is regular, has one link, and is at most 16 MiB
+       (hex_core's tarball limit).
+    3. Hex publishes an outer checksum for the release (signed registry). An
+       unknown release is refused; any other lookup failure skips this miss
+       and the rest of the call: Hex being down is not the build's fault. A
+       call overruns its budget by at most `max_overrun_ms/0`.
+    4. The SHA-256 of the bytes read equals that checksum; the worker's
+       checksum is never used. The bytes written are the bytes hashed.
+    5. The bytes go to an `O_EXCL` temp file in real directories, mode
+       `0644`, renamed over the entry. An existing entry is replaced: the run
+       downloaded because Hex rejected or lacked it.
 
-  Seeding from the cache stays safe even without these checks: Hex only uses
-  a cached tarball whose outer checksum matches its signed registry, and
-  re-downloads one that does not. They keep the cache to what Hex serves, so
-  a build cannot fill it with junk or make every later build download again.
+  Seeding is safe even without these checks, since Hex verifies cached
+  tarballs against its registry. They keep junk out of the cache.
   """
 
   require Logger
@@ -60,10 +38,8 @@ defmodule Compatibility.HexCache do
   @max 256
   @budget_ms 60_000
   @lookup_timeout_ms 10_000
-  # The package's registry file, and both of hex.pm's key lists when they
-  # are fetched (`Compatibility.HexRootKeys`).
+  # The registry file plus both hex.pm key lists (`Compatibility.HexRootKeys`).
   @lookup_requests 3
-  # A 16 MiB read, hash and write on a local disk, generously.
   @read_slack_ms 5_000
   @max_bytes 16 * 1024 * 1024
   @name ~r/\A[a-z][a-z0-9_]{0,63}\z/
@@ -312,7 +288,6 @@ defmodule Compatibility.HexCache do
     end
   end
 
-  # The lookup may have taken until past the deadline; then nothing more.
   defp in_time(name, version, ctx) do
     if System.monotonic_time(:millisecond) < ctx.deadline do
       :ok
@@ -325,8 +300,6 @@ defmodule Compatibility.HexCache do
     end
   end
 
-  # Every directory from `trusted` down to `dir`, by lstat. `trusted` itself
-  # is the host's; `dir` must be below it.
   defp real_path_below(trusted, dir) do
     trusted = Path.expand(trusted)
     dir = Path.expand(dir)
@@ -379,15 +352,8 @@ defmodule Compatibility.HexCache do
     end
   end
 
-  # The lookup's HTTP timeouts are per phase (connect, then each receive), so
-  # they bound nothing in total. This does: the lookup runs in a process of
-  # its own, killed at `timeout_ms`, and a raise or exit there is an answer
-  # like any other failure rather than a crash of the caller. The spawned
-  # function catches its own raise/throw/exit before calling `exit/1`: left
-  # uncaught, it still reaches us the same way (the monitor's `:DOWN`), but
-  # it also fires the BEAM's own asynchronous crash-report logging, which
-  # races the synchronous `receive` above and whatever flushes a caller's
-  # `capture_log` around this call.
+  # HTTP timeouts are per phase and bound nothing in total; this does. The
+  # spawned fun catches its own crash so no async crash report is logged.
   defp bounded(fun, timeout_ms) do
     {pid, ref} =
       spawn_monitor(fn ->
@@ -414,16 +380,12 @@ defmodule Compatibility.HexCache do
     end
   end
 
-  # A caught `kind, reason` as an error term: `{:exception, message}` for a
-  # raise, `{kind, reason}` otherwise. Mirrors
-  # `Portal.BuildCache.L2.Client.caught/2`.
   defp caught(:error, reason),
     do: {:exception, Exception.message(Exception.normalize(:error, reason, []))}
 
   defp caught(kind, reason), do: {kind, reason}
 
-  # The size was checked by `lstat`; reading one byte more than the cap
-  # catches a file that grew since.
+  # One byte over the cap catches a file that grew since the lstat.
   # `source` is the run's own scratch dir joined with a validated tarball name.
   # sobelow_skip ["Traversal.FileModule"]
   defp read(source, max_bytes) do
@@ -481,8 +443,6 @@ defmodule Compatibility.HexCache do
     end)
   end
 
-  # A missing dir is created; one another promotion created meanwhile must
-  # still be real.
   # sobelow_skip ["Traversal.FileModule"]
   defp ensure_dir(dir) do
     case lstat(dir) do

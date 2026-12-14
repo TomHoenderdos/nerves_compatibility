@@ -1,96 +1,46 @@
 defmodule Portal.Precompiled.PureElixirWithdrawal do
   @moduledoc """
   Counts, then withdraws, the `pure_elixir` publications of full runs that
-  the compile-time trace has since refused (precompiled portability spec,
-  section 7 and open question 3: "count first, act second"). Nothing runs
-  this on its own: no job and no schedule calls it. The operator counts,
-  reads the list, and acts.
+  the compile-time trace has since refused ("count first, act second").
+  Nothing runs it on its own: the operator counts, reads the list, and acts.
 
   ## What is withdrawn
 
-  A version of a package is a candidate when its toolchain build on the full
-  run's toolchain (`"1.20/29"`), at any `Portal.Toolchains`
-  `builder_version` (option `builder_version:`, below) and in the `:with`
-  variant (the one a full run's optional-dependency pass matches), is
-  unrevoked, traced
-  (`compile_observations` set) and `skipped` for an R1 or R2 reason
-  (`Compatibility.Portability.withdrawing_prefixes/0`): a host read, a host read in `mix.exs`, a write
-  outside `ebin`, a tracing or system flag, an Elixir patch dependence, or a
-  baked build path. Those say the package's own compile observed the host
-  (or read the Elixir version in a way that differs between patches).
-  Only a row judged at `Compatibility.Portability.withdrawal_judge_revision/0`
-  or later counts: an older judge refused compile-time env reads the current
-  one records as inputs, so its refusal waits for the row's rebuild
-  (`Portal.Catalog`'s `@judge_reopen` reopens it).
+  A package version is a candidate when its toolchain build on the full
+  run's toolchain (`"1.20/29"`), `:with` variant, default config variant, is
+  unrevoked, traced, judged at `Compatibility.Portability.withdrawal_judge_revision/0`
+  or later, and `skipped` for a reason in
+  `Compatibility.Portability.withdrawing_prefixes/0`: the package's own
+  compile observed the host. Closure taint, native calls, rebar3 rules and
+  "could not be judged" never withdraw; `held/1` lists those for a hand check.
 
-  R3 closure taint (`closure dependency observed the host: `), a call into a
-  natively built dependency, the rebar3 rules, "portability could not be
-  judged" and rule 1's reasons never withdraw: they speak of a dependency, of
-  the trace's own coverage or of what P0 already judged, not of the
-  package's own compile. `held/1` lists the trace refusals left alone, for a hand check.
+  Withdrawing sets `unpublished_at` on every `pure_elixir` result of the
+  version that still has files: every run's (or an older one would move up
+  into the manifest) and every carried copy. Firmware results are never
+  touched. One `UPDATE` per version re-checks the refusal, so a version is
+  withdrawn whole or not at all.
 
-  Withdrawing a version sets `unpublished_at` on **every** `pure_elixir`
-  system result of it that still has files: the newest run's, every older
-  run's (or it would move up into the manifest) and every carried copy
-  (`carried_from_run_id`), which the one withheld predicate in
-  `Portal.Catalog` then hides everywhere. Firmware results of the same runs
-  are never touched. One `UPDATE` per version, which re-checks the refusal
-  as it runs, so a version is withdrawn whole or not at all.
+  Only results built without the trace are withdrawn: a traced full run
+  published only because its own traced compile passed. So acting needs a
+  `before:` cutoff, applied to the building run's `inserted_at`. Choose it
+  only after every untraced build is ingested: wait until no
+  `Portal.Builders.Lease` with the old `image_digest` is queued or running
+  and no `Portal.Workers.Build` job from before the deploy is left.
 
-  Only results built without the trace are withdrawn: acting takes a
-  `before:` cutoff and touches a result only when the run that built it (for
-  a carried copy, the run it was carried from) was inserted before it. A
-  full run built on a traced worker image published its `pure_elixir` files
-  only because its own traced compile passed, a verdict the portal does not
-  store, so the toolchain build's refusal is not evidence against it.
-
-  Choose `before:` only once every build made on the untraced image has been
-  ingested, and take a time after the last of them: a build host's job that
-  started before the deploy, and above all a remote builder's lease queued
-  before it (it names the old image digest, and a builder may run it well
-  after the deploy) still publish untraced results that are inserted after
-  the deploy time. Wait until no `Portal.Builders.Lease` with the old
-  `image_digest` is queued or running and no `Portal.Workers.Build` job from
-  before the deploy is left; a cutoff earlier than the last such run leaves
-  those untraced publications in place.
-
-  ## Builder versions
-
-  Every call reaches every `builder_version` by default (`:all`): a bump
-  freezes the toolchain builds of the older versions, and the full runs they
-  speak for stay served, so their refusals must still withdraw. A version
-  refused at more than one builder version is one candidate, its newest
-  refusing build's. Give `builder_version:` a positive integer or a list of
-  them to count and withdraw by those versions' builds alone.
+  Every `builder_version` is reached by default (`:all`): a bump freezes
+  older toolchain builds, but the full runs they speak for stay served.
+  `builder_version:` narrows it. Pinned builds are never candidates: the
+  trace judged each at its own compile.
 
   ## Safety
 
-    * `withdraw/1` counts unless given `dry_run: false`, and acting without
-      `before:` returns `{:error, :before_required}` and writes nothing;
+    * `withdraw/1` counts unless given `dry_run: false`; acting without
+      `before:` returns `{:error, :before_required}`;
     * one call withdraws at most `limit:` versions (default 50);
-    * it is idempotent: a withdrawn row is no longer a candidate, and rows
-      already withdrawn some other way keep their own `unpublished_at`;
-    * every row one call withdraws carries the same `unpublished_at`
-      (`withdrawn_at` in the result, listed by `withdrawals/0`), and
-      `undo/1` sets the `pure_elixir` rows with that timestamp back to
-      `nil`. The match is by timestamp and a nil `unpublished_reason`
-      (what this module writes): a `pure_elixir` result withdrawn through
-      `SystemResult`'s `:withdraw_publication` action in the very same
-      microsecond would be listed and put back with it, but never one
+    * it is idempotent, and rows withdrawn another way keep theirs;
+    * one call writes one `unpublished_at` with a nil `unpublished_reason`;
+      `undo/1` puts back rows by that timestamp, never one
       `Portal.Precompiled.ToolchainRevocation` revoked.
-
-  Run it only once both hosts run a release with `unpublished_at`: an older
-  release's partial-run ingest copies a carried result without it (a
-  later call withdraws such a copy too).
-
-  ## Pinned builds
-
-  A pinned build (`Portal.Catalog.PinnedBuild`) is never a candidate: it is
-  a toolchain build of one closure, judged by the trace at its own compile,
-  so it is never a result "built without the trace", which is all this
-  withdraws. A pinned build the trace refused is skipped and serves nothing;
-  `Portal.Precompiled.ToolchainRevocation` and `Portal.Catalog.revoke_run/1`
-  withdraw one that passed.
 
   ## Operator commands (web host)
 
@@ -101,11 +51,8 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
       bin/portal rpc 'Portal.Precompiled.PureElixirWithdrawal.withdrawals() |> IO.inspect(limit: :infinity)'
       bin/portal rpc 'Portal.Precompiled.PureElixirWithdrawal.undo(~U[2026-11-07 12:00:00.000000Z]) |> IO.inspect()'
 
-  The first lists every candidate with each result's `built_at`, so the
-  split at the cutoff shows; the third lists what that cutoff would
-  withdraw. `~U[2026-11-08 09:00:00Z]` stands for the cutoff chosen as
-  above.
-  Repeat the fourth until it returns `{:withdrawn, 0, []}`.
+  The timestamps stand for the chosen cutoff. Repeat the fourth until it
+  returns `{:withdrawn, 0, []}`.
   """
 
   require Logger
@@ -116,15 +63,9 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   @toolchain "1.20/29"
   @default_limit 50
 
-  # `$1` toolchain, `$2` the builder versions (null: every one), `$3` the prefixes, `$4` the
-  # package name and `$5` the version (nulls: every version), `$6` the
-  # cutoff (null: none). The judge revision is a literal, the same in every
-  # statement. `t` is a default config variant build: a named
-  # variant's verdict says nothing about the default's result. `s` is any
-  # pure_elixir result of a run of the version, carried copies included,
-  # that still has files and is not withdrawn; `b` is the run it was
-  # carried from, so `coalesce(b, r)` is the run that built it, which the
-  # cutoff applies to.
+  # `$1` toolchain, `$2` builder versions, `$3` prefixes, `$4`/`$5` package and
+  # version, `$6` cutoff; NULL means every one. Only the default config
+  # variant: a named variant's verdict says nothing about the default's result.
   @rows """
   FROM catalog_toolchain_builds t
   JOIN catalog_packages p ON p.id = t.package_id
@@ -302,8 +243,6 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
   defp cutoff(other),
     do: raise(ArgumentError, "before: must be a DateTime, got: #{inspect(other)}")
 
-  # A version refused at more than one builder version is one candidate,
-  # its newest refusing build's: each lists the same results.
   defp select(toolchain, versions, prefixes, before) do
     %{rows: rows} =
       Repo.query!(@candidates_sql, [toolchain, versions, prefixes, nil, nil, before])
@@ -321,9 +260,6 @@ defmodule Portal.Precompiled.PureElixirWithdrawal do
     end)
   end
 
-  # One statement per version, so each is withdrawn whole or not at all and
-  # the refusal and the cutoff are re-checked as it runs; one
-  # `unpublished_at` per call.
   defp act(found, toolchain, versions, before) do
     at = NaiveDateTime.utc_now()
     params = [toolchain, versions, Portability.withdrawing_prefixes()]

@@ -1,19 +1,14 @@
 defmodule Portal.Admin do
   @moduledoc """
-  Operations available to an admin from `/admin`, kept out of the controller so
-  they can be tested without a connection.
+  Operations an admin runs from `/admin`, kept out of the controllers so they
+  can be tested without a connection.
 
-  Everything here assumes the caller has already been through
-  `PortalWeb.Plugs.RequireAdmin`. Nothing in this module re-checks that, so do
-  not call it from a route that is not admin-gated.
+  Callers must already have passed `PortalWeb.Plugs.RequireAdmin`; nothing here
+  re-checks it, so never call it from a route that is not admin-gated.
 
-  ## Why it talks to Oban directly
-
-  Queue position is not a property of a `ScanRequest` -- it lives on the
-  `Oban.Job` the request produced, and only while that job is still waiting.
-  Mirroring it onto the request row would give us two copies that drift the
-  moment Oban starts the job, so the job row stays the single source of truth
-  and this module reads it.
+  Queue position lives on the waiting `Oban.Job`, not on the `ScanRequest`.
+  This module reads the job row directly instead of mirroring it, so there is
+  no second copy to drift.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -29,20 +24,16 @@ defmodule Portal.Admin do
   @build_workers ~w(Portal.Workers.Build Portal.Workers.RemoteBuild)
   @update_check_worker "Portal.Workers.UpdateCheck"
 
-  # States in which a priority change still means something. An `executing` job
-  # has already been handed to a worker and Oban will never look at its priority
-  # again, so silently "succeeding" on one would be a lie told to somebody
-  # watching the queue not move.
+  # Oban never reads an `executing` job's priority again, so changing it would
+  # be a false success.
   @adjustable_states ~w(available scheduled retryable)
 
   # Oban's range. 0 runs first.
   @min_priority 0
   @max_priority 9
 
-  # Permissive on purpose. The authority on whether a package exists is hex.pm,
-  # which the enqueue path already asks and which already closes the request out
-  # as rejected when the answer is no. This only stops a stray paste -- a URL, a
-  # sentence, an empty box -- from becoming a request row and an HTTP call.
+  # Permissive on purpose: hex.pm decides whether a package exists. This only
+  # stops a stray paste from becoming a request row and an HTTP call.
   @package_name ~r/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,63}\z/
 
   @typedoc "A package name as typed into the admin form."
@@ -78,8 +69,7 @@ defmodule Portal.Admin do
 
       true ->
         case {force, ScanRequests.open_request_for_package(name)} do
-          # A request already on its way. Forcing is the caller saying they know
-          # and want another build anyway, which the enqueue path honours.
+          # With `force`, the admin wants another build anyway.
           {false, %ScanRequest{status: status} = request} when status in [:accepted, :queued] ->
             {:error, {:already_open, request}}
 
@@ -107,9 +97,7 @@ defmodule Portal.Admin do
   """
   @spec reprioritise(String.t(), :up | :down) :: {:ok, non_neg_integer()} | {:error, term()}
   def reprioritise(scan_request_id, direction) when direction in [:up, :down] do
-    # Lower number, sooner. "Up the queue" is therefore priority - 1, which is
-    # backwards from how the number reads and is exactly why it is named once
-    # here instead of at each call site.
+    # Lower number runs sooner, so "up" is priority - 1.
     delta = if direction == :up, do: -1, else: 1
 
     case build_job(scan_request_id) do
@@ -160,22 +148,10 @@ defmodule Portal.Admin do
   @spec bulk_move_down(Ash.Query.t(), keyword()) :: {:ok, bulk_result()}
   def bulk_move_down(query, _opts), do: each_request(query, &reprioritise(&1.id, :down))
 
-  # Oldest first, the order the page lists them in, so a bulk action does
-  # what the same clicks row by row would have done. Only `id` is read off
-  # each row -- every `fun` above takes nothing else off the request it is
-  # given -- so a bulk action over hundreds of rows does not pull their
-  # `error_log` along for nothing.
-  #
-  # A row that raises, exits or throws is reported as `{id, :error}` rather
-  # than losing the count of everything before it: without the rescue/catch
-  # in `call_one/2`, one bad row would propagate out of `Enum.reduce/3` and
-  # the caller (Cinder's bulk action executor, or the async task
-  # `PortalWeb.Admin.QueueLive` runs this under) would turn the whole bulk
-  # action into one opaque failure instead of reporting the rows that did go
-  # through. `catch` matters as much as `rescue` here: a GenServer timeout
-  # or a stray `exit` inside a row's own call is not a raised exception, and
-  # without it such a row would kill the task running the whole batch,
-  # leaving the admin's "Working on N requests..." flash standing forever.
+  # Oldest first, as the page lists them, so a bulk action equals the same
+  # clicks row by row. Only `id` is selected, so `error_log` is not loaded.
+  # A row that raises, exits or throws counts as `{id, :error}`: otherwise it
+  # would kill the task running the batch and lose the other rows' results.
   defp each_request(query, fun) do
     query
     |> Ash.Query.select([:id])
@@ -202,11 +178,6 @@ defmodule Portal.Admin do
       {:error, :error}
   end
 
-  # Cinder's own rescue, around the whole bulk click, used to log "Bulk
-  # action failed: ..."; that line disappeared once each row got its own
-  # rescue here instead, so it is replaced with one that also carries the
-  # id of the row that failed -- the one thing a bulk run over hundreds of
-  # rows needs to find which one.
   defp log_row_failure(request_id, kind, reason, stacktrace) do
     Logger.error(
       "Bulk action failed for request #{request_id}: " <>
@@ -237,8 +208,7 @@ defmodule Portal.Admin do
       }
     )
     |> Repo.all()
-    # Ascending id then `Map.put` leaves the newest job per request standing,
-    # which is the one a rebuild just inserted rather than the one it replaced.
+    # Ascending id, so the newest job per request (a rebuild's) wins.
     |> Enum.reduce(%{}, fn row, acc ->
       Map.put(acc, row.request_id, Map.put(row, :adjustable?, row.state in @adjustable_states))
     end)
@@ -273,9 +243,7 @@ defmodule Portal.Admin do
          :ok <- not_self(user, actor),
          {:ok, updated, temp} <- Portal.Accounts.set_temporary_password(user) do
       Logger.warning("Temporary password set for #{updated.username} by #{actor.username}")
-      # `set_temporary_password/1` has already signed out every session
-      # they hold (`sessions_valid_after`); this makes their open LiveViews
-      # reconnect now and meet that, rather than at their next mount.
+      # Sessions are already signed out; this makes open LiveViews reconnect now.
       Portal.Accounts.disconnect_live_sockets(updated.id)
       {:ok, updated, temp}
     end
@@ -384,10 +352,8 @@ defmodule Portal.Admin do
       with {:ok, %Portal.Accounts.User{} = user} <- fetch_user(user_id),
            :ok <- revocable(user, actor, admin_ids),
            {:ok, demoted} <- set_admin_flag(user, false, actor),
-           # Every session the demoted admin holds is signed out, not just
-           # their admin access: a revoke is how an admin is removed in a
-           # hurry, and their passkey-opened sessions are what to end. In the
-           # transaction, so a demotion never commits without it.
+           # A revoke removes an admin in a hurry, so every session ends too.
+           # In the transaction, so a demotion never commits without it.
            {:ok, revoked} <- Portal.Accounts.revoke_sessions(demoted) do
         revoked
       else
@@ -397,8 +363,7 @@ defmodule Portal.Admin do
     |> tap(&disconnect_after_commit/1)
   end
 
-  # After the transaction, not inside it: the disconnected socket reconnects
-  # at once, and a reconnect that read the row before the commit would still
+  # After the commit: a reconnect that read the row before it would still
   # find an admin and be let back in.
   defp disconnect_after_commit({:ok, %Portal.Accounts.User{id: id}}),
     do: Portal.Accounts.disconnect_live_sockets(id)
@@ -541,8 +506,7 @@ defmodule Portal.Admin do
           "by #{actor.username}"
       )
 
-      # A lease that was still queued may hold files a reaped attempt
-      # uploaded; nothing will read them now.
+      # A reaped attempt may have uploaded files; nothing will read them now.
       Portal.Builders.Upload.cleanup(lease.id)
       {:ok, job}
     end
@@ -782,9 +746,7 @@ defmodule Portal.Admin do
     |> Repo.one()
   end
 
-  # The most recent run that actually recorded numbers. A run that was skipped
-  # because the check is switched off completes just like any other and would
-  # otherwise present itself as the last result, showing nothing.
+  # A run skipped because the check is off records no numbers; ignore it.
   defp last_update_check_run do
     from(j in Oban.Job,
       where: j.worker == @update_check_worker,

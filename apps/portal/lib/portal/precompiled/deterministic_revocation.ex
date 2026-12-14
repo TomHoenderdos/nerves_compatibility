@@ -1,32 +1,23 @@
 defmodule Portal.Precompiled.DeterministicRevocation do
   @moduledoc """
   Revokes published deterministic siblings (`Portal.Catalog.DeterministicBuild`)
-  alone, leaving their toolchain builds served. Every lever that withdraws a
-  toolchain build (`Portal.Precompiled.ToolchainRevocation`,
-  `Portal.Precompiled.Withheld`, `Portal.Catalog.mark_withheld_revoked/2`, a
-  named config variant whose default is not served) withdraws its sibling
-  with it, because a sibling is served only beside its served toolchain
-  build (`Portal.Deterministic`), and the `deterministic_builds_enabled`
-  setting takes every one of them out at once. This is the lever for a
-  sibling found unsafe on its own: a change to what the option does that the
-  checks did not catch, or a refinement of them rolled back. Nothing runs it
-  on its own.
+  alone, leaving their toolchain builds served. Operator-run only.
 
-  It reaches a pinned build's sibling (`Portal.Catalog.PinnedBuild`) the same
-  way, listed with the variant `"pinned"`, and a firmware target's
-  (`NccWorker.FirmwareDeterministic`, owned by its system result), listed
-  with the variant `"firmware"` and its system as the toolchain.
+  Every lever that withdraws a toolchain build also withdraws its sibling (a
+  sibling is served only beside its served build, `Portal.Deterministic`), and
+  `deterministic_builds_enabled` turns all of them off. This lever is for a
+  sibling found unsafe on its own. It also reaches pinned builds' siblings
+  (variant `"pinned"`) and firmware targets' (variant `"firmware"`, the system
+  as toolchain).
 
-  A revoked sibling gets `revoked_at` and `revoked_reason`: it is not served
-  (manifests, `files/{sha256}`), and its package's fingerprint changes so the
-  next signed batch drops it. A rebuild writes a new sibling row (the ingest
-  replaces a toolchain build's sibling with the run's own), so a revocation
-  holds until the toolchain build is rebuilt; `undo/1` puts a call back.
+  A revoked sibling gets `revoked_at`/`revoked_reason`, is not served, and its
+  package's fingerprint changes so the next signed batch drops it. A rebuild
+  writes a new sibling, so a revocation holds until then; `undo/1` reverts a
+  call.
 
-  `revoke/1` takes a filter: `package:` (name), `version:`, `judge_revision:`
-  (revision `n` or later), or `everything: true`. Only passing, unrevoked
-  siblings are candidates. It only lists unless given `dry_run: false`, and
-  never acts without a filter.
+  `revoke/1` filters by `package:`, `version:`, `judge_revision:` (`n` or
+  later) or `everything: true`, over passing, unrevoked siblings. It only
+  lists unless given `dry_run: false`, and never acts without a filter.
   """
 
   import Ecto.Query
@@ -136,9 +127,6 @@ defmodule Portal.Precompiled.DeterministicRevocation do
   end
 
   defp candidates(opts) do
-    # A sibling belongs to a toolchain build, a pinned build
-    # (`Portal.Catalog.PinnedBuild`, listed as the variant "pinned") or a
-    # firmware target's system result (the variant "firmware").
     from(d in "catalog_deterministic_builds",
       left_join: t in "catalog_toolchain_builds",
       on: t.id == d.toolchain_build_id,

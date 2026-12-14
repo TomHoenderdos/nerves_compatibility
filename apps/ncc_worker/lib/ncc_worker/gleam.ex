@@ -2,22 +2,13 @@ defmodule NccWorker.Gleam do
   @moduledoc """
   The Gleam packages of a toolchain run's closure, which Mix cannot build.
 
-  A Gleam release on Hex carries its `gleam.toml` and the Erlang it
-  generated, but no file Mix picks a build tool by (`mix.exs`, `rebar`,
-  `rebar.config`, `rebar.config.script`, `rebar.lock`, `Makefile`,
-  `Makefile.win`), and Hex locks it with no manager Mix has (`[:gleam]`,
-  or `[]` for some). Mix's `deps.compile` then stops with `Could not compile
-  :<app>, no "mix.exs", "rebar.config" or "Makefile"`, as it does in a
-  user's own project unless that project gives the dependency a `:manager`
-  (which a precompiled client takes as a miss) or builds it with
-  `mix_gleam`. Such a closure is not a Mix build, so it is skipped with the
-  full run's reason for a Gleam package, never compiled and never a failure.
+  A Gleam release on Hex has generated Erlang but no build file Mix knows, and its lock
+  entry names no Mix manager, so `deps.compile` fails on it as in a user's project. Such
+  a closure is skipped with the full run's Gleam reason: never compiled, never a failure.
 
-  A locked dependency is a Gleam one when its lock entry names none of
-  `:mix`, `:rebar3` and `:make`, none of those build files is in its
-  `deps/` dir, and its entry names `:gleam` or its dir holds `gleam.toml`.
-  One Mix can build (a manager it has, or a build file) is compiled as any
-  other.
+  A dependency is Gleam when its lock entry names none of `:mix`, `:rebar3` and `:make`,
+  its `deps/` dir has none of `@build_files`, and the entry names `:gleam` or the dir
+  holds `gleam.toml`. One Mix can build is compiled as any other.
   """
 
   alias NccWorker.DepsLock

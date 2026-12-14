@@ -6,36 +6,21 @@ defmodule NccAgent.Job do
   happened.
 
   The scratch dir is `<data>/scratch/<safe run_id>/` with the container's
-  `work`, `out`, `files`, `tmp` and `cache` binds. Everything the agent
-  writes itself (`runner.log`, upload batches, `logs.tar.gz`) stays outside
-  those binds, and everything it reads back from them must be a regular
-  file: the agent runs as root and the container could leave symlinks.
+  binds. What the agent writes itself (`runner.log`, upload batches,
+  `logs.tar.gz`) stays outside them, and everything read back from them must
+  be a regular file: the agent runs as root and the container could leave
+  symlinks.
 
-  The container gets `claim["input"]` as its `NCC_INPUT` unchanged: it is
-  `Portal.Builder.worker_input/1`, what a local build gets. The worker lays
-  out its own per-run Nerves cache farm over the read-only `/nerves-cache`
-  (`NccWorker.NervesCache`); the agent only keeps the cache dir real
-  (`NccAgent.NervesCache.prepare_cache/1`). After a `done` completion the
-  portal's answer names the cache misses worth warming (`warm`), and
-  `NccAgent.NervesCache.warm/4` runs them. Before that, the Hex tarballs the
-  run downloaded into its own `HEX_HOME` are promoted into the slot's
-  read-only Hex cache once Hex.pm vouches for them (`NccAgent.HexCache.promote/3`).
+  The container gets `claim["input"]` unchanged as `NCC_INPUT`, as a local
+  build would. After a `done` completion, the run's Hex downloads are
+  promoted (`NccAgent.HexCache.promote/3`) and the Nerves cache pairs the
+  portal names are warmed (`NccAgent.NervesCache.warm/4`).
 
-  Once the run's image is confirmed present or freshly pulled,
-  `Docker.prune_old_images/2` drops this repository's other local digests
-  (an `images.json` entry from before) so a builder does not fill its disk
-  with them, as an un-pruned one once did on the ops-deployed host side
-  (`ops/builder-deploy.sh`'s `builder_prune_old_images`). It never touches
-  an image a running container still uses, never another repository, and
-  a failure is logged, never the job's.
-
-  A runner-side failure (a timeout, a failed pull, a crash, an upload of
-  the run's files that still fails after its retries) completes the lease
-  with exit code `20`, which the portal retries.
-
-  `complete` carries `result.json`, `logs.tar.gz` (left out over 48 MiB)
-  and the last 1 MiB of `runner.log`, which keeps the request within the
-  portal's multipart limit however much the build printed.
+  A runner-side failure (timeout, failed pull, crash, an upload that still
+  fails after retries) completes the lease with exit code `20`, which the
+  portal retries. `complete` carries `result.json`, `logs.tar.gz` (left out
+  over its cap) and the tail of `runner.log`, to stay within the portal's
+  multipart limit.
   """
 
   require Logger
@@ -69,8 +54,6 @@ defmodule NccAgent.Job do
     "rejected" => :rejected
   }
   @complete_attempts 3
-  # Each request of the upload (files/missing, every batch) gets this many
-  # tries on a 5xx or a transport error.
   @upload_attempts 3
   @default_retry_ms 5_000
 
@@ -103,7 +86,6 @@ defmodule NccAgent.Job do
     lease_id = claim["lease_id"]
     dirs = dirs(scratch)
     runner_log = Path.join(scratch, "runner.log")
-    # A leftover of an earlier attempt that died without its cleanup.
     File.rm_rf(scratch)
 
     {:ok, hb} = Heartbeat.start_link(%{req: req, lease_id: lease_id, log_path: runner_log})
@@ -111,8 +93,7 @@ defmodule NccAgent.Job do
     try do
       exit_code = build(req, claim, config, dirs, runner_log, hb)
 
-      # Nothing the container wrote is read while it may still be running:
-      # it could swap a file for a symlink between an lstat and the read.
+      # A running container could swap a file for a symlink between lstat and read.
       if Docker.gone?(config, Argv.container_name(claim["run_id"])) do
         finish(req, claim, config, scratch, dirs, exit_code, hb)
       else
@@ -241,9 +222,6 @@ defmodule NccAgent.Job do
     end
   end
 
-  # The L2 build cache the portal offers this image, fetched before the
-  # container starts and mounted read-only; best effort, its one line goes to
-  # runner.log. Any failure builds without it.
   # sobelow_skip ["Traversal.FileModule"]
   defp build_cache(req, claim, config, runner_log) do
     {dir, line} = BuildCache.prepare(req, claim, config)
@@ -252,14 +230,8 @@ defmodule NccAgent.Job do
     dir
   end
 
-  # Read off the image after it is present, since a lease keeps the image it
-  # was created with and that can predate the seeded HEX_HOME: such a worker
-  # writes /hex-cache itself and keeps the read-write mount
-  # (`Compatibility.Builder.Argv.hex_cache_mode/2`), and `prepare/1`'s scrub
-  # still runs for it. One `docker image inspect` per job, beside the one
-  # `ensure_image/3` makes; a build takes minutes. Docker not answering says
-  # nothing about the image, so it runs no build, least of all on the
-  # read-write mount: the lease completes with 20 and the portal retries.
+  # A lease keeps its image, which may predate the seeded HEX_HOME. If docker
+  # does not answer, run no build (least of all on the rw mount): exit 20.
   defp hex_cache_mode(%{hex_cache_rw: true}, _image), do: {:ok, :rw}
 
   defp hex_cache_mode(config, image) do
@@ -298,26 +270,20 @@ defmodule NccAgent.Job do
         Docker.pull(config, image)
       end
 
-    # Best effort, after the image this job needs is confirmed present:
-    # drops this repository's other local digests (an older images.json
-    # entry) so a builder does not fill its disk with them. Never changes
-    # `result`, so a prune failure never fails the job.
+    # Keeps old digests from filling the disk; never fails the job.
     if result == :ok, do: Docker.prune_old_images(config, image)
 
     result
   end
 
-  # `claim["input"]` is `Portal.Builder.worker_input/1`, written as is.
   # sobelow_skip ["Traversal.FileModule"]
   defp write_input(claim, work_dir) do
     input = Map.get(claim, "input", %{})
     File.write!(Path.join(work_dir, "input.json"), Jason.encode_to_iodata!(input))
   end
 
-  # A passing run whose files did not all reach the portal is not a pass:
-  # `Portal.Catalog.Ingestion` skips an absent blob without a word, so the
-  # run would be published without its precompiled files. Completing with
-  # 20 has the portal retry the lease instead.
+  # Ingestion skips an absent blob silently, so the run would publish without
+  # its files. Exit 20 makes the portal retry.
   defp upload_or_fail(0, req, lease_id, scratch, files_dir, caps) do
     case upload_files(req, lease_id, scratch, files_dir, caps) do
       :ok ->
@@ -382,11 +348,8 @@ defmodule NccAgent.Job do
     end
   end
 
-  # A refusal of the content itself -- an entry that does not hash to its
-  # name, or a batch over the portal's cap -- would be refused again on any
-  # retry or attempt, so it is logged and the run goes on without those
-  # files, as the portal's own size caps would have it. Anything else that
-  # still fails after `with_retry/3` fails the upload.
+  # A content refusal would repeat on any retry, so the run goes on without
+  # those files, as the portal's own caps would have it.
   defp send_batch(req, lease_id, tar, i) do
     case with_retry("batch #{i}", lease_id, fn -> Client.upload(req, lease_id, tar) end) do
       {:ok, _} ->
@@ -425,12 +388,8 @@ defmodule NccAgent.Job do
   # Tests set `config :ncc_agent, retry_ms: 0`.
   defp retry_ms, do: Application.get_env(:ncc_agent, :retry_ms, @default_retry_ms)
 
-  # The regular files named by a sha, in name order, within the claim's
-  # caps: at most `max_files` of them, none over `max_file_bytes` (or over
-  # what fits one batch), and no more than `max_total_bytes` together. The
-  # sizes are the container's doing (a sparse file costs it nothing, and
-  # `:erl_tar` would write it dense), so what is over a cap is left where it
-  # is and logged rather than tarred and sent for the portal to refuse.
+  # A sparse file costs the container nothing but `:erl_tar` writes it
+  # dense, so files over a cap are skipped here rather than sent.
   # sobelow_skip ["Traversal.FileModule"]
   defp list_files(files_dir, caps) do
     max_files = caps["max_files"] || @default_max_files
@@ -469,16 +428,12 @@ defmodule NccAgent.Job do
     end
   end
 
-  # The largest content one batch can carry: the batch cap, rounded down to
-  # whole tar blocks, minus the tar's own header and end-of-archive blocks.
   defp max_entry_bytes(caps) do
     cap = caps["max_batch_bytes"] || @default_max_batch_bytes
     max(div(cap, 512) * 512 - 3 * 512, 0)
   end
 
-  # The portal counts tar bytes (each batch's Content-Length) against
-  # `max_total_bytes`, so the files are measured as tar entries here, plus
-  # one end-of-archive per batch at least.
+  # The portal counts tar bytes against `max_total_bytes`.
   defp within_total(files, max_total) do
     {kept, _total} =
       Enum.reduce_while(files, {[], Tar.end_of_archive_bytes()}, fn {name, path, size},
@@ -499,8 +454,6 @@ defmodule NccAgent.Job do
     Enum.reverse(kept)
   end
 
-  # `{:ok, outcome, warm}`: the portal's verdict on the attempt and, for a
-  # `done` one, the Nerves cache pairs it wants warmed (`[]` otherwise).
   defp complete(req, lease_id, exit_code, scratch) do
     parts = if scratch, do: parts(scratch), else: %{}
     complete_with_retry(req, lease_id, exit_code, parts, 1)
@@ -529,8 +482,6 @@ defmodule NccAgent.Job do
     end
   end
 
-  # A 5xx or a transport error (an exception struct) may pass on a retry;
-  # a lease no longer held or a refused part will not.
   defp retryable?({:http, status, _}), do: status >= 500
   defp retryable?({:http, status}), do: status >= 500
   defp retryable?(%{__exception__: true}), do: true
@@ -548,8 +499,7 @@ defmodule NccAgent.Job do
     }
   end
 
-  # The last `Caps.get(:runner_log_tail_bytes)` of `runner.log`, copied to a file of
-  # its own: the heartbeat still reads the whole log.
+  # A copy: the heartbeat still reads the whole log.
   # sobelow_skip ["Traversal.FileModule"]
   defp runner_log_tail(scratch, runner_log) do
     tail = Path.join(scratch, "runner.tail.log")
@@ -621,11 +571,8 @@ defmodule NccAgent.Job do
     end
   end
 
-  # The logs to pack, in name order, each a regular `.log` file within
-  # `log_bytes`, at most `max_logs` of them and `logs_total_bytes` together,
-  # all measured by lstat before anything is read: a container can leave any
-  # number of logs of any size, and gzip would otherwise read them all to
-  # find out whether the tarball fits.
+  # Measured by lstat before reading: a container can leave any number of
+  # logs of any size.
   defp logs(logs_dir, names) do
     cap = Caps.get(:log_bytes)
     max_logs = Caps.get(:max_logs)
@@ -672,8 +619,6 @@ defmodule NccAgent.Job do
     end
   end
 
-  # A passing run must leave a readable result.json within the cap;
-  # otherwise the run is a runner failure (20), never a pass without one.
   defp check_result(0, out) do
     case result_ok?(Path.join(out, "result.json")) do
       :ok ->
@@ -701,8 +646,7 @@ defmodule NccAgent.Job do
     end
   end
 
-  # The pairs are the portal's choice (`Portal.NervesCache.warm_pairs/2` over
-  # the result.json this run uploaded); the agent only runs them.
+  # The portal chooses the pairs; the agent only runs them.
   defp warm(config, claim, pairs) do
     warmed = NervesCache.warm(config, claim, pairs)
 

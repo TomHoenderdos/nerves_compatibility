@@ -2,23 +2,18 @@ defmodule Portal.Workers.SystemAbiRun do
   @moduledoc """
   Oban worker that reads the ABI of Nerves system releases no build has
   reported: the worker container in `mode: "system_abi"`
-  (`Portal.Builder.build/2`, `NccWorker.SystemAbiRun`) with at most eight
-  `%{"system", "version"}` pairs. After exit 0 the result's `system_abi`
-  list goes to `Portal.Catalog.SystemAbi.observe_all/1`, and the published
-  target builds of those releases get the toolchain and OTP their rows now
-  hold (`Portal.Workers.SystemAbiBackfill.fill_release_facts/1`). It is not
-  a package run and never reaches `Portal.Catalog.Ingestion`.
+  (`NccWorker.SystemAbiRun`) with at most eight `%{"system", "version"}` pairs.
+  After exit 0 the result goes to `Portal.Catalog.SystemAbi.observe_all/1` and
+  `Portal.Workers.SystemAbiBackfill.fill_release_facts/1`. It is not a package
+  run and never reaches `Portal.Catalog.Ingestion`.
 
-  It needs Docker, so it runs on the build nodes: every node that runs
-  `:builds` also runs `:system_abi` with limit 1 (`with_queue/1`). The job
-  reads its own result and removes its own scratch dir, so, unlike a warm, it
-  may run on whichever build node takes it, and the web host's
-  `Portal.Workers.SystemAbiBackfill` and `Portal.Workers.SystemAbiObserve`
-  queue it without picking a node.
+  It needs Docker: every node that runs `:builds` also runs `:system_abi` with
+  limit 1 (`with_queue/1`). It reads and removes its own scratch dir, so any
+  build node may take it.
 
-  Every pair queued (`schedule/2`) gets a `catalog_system_abi_attempts` row:
-  a pair is queued again only a day after its last attempt, and never after
-  an error no retry can fix (`permanent_errors/0`).
+  Every pair queued (`schedule/2`) gets a `catalog_system_abi_attempts` row: a
+  pair is queued again only a day after its last attempt, and never after an
+  error no retry can fix (`permanent_errors/0`).
   """
 
   use Oban.Worker,
@@ -177,8 +172,6 @@ defmodule Portal.Workers.SystemAbiRun do
       end)
   end
 
-  # Names the run's scratch dir and container on this node: the job id, and a
-  # node-unique integer, so two runs never share one.
   defp run(job_id, pairs) do
     run_id = "system_abi-#{job_id}-#{System.unique_integer([:positive])}"
 
@@ -215,8 +208,7 @@ defmodule Portal.Workers.SystemAbiRun do
   defp outcome({:error, :build_memory_limit_missing}, _pairs), do: {:snooze, 900}
   defp outcome({:error, reason}, _pairs), do: {:error, reason}
 
-  # Upserted rather than updated: a run queued with `enqueue/1` alone has no
-  # attempt row yet, and its permanent error must still be kept.
+  # Upsert: a run queued with `enqueue/1` alone has no attempt row yet.
   defp record_errors(entries) do
     now = DateTime.utc_now()
 
@@ -250,6 +242,5 @@ defmodule Portal.Workers.SystemAbiRun do
 
   defp describe(pairs), do: Enum.map_join(pairs, ", ", &"#{&1["system"]} #{&1["version"]}")
 
-  # Builder module is injectable for tests via `config :portal, :build_runner`.
   defp builder, do: Application.get_env(:portal, :build_runner, Builder)
 end

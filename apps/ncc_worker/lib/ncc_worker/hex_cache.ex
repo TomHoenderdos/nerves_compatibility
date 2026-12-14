@@ -1,41 +1,21 @@
 defmodule NccWorker.HexCache do
   @moduledoc """
-  Where Hex reads and writes in this container, and what a run tells the host
-  about the tarballs it fetched.
+  Where Hex reads and writes in this container, and what a run tells the host about the
+  tarballs it fetched.
 
-  Hex keeps everything under `HEX_HOME` (`Hex.State`'s `cache_home` and
-  `config_home` both resolve to it when it is set):
+  The host mounts the shared cache read-only at `/hex-cache`. A build (`prepare/1`,
+  mode `:seeded`) gets its own `HEX_HOME` at `/work/hex-home`: a `packages/hexpm/` with
+  one symlink per cached tarball. Hex checks a cached tarball's outer checksum, removes
+  a rejected one's link (never the shared file), and writes downloads into the run dir.
 
-    * `packages/hexpm/<name>-<version>.tar`, the tarball cache. Hex uses a
-      cached tarball only when its outer checksum matches the registry's,
-      removes one that does not, and downloads a missing one to
-      `<tarball>.<16 hex>` before renaming it into place.
-    * `cache.bin` (`cache.ets` before Hex 2.6), the registry cache. It is a
-      dump of what Hex fetched, behind nothing stronger than a CRC32: Hex
-      verifies the signed registry when it downloads it, never when it reads
-      this file back, and a cached entry is kept for as long as the server
-      answers 304 to its etag.
-    * `hex.config`, read at start. It can name a mirror or turn registry
-      verification off (`unsafe_registry`).
+  The registry cache (`cache.bin`) and `hex.config` are never seeded: Hex trusts both
+  unchecked (the registry cache is behind only a CRC32; `hex.config` can name a mirror
+  or set `unsafe_registry`), so every run fetches the signed registry.
 
-  The host mounts the shared cache read-only at `/hex-cache`, which is also
-  the container's `HEX_HOME`. A build (`prepare/1`, mode `:seeded`) gets its
-  own `HEX_HOME` at `/work/hex-home` instead: a real `packages/hexpm/` with
-  one symlink per cached tarball and nothing else. Hex then resolves cached
-  tarballs through their links, writes its registry cache and every download
-  into the run dir, and removes a rejected tarball's link, never the shared
-  file. Neither the registry cache nor `hex.config` is seeded, because Hex
-  would trust both unchecked; every run fetches the signed registry instead.
-
-  The downloads, the regular files left in that dir, are the run's misses
-  (`report/2`). The host promotes them into the shared cache only after
-  checking each against Hex.pm itself (`Compatibility.HexCache`); nothing a
-  build reports is trusted. `NCC_HEX_CACHE_RW=1`, set by the host for the
-  one-release rollback with a read-write mount, keeps `/hex-cache` as
-  `HEX_HOME` (`:direct`), as builds did before.
-
-  `NccWorker.HexHome` then gives each build target its own `HEX_HOME` under
-  the project, seeded from whatever `HEX_HOME` this module exported.
+  The regular files left in the run dir are its misses (`report/2`). The host promotes
+  them only after checking each against Hex.pm (`Compatibility.HexCache`); nothing a
+  build reports is trusted. `NCC_HEX_CACHE_RW=1` is the rollback to `/hex-cache` as
+  `HEX_HOME` (`:direct`). `NccWorker.HexHome` then gives each target its own `HEX_HOME`.
   """
 
   alias NccWorker.DepsLock
@@ -82,8 +62,7 @@ defmodule NccWorker.HexCache do
 
   defp packages_dir(layout), do: Path.join([layout.home, "packages", "hexpm"])
 
-  # `source` is the read-only mounted cache, `dest` a directory under the
-  # run's own /work.
+  # `source` is the read-only mounted cache, `dest` is under the run's own /work.
   # sobelow_skip ["Traversal.FileModule"]
   defp seed(source, dest) do
     with :ok <- File.mkdir_p(dest),
@@ -182,8 +161,7 @@ defmodule NccWorker.HexCache do
 
   defp sha256(bytes), do: :sha256 |> :crypto.hash(bytes) |> Base.encode16(case: :lower)
 
-  # The tarball names in the run's dir, split into regular files (downloaded
-  # in this run) and links (seeded and left alone).
+  # Regular files were downloaded in this run; links were seeded.
   # sobelow_skip ["Traversal.FileModule"]
   defp entries(dir) do
     case list_tarballs(dir) do

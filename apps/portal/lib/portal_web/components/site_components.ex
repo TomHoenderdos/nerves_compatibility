@@ -1,16 +1,11 @@
 defmodule PortalWeb.SiteComponents do
   @moduledoc """
-  Shared pieces every target grid and ledger table on the public pages is
-  built from: the grid header, the target grid (squares on wide screens, a
-  status bar when stacked), the legend, status/verdict pills, the kind tag,
-  the board pass-rate card and the copy-command box, plus the rule that
-  marks a line in a `--night` log panel. `docs/DESIGN_SYSTEM.md` section 6
-  and the CSS in `apps/portal/assets/css/site.css` (`.n-mk*`, `.n-grid*`,
-  `.n-bar`, `.n-seg*`, `.n-legend*`, `.n-tip*`, `.n-pill*`, `.n-board*`,
-  `.n-log*`, `.n-cmd*`) are its visual half. Not imported into
-  `PortalWeb.html_helpers/0`: pages that use it
-  `alias PortalWeb.SiteComponents` or `import` it directly, the way
-  `PortalWeb.SiteHeader` and `PortalWeb.SiteFooter` are kept out too.
+  Shared pieces of the public target grids and ledger tables: grid header,
+  target grid, legend, status/verdict pills, kind tag, board pass-rate card,
+  copy-command box, and the rule that marks a line in a log panel. The visual
+  half is `docs/DESIGN_SYSTEM.md` section 6 and `site.css`.
+
+  Not imported into `PortalWeb.html_helpers/0`; pages alias or import it.
   """
 
   use Phoenix.Component
@@ -350,7 +345,6 @@ defmodule PortalWeb.SiteComponents do
     """
   end
 
-  # Status mark / pill glyph, shared by `target_grid/1` and `status_pill/1`.
   defp mark_glyph(:pass), do: "✓"
   defp mark_glyph(:fail), do: "✕"
   defp mark_glyph(:error), do: "!"
@@ -393,9 +387,7 @@ defmodule PortalWeb.SiteComponents do
 
   defp kind_label(nil), do: nil
 
-  # `port_languages` is in every map the worker writes, an empty list when
-  # the package ships no port program (`NccWorker.NativeLang`), so a port
-  # is a non-empty list, not the key being there.
+  # `port_languages` is always present; a port is a non-empty list.
   defp kind_label(native) when is_map(native) do
     cond do
       label = nif_label(native["nif_language"]) -> label

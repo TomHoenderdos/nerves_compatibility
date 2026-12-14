@@ -14,9 +14,8 @@ defmodule Portal.Settings.Setting do
     domain: Portal.Settings,
     data_layer: AshPostgres.DataLayer
 
-  # argus_beam 0.25.0's named sets, then its analyses. Tied to the argus
-  # version pinned in apps/ncc_worker/Dockerfile: an unknown name makes argus
-  # exit 2 on every build, so this list is updated together with that pin.
+  # argus_beam 0.25.0's named sets, then its analyses. An unknown name makes
+  # argus exit 2 on every build: update together with the Dockerfile pin.
   @analysis_names [
     :default,
     :otp,
@@ -148,19 +147,15 @@ defmodule Portal.Settings.Setting do
       public?(true)
     end
 
-    # Whether the toolchain backlog proposes world builds
-    # (`Portal.Toolchains.worlds/0`). Off by default: turn it on only once
-    # every node that runs portal code has a release that knows the world
-    # variants, since an older one cannot read their rows.
+    # Turn on only once every node runs a release that can read world rows.
     attribute :world_variants_enabled, :boolean do
       allow_nil?(false)
       default(false)
       public?(true)
     end
 
-    # How many builds a `builder_version` bump froze each toolchain sweep
-    # queues for a rebuild at priority 9 (`Portal.Workers.ToolchainSweep`).
-    # 0 is off.
+    # Frozen builds each toolchain sweep requeues after a `builder_version`
+    # bump; 0 is off.
     attribute :rebuild_per_sweep, :integer do
       allow_nil?(false)
       default(0)
@@ -168,10 +163,7 @@ defmodule Portal.Settings.Setting do
       constraints(min: 0, max: 1000)
     end
 
-    # Whether a firmware build asks the worker for the firmware world build
-    # per passing target (`Portal.Settings.worker_firmware_world/1`,
-    # `NCC_INPUT.firmware_world`). Off by default: turn it on only once the
-    # web host runs a release that ingests world variants and every firmware
+    # Turn on only once the web host ingests world variants and every firmware
     # builder runs a worker image that builds them.
     attribute :firmware_world_enabled, :boolean do
       allow_nil?(false)
@@ -179,48 +171,32 @@ defmodule Portal.Settings.Setting do
       public?(true)
     end
 
-    # Whether host-native builds (board #85, `Portal.HostNative`) are queued
-    # and published: their manifest entries (`target: "host_native"`) and
-    # their files. Off by default; stored rows stay when it is turned off, unserved.
+    # Publication switches below: turning one off keeps the stored rows, unserved.
     attribute :host_native_enabled, :boolean do
       allow_nil?(false)
       default(false)
       public?(true)
     end
 
-    # Whether toolchain and firmware builds are asked for their deterministic
-    # siblings (`ERL_COMPILER_OPTIONS=deterministic`, `Portal.Deterministic`)
-    # and siblings are published: their manifest entries (with
-    # `build.erl_compiler_options`) and their files. Off by default; stored rows stay when it is turned off, unserved.
     attribute :deterministic_builds_enabled, :boolean do
       allow_nil?(false)
       default(false)
       public?(true)
     end
 
-    # Whether foreign priv builds (Kino.JS writers, foreign priv spec 4) are
-    # published as foreign manifest entries, and toolchain jobs
-    # carry the judge's `foreign_priv` flag (`Portal.Builder.judge_input/1`).
-    # Off by default; stored rows stay when it is turned off, unserved.
     attribute :foreign_priv_enabled, :boolean do
       allow_nil?(false)
       default(false)
       public?(true)
     end
 
-    # Whether relocated builds (S4, `Portal.Precompiled.Relocated`) are
-    # published as relocated manifest entries and their files served.
-    # Off by default; stored rows stay when it is turned off, unserved.
     attribute :relocated_enabled, :boolean do
       allow_nil?(false)
       default(false)
       public?(true)
     end
 
-    # Whether toolchain jobs ask the judge to relocate a build that bakes its
-    # deps or build path (`Portal.Builder.judge_input/1`,
-    # `NccWorker.Portability.Relocate`). Off by default; it serves nothing by
-    # itself: `relocated_enabled` decides that.
+    # Serves nothing by itself: `relocated_enabled` decides that.
     attribute :relocate_builds_enabled, :boolean do
       allow_nil?(false)
       default(false)

@@ -37,8 +37,7 @@ defmodule Compatibility.PackageMetadata do
       {:error, :enoent}
   """
   @spec load(Path.t()) :: {:ok, t()} | {:error, term()}
-  # Local-file loader for operator-selected index/metadata paths. No HTTP route calls this API.
-  # Callers accepting web input must validate paths before invoking this loader.
+  # Operator-selected local paths only; web callers must validate first.
   # sobelow_skip ["Traversal.FileModule"]
   def load(path) do
     with {:ok, content} <- File.read(path),
@@ -47,7 +46,6 @@ defmodule Compatibility.PackageMetadata do
       {:ok, metadata}
     else
       {:error, :enoent} ->
-        # If file doesn't exist, return empty metadata
         {:ok, %__MODULE__{}}
 
       {:error, reason} ->
@@ -128,16 +126,13 @@ defmodule Compatibility.PackageMetadata do
     allowed = pkg_meta.allowed_systems
     denied = pkg_meta.denied_systems
 
-    # Check denied list first
     cond do
       system_name in denied ->
         false
 
-      # If allowed list is empty, all systems are allowed (except denied)
       allowed == [] ->
         true
 
-      # If allowed list exists, system must be in it
       true ->
         system_name in allowed
     end
@@ -207,8 +202,6 @@ defmodule Compatibility.PackageMetadata do
     skip_list
   end
 
-  ## Private Functions
-
   defp parse(data) when is_map(data) do
     packages =
       case data["packages"] do
@@ -228,7 +221,6 @@ defmodule Compatibility.PackageMetadata do
   end
 
   defp parse(_) do
-    # If data is invalid, return empty metadata
     {:ok, %__MODULE__{}}
   end
 

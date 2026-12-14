@@ -1,7 +1,7 @@
 defmodule Compatibility.NifSelection do
   @moduledoc """
-  The one upstream archive a host-native build's NIF downloader selected
-  (B1, exact-origin builds), shared by the worker that records it
+  The one upstream archive a host-native build's NIF downloader selected,
+  shared by the worker that records it
   (`NccWorker.HostNative`), the portal that checks it at ingest and
   re-fetches its URL (`Portal.HostNative.OriginCheck`), and, copied, the
   client.
@@ -15,8 +15,7 @@ defmodule Compatibility.NifSelection do
     * elixir_make (its precompilers): `<app>-nif-<nif>-<target>-<version>.tar.gz`.
 
   `parse/1` reads a name back into `%{"downloader", "base", "version", "nif",
-  "target", "variant"}` (Linux shared objects only: phase 1 builds glibc
-  Linux triples). A selection (`of/2`) is
+  "target", "variant"}` (glibc Linux shared objects only). A selection (`of/2`) is
   `%{"downloader", "archive", "archive_sha256", "nif", "target", "variant",
   "url"}`: the archive every origin of the build names, what its name says,
   and the one `https` URL the downloader fetched it from (`url?/2`), which
@@ -147,8 +146,7 @@ defmodule Compatibility.NifSelection do
 
   def url?(_url, _archive), do: false
 
-  # A DNS name: dot-separated labels of letters, digits and hyphens, at
-  # least one letter in the last; never an IPv4 or IPv6 literal.
+  # Never an IP literal.
   defp host_name?(host) when is_binary(host) and byte_size(host) in 1..253 do
     labels = String.split(host, ".")
 
@@ -192,9 +190,8 @@ defmodule Compatibility.NifSelection do
     end
   end
 
-  # F9: the variables the downloader overrides its target by, each read and
-  # recorded unset on the builder (a host value of `:error`): a build whose
-  # record lacks one could have missed a user who sets it.
+  # Each must be recorded unset on the builder, or the build could have
+  # missed a user who sets it.
   @unset :error |> :erlang.term_to_binary([:deterministic]) |> Base.url_encode64(padding: false)
   @targets %{
     "rustler_precompiled" => ~w(TARGET_ARCH TARGET_VENDOR TARGET_OS TARGET_ABI),

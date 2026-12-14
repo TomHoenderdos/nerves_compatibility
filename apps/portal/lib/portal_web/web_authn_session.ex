@@ -3,38 +3,17 @@ defmodule PortalWeb.WebAuthnSession do
   Holds a `Wax.Challenge` between the two halves of a WebAuthn ceremony.
 
   The challenge lives in a node-local ETS table keyed by a random 16-byte id;
-  only that id goes into the signed session. `take/2` reads it with
-  `:ets.take/2`, which deletes and returns in one atomic operation, so a
-  challenge is genuinely single-use: the second presentation finds nothing,
-  whoever makes it and whatever cookie they carry.
+  only that id goes into the signed session. `take/2` uses `:ets.take/2`, so a
+  challenge is single-use whoever presents it and whatever cookie they carry.
 
-  ## Why not the session itself
+  Not the session itself: under `store: :cookie` a `delete_session/2` is only
+  advisory, so a copied pre-verify cookie could replay the challenge. Synced
+  passkeys report a sign count of zero forever
+  (`Portal.Accounts.WebAuthn.check_sign_count/2`), so single use of the
+  challenge is their only replay defence. It also keeps the cookie small.
 
-  Under `store: :cookie` (see `endpoint.ex`) the session *is* the signed
-  cookie, so `delete_session/2` is only a `Set-Cookie` on the response —
-  advisory, binding just the client that chooses to discard the superseded
-  cookie. Anyone holding a copy of the pre-verify cookie could re-present the
-  challenge for its whole five-minute life. That matters more than it sounds:
-  `Portal.Accounts.WebAuthn.check_sign_count/2` returns `:ok` for a stored
-  count of zero, which is what every synced passkey (iCloud Keychain, Google
-  Password Manager) reports forever, so single use of the challenge is the
-  only replay defence those authenticators have. Keeping the server's own
-  record of what has been spent is what makes that defence real.
-
-  Shrinking the session value from a serialised `%Wax.Challenge{}` to 16 bytes
-  is a second, smaller win: the struct measured 1128 bytes of `Set-Cookie`,
-  which an abandoned ceremony left on every request to the origin — including
-  every asset fetch — for the rest of the browser session.
-
-  ## The constraint this buys
-
-  ETS is node-local. A challenge minted on one node cannot be verified on
-  another, so a passkey ceremony must begin and end on the same instance.
-  Production runs a single Phoenix instance, so this holds today. The day it
-  does not — a second node, a rolling deploy that moves a session mid-ceremony
-  — sign-in starts failing intermittently with "could not be verified", and
-  the fix is a shared store (the database, or sticky sessions), not a longer
-  TTL. The five-minute expiry is enforced here as well as by `wax_` itself.
+  Constraint: a ceremony must begin and end on the same node. With more than
+  one portal instance, the fix is a shared store, not a longer TTL.
   """
 
   use GenServer
@@ -43,13 +22,10 @@ defmodule PortalWeb.WebAuthnSession do
 
   @table __MODULE__
 
-  # Matches the `timeout: 300` in `Portal.Accounts.WebAuthn.opts/1`, which is
-  # what `wax_` enforces against the challenge's own `issued_at`. This is the
-  # server-side belt to that braces: it bounds how long a row can sit here.
+  # Matches `timeout: 300` in `Portal.Accounts.WebAuthn.opts/1`.
   @ttl_seconds 300
 
-  # Abandoned ceremonies are the common case -- dismissing the OS prompt makes
-  # no second request -- so entries must be reaped rather than merely expired.
+  # Abandoned ceremonies are common and never call `take/2`, so reap them.
   @sweep_interval_ms :timer.seconds(60)
 
   @doc """
@@ -83,9 +59,7 @@ defmodule PortalWeb.WebAuthnSession do
 
     case id && :ets.take(@table, id) do
       [{^id, %Wax.Challenge{} = challenge, at}] when is_integer(at) ->
-        # `elapsed >= 0` mirrors `PortalWeb.UserAuth.pending_user/1`: a clock
-        # stepped backwards between `put/3` and `take/2` must not leave a
-        # future-dated row valid forever.
+        # A clock stepped back must not leave a future-dated row valid forever.
         elapsed = System.system_time(:second) - at
 
         if elapsed >= 0 and elapsed <= @ttl_seconds do
@@ -100,7 +74,6 @@ defmodule PortalWeb.WebAuthnSession do
   end
 
   @doc false
-  # The table name, for tests that need to inspect or age a stashed challenge.
   @spec table() :: atom()
   def table, do: @table
 
@@ -112,8 +85,7 @@ defmodule PortalWeb.WebAuthnSession do
 
   @impl true
   def init(_opts) do
-    # `:public` so the request process inserts and takes directly -- this
-    # process exists to own the table and sweep it, never to serialise access.
+    # `:public`: this process owns and sweeps the table, never serialises access.
     :ets.new(@table, [:named_table, :public, :set, read_concurrency: true])
     schedule_sweep()
     {:ok, %{}}

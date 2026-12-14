@@ -39,8 +39,7 @@ defmodule PortalWeb.Plugs.BuilderCert do
     |> halt()
   end
 
-  # The version is the agent's own report, stored and rendered on the admin
-  # page: bounded here as the enrolment body's is.
+  # Agent-reported and rendered on the admin page, so bounded.
   defp bound(nil), do: nil
   defp bound(version), do: String.slice(version, 0, 64)
 end

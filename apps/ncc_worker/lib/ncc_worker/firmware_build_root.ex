@@ -1,37 +1,25 @@
 defmodule NccWorker.FirmwareBuildRoot do
   @moduledoc """
-  The baked build path rule (R2, `NccWorker.Portability.BuildRoot`) on the
-  files a firmware target publishes, the same rule a toolchain or
-  `pure_elixir` build's own beams are judged by
-  (`BuildRoot.program_source_paths/4`).
+  The baked build path rule (`NccWorker.Portability.BuildRoot`) applied to
+  the files a firmware target publishes, the same rule toolchain and
+  `pure_elixir` beams are judged by.
 
-  A firmware build compiles the package into `_build/<target>/lib/<package>`
-  from `deps_<target>/<package>` under the run's project dir. A beam that
-  keeps one of those paths (`__DIR__`, a compile-time `:code.priv_dir/1`, a
-  `Path.expand(.., __DIR__)` its code reads at runtime) points at a tree that
-  exists only on the builder. The roots are the project dir (so
-  `deps_<target>` and `_build/<target>`), this VM's OTP root and Elixir
-  install, `HOME`, `MIX_HOME`, the target's `HEX_HOME` and the Nerves
-  artifact and download dirs (`NERVES_ARTIFACTS_DIR`, `NERVES_DL_DIR`):
-  the firmware build's compile ran with the same ones.
+  A beam that keeps a builder path (`__DIR__`, a compile-time
+  `:code.priv_dir/1`) points at a tree that exists only on the builder. The
+  roots are the project dir, this VM's OTP and Elixir, `HOME`, `MIX_HOME`,
+  the target's `HEX_HOME` and the Nerves artifact and download dirs. With no
+  trace, the closure is the target's whole `deps_<target>` dir. In order:
 
-  As on the host, a closure source path is a regular file under some
-  dependency's dir in `deps_<target>` (outside its `priv/` and `test/`),
-  and a template root a directory there (`closure_dir?:`). With no trace,
-  the closure is the target's whole deps dir. So, in order:
-
-    * no root in the beams, or only in the metadata shapes: published;
+    * no root in the beams, or only in metadata shapes: published;
     * a bare closure source path (Ecto's query `file:`, a log line):
-      published, observed (`build_root_source_path`), unless the module that
-      holds it runs programs or the package runs a shell;
-    * anything else (a directory, a `_build` path, a root in an atom, a
-      `.app`), or a build R2 cannot read: withheld.
+      published and observed, unless the module holding it runs programs or
+      the package runs a shell;
+    * anything else, or a build the rule cannot read: withheld.
 
-  Withheld means the target's own `beam_scan` loses its
-  `footprint.file_manifest`, so nothing is archived or published for it, and
-  a published variant (`NccWorker.OptionalDepsTargets`) that is withheld is
-  dropped. Statuses, firmware images and logs never change. Every judged
-  target gets `build_root` (`t:outcome/0`).
+  Withheld means the target's `beam_scan` loses its `footprint.file_manifest`
+  and a withheld published variant is dropped, so nothing is archived for
+  it. Statuses, firmware images and logs never change. Every judged target
+  gets `build_root` (`t:outcome/0`).
   """
 
   alias NccWorker.{BeamScan, OptionalDepsTargets}
@@ -169,8 +157,7 @@ defmodule NccWorker.FirmwareBuildRoot do
     {result, own_lines ++ variant_lines}
   end
 
-  # Each variant from its own `.<package>.<variant>` dir, and only a
-  # variant this image publishes: any other name is never a path.
+  # Only a variant this image publishes: any other name is never a path.
   @variants ["without" | Compatibility.Worlds.firmware_variants()]
 
   defp variant_dir(build_path, package, label) when label in @variants,
@@ -269,8 +256,6 @@ defmodule NccWorker.FirmwareBuildRoot do
     )
   end
 
-  # The roots the firmware build's compile had: this VM's OTP and Elixir
-  # (the same image), `HOME`, `MIX_HOME` and the target's `HEX_HOME`.
   defp start(env) do
     home = System.get_env("HOME")
 

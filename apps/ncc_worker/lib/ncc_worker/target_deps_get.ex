@@ -3,18 +3,14 @@ defmodule NccWorker.TargetDepsGet do
   Runs one build target's `mix deps.get`, retrying it when Hex's registry
   answer does not know a version the run's own lock names.
 
-  The lock was resolved minutes earlier in the same run, from the same
-  registry, so "Unknown package version X in lockfile" on a target says the
-  registry answer this target got is older than the one the lock came from,
-  not that anything is wrong with the package. hex.pm serves registry entries
-  through a CDN whose cache nodes can keep an entry from before a release for
-  hours after it: when nerves_system_qemu_aarch64 0.5.2 came out, single
-  targets of unrelated packages failed this way for about a day, and each was
-  recorded as a failure of the package. Hex refetches every locked package's
-  entry on each `deps.get`, and a later request usually reaches a node with
-  the current one, so a retry after a pause is enough.
+  The lock was resolved minutes earlier in the same run, so "Unknown package
+  version X in lockfile" on a target means that target got a stale registry
+  answer, not that the package is broken. hex.pm's CDN cache nodes can serve
+  an entry from before a release for hours, and would record unrelated
+  packages as failed. A later request usually reaches a current node, so a
+  retry after a pause is enough.
 
-  Every other failure returns at once, as before.
+  Every other failure returns at once.
   """
 
   @default_waits [20_000, 60_000]

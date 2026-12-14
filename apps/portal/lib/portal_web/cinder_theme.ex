@@ -75,9 +75,7 @@ defmodule PortalWeb.CinderTheme do
   set :loading_spinner_class, "n-cinder__spinner"
   set :loading_spinner_circle_class, "n-cinder__spinner-track"
 
-  # Selection and bulk actions. The bar shows above the table whether or
-  # not rows are selected; `site-admin.css` tints it once one of its
-  # buttons is enabled.
+  # Selection and bulk actions
   set :selected_row_class, "is-selected"
   set :bulk_actions_container_class, "n-bulk n-bulk--cinder"
   set :button_class, "n-btn n-btn--xs"

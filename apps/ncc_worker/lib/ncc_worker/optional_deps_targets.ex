@@ -2,63 +2,44 @@ defmodule NccWorker.OptionalDepsTargets do
   @moduledoc """
   The optional-dependency pass for a firmware run, per target.
 
-  A firmware package publishes one set of files per Nerves target, built
-  from `_build/<target>/lib/<package>`. A real application almost always has
-  the package's optional dependencies in its lock, and the package compiles
-  differently with them loadable, so files built without them match no such
-  application (`NccWorker.DepsLock.unresolved_optional_deps/2`). After the
-  firmware builds have settled every status, this recompiles the package on
-  each passing target with them added and publishes that target's new files
-  beside its first ones: an application that does not lock the optional
-  dependencies matches only the first build.
+  A real application almost always locks the package's optional dependencies, and the
+  package compiles differently with them loadable, so files built without them match
+  no such application (`NccWorker.DepsLock.unresolved_optional_deps/2`). After the
+  firmware builds settle every status, this recompiles the package on each passing
+  target with them added and publishes those files beside the first ones.
 
-  Nothing here changes a status, a firmware image, `firmware_size_bytes`,
-  `log_tail`, `error`, `dependency_scans` or `cache_candidates`: only a kept
-  target's `beam_scan` and `compile_env` are replaced, and it gains its own
-  `deps_lock` and, when its first build's files are still the bytes the
-  firmware build recorded, `published_variants` (`t:variant/0`): that first
-  build, as the build `"without"` the optional dependencies, under the run's
-  lock. The pass's compile is never stored in the build cache, whose key
-  would describe the lock without the optional dependencies.
+  It never changes a status, firmware image, log tail or error: a kept target only gets
+  a new `beam_scan` and `compile_env`, its own `deps_lock`, and, when its first build's
+  files are still the recorded bytes, `published_variants` (that first build as
+  `"without"`, under the run's lock). The pass's compile is never stored in the build
+  cache, whose key would describe the lock without the optional dependencies.
 
   In order (see `run/2`):
 
-    1. The run-level lock, read before anything changes: it is the run's
-       `deps_lock` and `package_checksum`, the lock the status build saw.
-    2. `mix.exs` and `mix.lock` snapshotted, the optional dependencies
-       injected into `mix.exs` once, and each passing target's first build
-       renamed to `_build/<target>/lib/.<package>.status-build`.
-    3. Serially, per target, with its own env: `mix deps.get` and
-       `NccWorker.LockPolicy.validate/1`. Serial because they share the root
-       `mix.lock`.
-    4. Concurrently, per target that got through 3: `mix compile`, no
-       firmware, bounded by the per-system timeout, into the target's log.
-    5. A target whose compile passed is rescanned, and its moved-aside first
-       build renamed to `_build/<target>/lib/.<package>.without` and checked
-       file by file (path, size, sha256, mode) against the first build's
-       beam scan. One that matches is published beside the new build
-       (`published_variants`); one that does not, or has no file manifest,
-       compile_env or run lock to publish it with, is deleted, and the target
-       publishes the new build alone. Any other target gets back exactly its
-       first build: whatever the pass left is removed and the first build
-       renamed back.
-    6. `mix.exs` and `mix.lock` restored from the snapshot, so nothing after
-       the pass sees the optional dependencies.
+    1. The run's lock is read first: it is the run's `deps_lock` and `package_checksum`.
+    2. `mix.exs` and `mix.lock` snapshotted, the optional dependencies injected, and each
+       passing target's first build renamed to `.<package>.status-build`.
+    3. Serially per target (they share `mix.lock`): `mix deps.get` and
+       `NccWorker.LockPolicy.validate/1`.
+    4. Concurrently: `mix compile`, bounded by the per-system timeout.
+    5. A target whose compile passed is rescanned; its first build is renamed to
+       `.<package>.without` and checked file by file against its scan. A match is
+       published beside the new build, anything else is deleted. Any other target gets
+       back exactly its first build.
+    6. `mix.exs` and `mix.lock` restored, so nothing after the pass sees the optional
+       dependencies.
 
-  A first build or a snapshot that cannot be put back is the only error,
-  `{:error, {:optional_deps_revert_failed, reason}}`: publishing files nobody
-  checked would be worse than a retried run. Everything else drops the
-  optional dependencies for the targets it concerns, with one of the reasons
-  "deps_get_failed", "lock_policy_violation", "target_compile_failed",
-  "mix_exs_edit_failed", "stale_build_not_removed", "deps_lock_unreadable",
-  "timeout" (per-system timeout, or the pass's budget ran out) or
-  "run_budget_exhausted" (the run had used more than 75 minutes, so the pass
-  did not start), and "no_passing_target" in the summary when no target
-  passed. A dropped target's leftover writers are killed before its first
-  build goes back (`reap_writers/1`); one that survives is a revert failure.
+  The only error is a first build or snapshot that cannot be put back
+  (`{:error, {:optional_deps_revert_failed, reason}}`): publishing unchecked files is
+  worse than a retried run. Anything else drops the optional dependencies for the
+  targets concerned, with a reason ("deps_get_failed", "lock_policy_violation",
+  "target_compile_failed", "mix_exs_edit_failed", "stale_build_not_removed",
+  "deps_lock_unreadable", "timeout", "run_budget_exhausted", or "no_passing_target" in
+  the summary). A dropped target's leftover writers are killed before its first build
+  goes back (`reap_writers/1`); one that survives is a revert failure.
 
-  Every step that would run `mix`, reach Hex or touch the snapshot goes
-  through a runner (`t:runners/0`), so tests replace them and stay offline.
+  Every step that runs `mix`, reaches Hex or touches the snapshot goes through a runner
+  (`t:runners/0`), so tests stay offline.
   """
 
   alias NccWorker.{AppFile, BeamScan, DepsLock, LockPolicy, OsKill, Project}
@@ -70,20 +51,13 @@ defmodule NccWorker.OptionalDepsTargets do
   @type params :: %{
           required(:project_dir) => String.t(),
           required(:package) => String.t(),
-          # From `NccWorker.Project.optional_deps_to_add/1`.
           required(:deps) => [%{app: String.t(), package: String.t(), requirement: String.t()}],
-          # The firmware builds' results, by system name.
           required(:systems) => %{String.t() => map()},
           # In system order; the first one's drop reason names the summary's.
           required(:targets) => [target()],
           required(:timeout_sec) => pos_integer(),
           required(:concurrency) => pos_integer(),
-          # The pass's wall-clock budget from its start (default 1200 s):
-          # a target not started by then is dropped as "timeout", and each
-          # compile gets at most what is left.
           optional(:budget_sec) => non_neg_integer(),
-          # How long the run had taken when the pass was called. Over 75
-          # minutes the pass does not start ("run_budget_exhausted").
           optional(:run_elapsed_sec) => non_neg_integer()
         }
 
@@ -107,8 +81,7 @@ defmodule NccWorker.OptionalDepsTargets do
           optional_deps: summary(),
           deps_lock: DepsLock.t() | nil,
           package_checksum: String.t() | nil,
-          # The pass's deadline, in the `now` runner's monotonic seconds: the
-          # world sub-pass (`NccWorker.WorldTargets`) draws on the same budget.
+          # `NccWorker.WorldTargets` draws on the same budget.
           deadline: integer()
         }
 
@@ -133,27 +106,19 @@ defmodule NccWorker.OptionalDepsTargets do
   """
   @type runners :: %{optional(atom()) => function()}
 
-  # How long past the per-system timeout a compile task may run before it is
-  # killed from here. `timeout(1)` stops the compile itself at the per-system
-  # timeout; this only catches an image without it.
+  # Backstop for an image without `timeout(1)`.
   @kill_grace_sec 60
 
-  # `timeout(1)`'s exit when the command timed out (TERM). 137 is a SIGKILL,
-  # which is `--kill-after` only once the time is up; before that it is
-  # mix itself killed (OOM), a failed compile.
+  # 137 counts as a timeout only once the time is up; before that it is an OOM kill.
   @timeout_exit 124
   @killed_exit 137
 
-  # The pass's own wall-clock budget, from its start, unless
-  # NCC_OPTIONAL_PASS_BUDGET_SEC says otherwise (`NccWorker.Worker`).
+  # Overridden by NCC_OPTIONAL_PASS_BUDGET_SEC (`NccWorker.Worker`).
   @default_budget_sec 1200
 
-  # Past this much of the run, the pass does not start at all:
-  # `Portal.Builder` kills the container at 2 h, and that kill loses the
-  # whole run, statuses included.
+  # `Portal.Builder` kills the container at 2 h, losing the whole run.
   @run_budget_sec 75 * 60
 
-  # How long the reaper waits for killed writers to be gone.
   @reap_wait_ms 5_000
   @reap_poll_ms 100
 
@@ -168,13 +133,11 @@ defmodule NccWorker.OptionalDepsTargets do
     budget_sec = Map.get(params, :budget_sec, @default_budget_sec)
     params = Map.put(params, :deadline, r.now.() + budget_sec)
 
-    # Before the pass can touch mix.lock.
     run_lock = %{
       deps_lock: r.read_lock.(params.project_dir, params.package),
       package_checksum: r.package_checksum.(params.project_dir, params.package)
     }
 
-    # The lock a kept target's first build is published under.
     params = Map.put(params, :run_deps_lock, run_lock.deps_lock)
 
     with {:ok, systems, summary} <- pass(params, r) do
@@ -197,7 +160,6 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # Nothing is touched: every passing target keeps its first build.
   defp skip_for_run_budget(params, passing) do
     names = Enum.map(params.deps, & &1.app)
     outcomes = Enum.map(passing, &{&1, {:dropped, "run_budget_exhausted"}})
@@ -218,7 +180,6 @@ defmodule NccWorker.OptionalDepsTargets do
          {:inject, {:ok, injected}, _snapshot} <-
            {:inject, r.inject.(params.project_dir, params.deps), snapshot} do
       case injected do
-        # The template declares them all: nothing to build differently.
         [] -> {:ok, params.systems, summary([], [], nil)}
         injected -> run_targets(params, r, passing, snapshot, injected)
       end
@@ -245,15 +206,12 @@ defmodule NccWorker.OptionalDepsTargets do
           :ok ->
             {moved ++ [target], outcomes, broken}
 
-          # Not moved: the first build is where it was.
           {:error, _} ->
             {moved, outcomes ++ [stale], broken}
 
-          # Moved, but its links could not be made its own: put back as is.
           {:moved, {:error, _}} ->
             {moved ++ [target], outcomes ++ [stale], broken}
 
-          # Moved, and a link lost: nothing safe to put back.
           {:moved, {:broken, reason}} ->
             {moved ++ [target], outcomes ++ [stale], [reason | broken]}
         end
@@ -264,7 +222,7 @@ defmodule NccWorker.OptionalDepsTargets do
     lock = if fetched == [], do: nil, else: r.read_lock.(params.project_dir, params.package)
     compile_outcomes = compile_targets(params, r, fetched, lock)
 
-    # In the targets' own order, so the summary's reason is the first one's.
+    # The summary's reason is the first target's.
     outcomes = outcomes ++ fetch_outcomes ++ compile_outcomes
     ordered = Enum.map(passing, fn target -> List.keyfind(outcomes, target, 0) end)
 
@@ -285,9 +243,7 @@ defmodule NccWorker.OptionalDepsTargets do
     end)
   end
 
-  # A target not started by the deadline keeps its first build.
-  # Bounded like the compile, by min(per-system timeout, time left): a
-  # stalled Hex fetch would otherwise run into `Portal.Builder`'s 2 h kill.
+  # A stalled Hex fetch would otherwise run into `Portal.Builder`'s 2 h kill.
   defp fetch_before_deadline(params, r, env, deps_get) do
     case min(params.timeout_sec, time_left(params, r)) do
       timeout_sec when timeout_sec > 0 ->
@@ -319,8 +275,8 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # A kept target's files would be published with no lock of their own and
-  # match against the run's, which does not name what they were built with.
+  # Without its own lock a kept target would match the run's, which it was not
+  # built with.
   defp compile_targets(_params, _r, fetched, nil),
     do: Enum.map(fetched, &{&1, {:dropped, "deps_lock_unreadable"}})
 
@@ -335,15 +291,11 @@ defmodule NccWorker.OptionalDepsTargets do
     |> Enum.zip(fetched)
     |> Enum.map(fn
       {{:ok, outcome}, target} -> {target, outcome}
-      # `compile_target/3` cannot raise or exit, so a task only ever exits
-      # killed by the backstop timeout.
       {{:exit, :timeout}, target} -> {target, {:dropped, "timeout"}}
     end)
   end
 
-  # Whatever raises in here (the compile, the scan, the compile_env read)
-  # drops the target rather than crashing the worker: the task is linked to
-  # the caller.
+  # The task is linked to the caller, so a raise must drop the target, not crash the worker.
   defp compile_target(params, r, target) do
     case safely(fn -> compile_target!(params, r, target) end) do
       {:error, _reason} -> {:dropped, "target_compile_failed"}
@@ -357,11 +309,7 @@ defmodule NccWorker.OptionalDepsTargets do
 
     with {:time, true} <- {:time, timeout_sec > 0},
          :ok <- r.compile.(params.project_dir, env, log_file, timeout_sec),
-         # A kept target's first build is deleted, so a scan or compile_env
-         # it cannot publish would leave the target with nothing: it goes
-         # back to the first build instead.
-         # A scan that worked carries `"errors" => []`; only a non-empty
-         # list means it did not.
+         # A kept target's first build is deleted, so an unpublishable scan falls back.
          scan when is_map(scan) <- r.scan.(build_path, params.package),
          [] <- Map.get(scan, "errors", []),
          compile_env when is_list(compile_env) <- r.compile_env.(build_path, params.package) do
@@ -381,7 +329,6 @@ defmodule NccWorker.OptionalDepsTargets do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  # Without a target that got as far as being moved aside.
   defp finish(params, r, snapshot, names, outcomes),
     do: finish(params, r, snapshot, names, outcomes, [], nil, [])
 
@@ -422,20 +369,9 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # Mix symlinks `_build/<t>/lib/<pkg>/priv` (and `include`) to the
-  # package's source, `deps_<t>/<pkg>/priv`, so the moved-aside first build
-  # would share them with the pass: an elixir_make NIF the pass writes there
-  # lands in the first build too. Each such link in the moved-aside copy is
-  # replaced by a dereferenced copy (modes kept) before anything compiles,
-  # so a put-back first build is its own bytes. The link's own path works
-  # from the aside dir: it sits at the same depth as `lib/<pkg>`.
-  #
-  # `{:error, _}` when the link is still in place (the first build can go
-  # back as it was), `{:broken, reason}` when it is gone and could not be
-  # put back.
+  # Mix links `priv`/`include` into the package source, so a NIF the pass writes would
+  # land in the first build too. Each link becomes a dereferenced copy first.
   @doc false
-  # Public for `NccWorker.WorldTargets`, which owns the published builds the
-  # same way before its own compile.
   @spec own_links(String.t()) :: :ok | {:error, term()} | {:broken, term()}
   # sobelow_skip ["Traversal.FileModule"]
   def own_links(aside) do
@@ -477,7 +413,6 @@ defmodule NccWorker.OptionalDepsTargets do
         File.rm(link)
         :ok
 
-      # Back to the link, so the first build is as the firmware left it.
       {:error, reason} ->
         case File.rename(link, path) do
           :ok -> {:error, reason}
@@ -486,7 +421,6 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # A link to nothing has no bytes of its own to keep.
   # sobelow_skip ["Traversal.FileModule"]
   defp copy_dereferenced(path, copy) do
     if File.exists?(path),
@@ -494,10 +428,7 @@ defmodule NccWorker.OptionalDepsTargets do
       else: {:error, :dangling_link}
   end
 
-  # A kept target's first build is published beside the new one when its
-  # files are still exactly what the firmware build recorded; otherwise it is
-  # deleted, and one left behind only costs disk, since nothing reads either
-  # name unless `published_variants` names it.
+  # A leftover dir only costs disk: nothing reads it unless `published_variants` names it.
   defp settle(params, _r, {name, %{env: env, log_file: log_file}}, {:kept, _scan, _ce}) do
     case keep_first_build(params, name, env) do
       {:ok, variant} ->
@@ -512,13 +443,8 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # A dropped target's compile may have left writers behind: `timeout(1)`
-  # kills only its own process group and every port child (make, cc, cargo)
-  # gets one of its own; an OOM-killed mix leaves its children; a runner that
-  # raised may have left mix itself running. Each inherits the target's
-  # MIX_BUILD_PATH, so they are found by it and killed before the first build
-  # goes back, whatever the drop reason; one that survives would write into
-  # it, so that is a revert failure instead.
+  # `timeout(1)` kills only its own process group, so port children (make, cc, cargo)
+  # may survive and would write into the restored first build.
   defp settle(params, r, {_name, %{env: env}} = target, {:dropped, _reason}) do
     case r.reap.(build_path(env)) do
       :ok -> put_back(params, r, target)
@@ -534,9 +460,7 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # The moved-aside first build, renamed to its published name and checked
-  # against what the firmware build recorded of it. The rename comes first,
-  # so the bytes checked are the bytes at the name the archiver reads.
+  # Rename first, so the bytes checked are those at the name the archiver reads.
   # sobelow_skip ["Traversal.FileModule"]
   defp keep_first_build(params, name, env) do
     {lib, aside} = lib_paths(env, params.package)
@@ -578,7 +502,6 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # A scan that did not work publishes nothing, as for the pass's own.
   defp first_manifest(%{"footprint" => %{"file_manifest" => manifest}} = scan) do
     if Map.get(scan, "errors", []) == [],
       do: Map.take(manifest, ["ebin", "priv"]),
@@ -587,12 +510,8 @@ defmodule NccWorker.OptionalDepsTargets do
 
   defp first_manifest(_scan), do: nil
 
-  # Every file the first build's scan listed is a plain file (not a link
-  # something else could still write through) with the size, sha256 and mode
-  # it recorded. Files it did not list are never published, so they are not
-  # looked at.
+  # Plain files only: a link could still be written through.
   @doc false
-  # Public for `NccWorker.WorldTargets`.
   @spec verify_files(String.t(), map()) :: :ok | {:error, String.t()}
   def verify_files(dir, manifest) do
     entries = manifest["ebin"] ++ manifest["priv"]
@@ -713,8 +632,6 @@ defmodule NccWorker.OptionalDepsTargets do
   end
 
   @doc false
-  # The real runners, for `NccWorker.WorldTargets`, which runs the same
-  # `mix` steps.
   @spec default_runners() :: runners()
   def default_runners do
     %{
@@ -734,12 +651,7 @@ defmodule NccWorker.OptionalDepsTargets do
   end
 
   @doc false
-  # Kills every process whose environment names `build_path` as its
-  # MIX_BUILD_PATH and waits until none is left. `:ok` without /proc (not
-  # Linux), where there is nothing to look in.
-  #
-  # kill(1) is not needed (`NccWorker.OsKill`, `find` resolves it): a
-  # process that could not be signalled is still there and fails the reap.
+  # `:ok` without /proc (not Linux). A process that could not be signalled fails the reap.
   @spec reap_writers(String.t(), OsKill.finder()) ::
           :ok | {:error, {:writers_survived, [String.t()]}}
   def reap_writers(build_path, find \\ &System.find_executable/1) do
@@ -775,8 +687,7 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # A zombie's environ reads empty, so a killed process stops matching as
-  # soon as it is dead, whether or not its parent has reaped it.
+  # A zombie's environ reads empty, so a dead process stops matching.
   # sobelow_skip ["Traversal.FileModule"]
   defp writers(needle) do
     own = System.pid()
@@ -803,16 +714,10 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # `timeout(1)` stops the compile at the per-system timeout; whatever it
-  # started in process groups of its own is reaped before the first build
-  # goes back (`settle/4`).
   defp compile(project_dir, env, log_file, timeout_sec),
     do: bounded_mix("compile", project_dir, env, log_file, timeout_sec)
 
   @doc false
-  # `mix compile` under `timeout(1)`, as this pass runs it: `:ok`,
-  # `{:error, :timeout}` or `{:error, message}`. Shared with the full run's
-  # untraced rebuild (`NccWorker.Worker.full_run_portability/3`).
   @spec bounded_compile(String.t(), list(), String.t(), pos_integer()) ::
           :ok | {:error, term()}
   def bounded_compile(project_dir, env, log_file, timeout_sec),
@@ -839,8 +744,7 @@ defmodule NccWorker.OptionalDepsTargets do
   defp compile_outcome(code, _bounded?, _timed_out?, task),
     do: {:error, "mix #{task} exited with code #{code}"}
 
-  # Literal argument lists for mix or the resolved timeout executable; no
-  # shell. log_file is a worker-generated output path.
+  # Literal argument lists, no shell; log_file is a worker-generated path.
   # sobelow_skip ["CI.System", "Traversal.FileModule"]
   defp cmd(command, args, project_dir, env, log_file) do
     {_, code} =
@@ -861,11 +765,8 @@ defmodule NccWorker.OptionalDepsTargets do
     end
   end
 
-  # The compile's own `.app`, not the release copy the first build read:
-  # `mix compile` assembles no release. The two give the same compile_env:
-  # `Mix.Release` copies an application's `.app` into the release by
-  # consulting it and writing the same term back (`process_app_file/2`), so
-  # its `compile_env` entry is unchanged.
+  # Same compile_env as the release copy the first build read: `Mix.Release` writes the
+  # `.app` term back unchanged.
   defp compile_env(build_path, package),
     do:
       AppFile.read_compile_env(Path.join([build_path, "lib", package, "ebin", "#{package}.app"]))

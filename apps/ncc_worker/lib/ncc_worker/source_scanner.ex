@@ -3,16 +3,12 @@ defmodule NccWorker.SourceScanner do
   Snapshots a dependency's source directory (`deps/<pkg>/`) and diffs two
   snapshots to detect whether the build wrote anything back into source.
 
-  Writing build artifacts into the source directory is bad form on Nerves
-  because those artifacts persist across `MIX_TARGET` switches —
-  a NIF compiled for rpi4 stays in source and confuses the x86_64 build
-  that follows. The firmware-build process should only write under
-  MIX_BUILD_PATH, which the worker explicitly points at
-  `_build/<target>/` outside the source tree.
+  Build output written into source persists across `MIX_TARGET` switches: a
+  NIF compiled for rpi4 stays there and confuses the next target's build.
+  Builds should write only under `MIX_BUILD_PATH` (`_build/<target>/`).
 
-  Representation is (path, mtime, size) per file — path-listing alone
-  would miss in-place modifications, full hashing would be overkill for
-  "did anything change at all?" on trees with thousands of files.
+  A snapshot is (path, mtime, size) per file: a path listing misses in-place
+  edits, and full hashing is overkill for "did anything change?".
   """
 
   @type snapshot :: %{optional(String.t()) => {integer(), non_neg_integer()}}
@@ -24,10 +20,8 @@ defmodule NccWorker.SourceScanner do
           deleted: [String.t()]
         }
 
-  # Directories whose contents are tool-owned build scratch, not source —
-  # excluded from both snapshots so rebar3 / elixir_ls / git don't trigger
-  # false-positive "writes to source" warnings. Matched as the first path
-  # component (i.e. relative to the package root).
+  # Tool-owned scratch, not source: rebar3, elixir_ls and git writes are no "writes to source".
+  # Matched as the first path component under the package root.
   @ignored_top_dirs ~w(_build .rebar3 .elixir_ls .git .fetch .hex .ncc-hex)
 
   @doc """

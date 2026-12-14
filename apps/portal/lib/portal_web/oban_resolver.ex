@@ -1,16 +1,11 @@
 defmodule PortalWeb.ObanResolver do
   @moduledoc """
-  The Oban Web dashboard's access at `/admin/oban`: everything an admin
-  could do before, except scaling a queue.
+  Oban Web access at `/admin/oban`: everything except scaling a queue.
 
-  Oban Web decides whether Oban Pro is missing by the engine module alone
-  and shows its Pro-only queue controls (global limits, rate limits,
-  partitions) for any engine but `Oban.Engines.Basic`. The portal runs
-  `Portal.Oban.OwnedAckEngine`, which is Basic with guarded acks and cannot
-  apply those limits: submitting one raises in the dashboard's LiveView.
-  Scaling access covers the local limit as well, which is ephemeral here:
-  each node's queue limits are its runtime config, and `bin/portal rpc
-  "Oban.scale_queue(...)"` still changes one live.
+  Oban Web shows Pro-only queue controls for any engine but
+  `Oban.Engines.Basic`, and `Portal.Oban.OwnedAckEngine` cannot apply them (the
+  dashboard raises). Local limits are each node's runtime config;
+  `bin/portal rpc "Oban.scale_queue(...)"` still changes one live.
   """
 
   @behaviour Oban.Web.Resolver

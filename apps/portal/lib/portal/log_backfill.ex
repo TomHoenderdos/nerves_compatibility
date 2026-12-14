@@ -2,25 +2,17 @@ defmodule Portal.LogBackfill do
   @moduledoc """
   Rebuilds the packages whose visible failure has no build log.
 
-  `Portal.Workers.Ingest` stores the sanitized log of every failed system result
-  from now on, so this module exists for the failures that were ingested before
-  it did. There is no way to recover those logs after the fact -- the scratch
-  directory they were written to is deleted when the build finishes -- so the
-  only way to get one is to run the build again.
+  Failures ingested before `Portal.Workers.Ingest` stored logs have none, and
+  the scratch dir is gone, so the only way to get one is to build again.
 
-  Candidates are failures in the *latest* run of a package, and only those. A
-  failure in an older run is not reachable from any page, and
-  `Portal.Workers.LogRetention` deletes logs for superseded runs on its next
-  pass, so rebuilding one would pay for a log that is thrown away the same
-  night.
+  Candidates are failures in the *latest* run only: an older run is on no page,
+  and `Portal.Workers.LogRetention` would delete its log the same night.
 
-  Each rebuild is a real multi-target firmware build on the `builds` queue,
-  which holds three at a time. At roughly six minutes each, a few hundred
-  candidates is several hours of wall clock. They are enqueued at priority 9,
-  the lowest Oban offers, so a person waiting on a scan request they submitted
-  never sits behind this.
+  Each rebuild is a real multi-target firmware build of several minutes, so a
+  few hundred candidates take hours. They run at priority 9, the lowest, so a
+  person waiting on a scan request never sits behind them.
 
-  Meant to be run by hand from a remote console, not on a schedule.
+  Run by hand from a remote console, not on a schedule.
   """
 
   require Logger
@@ -28,9 +20,7 @@ defmodule Portal.LogBackfill do
   alias Portal.Builders.Routing
   alias Portal.Catalog.LatestRun
 
-  # The latest run is `Portal.Catalog.LatestRun`'s, as in `Portal.Catalog`
-  # and `Portal.Workers.LogRetention`'s rule 1, so the run this rebuilds is the
-  # run the page shows and the run whose log retention will keep.
+  # The same latest run the page shows and log retention keeps.
   @candidates_sql """
   WITH latest AS (
     #{LatestRun.sql("r.id, r.package_id, r.version_tested")}

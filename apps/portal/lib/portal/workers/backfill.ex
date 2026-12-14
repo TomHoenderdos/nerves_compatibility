@@ -1,49 +1,30 @@
 defmodule Portal.Workers.Backfill do
   @moduledoc """
-  Turns one upstream package name into a scan request, and through it a build.
-
-  Runs in `intake` rather than `builds` because the work here is a hex.pm
-  lookup, not a compile: it belongs on the web host, and keeping it off the
-  build box means a multi-thousand package sweep never competes with the builds
-  it is queueing.
-
-  `Portal.ScanRequests.create_once/1` is idempotent against an already open
-  request, and `Portal.Workers.Build` is unique on package/version/image, so
-  re-running a sweep re-checks packages without duplicating work.
+  Turns one upstream package name into a scan request, and through it a
+  build. Runs on `intake`, not `builds`: the work is a hex.pm lookup, and a
+  multi-thousand package sweep must never compete with the builds it queues.
+  `Portal.ScanRequests.create_once/1` and `Portal.Workers.Build`'s uniqueness
+  make a re-run sweep re-check packages without duplicating work.
 
   ## The `source` argument
 
-  Every caller funnels through here, but they are not equally urgent, and the
-  source they name is what decides the resulting build's Oban priority (see
-  `Portal.ScanRequests`). `Portal.Workers.UpdateCheck` passes `update_check`
-  because a new release of a package we already show is stale data on the site;
-  `Portal.CatalogSeed` passes `catalog_seed` because a package we have never
-  tested is merely absent. Omitting it keeps the historical `backfill`, which
-  is what `Portal.UpstreamBackfill` still wants.
-
-  Unknown values are rejected rather than defaulted: `create_once/1` would fail
-  the resource's `one_of` constraint on the insert, and a typo silently landing
-  everything at the default priority is exactly the failure this argument exists
-  to prevent.
+  The source decides the build's Oban priority (`Portal.ScanRequests`):
+  `update_check` for a new release of a package we show (stale data),
+  `catalog_seed` for a package never tested (merely absent), default
+  `backfill`. Unknown values are cancelled, not defaulted: a typo landing
+  everything at the default priority is the failure this argument prevents.
 
   ## The queue filter
 
-  With `NCC_QUEUE_FILTER` on, bulk sources (`catalog_seed`, `backfill`) are
-  classified from registry data before any build is queued, provided the
-  package has never been built or its latest run was itself a registry
-  assessment. A package with a real (Docker) run is never classified from any
-  source: a registry verdict would supersede that result. A package with no
-  native code in its dependency closure (`Portal.NativeClosure`) is recorded as
-  a `registry_deps` pass (`Portal.Catalog.RegistryAssessment`) and never reaches
-  Docker. Everything else takes the ordinary path.
-
-  `update_check` is classified only for a package whose latest run was itself a
-  registry assessment. Without that, every minor release of the ~18k packages a
-  filtered seed adds would go straight to Docker through `UpdateCheck`. A
-  package with a real build history keeps being rebuilt for real.
-
-  Human sources never come through this worker. A registry outage returns an
-  error and Oban retries: falling through to a build would turn a CDN hiccup
+  With `NCC_QUEUE_FILTER` on, a package with no native code in its closure
+  (`Portal.NativeClosure`) is recorded as a `registry_deps` pass
+  (`Portal.Catalog.RegistryAssessment`) and never reaches Docker. Bulk
+  sources classify a package never built or whose latest run was itself a
+  registry assessment; `update_check` only the latter, or every release of
+  the packages a filtered seed adds would go to Docker. A registry verdict
+  may only replace another registry verdict or fill a gap: over a real build
+  it would flip a failing package green. A registry outage returns an error
+  and Oban retries; falling through to a build would turn a CDN hiccup
   during a seed into thousands of Docker runs.
   """
 
@@ -52,22 +33,8 @@ defmodule Portal.Workers.Backfill do
   use Oban.Worker,
     queue: :intake,
     max_attempts: 5,
-    # Long enough that a re-run inside the same sweep is a no-op, short enough
-    # that a deliberate re-sweep tomorrow still goes through.
-    #
-    # A bulk rebuild names its sweep, so a second sweep the same day is a new
-    # job. Every other job carries `sweep_id: nil` (`new/2` below) and stays
-    # deduplicated per package per day against the other ordinary jobs.
-    #
-    # `Portal.Workers.UpdateCheck` also names the release it saw (`version`),
-    # so a package that releases twice in a day is queued again for the
-    # second one rather than a day later. Uniqueness is containment, one
-    # way: a job without a version (any other caller's) conflicts with an
-    # earlier update-check job of its package, but an update-check job is
-    # queued after an earlier versionless one, whose args have no version to
-    # contain it. That is harmless: the request is `create_once/1`'s, and
-    # nothing reads the version, as the request resolves the package's
-    # latest release.
+    # A day: a re-run inside a sweep is a no-op, tomorrow's re-sweep goes
+    # through. A named sweep and an update check's `version` make new jobs.
     unique: [keys: [:package, :sweep_id, :version], period: 86_400]
 
   require Logger
@@ -79,12 +46,8 @@ defmodule Portal.Workers.Backfill do
   alias Portal.ScanRequests
   alias Portal.ScanRequests.ScanRequest
 
-  # Oban compares unique keys by JSONB containment: the new job's
-  # `Map.take(args, keys)` must be contained in an existing job's args. An
-  # ordinary job without a `sweep_id` key takes just `%{"package" => p}`, which
-  # every sweep job for p contains, so for a day after a sweep the update check
-  # for p was dropped as a duplicate. An explicit null is not contained in a
-  # sweep's id, and two ordinary jobs still match each other.
+  # Oban compares unique keys by JSONB containment: without an explicit null
+  # `sweep_id`, every sweep job of a package would contain an ordinary job.
   @impl Oban.Worker
   def new(args, opts) when is_map(args) and is_list(opts) do
     args
@@ -97,8 +60,7 @@ defmodule Portal.Workers.Backfill do
   def perform(%Oban.Job{args: %{"package" => package} = args}) do
     source = Map.get(args, "source", "backfill")
 
-    # Instructions for the build job, not this one's own business -- a bulk
-    # rebuild (`Portal.BulkRebuild`) is the only caller that sets any of these.
+    # Instructions for the build job; only `Portal.BulkRebuild` sets them.
     build = %{
       force: args["force"] == true,
       scope: args["scope"],
@@ -129,8 +91,7 @@ defmodule Portal.Workers.Backfill do
       {:ok, _request} ->
         :ok
 
-      # hex.pm does not have it (renamed, retired, or upstream-only). Retrying
-      # will not change that, so stop rather than burn five attempts.
+      # Retrying will not make hex.pm know it.
       {:error, reason} when reason in [:unknown_package, :unknown_package_version] ->
         Logger.info("Backfill skipping #{package}: #{inspect(reason)}")
         {:cancel, reason}
@@ -140,29 +101,15 @@ defmodule Portal.Workers.Backfill do
     end
   end
 
-  # An open request means someone -- often a human -- already has a build on
-  # the way. Classifying on top of it would attach a registry run to a queued
-  # build, so it is left alone.
-  #
-  # Nerves tooling is left to `Portal.Workers.Build` as well, which records it
-  # as skipped (`Portal.Catalog.ToolingSkip`). A registry pass would claim a
-  # verdict on something the site deliberately does not check.
+  # An open request already has a build on the way. Nerves tooling is left to
+  # `Portal.Workers.Build`, which records it as skipped, not passed.
   defp classify?(package, source) do
     filter_enabled?() and not ToolingSkip.tooling?(package) and eligible?(package, source) and
       is_nil(ScanRequests.open_request_for_package(package))
   end
 
-  # A registry verdict may only ever replace another registry verdict, or fill
-  # a gap. `Portal.UpstreamBackfill` sweeps ~2,850 names that are mostly
-  # already tracked with real Docker builds, and a human can build a package
-  # during a seed's stagger; recording a newer `registry-...` run on top of
-  # either would supersede the real result (a failing package would flip
-  # green) and blank the package's description. So a real build history
-  # always keeps the package on the build path, whatever the source.
-  #
-  # Bulk sources additionally classify a package with no run at all -- that is
-  # what a seed is for. `update_check` only ever sees packages we already
-  # show, so for it an absent run is not a registry assessment either.
+  # A registry verdict only replaces another registry verdict or fills a gap:
+  # over a real build it would supersede the real result.
   defp eligible?(package, source) when source in [:catalog_seed, :backfill] do
     latest_run_digest(package) in [nil, RegistryAssessment.image_digest()]
   end
@@ -182,8 +129,6 @@ defmodule Portal.Workers.Backfill do
 
           {:native, reason} ->
             Logger.info("Queue filter: #{package} #{version} is native: #{inspect(reason)}")
-            # The classify path never carries a bulk rebuild's force/scope/sweep
-            # id -- `classify?/2` never classifies a package a sweep selects.
             request(package, source, %{})
 
           {:error, reason} ->
@@ -199,21 +144,9 @@ defmodule Portal.Workers.Backfill do
     end
   end
 
-  # The request is created already `built` so `create_once/1` queues nothing,
-  # then linked to the run once it exists -- the same end state an ordinary
-  # build reaches through `Portal.Workers.Ingest`.
-  #
-  # `create_once/1` returns whatever open request already exists for the
-  # package rather than creating a second one. `classify?/2` checked for that
-  # before the hex.pm round trips above, but a human or anonymous request can
-  # open in the seconds it takes to resolve the version and classify the
-  # closure. If that happened, `create_once/1` hands back that other request
-  # here instead of a fresh `:built` one, and recording on top of it would
-  # close a queued admin build or skip anonymous review out from under it. So
-  # only a request this call itself created (status `:built`, its only
-  # possible status straight out of `create_once/1` with that argument) is
-  # recorded against; anything else means the race was lost, and this leaves
-  # the other request alone.
+  # Created already `built` so `create_once/1` queues nothing. A request that
+  # opened during the hex.pm round trips comes back instead; recording on it
+  # would close a queued admin build or skip review, so it is left alone.
   defp record(package, version, source) do
     case ScanRequests.create_once(%{
            package_name: package,
@@ -240,13 +173,7 @@ defmodule Portal.Workers.Backfill do
     end
   end
 
-  # One column from the newest run, not the Ash resource: the run row carries
-  # the full runner log, and this only needs to know where the run came from.
-  # `nil` when the package has no run (or is not in the catalogue at all).
-  #
-  # The column is nullable and runs imported from before the portal carry no
-  # digest, so a run's NULL is read as `""`: a real run that happens to lack a
-  # digest must not look like "never built" and be classified over.
+  # A real run without a digest reads as `""`, so it never looks "never built".
   defp latest_run_digest(package) do
     Portal.Repo.one(
       from(r in "catalog_runs",

@@ -15,11 +15,10 @@ defmodule Portal.Catalog.SystemAbi do
       `series` is the one it pins
       (`Portal.Precompiled.SystemAbi.series_from_requirement/1`).
 
-  Rows are written only through `observe/1`, which never overwrites a value
-  a release was already seen with: a release's toolchain, OTP and libraries
-  do not change once it is published, so a different value is news worth
-  an error, not an update. A lock observation does replace a requirement
-  row's toolchain, which was only ever a requirement.
+  Rows are written only through `observe/1`, which never overwrites a value:
+  a published release's toolchain, OTP and libraries do not change, so a
+  different value is an error, not an update. A lock observation does replace
+  a requirement row's toolchain.
   """
 
   use Ash.Resource,
@@ -239,10 +238,7 @@ defmodule Portal.Catalog.SystemAbi do
     end
   end
 
-  # A lock observation's toolchain replaces a requirement row's, and makes it
-  # a lock row; every other field is merged. The package is replaced only
-  # when the observation names one: a lock observation without it keeps the
-  # row's.
+  # A requirement row's toolchain was only ever a requirement, so a lock replaces it.
   defp replaced_toolchain(%{source: "requirement"}, "lock", %{toolchain_version: v} = incoming)
        when is_binary(v) do
     base = %{source: "lock", toolchain_version: v}
@@ -348,7 +344,6 @@ defmodule Portal.Catalog.SystemAbi do
       else: {:refused, "it names no libc (libc.so.6 or libc.so)"}
   end
 
-  # soname => sorted, deduplicated version names; nil for anything else.
   defp normalize_libs(libs) when is_map(libs) do
     if Enum.all?(libs, &valid_lib?/1),
       do:

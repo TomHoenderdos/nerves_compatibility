@@ -1,39 +1,15 @@
 defmodule Portal.Catalog.SkipReasons do
   @moduledoc """
-  Sorts the `reason` of a `skipped` toolchain build (`Portal.Catalog.ToolchainBuild`),
-  or of one whose host compile failed, into a root cause, for the admin Not precompiled tab
+  Sorts the `reason` of a `skipped` toolchain build, or of one whose host
+  compile failed, into a root cause for the admin Not precompiled tab
   (`Portal.Catalog.NotPrecompiled`).
 
-  The reasons are the worker's, and this follows their real shapes rather
-  than guessing from samples:
-
-    * the static rules of `NccWorker.BuildSelection`: "no compiled beams",
-      "nerves-specific source", "reads the target or ships native code",
-      "calls <mfa>" and "calls a NIF or port driver";
-    * the trace refusals of `NccWorker.Portability`, whose prefixes are
-      `Compatibility.Portability.refusal_prefixes/0`. A host read is
-      `"compile-time host read: <mfa>[ (<key or variable>)]..."`
-      (`NccWorker.Portability.Events`), and one in a dependency's `mix.exs`
-      is `"compile-time host read in mix.exs: <mfa> <why> (<path>:<line>)"`;
-    * the rebar3 rules (`NccWorker.Portability.Rebar`): "rebar3 build runs
-      <pre_hooks | post_hooks | provider_hooks | plugins>", "rebar3 build
-      evaluates rebar.config.script", "rebar3 build uses platform_define";
-    * R3 taint, `"closure dependency observed the host: <app> (<its own
-      reason>)"`, whose inner reason is classified the same way and whose
-      `<app>` is the `blocker`; a natively built dependency whose native
-      side could not be set apart (`"native build not set apart: <why>"`,
-      `judge.native_side`) is native code;
-    * a closure Mix cannot build: `"Package uses gleam build tool"` (a
-      full run's Gleam skip, and `NccWorker.Gleam`'s for a toolchain
-      build) and `"dependency uses gleam build tool: <apps>"`, whose first
-      app is the `blocker`;
-    * a failed host compile (a `fail` row, `"compile failed: ..."`), whose
-      compiler error (`Compatibility.Portability.compile_error_of/1`) is
-      the `detail`;
-    * `Compatibility.Portability.could_not_judge/0`, with the
-      `" (transient N times)"` suffix `Portal.Catalog.Ingestion` adds at the
-      transient cap, and the cause it names
-      (`Compatibility.Portability.with_cause/2`), which is the `detail`.
+  It follows the worker's real reason shapes: the static rules of
+  `NccWorker.BuildSelection`, the trace refusals of `NccWorker.Portability`
+  (`Compatibility.Portability.refusal_prefixes/0`), the rebar3 rules, Gleam
+  closures, failed host compiles and `could_not_judge/0`. A closure taint
+  (`"closure dependency observed the host: <app> (<reason>)"`) classifies its
+  inner reason, with `<app>` as the `blocker`.
 
   Anything else is `:other`. Pure: no database, no state.
   """
@@ -90,12 +66,8 @@ defmodule Portal.Catalog.SkipReasons do
   @native_lib "compile-time native library load: "
   @native_side "native build not set apart: "
 
-  # The mfas whose call is a read of the environment (`Events` puts the
-  # variable's name after the mfa when the trace saw it).
   @env_mfas ~w(os:getenv/0 os:getenv/1 os:getenv/2 os:list_env_vars/0 os:env/0)
 
-  # A rule-1 "calls <mfa>" that is a NIF or a port, not a shell or an
-  # executable lookup.
   @native_calls ~w(erlang:load_nif/2 erlang:open_port/2 erl_ddll:load/2 erl_ddll:load_driver/2)
 
   @doc "Every class, in display order."
@@ -131,8 +103,6 @@ defmodule Portal.Catalog.SkipReasons do
 
   def classify(_reason), do: %{class: :other, detail: nil, blocker: nil}
 
-  # "<app> (<reason>)": the app has no spaces, the reason is everything in
-  # the outer parentheses.
   defp split_closure(rest) do
     case String.split(rest, " (", parts: 2) do
       [app, inner] -> {app, String.replace_suffix(inner, ")", "")}
@@ -174,8 +144,7 @@ defmodule Portal.Catalog.SkipReasons do
 
   defp own(_reason), do: {:other, nil}
 
-  # "<mfa>[ (<name>)]...": the name is a single word in parentheses right
-  # after the mfa; a stack note ("(dispatcher stack, ...)") has spaces.
+  # The name is one word in parentheses; a stack note has spaces.
   defp host_read(rest) do
     {mfa, name} =
       case Regex.run(~r/\A(\S+)(?: \(([^\s()]+)\))?/, rest) do

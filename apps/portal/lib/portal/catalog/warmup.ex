@@ -1,31 +1,17 @@
 defmodule Portal.Catalog.Warmup do
   @moduledoc """
   Computes the expensive `Portal.Catalog.Cache` entries once at boot, so the
-  first visitor after a deploy does not pay for them.
-
-  `Portal.Catalog.Cache` makes only the first caller after a restart wait, and
-  that caller was a person. The dashboard's computations aggregate the latest
-  run of every package. They used to fold it in Elixir, which on a local copy
-  shaped like production on 2026-10-06 (22,141 packages, 23,344 runs, 47,455
-  system results) took ~850ms warm, and production was slower -- a cold
-  `/api/stats`, built the same way before it moved to SQL, took 15.1s there.
-  Counted in Postgres since, a cold `dashboard(5, 10)` takes ~170ms on a
-  similar seeded catalog: smaller, but still a first visitor's wait, and still
-  a pooled connection while it runs. Running them here moves that wait off the
-  request path. After this the entries go stale and refresh in the background
-  as usual.
+  first visitor after a deploy does not wait for them. The entries then go
+  stale and refresh in the background as usual.
 
   Runs as a temporary `Task` child: boot does not wait for it, and a failure is
   logged and forgotten rather than restarted.
 
-  Only on a node that serves the site. Both production hosts run the same
-  release with the endpoint up (the deploy health-checks `/packages` on each),
-  so serving HTTP alone does not say which host is public. What does is the
-  Oban queue list each host's env sets: the web host runs `intake`, the build
-  host only `builds` and `ingest` -- and the build host reaches Postgres over
-  a ~80ms private network link, where loading the whole catalog for pages nobody will
-  request there is pure cost. A single node with the default queue list runs
-  `intake` too, and warms.
+  Only on a node that serves the public site, told by its Oban queues: the web
+  host runs `intake`, a build host does not. Every host has the endpoint up, so
+  serving HTTP says nothing, and a build host reaches Postgres over a slow link
+  where warming pages nobody requests is pure cost. A single node with the
+  default queues runs `intake` and warms.
   """
 
   require Logger
@@ -87,9 +73,8 @@ defmodule Portal.Catalog.Warmup do
     ]
   end
 
-  # `Portal.Catalog.Cache` hands a failed computation back to its caller with
-  # `:erlang.raise/3`, so it can arrive as an exit or a throw, not only an
-  # exception. Each must cost one key rather than end the task and skip the rest.
+  # `Portal.Catalog.Cache` re-raises with `:erlang.raise/3`, so a failure may be
+  # an exit or throw; each must cost one key, not the rest.
   defp warm_one(label, fun) do
     {micros, _} = :timer.tc(fun)
     Logger.info("catalog cache warmed #{label} in #{div(micros, 1000)}ms")

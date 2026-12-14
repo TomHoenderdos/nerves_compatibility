@@ -1,102 +1,51 @@
 defmodule NccWorker.FirmwareAppOnly do
   @moduledoc """
   Whether a firmware target's published files are its `.app` alone, written
-  by a `mix.exs` that runs no dependency's code (stream S12, F442): then a
-  closure dependency's taint cannot reach them, and the firmware judge
-  (`NccWorker.FirmwareInputs`) gives the target no `"taint"` class.
+  by a `mix.exs` that runs no dependency's code. Then a closure dependency's
+  taint cannot reach them, and the firmware judge (`NccWorker.FirmwareInputs`)
+  gives the target no `"taint"` class. Example: nerves_pack 0.7.2 has no
+  `lib/` and publishes only `ebin/nerves_pack.app`.
 
-  nerves_pack 0.7.2 has no `lib/`: every firmware build of it publishes one
-  file, `ebin/nerves_pack.app`, the same bytes over every closure. The judge
-  refused it because nerves_motd, a dependency, probes `Igniter` at compile
-  time. That probe changes nerves_motd's own beams, not this file.
+  Mix's `compile.app` writes the `.app` from the package's own project, never
+  from the resolved closure: `applications` from its own `deps:` (filtered by
+  `only:`/`targets:`, which the client and system match compare), `vsn` and
+  `description` from the project, the rest from `application/0`, and no
+  `modules` or `compile_env` when it compiles no module. So the user's Mix
+  writes the same `.app` when both of these hold:
 
-  Mix's `compile.app` (Elixir 1.17 to 1.20) writes the `.app` from the
-  package's own project, never from the resolved closure:
+    * *No module.* No `lib/` or `src/`, and no `elixirc_paths:` or
+      `erlc_paths:`. A builder compile with no module proves nothing: a
+      dependency's compile-time probe could turn one on.
+    * *No dependency code.* `runs_no_dependency_code?/1` parses (never
+      evaluates) `mix.exs` and accepts only: one module whose body is
+      `use Mix.Project`, non-reserved attributes, and zero-arity `def`/`defp`
+      whose values are data literals (no map with `__struct__`), attribute
+      reads, `Mix.env()`, comparison and boolean operators, calls to its own
+      zero-arity functions, and interpolation of scalar literals or scalar
+      attributes. No other call, `alias`, `import`, `require`, `use`,
+      nested module, sigil or atom construction.
 
-    * `applications` and `optional_applications` from the package's own
-      `deps:` list (`Mix.Utils.project_apps/4` over the project config's
-      deps), filtered by `only:` against `Mix.env()` and `targets:` against
-      `Mix.target()`. A dependency's `Mix.env()` is its dep env, which the
-      client compares (`dep_env`), and `Mix.target()` the target, which the
-      system match compares;
-    * `vsn` and `description` from `version:` and `description:`;
-    * `env`, `mod`, `extra_applications` and the rest from `application/0`;
-    * `modules` from its own ebin and `compile_env` from its own compile:
-      none, as it compiles no module;
-    * `registered: []`.
+  Further rules close the remaining paths:
 
-  So the `.app` the user's Mix writes is this one whenever the package
-  compiles no module and its own compile runs no dependency code.
+    * keys (keyword, tuple head, map) are literal atoms, strings or numbers;
+    * no atom Mix reads as a compiler, task, path or module to call, and no
+      `nerves_package` or `__struct__`, appears anywhere as a literal;
+    * a value Mix stringifies or takes as a path is a literal scalar, a list
+      of them, or an attribute always defined as one, because `List.Chars` on
+      a tuple or map dispatches to code any dependency may define;
+    * a dep spec's `hex:`, `repo:` and `organization:` are a literal atom or
+      string.
 
-  *No module.* The package has no source to compile: no `lib/` and no `src/`
-  in its directory, and no `elixirc_paths:` or `erlc_paths:` in its
-  `mix.exs` (S12 fix round 1, review W1). A builder compile that gave no
-  module proves nothing about the user's: a dependency's compile-time probe
-  can turn one of the package's modules on.
+  Anything else, or a file that does not parse, keeps the class.
 
-  *No dependency code.* Only its `mix.exs` could run some: by calling a
-  dependency's module from `project/0` or `application/0` (the deps are on
-  the code path when `compile.app` runs), through `compilers:` (a
-  dependency's Mix compiler) or `aliases:` (a dependency's task in place of
-  `compile`), or through any call that takes a term as a module (a struct, a
-  protocol, `apply/3`, `Enum.sort/2` with a module). `runs_no_dependency_code?/1`
-  checks the source, parsed and never evaluated, against what nerves_pack's
-  file needs and nothing more (review W2): one top-level module whose body
-  is `use Mix.Project`, module attributes (no reserved one but `@moduledoc`
-  and `@doc`, review G3: the compiler calls the module `@before_compile`,
-  `@on_definition` or `@compile {:parse_transform, m}` names) and zero-arity
-  `def`/`defp` functions, and whose values are data literals (atoms,
-  numbers, strings, lists, keyword lists, tuples, maps with no `__struct__`
-  key), attribute reads, `Mix.env()`, the comparison and boolean operators, calls to its own
-  zero-arity functions, and string interpolation of a literal atom, number
-  or string, or of an attribute every definition of which is one. No other
-  call, `alias`, `import`, `require`, `use`, nested module, sigil or atom
-  construction may appear. So no call that could reach another module runs:
-  an atom names nothing that is called. A keyword key, a tuple's first
-  element and a map key are a literal atom, string or number, never an
-  attribute, a call or an expression, and no atom Mix reads as a compiler,
-  a task, a source path or a module to call (`compilers`, `aliases`,
-  `elixirc_paths`, `erlc_paths`, ...), `nerves_package` (a Nerves system
-  or toolchain, S12 fix round 3, review N3) or `__struct__` appears
-  anywhere as a literal (S12 fix round 2, review G1): as no atom is
-  constructed, no key can evaluate to one. A value Mix stringifies into the `.app` or takes as
-  a path (`description:`, `version:`, `app:`, `env:`, `mod:`, the `*_path`
-  keys, ...) is a literal string, atom or integer, a list of those, or an
-  attribute every definition of which is one (review G2): Mix writes
-  `to_charlist(description)`, and `List.Chars` on a tuple or a map
-  dispatches to an implementation any closure dependency may define. A
-  dependency spec's `hex:`, `repo:` and `organization:`, which Hex
-  stringifies when Mix converges, are a literal atom or string (S12 fix
-  round 3, review N1). Anything else, or a file that does not parse, keeps
-  the class.
-
-  This does not reopen ruling D2 (a dependency's taint is not scoped by
-  reachability): a package that compiles no module and runs no dependency
-  code reaches nothing.
-
-  The exemption assumes that the closure's dependencies are not malicious
-  (review O1). Mix compiles them in the VM that then compiles the package,
-  so a malicious one can change the `.app` the user's Mix writes, for
-  example by redefining a core protocol implementation
-  (`List.Chars.BitString`) behind a branch the builder does not take. That
-  is out of model: such a dependency is tainted itself, so the user compiles
-  it from source, and its compile-time code then runs on the user's machine
-  and can rewrite any file under `_build`, an installed precompiled `.app`
-  too. Precompiled files add no surface. The zero-false-hit limit is about
-  honest packages whose builds differ.
+  This assumes closure dependencies are not malicious. A malicious one can
+  rewrite any file under the user's `_build` anyway when the user compiles
+  it from source, so precompiled files add no surface. The zero-false-hit
+  limit is about honest packages whose builds differ.
   """
 
-  # Mix 1.20.5 reads these by key when it compiles the package or its
-  # dependencies: a Mix compiler or task to run (`compilers`, `aliases`),
-  # directories to compile (`*_paths`; `apps_path` and `apps` an umbrella's
-  # children), modules to call (`listeners`; `tracers` and
-  # `parse_transform` in the compiler options) or a command or build tool to
-  # run for a dependency (`compile`, `manager`). `__struct__` makes a map a
-  # struct, which a protocol dispatches on. Nerves reads `nerves_package`
-  # from every dependency and calls the modules it names: a package that
-  # declares it is a Nerves system or toolchain, never an .app-only library
-  # (review N3). None may appear as a literal atom anywhere: no atom is
-  # constructed, so no key can evaluate to one.
+  # Keys Mix or Nerves read as something to run, compile or call. No atom is
+  # constructed, so banning the literals bans the keys.
   @atoms_denied [
     :__struct__,
     :aliases,
@@ -113,10 +62,7 @@ defmodule NccWorker.FirmwareAppOnly do
     :nerves_package,
     :test_paths
   ]
-  # The project keys (Mix 1.20.5's `compile.app`, `Mix.Project`, the Erlang
-  # compiler) and `application/0` keys whose value Mix stringifies into the
-  # `.app` (`to_charlist(description)`) or takes as a path, or that the `.app`
-  # holds as an application's name, version or modules.
+  # Keys whose value Mix stringifies into the `.app` or takes as a path.
   @literal_keys [
     :app,
     :applications,
@@ -146,15 +92,9 @@ defmodule NccWorker.FirmwareAppOnly do
     :version,
     :vsn
   ]
-  # The options of a dependency spec Hex stringifies for every child when
-  # Mix converges (`Hex.SCM.accepts_options/2`, Hex 2.7.0): a literal atom
-  # or string, no tuple, map or attribute. Review N1.
+  # Dependency spec options Hex stringifies when Mix converges.
   @name_keys [:hex, :organization, :repo]
-  # Elixir's reserved module attributes (Elixir 1.20.5's, and those of the
-  # Elixir that compiles this check), but the two that only document: the
-  # compiler calls the modules some of them name while it compiles the file
-  # (`@before_compile`, `@on_definition`, `@compile {:parse_transform, m}`,
-  # ...). Review G3.
+  # The compiler calls modules some reserved attributes name; only docs are safe.
   @attributes_reserved Enum.uniq(
                          [
                            :after_compile,
@@ -247,18 +187,13 @@ defmodule NccWorker.FirmwareAppOnly do
     Enum.all?(statements, &statement?(&1, scope))
   end
 
-  # The module's zero-arity functions, which its values may call.
   defp own_functions(statements) do
     for {kind, _, [{name, _, args}, _]} <- statements,
         kind in [:def, :defp] and is_atom(name) and args in [nil, []],
         do: name
   end
 
-  # The attributes every definition of which `kind` accepts. Only a scalar
-  # attribute (a literal atom, number or string) is interpolated, and only a
-  # literal one stands where Mix stringifies a value, as `String.Chars` and
-  # `List.Chars` dispatch on any other term to an implementation any
-  # dependency may define.
+  # The attributes every definition of which `kind` accepts.
   defp attributes(statements, kind) do
     statements
     |> Enum.flat_map(fn
@@ -323,9 +258,6 @@ defmodule NccWorker.FirmwareAppOnly do
   defp entry_value?(key, value, scope) when key in @literal_keys, do: literal?(value, scope)
   defp entry_value?(_key, _value, _scope), do: true
 
-  # A keyword key, a tuple's first element or a map key: a literal atom,
-  # string or number, never an attribute, a call or an expression (review
-  # G1), as Mix finds a key by its atom.
   defp key?(key) when is_atom(key), do: key not in @atoms_denied
   defp key?(key), do: is_binary(key) or is_number(key)
 
@@ -340,9 +272,6 @@ defmodule NccWorker.FirmwareAppOnly do
 
   defp scalar?(value), do: is_atom(value) or is_number(value) or is_binary(value)
 
-  # A value Mix stringifies or takes as a path (review G2): a literal
-  # string, atom or integer, a list of those, or an attribute every
-  # definition of which is one. No tuple, map or own call.
   defp literal?({:@, _, [{name, _, context}]}, scope) when is_atom(name) and is_atom(context),
     do: name in scope.literals
 

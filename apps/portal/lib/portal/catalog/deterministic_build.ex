@@ -1,36 +1,22 @@
 defmodule Portal.Catalog.DeterministicBuild do
   @moduledoc """
-  The deterministic sibling of one toolchain build (design addendum to
-  option (a), `NccWorker.Deterministic`): the same package, closure and
+  The deterministic sibling of one build: the same package, closure and
   toolchain, compiled again in the same run with
   `ERL_COMPILER_OPTIONS=deterministic` and judged under the same rules. Its
-  build fields (lock, checksum, compile env and inputs, manager) are its
-  toolchain build's, which the worker and the ingest checked are equal
-  (`Portal.Deterministic.Ingest`); only its files and its own trace's
-  observations are its own.
+  build fields are its parent's (checked equal by `Portal.Deterministic.Ingest`);
+  only its files and trace observations are its own.
 
-  Its own table, never `Portal.Catalog.ToolchainBuild`'s: every reader of
-  that table serves its rows to any client, and an old client would take a
-  sibling in a project without the option. It is published only as a
-  manifest entry with `build.erl_compiler_options`, which a client takes
-  only when its project sets exactly that option, only while the
-  `deterministic_builds_enabled`
-  setting is on, and only beside its toolchain build while that build is
-  served and of the run the sibling was built in (`Portal.Deterministic`):
-  every lever that withdraws a toolchain build withdraws its sibling too.
-  `revoked_at` withdraws the sibling alone
-  (`Portal.Precompiled.DeterministicRevocation`).
+  Its own table, never `Portal.Catalog.ToolchainBuild`'s: every reader of that
+  table serves rows to any client, and an old client would take a sibling in a
+  project without the option. It is published only as a manifest entry with
+  `build.erl_compiler_options`, while `deterministic_builds_enabled` is on, and
+  only beside its parent while the parent is served (`Portal.Deterministic`):
+  every lever that withdraws the parent withdraws the sibling. `revoked_at`
+  withdraws the sibling alone.
 
-  One row per toolchain build: an ingest that writes the toolchain build
-  replaces its sibling, or removes it when the new run brought none. A
-  pinned build (`Portal.Catalog.PinnedBuild`) has its sibling the same way,
-  owned by `pinned_build_id` instead, and published only beside its served
-  pinned build, `closure_only` as that build is. A firmware target's sibling
-  (`NccWorker.FirmwareDeterministic`) is owned by its system result
-  (`system_result_id`, `run_id` the id of the result's `catalog_runs` row),
-  written with the row by the run's ingest, and published only beside that
-  row's own build while it is served. Exactly one of the three is set
-  (`one_build`).
+  One row per parent; an ingest that rewrites the parent replaces or removes
+  its sibling. The parent is a toolchain build, a pinned build, or a firmware
+  target's system result; the `one_build` constraint allows exactly one.
   """
 
   use Ash.Resource,
@@ -115,8 +101,7 @@ defmodule Portal.Catalog.DeterministicBuild do
     attribute(:judge_revision, :integer, public?: true)
     attribute(:file_manifest, :map, public?: true)
     attribute(:compile_observations, :map, public?: true)
-    # Foreign priv spec 4.1, as `Portal.Catalog.ToolchainBuild`'s: the
-    # sibling's own archives (its compile stamped its own tar times).
+    # The sibling's own archives: its compile stamped its own tar times.
     attribute(:foreign_priv, {:array, :map}, public?: true)
     attribute(:foreign_priv_rule, :string, public?: true)
     attribute(:foreign_priv_run_id, :string, public?: true)

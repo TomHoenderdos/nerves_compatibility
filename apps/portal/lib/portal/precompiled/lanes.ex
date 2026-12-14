@@ -4,22 +4,18 @@ defmodule Portal.Precompiled.Lanes do
   with a bound on the weight of the heavy items among them: how
   `Portal.Precompiled.Batches` renders packages.
 
-  A render is mostly CPU in this node rather than a wait on Postgres (about a
-  fifth of it was queries on production), so lanes on separate schedulers
-  divide the time of many renders by about their number. Its memory grows
-  with the package's manifest, about 18 times its bytes on production, where
-  the largest package's render peaked near 0.9 GB, a large share of the
-  service's memory limit. So heavy items carry a weight, and take a lane
-  only while the heavy items running weigh no more than a budget, or while
+  A render is mostly CPU, not a wait on Postgres, so lanes on separate
+  schedulers divide the time of many renders by about their number. Its
+  memory grows with the manifest (about 18 times its bytes; the largest
+  render peaks near 0.9 GB). So heavy items carry a weight and take a lane
+  only while the running heavy items weigh no more than a budget, or while
   none runs: one heavier than the budget runs as the only heavy item. Light
-  items fill the other lanes. Weights only estimate a render's memory, so the
-  caller can also hold new lanes back on the memory in use (`:admit`).
+  items fill the other lanes. Weights only estimate memory, so the caller can
+  also hold new lanes back on the memory in use (`:admit`).
 
   Each lane is a `Task.async/1` of the caller: an item that raises fails the
-  call, as a render that raised failed the batch before, and the caller
-  exiting takes every lane with it. A lane checks a connection out of the
-  node's one pool only while its query runs, so lanes open no connection to
-  Postgres.
+  call, and the caller exiting takes every lane with it. Lanes use the node's
+  one pool and open no extra connection to Postgres.
   """
 
   @doc """

@@ -1,16 +1,13 @@
 defmodule Portal.Workers.SystemAbiObserve do
   @moduledoc """
-  Hourly Oban cron (queue `:maintenance`) that keeps up with new releases
-  of the Nerves systems published native builds target, so a build made on
-  one release can be matched on a release the portal never built on.
+  Hourly Oban cron (queue `:maintenance`) that follows new releases of the
+  Nerves systems published native builds target, so a build can be matched on
+  a release the portal never built on.
 
   Each perform records the toolchain requirement of every new Hex release
   (`Portal.Precompiled.SystemAbi.sync_requirements/0`), then queues one
-  `Portal.Workers.SystemAbiRun` for up to eight releases, newest first,
-  whose `catalog_system_abi` row has no library table and whose system has
-  a published native build. A release already in a run that has not
-  finished, asked in the last day, or failed for good is left out
-  (`Portal.Workers.SystemAbiRun.askable/1`).
+  `Portal.Workers.SystemAbiRun` for up to eight releases without a library
+  table, newest first, skipping those `SystemAbiRun.askable/1` rules out.
   """
 
   use Oban.Worker,
@@ -48,15 +45,13 @@ defmodule Portal.Workers.SystemAbiObserve do
     :ok
   end
 
-  # The statement is a module constant with no parameters.
+  # A module constant with no parameters.
   # sobelow_skip ["SQL.Query"]
   defp without_libs do
     %{rows: rows} = Repo.query!(@without_libs)
     Enum.map(rows, fn [system, version] -> %{"system" => system, "version" => version} end)
   end
 
-  # Newest first: a version that parses before one that does not, then by
-  # version, then by system name.
   defp newer?(a, b) do
     case {Version.parse(a["version"]), Version.parse(b["version"])} do
       {{:ok, va}, {:ok, vb}} ->

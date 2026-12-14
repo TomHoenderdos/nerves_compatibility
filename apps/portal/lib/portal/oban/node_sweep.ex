@@ -3,32 +3,21 @@ defmodule Portal.Oban.NodeSweep do
   Oban plugin that queues this node's own `Portal.Workers.Sweep` once an
   hour, on the node's own queue (`Portal.NodeQueue`).
 
-  `Oban.Plugins.Cron` inserts on the leader only, and its row carries one
-  queue for every node. While the sweep's queue was the shared `:ingest`
-  one, each hour's sweep ran on whichever builder fetched it first, and the
-  other builders' disks went unswept. Every disk wants its own sweep, so
-  every node schedules its own here. The plugin starts on every node, and
-  stays only where the node queue runs: a node without one (the web host,
-  which has no scratch root or build caches) starts nothing.
+  Every disk needs its own sweep, and `Oban.Plugins.Cron` inserts on the
+  leader only with one queue for all nodes. A leader fanning out per builder
+  would have to learn the builders from the database and would miss one
+  silently, so each node schedules its own. The plugin starts only where the
+  node queue runs; the web host has none and starts nothing.
 
-  The alternative was the leader's cron fanning one sweep out per known
-  builder. The builders are not clustered, so the leader would have to learn
-  them from the database, and a builder missing from what it learned would
-  never be swept and never say so. Here a node that runs builds schedules
-  its own sweep for as long as it runs.
+  Each tick is at `:minute` past the hour (default 23), recomputed from the
+  wall clock so it never drifts. The sweep is unique per queue over its
+  incomplete states, so a tick that finds the last one outstanding queues
+  nothing and logs a warning naming it. A failed insert is logged and the
+  next tick tries again.
 
-  Each tick is at `:minute` past the hour (default 23, the old cron entry's),
-  recomputed from the wall clock so it never drifts. The sweep is unique per
-  queue over its incomplete states, so a tick that finds the last one still
-  outstanding (a slow sweep, a queue paused by a deploy, a sweep stranded
-  `executing` by a node that died under it, until Lifeline discards it)
-  queues nothing, and says so in a warning naming that job. A failed insert
-  is logged as an error, and the next tick tries again.
-
-  The tick at `:gc_hour` (default 02 UTC) also queues this node's nightly
-  `Portal.Workers.ArtifactGc` on the same queue, unique there the same way.
-  Builders collect their artifact stores here, before the web host's run
-  (an `Oban.Plugins.Cron` entry on `:remote`), whose mirror they feed.
+  The tick at `:gc_hour` (default 02 UTC) also queues the node's nightly
+  `Portal.Workers.ArtifactGc` on the same queue, unique the same way, before
+  the web host's run (a Cron entry on `:remote`), whose mirror the builders feed.
   """
 
   @behaviour Oban.Plugin

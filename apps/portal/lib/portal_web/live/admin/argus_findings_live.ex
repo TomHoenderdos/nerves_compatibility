@@ -3,23 +3,14 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   Internal triage of argus findings across packages. Admin (passkey) only;
   see `Portal.Catalog.FindingTriage`. Nothing here is public or sent anywhere.
 
-  Four views, all in the URL: by check (the default), one row per analysis,
-  title and severity with a group action; by finding (`?view=findings`), one
-  row per finding with bulk selection; and by package (`?view=packages`) and
-  by type (`?view=types`), the same finding rows under a folding header per
-  package or per analysis, each header with its own group action. All take
-  `?sort=` and keyboard shortcuts (see the `.TriageKeys` hook), which push the
-  same events as the forms do.
+  Four views, all in the URL: by check (default), by finding
+  (`?view=findings`, bulk selection), by package (`?view=packages`) and by
+  type (`?view=types`), the last two with a folding header and group action
+  per group. All take `?sort=` and keyboard shortcuts (`.TriageKeys` hook).
 
-  Every event that writes a triage (`triage_check`, `triage_package`,
-  `triage_type`, `triage`, `set_status`, `bulk`) re-runs the admin policy
-  against a freshly loaded user, as the controller actions this replaces did
-  on every request: an admin demoted or stripped of their passkey while the
-  page is open is refused and redirected on the next such event, not when the
-  socket happens to reconnect. The freshly loaded user is the actor every
-  `Catalog.triage_*` call records. Reads -- filtering, sorting, expanding a
-  check, selecting rows -- are not re-checked, the same as the other admin
-  LiveViews leave their own paging and filtering alone.
+  Every event that writes a triage re-checks the admin against a freshly
+  loaded user (`PortalWeb.Admin.LiveAuth`), and that user is the actor
+  recorded. Reads (filtering, sorting, selecting) are not re-checked.
   """
   use PortalWeb, :live_view
 
@@ -43,23 +34,17 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   @list_sorts [
     {"severity", :severity, "Severity"},
     {"package", :package, "Package"},
-    # "Type" is argus's analysis; the URL keeps the column's name.
     {"analysis", :analysis, "Type"},
     {"confidence", :confidence, "Confidence"},
     {"newest", :newest, "Recently changed"}
   ]
   @check_sorts [{"count", :count, "Most findings"} | @list_sorts]
-  # By package: which package comes first, and (Type) how findings order
-  # inside each one.
   @package_sorts [
     {"new", :package_new, "Most new"},
     {"count", :package_count, "Most findings"},
     {"package", :package, "Package name"},
     {"analysis", :package_type, "Type"}
   ]
-  # By type: which type comes first. Inside each, the Type order of the
-  # finding list (severity, then package), which is also "Type name" -- so a
-  # Type sort carries over between views.
   @type_sorts [
     {"new", :type_new, "Most new"},
     {"count", :type_count, "Most findings"},
@@ -71,7 +56,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     "packages" => :packages,
     "types" => :types
   }
-  # The views listing finding rows, each selectable.
   @list_views [:findings, :packages, :types]
 
   @impl true
@@ -81,8 +65,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
      |> assign(
        page_title: "argus findings",
        page_description: "Internal triage of argus findings.",
-       # Kept from the session, for `as_admin/2` to re-check on every write;
-       # see `PortalWeb.Admin.LiveAuth`'s moduledoc.
        user_id: session["user_id"],
        login_method: session["login_method"],
        session_started_at: session["session_started_at"],
@@ -151,8 +133,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   def handle_event("triage_check", %{"check" => params}, socket),
     do: as_admin(socket, fn socket, user -> triage_check(socket, params, user) end)
 
-  # By package and by type: the header's group action, the same as a check's
-  # but for every finding of one package or one type within the filters.
   def handle_event("triage_package", %{"package" => params}, socket),
     do:
       as_admin(socket, fn socket, user ->
@@ -174,7 +154,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     end)
   end
 
-  # From the keyboard: a status only, so the note is kept.
   def handle_event("set_status", %{"id" => id, "status" => status}, socket) do
     as_admin(socket, fn socket, user ->
       with status when not is_nil(status) <- status_atom(status),
@@ -187,8 +166,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     end)
   end
 
-  # Only rows on the page can be selected, so a stale or forged id never
-  # reaches the bulk action.
+  # Only rows on the page are selectable: a forged id never reaches the bulk action.
   def handle_event("toggle_select", %{"id" => id}, socket) do
     if socket.assigns.view in @list_views and id in socket.assigns.shown_ids do
       selected = socket.assigns.selected
@@ -281,17 +259,12 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp reload(socket), do: socket |> assign(:counts, Catalog.triage_counts()) |> load()
 
-  # Every load refreshes the pickers' options with the list, so their counts
-  # follow both the filters and any triage just done.
   defp load(socket) do
     socket
     |> assign(:filter_options, Catalog.triage_filter_options(socket.assigns.filters))
     |> load_list()
   end
 
-  # The list views stream findings. By finding, one page of rows; by package
-  # or type, each group's run of rows behind a header item, every group with
-  # a matching finding, at most `group_cap/1` rows each.
   defp load_list(%{assigns: %{view: :findings} = assigns} = socket) do
     {rows, total} =
       Catalog.triage_page(Map.put(assigns.filters, :sort, assigns.sort), page_limit())
@@ -346,12 +319,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     |> stream(:findings, items, reset: true)
   end
 
-  # The most rows any one group shows: the largest cap under which all the
-  # groups together fit `page_limit/0` -- groups smaller than it show whole and
-  # leave their share to the bigger ones -- but never under `min_group_rows/0`,
-  # so with very many groups each still shows a few. Narrowed to one group,
-  # that group gets the whole page, which is what a header's "Showing" link
-  # is for.
+  # The largest per-group cap that fits `page_limit/0`, at least `min_group_rows/0`.
   defp group_cap(counts) do
     groups = length(counts)
 
@@ -373,12 +341,9 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   defp group_of(:packages, t), do: t.package_name
   defp group_of(:types, t), do: t.analysis
 
-  # One query for every header's counts.
   defp group_summaries(:packages, filters), do: Catalog.triage_packages(filters)
   defp group_summaries(:types, filters), do: Catalog.triage_types(filters)
 
-  # `shown` is how many of the group's rows are on the page, so a header can
-  # say when its group was cut off.
   defp group_header(:packages, name, summaries, group_shown) do
     %{
       header: name,
@@ -396,7 +361,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     }
   end
 
-  # The value a finding row's `data-group-row` carries: its header's key.
   defp group_row(:packages, t), do: t.package_name
   defp group_row(:types, t), do: type_key(t.analysis)
   defp group_row(_view, _t), do: nil
@@ -417,8 +381,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp check_dom_id(%{id: key}), do: "check-#{key}"
 
-  # Analysis names are argus's own identifiers; anything else is hashed so
-  # ids and attribute selectors built from it stay valid.
+  # Hashed so ids and attribute selectors built from it stay valid.
   defp type_key(analysis) do
     if analysis =~ ~r/\A[a-z0-9_]+\z/,
       do: analysis,
@@ -488,8 +451,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   defp triage_path(filters, view, sort),
     do: ~p"/admin/argus/findings?#{query(filters, view, sort)}"
 
-  # The URL for the current state: a value equal to its default stays out, so
-  # a shared link only says what was actually narrowed.
   defp query(filters, view, sort) do
     %{
       "status" => filters |> Map.get(:status, []) |> Enum.map(&Atom.to_string/1),
@@ -521,31 +482,21 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     end)
   end
 
-  # The URL value from the same table `sort/2` reads, never the atom's name:
-  # by package the atoms (`:package_count`) differ from their values ("count").
+  # Atoms (`:package_count`) differ from their URL values ("count").
   defp sort_value(view, sort) do
     Enum.find_value(sorts(view), fn {string, atom, _label} -> atom == sort && string end)
   end
 
-  # A sort carries over to the other view when that view offers it, matched
-  # by its URL value -- the same name in the dropdown -- since by package and
-  # by type "Most new", "Most findings" and "Type" are their own atoms.
   defp switch_path(filters, sort, from, view) do
     triage_path(filters, view, sort(view, sort_value(from, sort)))
   end
 
-  # The badges count every current finding, so their links drop the other
-  # narrowing -- the list then matches the number clicked. View and sort stay.
   defp status_path(view, sort, status),
     do: triage_path(Map.put(filters(%{}), :status, [status]), view, sort)
 
-  # Rows rendered at once. Each carries two inputs, so a page of every finding
-  # in the catalogue would be slow to diff; narrow the filters to see more.
+  # Each row has two inputs; a page of every finding would be slow to diff.
   defp page_limit, do: config(:page_limit, 500)
 
-  # By package or type, the fewest rows a cut-off group still shows; see
-  # `group_cap/1`. With more groups than the page holds at this many each,
-  # the page runs over `page_limit/0` rather than leave a group empty.
   defp min_group_rows, do: config(:min_group_rows, 5)
 
   defp config(key, default),
@@ -589,14 +540,10 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   defp noun(1), do: "finding"
   defp noun(_n), do: "findings"
 
-  # "Only new" can only touch something when the status filter lets new
-  # findings through and this check has some.
   defp new_scope?(filters, check),
     do: :new in Map.get(filters, :status, [:new, :confirmed]) and check.by_status.new > 0
 
-  # Folding a package or type hides its rows on the client. Rows are flex
-  # rows, so showing one must restore `flex`, not the default `block`. `id` is
-  # the header's id prefix ("package", "type-group"), `key` its group key.
+  # Rows are flex rows, so showing one must restore `flex`, not `block`.
   defp fold_group(id, key) do
     JS.toggle(to: ~s([data-group-row="#{key}"]), display: "flex")
     |> JS.toggle_class("-rotate-90", to: "##{id}-chevron-#{key}")
@@ -621,8 +568,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   defp packages(1), do: "1 package"
   defp packages(n), do: "#{n} packages"
 
-  # A check can fire in many packages; the row names the first few and counts
-  # the rest, and expanding the check lists them all.
   @shown_package_names 6
   defp package_list(names) when length(names) > @shown_package_names do
     {shown, rest} = Enum.split(names, @shown_package_names)
@@ -637,8 +582,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     |> Enum.map_join(" · ", fn {status, label} -> "#{by_status[status]} #{label}" end)
   end
 
-  # One quiet summary per check: what is new (or, with nothing new, where its
-  # findings stand), plus the totals only where they add something.
   defp check_summary(%{by_status: by_status, count: count, packages: packages}) do
     new = Map.get(by_status, :new, 0)
 
@@ -652,7 +595,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
     Enum.join(lead ++ if(packages > 1, do: [packages(packages)], else: []), " · ")
   end
 
-  # The filters on one line, so they can stay folded away.
   defp filter_summary(filters) do
     statuses = Map.get(filters, :status, [:new, :confirmed])
     severities = Map.get(filters, :severity, @severities)
@@ -677,8 +619,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp status_label(status), do: @statuses |> List.keyfind(status, 0) |> elem(1)
 
-  # Inside a check the title is the check's, so a row leads with argus's
-  # detail for that finding.
   defp line_text(t), do: text(t.finding["detail"]) || t.title
 
   defp by_package(rows), do: Enum.chunk_by(rows, & &1.triage.package_name)
@@ -692,8 +632,7 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp hints(finding), do: finding |> Map.get("help") |> List.wrap() |> Enum.filter(&is_binary/1)
 
-  # Stored findings outlive the argus version that wrote them, so `related` is
-  # narrowed to the strings and integers the template prints.
+  # Stored findings outlive the argus version that wrote them.
   defp related(finding) do
     for %{} = r <- List.wrap(finding["related"]) do
       %{label: text(r["label"]), file: text(r["file"]), line: text(r["line"])}
@@ -708,7 +647,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   defp location(%{file: file}), do: file
 
-  # Pills from the public set: an error is a failure, a warning wants a look.
   defp severity_class("error"), do: "n-pill--fail"
   defp severity_class("warning"), do: "n-pill--warn"
   defp severity_class(_), do: "n-pill--skipped"
@@ -726,8 +664,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   defp list_title(:packages), do: "Findings by package"
   defp list_title(:types), do: "Findings by type"
 
-  # A status count is the current choice when the list shows that status
-  # alone, which is where its link leads.
   defp only_status(%{status: [status]}), do: status
   defp only_status(_filters), do: nil
 
@@ -1590,9 +1526,6 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
   attr :sort, :atom, required: true
   attr :status_options, :list, required: true
 
-  # By type: the type leads its findings, as a package header does by
-  # package. A keyboard item: Enter/o fold it, a status key sets its new
-  # findings (`data-new` is 0 when there are none or new is filtered out).
   # `data-type-key` is the name the group action sends; `data-group-key` the
   # selector-safe key its rows carry.
   defp type_header(assigns) do
@@ -1719,12 +1652,8 @@ defmodule PortalWeb.Admin.ArgusFindingsLive do
 
   attr :status_options, :list, required: true
 
-  # One line per finding: what and where, and its status. Everything else --
-  # the note, the source link, versions and argus's own details -- is behind
-  # "Details". The form wraps both so the note still saves with the status;
-  # the selection checkbox stays outside it, as it is not a triage field.
-  # Rows alternate faintly (`.n-tri__row`): long lists of near-identical
-  # findings are easier to follow across to their status select.
+  # The form wraps the note so it saves with the status; the selection
+  # checkbox stays outside, as it is not a triage field.
   defp finding_row(assigns) do
     assigns = assign(assigns, :source_url, FindingTriage.source_url(assigns.t))
 

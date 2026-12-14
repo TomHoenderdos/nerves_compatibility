@@ -1,9 +1,9 @@
 defmodule Compatibility.ForeignPriv do
   @moduledoc """
-  Foreign priv builds (foreign priv spec, 2026-11-20): a package whose
-  compile writes files into another closure member's build `priv`, for one
-  reviewed pattern only, kino's `Kino.JS`, which packs each module's assets
-  into `<kino priv>/assets/<D(M)>/<hash>.tar.gz`. Shared by the worker's
+  Foreign priv builds: a package whose compile writes files into another
+  closure member's build `priv`, for one reviewed pattern only, kino's
+  `Kino.JS`, which packs each module's assets into
+  `<kino priv>/assets/<D(M)>/<hash>.tar.gz`. Shared by the worker's
   judge (`NccWorker.Portability.ForeignPriv`) and the portal's ingest
   (`Portal.Catalog.ToolchainForeignPriv`); the client keeps its own copy of
   the table.

@@ -1,56 +1,37 @@
 defmodule NccWorker.Portability.ReviewedDownloaders do
   @moduledoc """
-  B1: the NIF downloader releases a host-native build sets apart
-  (`NccWorker.Portability`, `host_native: true`), each pinned by its outer
-  checksum (the sha256 of the Hex tarball, as the lock pins it). A host-native
-  build whose closure locks any other release of `rustler_precompiled`,
-  `elixir_make` or `cc_precompiler` is refused: the claim that every input
-  the downloader picks the archive by is recorded holds only for code that
+  The NIF downloader releases a host-native build sets apart
+  (`NccWorker.Portability`, `host_native: true`), each pinned by its Hex
+  outer checksum. A host-native build whose closure locks any other release
+  of `rustler_precompiled`, `elixir_make` or `cc_precompiler` is refused:
+  "every input that picks the archive is recorded" holds only for code that
   was read.
 
-  Each review lists the environment variables the release's own code reads
-  on the download path:
+  Each review lists the env vars the release reads on the download path:
 
-    * `env_inputs`: the ones that choose the archive or make the user's own
-      compile build from source (the `TARGET_*` overrides, a force flag). A
-      read of one stays the `compile_inputs` env item a package's own read
-      is: recorded unset on a builder, so a client that sets it misses.
-    * `env_sources`: the ones that choose only where the checksum-pinned
-      archive comes from (cache dirs, proxies, CA files, the IP family). A
-      read of one is set apart (`native_build`): every source, cached or
-      downloaded, goes through the checksum check.
+    * `env_inputs` choose the archive or force a source build (`TARGET_*`,
+      force flags). A read stays a `compile_inputs` env item, recorded unset
+      on a builder, so a client that sets it misses.
+    * `env_sources` choose only where the checksum-pinned archive comes from
+      (cache dirs, proxies, CA files, IP family). A read is set apart
+      (`native_build`): every source goes through the checksum check.
 
-  A read of any other variable from the tool's frame is recorded as an input
-  too, so an unexpected read can only make a client miss. One exception, the
-  same in every reviewed release: OTP's `filename:basedir/3`, which
-  rustler_precompiled's `cache_dir/2` and elixir_make's `Artefact.cache_dir/0`
-  call for the user cache dir, reads `HOME` and `XDG_CACHE_HOME` from its own
-  frames; `NccWorker.Portability` sets those reads apart by that frame, while
-  the tool's own read of the same variable stays an input.
+  Any other variable read from the tool's frame is recorded as an input, so
+  an unexpected read can only make a client miss. The one exception is
+  OTP's `filename:basedir/3` reading `HOME` and `XDG_CACHE_HOME` for the
+  user cache dir; `NccWorker.Portability` sets apart those reads by frame.
 
-  The reviews (sources read from the Hex tarballs):
+  Review notes (sources read from the Hex tarballs):
 
-    * rustler_precompiled 0.8.2, 0.9.0, 0.10.1: `system_info` of
-      `system_architecture`, `nif_version` and `wordsize`, `:os.type/0`, and
-      `TARGET_ARCH`, `TARGET_VENDOR`, `TARGET_OS`, `TARGET_ABI`
-      (`maybe_override_with_env_vars/2`) pick the archive;
-      `RUSTLER_PRECOMPILED_FORCE_BUILD_ALL` and `config :rustler_precompiled,
-      force_build_all` / `force_build: [app]` are read in the quote the macro
-      returns, so in the package's module body (its own env item and `.app`
-      compile_env); `RUSTLER_PRECOMPILED_GLOBAL_CACHE_PATH`, `MIX_XDG`,
-      `HTTP_PROXY`/`http_proxy`, `HTTPS_PROXY`/`https_proxy` and
-      `HEX_CACERTS_PATH` choose the source, and from 0.9.0 also
-      `RUSTLER_PRECOMPILED_IPFAMILY` and `NO_PROXY`/`no_proxy`.
-    * elixir_make 0.10.1: `system_info(:nif_version)` picks the NIF version;
-      `config :elixir_make, :force_build` is a config read (a `compile_env`
-      item); `MIX_XDG`, `ELIXIR_MAKE_CACHE_DIR`, `HEX_CACERTS_PATH`,
-      `ELIXIR_MAKE_CACERT` and the proxy variables choose the source; `MAKE`
-      and the compiler variables are read only on the build path, which runs
-      `make` and is refused.
-    * cc_precompiler 0.1.10 and 0.1.11 (the same `lib/`): `TARGET_ARCH`,
-      `TARGET_OS`, `TARGET_ABI`, then `system_info(:system_architecture)`
-      and `:os.type/0`, pick the target; `PROCESSOR_ARCHITECTURE` is read on
-      Windows only, `CC_PRECOMPILER_PRECOMPILE_ONLY_LOCAL` and the compiler
+    * rustler_precompiled: `TARGET_*` and system info pick the archive;
+      `RUSTLER_PRECOMPILED_FORCE_BUILD_ALL` and its config are read in the
+      quote the macro returns, so in the package's own module body; from
+      0.9.0 also `RUSTLER_PRECOMPILED_IPFAMILY` and `NO_PROXY` as sources.
+    * elixir_make 0.10.1: `config :elixir_make, :force_build` is a
+      `compile_env` item; `MAKE` and compiler variables are read only on the
+      build path, which runs `make` and is refused.
+    * cc_precompiler 0.1.10 and 0.1.11 (the same `lib/`):
+      `PROCESSOR_ARCHITECTURE` is read on Windows only, the compiler
       variables on the precompile and build paths only.
   """
 

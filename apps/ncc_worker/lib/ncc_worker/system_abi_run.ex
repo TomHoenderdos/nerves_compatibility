@@ -6,15 +6,13 @@ defmodule NccWorker.SystemAbiRun do
   build covers. It builds no package and no firmware.
 
   `NCC_INPUT.system_abi` lists at most 8 `%{"system", "version"}` pairs;
-  more, or a list that is not one of such maps, is an input error (exit 10).
-  Each pair gets its own generated template project (`NccWorker.Project`,
-  as `NccWorker.WarmNerves` makes one) with only that system's target and
-  the system pinned to `"== version"`, and runs `mix deps.get` and
-  `mix nerves.artifact.get` for the target: Nerves 2 resolves artifacts in
-  `Nerves.export_env/0`, which `nerves.artifact.get` runs. Like a build, and
-  unlike a warm, the run resolves them through the per-run symlink farm over
-  the read-only `/nerves-cache` (`NccWorker.NervesCache`) and never writes
-  the cache: what the cache lacks is extracted into the run's own dir.
+  more, or anything else, is an input error (exit 10). Each pair gets its own
+  template project (as `NccWorker.WarmNerves` makes one) with only that
+  target, the system pinned to `"== version"`, and runs `mix deps.get` and
+  `mix nerves.artifact.get` (Nerves 2 resolves artifacts in
+  `Nerves.export_env/0`). Like a build, it reads the read-only
+  `/nerves-cache` through the per-run farm (`NccWorker.NervesCache`) and
+  never writes the cache.
 
   Every pair has an entry in the result's `system_abi`, in input order:
   `%{"system", "version", "toolchain", "otp_full", "system_libs"}`, or, for a
@@ -25,13 +23,11 @@ defmodule NccWorker.SystemAbiRun do
   "no libc in rootfs", "requires nerves 1" (`deps_get_error/1`), "timeout"
   or "internal error". One pair failing never stops the next.
 
-  Each pair has a deadline, `NCC_SYSTEM_ABI_PAIR_TIMEOUT_SEC` (default
-  600 s), over all of its work. Every `mix` runs under `timeout(1)` with
-  what is left of it, which kills mix and the process group it runs in, and
-  the extraction gets at most what is left too. The pair's work runs in a
-  task killed a grace period past the deadline, the backstop for an image
-  without `timeout(1)`. A pair past its deadline is `"timeout"`, and the run
-  goes on, so a hung `mix` costs one pair and never the result.
+  Each pair has one deadline, `NCC_SYSTEM_ABI_PAIR_TIMEOUT_SEC` (default
+  600 s). Every `mix` runs under `timeout(1)` with what is left, and so does
+  the extraction; a task killed a grace period later is the backstop. A pair
+  past its deadline is `"timeout"`: a hung `mix` costs one pair, never the
+  result.
   """
 
   alias NccWorker.{Argus, DepsGetClassifier, DepsLock, Project, SystemAbi, Systems, WarmNerves}
@@ -48,10 +44,8 @@ defmodule NccWorker.SystemAbiRun do
   @timeout_exit 124
   @killed_exit 137
 
-  # A Hex resolution failure about the `nerves` package itself: the old
-  # resolver's `Failed to use "nerves" (...) because` and the newer one's
-  # `depends on nerves ~> 1.10`. `\b` keeps `nerves_system_*` and
-  # `nerves_toolchain_*` out.
+  # Hex failing on the `nerves` package itself, in the old and new resolver's words. `\b`
+  # keeps `nerves_system_*` and `nerves_toolchain_*` out.
   @nerves_conflict [
     ~r/Failed to use "nerves"/,
     ~r/\bdepends on nerves\b(?!_)/
@@ -190,8 +184,7 @@ defmodule NccWorker.SystemAbiRun do
       else: {:error, "invalid version"}
   end
 
-  # The pair's work in a task with the pair's deadline, killed a grace
-  # period past it. A crash in it is "internal error", never the caller's.
+  # A crash in the pair's task is "internal error", never the caller's.
   defp bounded(fun, ctx) do
     deadline = System.monotonic_time(:millisecond) + ctx.pair_timeout_sec * 1000
 
@@ -266,10 +259,8 @@ defmodule NccWorker.SystemAbiRun do
   defp failure(["deps.get"], output), do: deps_get_error(output)
   defp failure(args, _output), do: Enum.join(args, " ") <> " failed"
 
-  # `mix args` under `timeout(1)` when the image has it (it signals the
-  # process group, so what mix started dies too), its output appended to
-  # `log_file` and its tail kept for `deps_get_error/1`. Literal mix tasks in
-  # the generated project; log_file is under the /out mount.
+  # `timeout(1)` signals the process group, so what mix started dies too.
+  # Literal mix tasks in the generated project; log_file is under the /out mount.
   # sobelow_skip ["CI.System", "Traversal.FileModule"]
   defp run_mix(args, project_dir, env, log_file, timeout_sec) do
     {command, argv} =

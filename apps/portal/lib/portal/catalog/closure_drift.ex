@@ -3,32 +3,23 @@ defmodule Portal.Catalog.ClosureDrift do
   Whether a fresh `mix deps.get` of a package version would now lock a
   dependency of its closure at a newer release than one of its builds did.
 
-  A toolchain build records the lock it was made with (`deps_lock`), and a
-  client takes it only when its own lock agrees. A build of `fledex_scheduler
-  0.4.0` made against `certifi 2.18.0` stops hitting for every new project
-  the day `certifi 2.19.0` comes out, though nothing about the package
-  changed: the build drifted. `Portal.Workers.ClosureDrift` finds those builds
-  with `candidates/2` and `drift/3` and queues their rebuilds.
+  A client takes a toolchain build only when its own lock agrees with the
+  build's `deps_lock`, so a new dependency release stops a build hitting for
+  every new project though the package did not change.
+  `Portal.Workers.ClosureDrift` finds such builds and queues their rebuilds.
 
   ## What counts as drift
 
-  A fresh resolve picks, for each dependency, the newest release every
-  requirement on it in the closure allows. `drift/3` asks exactly that of each
-  dependency the build locked, and is conservative everywhere it cannot know:
+  A fresh resolve picks, per dependency, the newest release every requirement
+  in the closure allows. `drift/3` asks that of each locked dependency, and is
+  conservative where it cannot know:
 
-    * the requirements are those the package and every closure member
-      declare at their locked versions (`Portal.HexDeps`); a closure whose
-      requirements cannot all be read is not judged (`{:error, _}`);
-    * a target is a stable, unretired release, never a prerelease;
-    * a dependency the registry last changed before the build finished is
-      not drift: that build's own resolve saw the release and did not pick
-      it, so something this check does not model (a constraint of another
-      release in the new closure, say) still holds, and a rebuild would only
-      lock the same version again. This is also what keeps a rebuild that
-      came back with the same lock from being queued again the next day.
-
-  A newer release of a member can change the requirements too; that is the
-  rebuild's to find out, since it resolves the whole closure afresh.
+    * requirements are those every closure member declares at its locked
+      version; a closure whose requirements cannot all be read is not judged;
+    * a target is a stable, unretired release;
+    * a dependency the registry last changed before the build finished is not
+      drift: that build's resolve saw the release and did not pick it. This
+      also stops a rebuild with the same lock being queued again.
   """
 
   alias Portal.Catalog.ToolchainBuild
@@ -93,8 +84,7 @@ defmodule Portal.Catalog.ClosureDrift do
 
   def drift(_build, _index, _releases), do: :current
 
-  # Each locked dependency with a stable, unretired release newer than its
-  # lock, that changed after the build: `%{name => {locked, [newer]}}`.
+  # `%{name => {locked, [newer]}}`
   defp newer(lock, index, built_at) do
     for {name, %{"version" => locked}} <- lock,
         {:ok, locked_version} <- [Version.parse(locked)],
@@ -126,8 +116,7 @@ defmodule Portal.Catalog.ClosureDrift do
     end
   end
 
-  # Every requirement a member declares, at its locked version, on one of
-  # `names`: `%{name => [requirement]}`.
+  # `%{name => [requirement]}`
   defp requirements(members, names, releases) do
     wanted = MapSet.new(names)
 

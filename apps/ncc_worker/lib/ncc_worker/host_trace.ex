@@ -1,49 +1,32 @@
 defmodule NccWorker.HostTrace do
   @moduledoc """
-  A toolchain run's host compile, run under the compile-time trace
-  (precompiled portability spec, R1): `mix deps.get`, then the traced
-  compile in host mode (`NccWorker.Tracer`, `mode: :host`), which compiles
-  every dependency of the package's closure in its own window and then the
-  project, and its judgement (`NccWorker.Portability.run/3`). The closure is
-  compiled once, traced, and those are the files the run judges and archives.
+  A toolchain run's host compile under the compile-time trace: `mix deps.get`, then the
+  traced compile in host mode (`NccWorker.Tracer`), then its judgement
+  (`NccWorker.Portability.run/3`). The closure is compiled once, traced, and those are
+  the files the run judges and archives. No build cache is restored: a dependency the
+  trace does not see compiled cannot be judged.
 
-  No build cache is restored: a dependency the trace does not see compiled
-  cannot be judged, so the traced compile builds every one itself.
-
-  The host status never depends on the tracer. The traced compile is the
-  build only when it exited 0 and its report says it ran in host mode
-  (`trace_stats["trace_mode"]`). Anything else (a timeout, a kill, a
-  non-zero exit, a tracer that could not start, a report in another mode)
-  leaves `_build/host` untrusted, even where a half-built dependency's `.mix`
-  manifests look valid. Then, in this order:
+  The host status never depends on the tracer. The traced compile is the build only
+  when it finished and its report says host mode. Anything else leaves `_build/host`
+  untrusted, and then, in order:
 
     1. every process still carrying the build's `MIX_BUILD_PATH` is killed
-       (`OptionalDepsTargets.reap_writers/1`), because `Tracer.run/3`
-       reports its first error only and writers can hide behind a timeout;
+       (`OptionalDepsTargets.reap_writers/1`): the tracer reports only its first error
+       and writers can hide behind a timeout;
     2. `_build/host` is removed;
-    3. an untraced `mix compile` (`OptionalDepsTargets.bounded_compile/4`),
-       bounded only by what is left of the run, gives the status;
+    3. an untraced `mix compile`, bounded only by the run's remaining time, gives the
+       status;
     4. the writers are reaped again.
 
-  The verdict is then the transient "portability could not be judged",
-  whatever the trace said: the files it judged are gone, so an untraced
-  build never publishes precompiled files. `trace_stats["host_build"]` says
-  which build the status is: `"traced"`, `"untraced"` or `"none"`.
+  The verdict is then "portability could not be judged": an untraced build never
+  publishes. `trace_stats["host_build"]` is `"traced"`, `"untraced"` or `"none"`. A
+  failed traced compile is always rebuilt untraced, because its end line comes from
+  inside the traced VM and cannot vouch for the tracer.
 
-  A traced compile that fails because the package does not compile cannot
-  be told from a tracer fault that makes it fail: the driver's end line is
-  written from inside the traced VM, where package code runs, so it cannot
-  vouch for the tracer. Such a package is built a second time, untraced, and
-  that build's failure is the status.
-
-  The host compile fails without a rebuild when there is no time left in
-  the run. It is a worker error (`status: :error`) when processes are left
-  running that cannot be killed (`NccWorker.Tracer.left_running/0`: what
-  the sweep before the traced compile could not kill, which then never
-  runs, what the tracer's cleanup or the sweep after it could not, or
-  writers the reap above finds), or when `_build/host` cannot be removed:
-  one of those processes may still be writing `_build`, so nothing is
-  removed, rebuilt or judged.
+  With no time left the host compile fails without a rebuild. Processes that cannot be
+  killed (`NccWorker.Tracer.left_running/0`, or writers the reap finds), or a
+  `_build/host` that cannot be removed, are a worker error (`status: :error`): such a
+  process may still be writing `_build`, so nothing is removed, rebuilt or judged.
   """
 
   alias Compatibility.Portability, as: Reasons
@@ -201,8 +184,7 @@ defmodule NccWorker.HostTrace do
     end
   end
 
-  # The untraced compile is the build's own, so only the run's ceiling
-  # bounds it, never the traced compile's 30 min.
+  # The untraced compile is the build itself, so only the run's ceiling bounds it.
   defp budget(opts) do
     elapsed = max(System.monotonic_time(:second) - Keyword.fetch!(opts, :run_started_at), 0)
     Tracer.timeout_sec(Tracer.run_ceiling_sec() * 1000, elapsed)
@@ -219,8 +201,7 @@ defmodule NccWorker.HostTrace do
     end
   end
 
-  # Whatever the trace judged, a build that is not the traced one is never
-  # judged by it: its files are not the ones the trace saw.
+  # The files of an untraced build are not the ones the trace saw.
   defp withhold(verdict, "traced"), do: verdict
 
   defp withhold(verdict, _host_build) do
@@ -282,7 +263,6 @@ defmodule NccWorker.HostTrace do
   end
 
   @doc false
-  # The host compile's env, shared with the worker's other host builds.
   @spec env(String.t()) :: [{String.t(), String.t()}]
   def env(project_dir) do
     [
@@ -294,7 +274,7 @@ defmodule NccWorker.HostTrace do
 
   defp deps_get(opts), do: Keyword.get(opts, :deps_get, &run_deps_get/3)
 
-  # The fixed `mix deps.get`, as the host compile has always run it first.
+  # A fixed `mix deps.get` argv.
   # sobelow_skip ["CI.System", "Traversal.FileModule"]
   defp run_deps_get(project_dir, env, log_file) do
     case System.cmd("mix", ["deps.get"],

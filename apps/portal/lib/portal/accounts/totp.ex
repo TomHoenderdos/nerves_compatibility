@@ -2,26 +2,19 @@ defmodule Portal.Accounts.Totp do
   @moduledoc """
   TOTP as a second factor for password logins.
 
-  Six digits is a million guesses, and an attacker who already holds the
-  password will spend them, so verification counts failures and locks the
-  secret after five. Replay inside a single 30-second window is blocked by
-  handing `NimbleTOTP` the moment the last accepted code was used.
-
-  TOTP never satisfies the admin passkey requirement. See
-  `Portal.Accounts.Mfa`.
+  Six digits is a million guesses, and an attacker who already holds the password
+  will spend them, so verification locks the secret after five failures. Replay inside
+  one 30-second window is blocked by handing `NimbleTOTP` the time of the last
+  accepted code. TOTP never satisfies the admin passkey requirement
+  (`Portal.Accounts.Mfa`).
 
   ## Concurrency
 
-  `confirm/3` and `verify/3` each do one read (to get the secret bytes needed
-  for the HMAC check, which only Elixir can compute) followed by one write.
-  Two concurrent calls can both read the same row before either writes, so
-  every write that must not double-apply is a compare-and-swap: it carries an
-  extra `WHERE` clause (via `Ash.Changeset.filter/2`) tied to the exact
-  condition that made the write valid in the first place, and a write that
-  loses the race matches zero rows instead of silently overwriting. Increments
-  (`failed_attempts`) are computed as a database-side expression
-  (`failed_attempts + 1`) instead of read-modify-written from the struct, so
-  concurrent failures can't stomp each other.
+  `confirm/3` and `verify/3` read the secret (the HMAC check runs in Elixir), then
+  write. Two calls can read the same row before either writes, so every write that
+  must not double-apply is a compare-and-swap: an extra `WHERE`
+  (`Ash.Changeset.filter/2`) on the condition that made it valid, so the loser matches
+  zero rows. `failed_attempts` is incremented in the database, never from the struct.
   """
 
   require Ash.Expr
@@ -185,12 +178,8 @@ defmodule Portal.Accounts.Totp do
     end
   end
 
-  # Known gap, recorded rather than fixed here: only the current 30-second step
-  # is accepted. RFC 6238 §5.2 recommends also accepting one step backward, to
-  # cover a phone clock a second fast and a user who finishes typing just after
-  # a boundary; both get "That code did not match." today. Closing it means a
-  # wider `claim_window/3` guard too, or the extra step reopens the replay
-  # window the CAS above shuts — out of scope for the task that found it.
+  # Known gap: only the current step is accepted (RFC 6238 §5.2 allows one back).
+  # Accepting more needs a wider `claim_window/3` guard, or replay reopens.
   defp valid_code?(%TotpSecret{} = secret, code, now) when is_binary(code) do
     NimbleTOTP.valid?(secret.secret, String.trim(code),
       time: now,
@@ -206,16 +195,8 @@ defmodule Portal.Accounts.Totp do
     if DateTime.compare(now, until) == :lt, do: {:error, {:locked, until}}, else: :ok
   end
 
-  # Claims the 30-second window `now` falls in as spent, but only if nobody
-  # has already claimed it (`last_used_at` is still nil, or still in an
-  # earlier window). This is the actual replay guard: `valid_code?/3` already
-  # rejected the code once `last_used_at` reflects the current window, but
-  # that check reads a struct fetched at the top of `verify/3` — two
-  # concurrent callers both read the same stale row and both pass it. The
-  # `WHERE` clause below is what turns "reject a used code" into "at most one
-  # of two simultaneous winners", because a write that arrives second is
-  # evaluated against the *other* caller's now-committed row, not the stale
-  # one either of them started with.
+  # The real replay guard: `valid_code?/3` reads a possibly stale struct, so
+  # the `WHERE` makes at most one of two concurrent callers win the window.
   defp claim_window(secret, user, now) do
     boundary = step_start(now)
 
@@ -241,11 +222,7 @@ defmodule Portal.Accounts.Totp do
     DateTime.from_unix!(div(unix, @period_seconds) * @period_seconds)
   end
 
-  # `failed_attempts + 1` is a database-side expression, not a value computed
-  # from `secret.failed_attempts` in this process — two concurrent failures
-  # each issue their own `SET failed_attempts = failed_attempts + 1`, and
-  # Postgres serialises the two `UPDATE`s on the row so neither's increment is
-  # lost to the other's stale read.
+  # Database-side increment, so concurrent failures never lose a count.
   defp record_failure(secret, user, now) do
     updated =
       secret
@@ -260,12 +237,8 @@ defmodule Portal.Accounts.Totp do
     end
   end
 
-  # Second, separately-guarded write: only locks if the row is still at or
-  # above the threshold at write time. If a concurrent success reset the
-  # counter, or a concurrent failure already locked it, this write matches
-  # zero rows and we fall back to reporting this attempt as merely invalid —
-  # the account either isn't over threshold anymore, or is already locked by
-  # the other writer.
+  # Locks only if still at the threshold at write time; losing to a concurrent
+  # reset or lock reports this attempt as merely invalid.
   defp lock(secret, user, now) do
     until = DateTime.add(now, @lockout_seconds, :second)
 
@@ -286,11 +259,8 @@ defmodule Portal.Accounts.Totp do
     end
   end
 
-  # `Ash.update/2` wraps a lost compare-and-swap as `%Ash.Error.Invalid{errors:
-  # [%Ash.Error.Changes.StaleRecord{} | _]}`, not a bare `StaleRecord` — this
-  # unwraps it so callers can tell "the row didn't match our WHERE clause"
-  # (expected, means we lost the race) apart from any other write failure
-  # (unexpected, should surface loudly).
+  # `Ash.update/2` wraps a lost compare-and-swap in `Ash.Error.Invalid`; any
+  # other write failure must surface loudly.
   defp stale?(%Ash.Error.Invalid{errors: errors}) do
     Enum.any?(errors, &match?(%StaleRecord{}, &1))
   end

@@ -1,13 +1,10 @@
 defmodule PortalWeb.PageHTML do
   @moduledoc """
-  This module contains pages rendered by PageController.
-
-  See the `page_html` directory for all templates available.
+  Pages rendered by `PortalWeb.PageController`, from the `page_html` directory.
   """
   use PortalWeb, :html
 
-  # Also brings `verification_label/1` and `request_status_label/1`, which the
-  # request-scan template shares with the admin Queue tab.
+  # The request-scan template shares its labels with the admin Queue tab.
   import PortalWeb.AdminComponents
   import PortalWeb.AdminKit
 

@@ -1,113 +1,62 @@
 defmodule NccWorker.Portability.ReviewedHostReads do
   @moduledoc """
-  Reviewed compile-time host reads of a closure dependency's own compile
-  (judge revision 31): reads that refuse, or record a compile input no
-  client matches, everywhere else, and that a review of each listed release
-  showed decide nothing the package under test's compile can see.
+  Reviewed compile-time host reads of a closure dependency's own compile:
+  reads that refuse (or record an input no client matches) everywhere else,
+  and that a review of each listed release showed decide nothing the
+  package under test's compile can see.
 
-  `reviewed_apps/3` names the apps whose locked release is a reviewed
-  version with its reviewed outer checksum and whose source tree matched
-  that verified tarball before the compile (`NccWorker.Portability.Trees`),
-  as `NccWorker.Portability.ElixirVersion.reviewed_apps/2` does for the
-  Elixir-version reads. `reviewed?/4` holds for an event of such an app's
-  own window that is exactly one of its reviewed reads: the channel, the
-  function and its argument, a whole stack (extent `frame`), the first
-  frame and its kind, the caller, and the first user frame at the
-  release's reviewed file, module, function, arity and line. `NccWorker.Portability`
-  drops those events of the Mix VM before any rule sees them. Every other
-  event of the window, and the same events in any other window, for an
-  unlisted release or from a tree that differs, keep their decision.
+  `reviewed_apps/3` names the apps whose locked release has a reviewed
+  version and outer checksum and whose tree matched the verified tarball
+  before the compile (`NccWorker.Portability.Trees`), as
+  `ElixirVersion.reviewed_apps/2` does. `reviewed?/4` holds for an event in
+  that app's own window that is exactly a reviewed read: channel, function,
+  argument, whole stack (`frame` extent), first frame and kind, caller, and
+  the first user frame's file, module, function, arity and line.
+  `NccWorker.Portability` drops those events before any rule sees them;
+  every other event keeps its decision.
 
-  Each review has a scope. oban's (`:any`) holds in every build with oban
-  in its closure, oban's own included: its reads decide nothing oban's own
-  files hold. file_system's (`:dependency`, design S24 A7) holds only in a
-  dependent's build: its `mix.exs` alias decides whether file_system's own
-  `priv/mac_listener` is built, which file_system's own build publishes,
-  so there the read keeps its `os_type` item with the name. A dependent
-  cannot see that `priv` (file_system is natively built, so its `priv` is
-  unreadable and a compile-time call into it refuses or taints), so the
-  review also needs file_system on the trace's native list and its tree
-  exactly its verified tarball's before the compile (the tree snapshot
-  keeps it, `dependency_apps/0`, as `native_trees`) and after it. And the
-  review holds only in file_system's own window, never for its `mix.exs`
-  code run elsewhere (fix round 1, B1), and only for the `mix.exs` module
-  Mix compiled (`compiled_once?/4`), with no package code having written
-  Mix's state, started a nested compile or loaded a module itself before
-  that window closed (fix round 2, R1-I1; round 3, S23's load recording),
-  no `foreign_loads` on the end line and Mix's state table still the one
-  the tracer patterned (round 3).
+  Scopes:
 
-  Round 4 (review R3-B1): every review, oban's too, holds only when no
-  package code changed Mix or the compiler, compiled, loaded or left code to
-  run up to the app's window close (`tampered?:`, `NccWorker.Portability`:
-  besides the above, a timer, handler or replaced process state, a compiler
-  option write that installs a hook, and a window open or close that saw a
-  hook in force or a package process alive), and only for a read made by
-  the reviewed code path: oban's with `Oban.Testing`'s own module body as
-  its `origin` (the bottom-most package frame of its stack), file_system's
-  with Mix's alias runner right under `file_system/1` (`below`). A
-  dependency's global compiler tracer, armed from a timer so that Mix's
-  restore of the compiler options after its own compile cannot remove it,
-  runs in the reviewed app's own window and can call the reviewed code and
-  stash what it returns; it fails all of these.
+    * oban (`:any`) holds in every build with oban in its closure: its reads
+      decide nothing oban's own files hold.
+    * file_system (`:dependency`) holds only in a dependent's build: its
+      `mix.exs` alias decides whether its own `priv/mac_listener` is built,
+      so in file_system's own build the read keeps its `os_type` item. It
+      also needs file_system natively built (a dependent cannot read its
+      `priv`) and its tree exactly the verified tarball's before and after
+      the compile (`dependency_apps/0`, `native_trees`).
 
-  Round 5 (review R4-I1): a nested compile is no longer a tamper by itself
-  (postgrex's own `Module.create/3`, compiled before oban in every Postgres
-  closure, cost oban's drop); a module defined twice, first loaded before
-  its own app's window, in two closure apps' builds, or created under a
-  reserved name is, as is a load from anywhere but a closure app's ebin
-  (`NccWorker.Portability`).
+  A `mix.exs` review holds only in the app's own window and only for the
+  `mix.exs` module Mix compiled (`compiled_once?/4`).
+
+  Every review holds only when no package code changed Mix or the compiler,
+  compiled, loaded or left code to run before the app's window closed
+  (`tampered?:`, judged in `NccWorker.Portability`), and only for a read made
+  by the reviewed code path: oban's with `Oban.Testing`'s module body as its
+  `origin`, file_system's with Mix's alias runner right under `file_system/1`
+  (`below`). A dependency's compiler tracer armed from a timer can run in the
+  reviewed window, call the reviewed code and stash the result; it fails
+  these checks. A nested compile alone is no tamper (postgrex's own
+  `Module.create/3` precedes oban in every Postgres closure).
   """
 
   alias NccWorker.Portability.Context
 
-  # oban 2.15.4 and 2.16.1 to 2.22.1, every Hex release of that range but
-  # 2.16.0, each tarball read whole: `Oban.Testing`'s body evaluates
-  # `@conf_keys [] |> Config.new() |> Map.from_struct() |> Map.keys()`.
-  # `Config.new/1` calls `normalize/1` and then `validate/1`, which
-  # normalizes again; `normalize/1` calls `Keyword.put_new(opts, :node,
-  # node_name())`. `node_name/0` is the default argument `System.get_env()`
-  # (`os:env/0`, the first user frame `node_name/0` on the `def` line), and
-  # `node_name/1` returns `to_string(node())` on a live node, the `DYNO`
-  # variable when it is set, and otherwise the name `:inet.gethostname/0`
-  # gives, which opens a UDP socket: `inet:udp_options/2` reads `{kernel,
-  # inet_default_udp_options}` and `prim_inet:open/6` opens the `udp_inet`
-  # port (the first user frame `node_name/1` on the line of that call).
-  #
-  # The value is only the `:node` option. `validate/1` checks it is a
-  # binary that is not blank (2.15.4 to 2.16.3) or matches `~r/^\S+$/`
-  # (2.17.0 on), and a failure raises, which fails the compile; it then
-  # becomes the struct's `node` field. `struct!/2` takes no key the struct
-  # lacks, so `Map.keys/1` gives the `defstruct` field names whatever the
-  # host, its name, its environment or its node. A host whose value fails
-  # that check (an empty `DYNO`, or from 2.17.0 a hostname or `DYNO` with
-  # whitespace) cannot compile oban itself, and it gets the published
-  # build: no different artifact, accepted. The branch `node_name/1` takes
-  # also decides which modules it loads (`inet_udp` when no node is alive
-  # and `DYNO` is unset); that difference is not recorded, as with any
-  # untraced `Node.alive?` branch. No other code of the
-  # tarball calls `Config.new/1`, `validate/1` or `node_name/1` at compile
-  # time: `Oban.start_link/1`, `Oban.Testing.perform_job/3` and
-  # `extract_conf/1` run at runtime, and the other modules name
-  # `Oban.Config` in types only. 2.16.0's `@conf_keys` is the literal
-  # `~w(log prefix repo)a`, 2.15.3 has none, and 2.23.0 takes the keys
-  # from `%Config{}`: none of them reads the host here.
+  # oban 2.15.4 and 2.16.1 to 2.22.1 (not 2.16.0), each tarball read whole:
+  # `Oban.Testing`'s `@conf_keys` builds a `Config` whose `node_name/0,1`
+  # reads `System.get_env()`, `DYNO` and `:inet.gethostname/0` (a UDP
+  # socket). The value only fills `:node`, and `Map.keys/1` of the struct is
+  # the field names whatever the host. A host whose value fails `validate/1`
+  # cannot compile oban and gets the published build: accepted.
   @oban_file "lib/oban/config.ex"
   @oban_module "Elixir.Oban.Config"
   @get_env {"Elixir.System", "get_env", 0}
   @udp_options {"inet", "udp_options", 2}
   @udp_open {"prim_inet", "open", 6}
 
-  # Each read: the event's own fields, the first and caller frames (`:user`
-  # for the first user frame itself), and the first user frame's
-  # `{function, arity, line}`, the line a release key.
-  # S24 round 4 (review R3-B1): who ran the code that made a read. The
-  # tracer's `origin`, the bottom-most package frame of the read's stack,
-  # must be `Oban.Testing`'s own module body (`elixir_compiler_<digits>` of
-  # `lib/oban/testing.ex`): a dependency's compiler tracer, handler, timer
-  # or process that called `Config.new/1` in oban's window, and stashed the
-  # node name for a dependent, is that origin instead (or, by a tail call
-  # from a toolchain dispatcher, leaves the read's own frame as it).
+  # The bottom-most package frame must be `Oban.Testing`'s module body: a
+  # dependency's tracer, handler or timer that called `Config.new/1` and
+  # stashed the node name is that origin instead.
   @oban_origin {:module_body, "lib/oban/testing.ex"}
 
   @oban_reads [
@@ -162,9 +111,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
     }
   ]
 
-  # Per `{def_line, read_line}` of `node_name` in `lib/oban/config.ex`, the
-  # releases and their outer checksums (the sha256 of the Hex tarball, as
-  # the lock pins it).
+  # `{def_line, read_line}` of `node_name` => `{version, outer checksum}`.
   @oban_releases [
     {{143, 152},
      [
@@ -220,34 +167,16 @@ defmodule NccWorker.Portability.ReviewedHostReads do
      ]}
   ]
 
-  # file_system 0.1.5, 0.2.10, 1.0.0, 1.0.1, 1.1.0 and 1.1.1, each tarball
-  # read whole (design S24 A7): `project/0` sets `compilers:
-  # [:file_system | Mix.compilers()]` and `aliases: ["compile.file_system":
-  # &file_system/1]`, which Mix runs first when it compiles file_system, in
-  # its own directory and in the Mix VM. `defp file_system/1` is `case
-  # :os.type() do {:unix, :darwin} -> compile_mac(); _ -> :ok end`.
-  # `compile_mac/0` (darwin only) runs `Mix.Utils.stale?/2` over
-  # `c_src/mac/*.c` and `priv/mac_listener`, reads `CFLAGS`/`LDFLAGS`
-  # (1.0.0 on), runs one `clang` and returns `:ok` or `:noop`, never
-  # raising. So the read decides one thing: whether
-  # `deps/file_system/priv/mac_listener` exists. Every OS read in `lib/` is
-  # inside a function body, so file_system's beams are the same on every
-  # OS. On a darwin builder the `clang` is a `programs` refusal in its
-  # window, which taints its dependents whatever this review says.
-  #
-  # The two events of the read, from the first user frame `file_system/1`
-  # at the `case :os.type()` line of the release's own `mix.exs`
-  # (`file: :mix_exs`, `Context.mix_exs/3`): `os:type/0` itself, and the
-  # `erlang:system_info(os_type)` it makes, whose first frame is the same
-  # user frame (the tracer passes over `os`, a wrapper) and whose caller is
-  # `os:type/0`. Both must go, or the second alone records the item.
+  # file_system, each tarball read whole: `project/0` runs the
+  # `compile.file_system` alias first, which on darwin only builds
+  # `priv/mac_listener` with `clang`. The read decides only whether that file
+  # exists; every OS read in `lib/` is in a function body. On a darwin
+  # builder the `clang` refuses anyway.
+  # `os:type/0` and its `system_info(os_type)` must both go, or the second
+  # alone records the item.
   @os_type {"os", "type", 0}
-  # S24 round 4 (review R3-B1): the frame right under `file_system/1` (the
-  # tracer's `below`) is Mix's alias runner, `Mix.Task.run_alias/6` (Elixir
-  # 1.17 to 1.20; not a tail call, so its frame stays): a dependency's
-  # compiler tracer, handler or timer that called the alias fun in
-  # file_system's window, and stashed what it returned, is that frame
-  # instead.
+  # `Mix.Task.run_alias/6` (Elixir 1.17 to 1.20, not a tail call): any other
+  # frame under `file_system/1` means someone else called the alias fun.
   @alias_runner {"Elixir.Mix.Task", "run_alias", 6}
 
   @file_system_reads [
@@ -410,9 +339,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   defp in_scope?(_scope, _app, _trees, _opts), do: false
 
   @doc false
-  # Public for `NccWorker.Portability`'s reviewed native releases
-  # (`ReviewedNative`): the same identity rule for the package's own
-  # mix.exs module.
+  # Public for `ReviewedNative`: the same identity rule for its mix.exs.
   @spec compiled_once?(term(), map(), String.t(), keyword()) :: boolean()
   def compiled_once?(:mix_exs, %{module: module}, app, opts) when is_binary(module) do
     with false <- Keyword.has_key?(opts, :tampered?) and call(opts, :tampered?, app) != false,
@@ -448,12 +375,8 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   @spec reviewed?(term(), map(), %{String.t() => map()}, Context.t() | nil) :: boolean()
   def reviewed?(owner, event, reviewed, ctx \\ nil)
 
-  # Fix round 1 (B1): the event must fall in the owner's own window, as
-  # well as be the owner's. `Context.owner/2` gives a dependency every event
-  # whose first user frame is in its `mix.exs`, wherever it ran, and any
-  # closure dependency's `mix.exs` module can be called from any module body
-  # (a dependent running file_system's alias fun itself). Mix runs a
-  # dependency's aliases in its own window (`Context.window_of/2`).
+  # The owner's own window too: `Context.owner/2` gives a dependency every
+  # event from its `mix.exs`, and any module body can call that module.
   def reviewed?(owner, %{"extent" => "frame"} = event, reviewed, %Context{} = ctx)
       when is_binary(owner) and is_map(reviewed) do
     with %{^owner => release} <- reviewed,
@@ -480,8 +403,6 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       origin?(event, Map.get(read, :origin)) and below?(event, Map.get(read, :below))
   end
 
-  # The read's `origin` (absent: the first user frame itself) is a module
-  # body of `file`, the compiler's `elixir_compiler_<digits>` frame.
   defp origin?(_event, nil), do: true
 
   defp origin?(%{"origin" => %{"module" => "elixir_compiler_" <> n, "file" => file}}, {
@@ -493,7 +414,6 @@ defmodule NccWorker.Portability.ReviewedHostReads do
 
   defp origin?(_event, _expected), do: false
 
-  # The read's `below` is `{module, function, arity}`.
   defp below?(_event, nil), do: true
 
   defp below?(%{"below" => %{"module" => m, "function" => f, "arity" => a}}, {m, f, a}),
@@ -508,8 +428,6 @@ defmodule NccWorker.Portability.ReviewedHostReads do
 
   defp user_frame?(_frame, _user, _line, _event, _where), do: false
 
-  # `:mix_exs`: the app's own `mix.exs` in its source dir, as `Context`
-  # resolves the frame's file; never without a context.
   defp file?(file, :mix_exs, event, {owner, %Context{} = ctx}) do
     dest = Context.dest(ctx, owner)
 
@@ -520,8 +438,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   defp file?(_file, :mix_exs, _event, _where), do: false
   defp file?(file, expected, _event, _where), do: file == expected
 
-  # `:user`: the first user frame itself; otherwise a toolchain function,
-  # by module, function and arity (its line moves between OTP releases).
+  # Toolchain frames match without a line: it moves between OTP releases.
   defp frame?(frame, :user, user) when is_map(frame), do: frame == user
 
   defp frame?(%{"module" => m, "function" => f, "arity" => a}, {m, f, a}, _user), do: true

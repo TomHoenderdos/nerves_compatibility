@@ -1,92 +1,45 @@
 defmodule Portal.Catalog.SystemVersionBackfill do
   @moduledoc """
   Gives passing target results recorded without a `system_version` the
-  version they were built against, where that version is proven, and
-  counts the rest. Nothing runs this on its own: no job and no schedule
-  calls it. The operator counts, reads the report, and acts.
+  version they were built against, where that version is proven, and counts
+  the rest. Operator-run only: no job or schedule calls it.
 
-  ## Why rows have no version
+  Images built with Hex 2.6.0 recorded no system version, and a row without
+  one matches no precompiled client. Nothing kept names the version, but the
+  build was a fresh `mix nerves.new` project whose `mix deps.get` picks the
+  highest allowed release. A row gets release `V` only when all of these hold:
 
-  Until `NccWorker.Worker.system_version/3` read it from the project's
-  `mix.lock` (2026-11-03), the worker took a target's system version from
-  the "Unchanged:" listing a per-target `mix deps.get` printed. Hex 2.6.0
-  (published 2026-10-23) stopped printing that listing, and the worker
-  image installs the newest Hex at build time, so every image built after
-  it recorded no version for any target. Those images ran from 2026-10-25
-  until the fixed image replaced them on 2026-11-04. A row without a
-  version matches no precompiled client.
+    1. **Timeline.** No release of the system was published between `lo`
+       (earlier of the building run's `finished_at`/`inserted_at`, less a
+       day: the build ceiling is two hours) and `hi` (the later, plus an
+       hour), per `Portal.HexPm.release_times/2`; `V` is the highest release
+       before `lo`, neither a pre-release nor retired.
+    2. **Closure.** The package is not a Nerves system or toolchain, and
+       neither the run's closure nor the row's optional-dependency lock names
+       a `nerves_system_*` or `nerves_toolchain_*` package. A run without a
+       recorded closure is not filled.
+    3. **Corroboration.** Every recorded resolution that rule 1 places on `V`,
+       by a run passing rule 2, chose `V`, and there is at least one. Values
+       this backfill wrote are never evidence.
+    4. **No release facts.** The row has no `toolchain_pkg`,
+       `toolchain_version` or `otp_full`; `undo/1` clears those with the fill.
 
-  ## What is proven
-
-  Nothing the portal kept names the version: `result.json` lives only in
-  the scratch dir, the run's `deps_lock` is the package's closure, which
-  leaves the systems out, and the log tail of a pass is Hex 2.6.0's
-  listing, which names none. What is known is when the build ran and how
-  its lock was made: a fresh `mix nerves.new` project with no `mix.lock`,
-  resolved by `mix deps.get`, which picks the highest version of each
-  system its requirements allow. A row is filled with release `V` of its
-  system only when all of these hold:
-
-    1. **Timeline.** The build ran between `lo` and `hi`: the earlier of
-       the building run's `finished_at` and `inserted_at`, less a day (a
-       build's ceiling is `Portal.Builder.total_timeout_ms/0`, two hours),
-       and the later of the two, plus an hour. No release of the system
-       was published between those (hex.pm's own publication times,
-       `Portal.HexPm.release_times/2`), so the releases the resolution
-       could see are exactly those published before `lo`, and `V` is the
-       highest of them, neither a pre-release nor retired.
-    2. **Closure.** Nothing in the build could ask for another release:
-       the package is not itself a Nerves system or toolchain, and neither
-       the run's closure nor the row's own optional-dependency lock names a
-       `nerves_system_*` (`nerves_system_br` included) or
-       `nerves_toolchain_*` package. Those are what a system release
-       depends on besides `nerves`, which the worker pins exactly. A run
-       without a recorded closure is not filled.
-    3. **Corroboration.** Every resolution the catalog did record for the
-       system whose own window (rule 1) places it on `V`, built by a run
-       whose closure passes rule 2, chose `V`, and there is at least one.
-       That checks the parts of the argument the portal cannot read back
-       per row: the template's requirement, the Hex registry the build
-       fetched, the worker's pins. A value this backfill wrote is not a
-       recorded resolution, so an earlier call's fills never vouch for a
-       later call's.
-    4. **No release facts.** The row records no `toolchain_pkg`,
-       `toolchain_version` or `otp_full`. After a fill the only writer of
-       those is `Portal.Workers.SystemAbiBackfill`, which reads them from
-       the release the version names, so `undo/1` clears them with it.
-
-  The building run is the run a carried copy was carried from
-  (`carried_from_run_id`), else the row's own. Every row that fails a rule
-  stays NULL and is counted under its reason in `left_null`:
-  `:hex_unavailable`, `:release_in_window`, `:newest_release_unusable`,
-  `:no_closure`, `:closure_names_nerves`, `:uncorroborated`,
-  `:contradicted`, `:facts_recorded`.
+  The building run is `carried_from_run_id`, else the row's own. A row that
+  fails stays NULL, counted under its reason in `left_null`.
 
   ## Safety
 
     * `fill/1` counts unless given `dry_run: false`;
-    * one call fills at most `limit:` rows (default 500), in id order,
-      in one statement that re-checks each row is still a pass without a
-      version, so it never overwrites a value;
-    * it is idempotent: a filled row is no longer a candidate;
-    * every row a call fills gets a `catalog_system_version_backfills`
-      row with the value, its evidence and the call's `filled_at`;
-      `backfills/0` lists them and `undo/1` sets the rows one call filled
-      back to NULL, only where they still hold the value it wrote, with
-      the copies a partial run carried from them since and the release
-      facts (rule 4) read from that value.
+    * one call fills at most `limit:` rows (default 500), re-checking in the
+      same statement that each is still a pass without a version;
+    * idempotent: a filled row is no longer a candidate;
+    * every fill writes a `catalog_system_version_backfills` audit row;
+      `undo/1` resets one call's rows (and copies carried from them since)
+      where they still hold the value.
 
-  A filled row changes its package's precompiled fingerprint, so the next
-  signed batch (`Portal.Workers.PrecompiledBatch`) renders it.
-
-  ## Operator commands (web host, through ops/portal-rpc.sh)
-
-      Portal.Catalog.SystemVersionBackfill.fill()
-      Portal.Catalog.SystemVersionBackfill.fill(dry_run: false, limit: 500)
-      Portal.Catalog.SystemVersionBackfill.backfills()
-      Portal.Catalog.SystemVersionBackfill.undo(~U[2026-11-17 12:00:00.000000Z])
-
-  Repeat the second until it returns `{:filled, 0, _}`.
+  A filled row changes the package's precompiled fingerprint, so the next
+  signed batch renders it. Run through ops/portal-rpc.sh: `fill()`, then
+  `fill(dry_run: false)` until it returns `{:filled, 0, _}`.
   """
 
   require Logger
@@ -98,8 +51,7 @@ defmodule Portal.Catalog.SystemVersionBackfill do
   @after_margin_s 3600
   @rule "hex_timeline_v1"
 
-  # `$X` is a jsonb value, read as an object or as `{}`, so a key test never
-  # meets a scalar.
+  # A non-object `$X` reads as `{}`, so a key test never meets a scalar.
   @names_nerves "EXISTS (SELECT 1 FROM jsonb_object_keys(CASE WHEN jsonb_typeof($X) = 'object' " <>
                   "THEN $X ELSE '{}'::jsonb END) AS k(key) " <>
                   "WHERE k.key ~ '^nerves_(system|toolchain)_')"
@@ -111,9 +63,6 @@ defmodule Portal.Catalog.SystemVersionBackfill do
   @release_facts "(s.toolchain_pkg IS NOT NULL OR s.toolchain_version IS NOT NULL OR " <>
                    "s.otp_full IS NOT NULL)"
 
-  # Passing target results without a version, with the window of the run
-  # that built them, what their closure says and whether they record any
-  # release fact (rule 4).
   @candidates_sql """
   SELECT s.id, s.system_pkg,
          least(b.finished_at, b.inserted_at), greatest(b.finished_at, b.inserted_at),
@@ -128,11 +77,8 @@ defmodule Portal.Catalog.SystemVersionBackfill do
   ORDER BY s.id
   """
 
-  # The resolutions the catalog recorded for `$1`'s systems, by runs
-  # inserted between `$2` and `$3` whose closure names no Nerves package;
-  # carried copies repeat their builder's row and are left out, and so is a
-  # value this backfill wrote and has not undone: it is the conclusion, not
-  # evidence for it.
+  # Carried copies repeat their builder's row; a value this backfill wrote is
+  # the conclusion, not evidence. Both are left out.
   @recorded_sql """
   SELECT s.system_pkg, s.system_version,
          least(b.finished_at, b.inserted_at), greatest(b.finished_at, b.inserted_at)
@@ -172,12 +118,8 @@ defmodule Portal.Catalog.SystemVersionBackfill do
   ORDER BY filled_at, 2
   """
 
-  # The rows the fill at `$1` wrote, and the copies a partial run made of
-  # one of them since (`Portal.Catalog.Ingestion` copies the version with
-  # the row): a copy of the same build and system, holding the value, with
-  # no audit row of its own. A build's rows were all NULL before a fill, so
-  # such a copy has the value only from the fill. Each loses the release
-  # facts too, which no row had before the fill (rule 4).
+  # A carried copy of a filled row without its own audit row got the value
+  # only from the fill, so it is reset too, with the release facts (rule 4).
   @undo_sql """
   WITH filled AS (
     SELECT a.system_result_id, a.system_pkg, a.system_version,
@@ -304,7 +246,6 @@ defmodule Portal.Catalog.SystemVersionBackfill do
     {:restored, count}
   end
 
-  # `{report, proven}`: `proven` is `[{id, version, evidence}]` in id order.
   defp prove(releases) do
     candidates = Repo.query!(@candidates_sql, [], timeout: :timer.minutes(5)).rows
     systems = candidates |> Enum.map(&Enum.at(&1, 1)) |> Enum.uniq()
@@ -362,8 +303,6 @@ defmodule Portal.Catalog.SystemVersionBackfill do
 
   defp judge(_unavailable, _lo, _hi, _row), do: {:error, :hex_unavailable}
 
-  # The release a resolution between `lo` and `hi` picked, when only one
-  # can have been the newest throughout.
   defp timeline(releases, lo, hi) do
     from = lo |> to_utc() |> DateTime.add(-@before_margin_s)
     to = hi |> to_utc() |> DateTime.add(@after_margin_s)
@@ -392,9 +331,6 @@ defmodule Portal.Catalog.SystemVersionBackfill do
     end
   end
 
-  # For each version a candidate is proven at, the recorded resolutions of
-  # its system that rule 1 places on that version, split by whether they
-  # chose it.
   defp corroborate(judged, timelines) do
     wanted =
       for {_id, system, {:ok, version, _e}} <- judged, uniq: true, do: {system, version}
@@ -413,8 +349,6 @@ defmodule Portal.Catalog.SystemVersionBackfill do
     end
   end
 
-  # One recorded resolution, counted under the version rule 1 places it on
-  # when that is a version some candidate is proven at.
   defp count_recorded([system, recorded, lo, hi], acc, timelines) do
     with {:ok, releases} <- timelines[system],
          {:ok, version, _e} <- timeline(releases, lo, hi),
@@ -426,8 +360,6 @@ defmodule Portal.Catalog.SystemVersionBackfill do
     end
   end
 
-  # Runs inserted from the first wanted version's publication to a day after
-  # the next release (or now), which holds every run rule 1 can place on one.
   defp recorded_span(wanted, timelines) do
     bounds =
       Enum.map(wanted, fn {system, version} ->

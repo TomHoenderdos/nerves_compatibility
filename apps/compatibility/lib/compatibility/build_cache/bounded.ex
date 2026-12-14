@@ -1,26 +1,16 @@
 defmodule Compatibility.BuildCache.Bounded do
   @moduledoc """
-  Runs a function over untrusted input in a process of its own, bounded in
-  time and in heap, so that what the input makes it do cannot take the
-  caller, or the node, down with it.
+  Runs a function over untrusted input in its own process, bounded in time
+  and heap, so the input cannot take the caller or the node down.
 
-  The process is spawned unlinked and monitored: a crash, a heap kill or a
-  timeout kill reaches the caller only as a `:DOWN` message, never as an exit
-  signal. Its heap is capped with the `:max_heap_size` process flag
-  (`kill: true`), which is what stops `:erl_tar.table/2` from building a
-  member list of millions of entries out of a header flood. That cap counts
-  the process's own heap only: binaries over 64 bytes live off-heap and are
-  not counted, so a single huge member is not stopped here. That is the job
-  of `Compatibility.BuildCache.Tarball`: its streaming gzip pre-scan, which runs
-  before this, bounds the inflated size of the compressed stream, and its
-  table-sum check, inside the function run here, bounds what extraction
-  writes (sparse members included).
+  The process is unlinked and monitored: a crash or kill reaches the caller
+  only as `:DOWN`. The `:max_heap_size` cap (`kill: true`) stops
+  `:erl_tar.table/2` from building a huge member list out of a header flood.
+  It does not count off-heap binaries, so a single huge member is bounded by
+  `Compatibility.BuildCache.Tarball` (gzip pre-scan and table-sum check), not here.
 
-  On a timeout the process is killed and this waits for its `:DOWN`, so it is
-  dead, and the caller's mailbox clean, when `run/2` returns.
-
-  A raise, throw or exit inside the function becomes
-  `{:error, {:exception, message}}` rather than a crash.
+  On a timeout the process is dead and the caller's mailbox clean when
+  `run/2` returns. A raise, throw or exit becomes `{:error, {:exception, message}}`.
   """
 
   @default_max_heap_bytes 512 * 1024 * 1024
@@ -67,9 +57,8 @@ defmodule Compatibility.BuildCache.Bounded do
       timeout ->
         Process.exit(pid, :kill)
 
-        # Once `:DOWN` arrives the process is dead and nothing more of its
-        # sending can follow; a result sent just before the kill is already
-        # in the mailbox by then.
+        # After `:DOWN` nothing more can arrive; flush a result sent just
+        # before the kill.
         receive do
           {:DOWN, ^monitor, :process, ^pid, _} -> :ok
         after

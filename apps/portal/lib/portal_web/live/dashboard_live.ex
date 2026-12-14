@@ -212,15 +212,8 @@ defmodule PortalWeb.DashboardLive do
     """
   end
 
-  # One row of `Catalog.recent_results/1`: the package name and version
-  # (the name link's `::after` covers the whole row, styled in
-  # `site-home.css`), what was checked, a verdict pill and when it finished.
-  #
-  # What was checked follows the basis, as on `/packages`: a firmware build
-  # shows its target grid; a pure-Elixir or registry-assessed package, with
-  # no Nerves board to build for, a "no native code" line; Nerves tooling,
-  # never built, one "not checked" line. The pill is `Portal.Catalog.Verdict`,
-  # the rule `/packages`, the package page and the badge share.
+  # The pill is `Portal.Catalog.Verdict`, the rule `/packages`, the package
+  # page and the badge share.
   attr :row, :map, required: true
 
   defp latest_row(assigns) do
@@ -272,13 +265,9 @@ defmodule PortalWeb.DashboardLive do
     end
   end
 
-  # A row with no results has nothing checked: the pill says so.
   defp pill_verdict(:none), do: :not_checked
   defp pill_verdict(verdict), do: verdict
 
-  # `HH:MM` for a result finished today (UTC), else the bare date (`3 Dec`):
-  # a visitor scanning the list cares about "just now" versus "a while ago",
-  # not the exact calendar day once it isn't today.
   defp row_time(%DateTime{} = dt) do
     if Date.compare(DateTime.to_date(dt), Date.utc_today()) == :eq do
       Calendar.strftime(dt, "%H:%M")

@@ -194,8 +194,7 @@ defmodule Portal.HexPm do
     :ok
   end
 
-  # No table (a release `eval` task starts no applications): look it up
-  # every time rather than crash.
+  # No table in a release `eval` (no applications started): miss, not crash.
   defp remembered_checksum(name, version) do
     case :ets.lookup(@release_checksums, {name, version}) do
       [{_key, checksum}] -> {:ok, checksum}
@@ -212,10 +211,8 @@ defmodule Portal.HexPm do
   end
 
   @doc false
-  # Promotion runs inside a build slot, so the lookup fails fast: no retries
-  # (Req's default retries a transient error with backoff for several
-  # seconds) and five seconds each to connect and to receive. A miss only
-  # costs this one promotion; the next one asks again.
+  # Promotion runs inside a build slot, so fail fast; a miss costs only this
+  # promotion.
   @spec release_checksum_request_options() :: keyword()
   def release_checksum_request_options do
     [retry: false, receive_timeout: 5_000, connect_options: [timeout: 5_000]]
@@ -354,8 +351,7 @@ defmodule Portal.HexPm do
       "#{base_url}/packages/#{URI.encode(name, &URI.char_unreserved?/1)}" <>
         "/releases/#{URI.encode(version, &URI.char_unreserved?/1)}"
 
-    # The body is decoded here rather than by Req, so a body that is not JSON
-    # is an answer to classify, not an exception.
+    # Decoded here, not by Req, so a non-JSON body is classified, not raised.
     request = [
       retry: false,
       decode_body: false,
@@ -474,14 +470,8 @@ defmodule Portal.HexPm do
 
   defp release_time(_release, _retired), do: :error
 
-  # A package's `meta.links` is a free-form map the package author writes in
-  # their own mix.exs, and it arrives here as whatever they put there. Both
-  # halves of that are load-bearing:
-  #
-  #   * the values become `href`s on a public page, so a `javascript:` or
-  #     `data:` URL would be a stored XSS delivered through hex.pm
-  #   * there is no size limit upstream, so the caps below are what stop one
-  #     package from writing an unbounded blob into every row of our table
+  # `meta.links` is author-written and unbounded: values become public `href`s
+  # (a `javascript:` URL would be stored XSS), and these caps bound row size.
   @max_links 20
   @max_link_label 60
   @max_url_bytes 300
@@ -551,8 +541,7 @@ defmodule Portal.HexPm do
   def metadata_from_body(_package),
     do: %{links: %{}, owners: [], downloads_recent: nil, downloads_all: nil}
 
-  # Download counts become sort keys on a public page, so anything that is not
-  # a non-negative integer is treated as unknown rather than ranked on.
+  # Sort keys on a public page: anything else is unknown, not ranked.
   defp download_count(downloads, key) when is_map(downloads) do
     case Map.get(downloads, key) do
       count when is_integer(count) and count >= 0 -> count

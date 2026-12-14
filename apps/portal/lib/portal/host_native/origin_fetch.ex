@@ -1,35 +1,25 @@
 defmodule Portal.HostNative.OriginFetch do
   @moduledoc """
   Fetches an exact-origin build's upstream archive again from the `url` its
-  selection recorded (B1, `Portal.HostNative.OriginCheck`) and returns the
-  SHA-256 of its bytes, `:missing` for a 404 or 410, or `{:error, reason}`.
+  selection recorded (`Portal.HostNative.OriginCheck`) and returns the SHA-256
+  of its bytes, `:missing` for a 404 or 410, or `{:error, reason}`.
 
-  The URL is a third party's, recorded from a build container's trace, so
-  the fetch is held to what a release asset download needs and nothing an
-  internal service would answer: `https` on port 443 to a DNS name (no IP
-  literal, no userinfo) at every hop; the name resolved once per hop, and
-  every address it resolves to a public one (no loopback, private, CGNAT,
-  link-local, multicast, reserved or documentation range, IPv4 or IPv6,
-  mapped addresses included, so no cloud metadata address either); the
-  connection made to one of exactly those addresses, the name kept for TLS
-  SNI, the certificate check and the Host header, so a second answer the
-  name gives later (DNS rebinding) is never connected to; at most five
-  redirects, each checked the same way (a redirect may carry a query, as a
-  signed asset URL does); the body hashed as it streams and abandoned past
-  `Compatibility.NifOrigin.max_archive_bytes/0`; a 10 s connect and a 60 s
-  receive timeout. Nothing it fetched is stored.
+  The URL is a third party's, recorded from a build container, so the fetch
+  allows only what a release asset download needs (SSRF guard), at every hop:
 
-  Each request also has a 2 minute total response deadline (Finch's
-  `request_timeout`; `Portal.HostNative.OriginCheck` cuts a whole fetch at
-  its own deadline too).
+    * `https` on port 443 to a DNS name: no IP literal, no userinfo;
+    * the name resolved once, and every address public (`public?/1`: no
+      loopback, private, CGNAT, link-local, multicast, reserved or
+      documentation range, IPv4-mapped included, so no metadata address);
+    * the connection made to one of exactly those addresses, the name kept for
+      SNI, the certificate check and Host, so DNS rebinding is never followed;
+    * at most five redirects, each checked the same way;
+    * the body hashed as it streams, abandoned past
+      `Compatibility.NifOrigin.max_archive_bytes/0`; 10 s connect, 60 s
+      receive and 2 min total timeouts. Nothing is stored.
 
-  Options (tests): `resolve:` (host => `{:ok, [address]}` | `{:error, _}`),
-  `public?:` (address => boolean, default `public?/1`), `request:` ((url,
-  address) => `{:sha256, hex}`, `{:body, bytes}`, `{:redirect, status,
-  location}`, `{:status, code}` or `{:error, reason}`, `address` the checked
-  one to connect to), and for the real request `port:` (the port connected
-  to, default 443) and `cacerts:` (DER certificates trusted instead of the
-  system's).
+  Options (tests): `resolve:`, `public?:`, `request:`, and for the real
+  request `port:` and `cacerts:`.
   """
 
   import Bitwise
@@ -89,15 +79,13 @@ defmodule Portal.HostNative.OriginFetch do
   defp dns_name?(host) do
     labels = String.split(host, ".")
 
-    # An IPv4 literal ends in a label of digits, an IPv6 one holds colons:
-    # neither is a name here.
+    # A last label of digits (IPv4) or colons (IPv6) is not a name.
     byte_size(host) in 1..253 and
       Enum.all?(labels, &Regex.match?(~r/\A[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\z/, &1)) and
       Regex.match?(~r/[A-Za-z]/, List.last(labels))
   end
 
-  # One resolution of the host: every answer public, and the one connected
-  # to, an IPv4 one when there is one.
+  # Every answer must be public; prefer IPv4 to connect to.
   defp public_address(host, io) do
     case io.resolve.(host) do
       {:ok, [_ | _] = addresses} ->
@@ -125,10 +113,7 @@ defmodule Portal.HostNative.OriginFetch do
     if addresses == [], do: {:error, :nxdomain}, else: {:ok, Enum.uniq(addresses)}
   end
 
-  # The ranges no release asset is served from (RFC 6890 and its updates):
-  # this network, private, CGNAT, loopback, link-local, IETF and
-  # documentation blocks, the deprecated 6to4 relay anycast, benchmarking,
-  # multicast, reserved and broadcast.
+  # RFC 6890 special-purpose ranges no release asset is served from.
   @private_v4 [
     {{0, 0, 0, 0}, 8},
     {{10, 0, 0, 0}, 8},
@@ -146,12 +131,8 @@ defmodule Portal.HostNative.OriginFetch do
     {{224, 0, 0, 0}, 3}
   ]
 
-  # ::/16 (unspecified, loopback, IPv4-compatible), 64::/16 (NAT64, local
-  # NAT64 included), 100::/64 (discard, as 100::/16), IETF 2001::/23
-  # (TEREDO, benchmarking, ORCHID included), documentation 2001:db8::/32 and
-  # 3fff::/20, 6to4 2002::/16, SRv6 SIDs 5f00::/16, unique local fc00::/7,
-  # link-local fe80::/10, the deprecated site-local fec0::/10, multicast. An
-  # IPv4-mapped address is judged as the IPv4 one it maps.
+  # Special-purpose IPv6 ranges (NAT64, Teredo, 6to4, ULA, link/site-local,
+  # multicast); an IPv4-mapped address is judged as its IPv4 one.
   @private_v6 [
     {{0, 0, 0, 0, 0, 0, 0, 0}, 16},
     {{0x64, 0, 0, 0, 0, 0, 0, 0}, 16},
@@ -187,10 +168,7 @@ defmodule Portal.HostNative.OriginFetch do
   defp to_integer(address, width),
     do: address |> Tuple.to_list() |> Enum.reduce(0, &(&2 <<< width ||| &1))
 
-  # The real request, to `address` itself with the URL's host name for SNI,
-  # the certificate check and the Host header: no redirect followed by Req,
-  # no retry, no body decoding; the body hashed as it streams, abandoned past
-  # the archive cap.
+  # Connect to the checked `address`, never re-resolve; redirects are hop/3's.
   defp request(url, address, opts) do
     max = NifOrigin.max_archive_bytes()
     uri = URI.parse(url)

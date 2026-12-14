@@ -15,11 +15,8 @@ defmodule PortalWeb.Builder.JobController do
   alias Portal.Workers.{Ingest, Progress}
 
   @claims_per_minute 60
-  # One offer per lease is what an agent asks for; a few slots' worth of
-  # retries fit well within this.
   @offers_per_minute 30
-  # The keys a builder already holds for one slug. Each is 64 bytes of JSON
-  # and change, so this stays well inside the parser's 8 MB.
+  # About 64 bytes each, well inside the parser's 8 MB.
   @max_have 20_000
   @read_opts [length: 1_048_576, read_length: 262_144, read_timeout: 60_000]
 
@@ -30,8 +27,7 @@ defmodule PortalWeb.Builder.JobController do
       not RateLimit.allow?({:claim, builder.id}, @claims_per_minute, :timer.minutes(1)) ->
         error(conn, 429, "rate_limited")
 
-      # Without its egress ruleset a builder's containers could reach anything,
-      # so it gets no work until the ruleset is back.
+      # Without its egress ruleset a builder's containers could reach anything.
       params["egress"] != "ok" ->
         record_egress(builder, "missing")
         error(conn, 409, "egress_missing")
@@ -50,10 +46,7 @@ defmodule PortalWeb.Builder.JobController do
   defp claim_for_arch(conn, builder, {:ok, arch}) do
     record_arch(builder, arch)
 
-    # The lease carries its own platform digests, but an architecture the
-    # deployed image has none for gets told so rather than an empty poll it
-    # would repeat for ever. Without images.json at all no lease is written,
-    # and what is queued already still names its digests.
+    # An architecture the image lacks is told so, not given an endless empty poll.
     image = Images.worker_image()
 
     if image && is_nil(Images.platform_digest(image, arch)) do
@@ -66,8 +59,7 @@ defmodule PortalWeb.Builder.JobController do
     end
   end
 
-  # An agent from before multi-arch images names none, and every one of
-  # them runs on x86_64.
+  # Older agents name no arch; all of them run on x86_64.
   defp arch(%{"arch" => arch}) when is_binary(arch) do
     if Regex.match?(~r/\A[a-z0-9_]{1,32}\z/, arch), do: {:ok, arch}, else: :error
   end
@@ -176,8 +168,7 @@ defmodule PortalWeb.Builder.JobController do
   defp files_error({:io, _reason}), do: {500, "storage_failed"}
   defp files_error(_), do: {400, "bad_body"}
 
-  # `Plug.Conn.read_body/2` returns a new conn each time; keep the latest in
-  # the process so the response goes out on the conn that finished reading.
+  # `read_body/2` returns a new conn each time; respond on the last one.
   defp body_reader(conn) do
     Process.put(:ncc_upload_conn, conn)
 
@@ -224,8 +215,7 @@ defmodule PortalWeb.Builder.JobController do
             Progress.broadcast(lease.scan_request_id, :ingesting, %{run_id: lease.run_id})
             warm_pairs(result, lease)
 
-          # A requeued lease keeps its dir: the next attempt's `files/missing`
-          # skips what already landed. A failed or rejected one is over.
+          # A requeued lease keeps its dir so the next attempt skips landed files.
           :requeued ->
             []
 
@@ -251,11 +241,8 @@ defmodule PortalWeb.Builder.JobController do
     end
   end
 
-  # The run a builder completes must be the one it was leased. Spec section 8
-  # allows a hostile builder bad results for the packages it claims, and
-  # nothing else. `Portal.Builders.Upload.load_run/1` checks the same thing
-  # again at ingest, and `Portal.Catalog.Ingestion` once more against the
-  # lease's identity.
+  # A hostile builder may only report bad results for what it was leased.
+  # `Upload.load_run/1` and `Catalog.Ingestion` check this again.
   defp result_matches(_lease, nil, _builder), do: :ok
 
   defp result_matches(lease, result, builder) do
@@ -272,8 +259,7 @@ defmodule PortalWeb.Builder.JobController do
     end
   end
 
-  # A done lease and its Ingest job commit together: if the enqueue fails the
-  # lease stays held and the agent's retry of `complete` lands again.
+  # Lease and Ingest commit together, so a failed enqueue lets the retry land.
   defp end_attempt(lease, 0, builder, _params) do
     args =
       %{
@@ -306,32 +292,19 @@ defmodule PortalWeb.Builder.JobController do
     end
   end
 
-  # A failing exit's `runner_log` part is the only account of what went wrong
-  # beyond the heartbeat's 4 KiB tail; its tail goes to the request as
-  # `error_log` the way `Portal.Workers.Build` stores its runner log.
   defp end_attempt(lease, exit_code, _builder, params),
     do: Leases.complete(lease, exit_code, error_log: runner_log_tail(params["runner_log"]))
 
   defp runner_log_tail(%Plug.Upload{path: path}), do: Upload.read_log_tail(path)
   defp runner_log_tail(_other), do: nil
 
-  # Which of the run's reported Nerves cache misses the builder may warm into
-  # its own cache, for a `done` completion: the portal's rule
-  # (`Portal.NervesCache.warm_pairs/2`: named by the run's lock, owned by the
-  # `nerves` Hex user, at most four) over the result.json it just uploaded,
-  # never a list of the builder's. The recently-warmed bound is per host cache
-  # and this cache is the builder's own, so it is not applied; a repeat warm
-  # only downloads what that cache still lacks. A Hex lookup that fails
-  # warms nothing this time.
-  # The Hex owner lookups are bounded (`Portal.NervesCache`: at most 16
-  # candidates, stops at the first outage, cached a day), but each is a network
-  # call and the lease is already `done`: past the deadline the builder warms
-  # nothing this time rather than time out its `complete` and retry it.
+  # Warm pairs follow the portal's rule over the uploaded result, never the
+  # builder's list. Past the deadline it warms nothing rather than time out
+  # `complete`, since the lease is already `done`.
   @warm_deadline_ms 10_000
 
   defp warm_pairs(%{} = result, lease) do
-    # The task is linked, so it rescues for itself: a raise in the lookup
-    # must not take the request down after the lease is already `done`.
+    # Linked, so it rescues itself: the lease is already `done`.
     task =
       Task.async(fn ->
         try do
@@ -361,7 +334,6 @@ defmodule PortalWeb.Builder.JobController do
 
   defp warm_pairs(_result, _lease), do: []
 
-  # A failing exit needs no result.json; a success needs one.
   defp write_outputs(_lease, exit_code, _params) when exit_code != 0, do: {:ok, nil}
 
   defp write_outputs(lease, 0, %{"result" => %Plug.Upload{} = result} = params) do
@@ -374,7 +346,6 @@ defmodule PortalWeb.Builder.JobController do
 
   defp write_outputs(_lease, 0, _params), do: {:error, :result_unparsable}
 
-  # The world the lease asked for, so ingest keeps its variant only then.
   defp put_firmware_world(args, %{"name" => name}) when is_binary(name),
     do: Map.put(args, "firmware_world", name)
 
@@ -429,9 +400,7 @@ defmodule PortalWeb.Builder.JobController do
     }
   end
 
-  # A claim arrives every few seconds per slot; write the row only on change.
-  # Bookkeeping for the admin page: a failed write is logged, and the claim
-  # is answered on the egress the agent reported either way.
+  # Claims arrive every few seconds: write only on change; a failure is only logged.
   defp record_egress(%{egress_status: status}, status), do: :ok
 
   defp record_egress(builder, status) do
@@ -446,11 +415,7 @@ defmodule PortalWeb.Builder.JobController do
     end
   end
 
-  # The architecture whose platform digest the claim pinned the lease to
-  # (`Leases.claim/2` sets `image_digest` to it): the image that ran. A lease
-  # from before multi-arch images names none, so the builder's own recorded
-  # arch stands in, and a builder that has made no claim since architectures
-  # were recorded is an x86_64 one, as every agent before them was.
+  # Older leases name no platforms: fall back to the builder's arch, then x86_64.
   defp run_arch(%{args: %{"image_platforms" => %{} = platforms}, image_digest: digest}, builder) do
     Enum.find_value(platforms, fn {arch, d} -> if d == digest, do: arch end) ||
       builder.arch || "x86_64"
@@ -458,7 +423,6 @@ defmodule PortalWeb.Builder.JobController do
 
   defp run_arch(_lease, builder), do: builder.arch || "x86_64"
 
-  # As `record_egress/2`: only on change, and a failed write only logged.
   defp record_arch(%{arch: arch}, arch), do: :ok
 
   defp record_arch(builder, arch) do

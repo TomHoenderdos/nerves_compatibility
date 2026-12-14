@@ -1,35 +1,20 @@
 defmodule Portal.Workers.ToolchainBuild do
   @moduledoc """
-  Oban worker (queue `:toolchain`, or `:toolchain_big` for a package whose
-  memory record says it needs more, see `Portal.Toolchains.MemoryRouting`)
-  that builds one pure-BEAM package version on
-  one toolchain image (`mode: "toolchain"`, `NCC_INPUT.toolchain`) and hands the
-  result to `Portal.Workers.Ingest` with `kind: "toolchain"` and its own
-  `package`, `version` and `toolchain`, which the ingest checks the result
-  against.
+  Oban worker (queue `:toolchain`, or `:toolchain_big` per
+  `Portal.Toolchains.MemoryRouting`) that builds one pure-BEAM package version
+  on one toolchain image (`mode: "toolchain"`) and hands the result to
+  `Portal.Workers.Ingest` with `kind: "toolchain"` and the job's own identity,
+  which the ingest checks the result against.
 
   Enqueued by `Portal.Workers.ToolchainSweep`. Args: `package`, `version`,
-  `toolchain` (`"1.19/28"`), `image` (the tag the sweeping node has configured
-  for it), `builder_version` (`Portal.Toolchains.builder_version/0` at sweep
-  time) and `variant` (`"with"` or `"without"` the package's optional
-  dependencies, or a world `"world_<name>"`, see `Portal.Catalog.ToolchainBuild`),
-  which the worker gets as `optional_deps: "include" | "exclude" | "world"`; a
-  world build also sends `world` (its name) and `world_members`
-  (`Compatibility.Worlds`). A job without a `variant`, queued
-  before variants existed, is a `with` build. `config_variant` is a
-  `Compatibility.ConfigVariants` name; a job without one, queued before config
-  variants, is `"default"`; the sweep always sets it, since Oban's unique match
-  is a containment that a missing key would widen. A name the worker does not
-  know cancels the job before anything runs, and so does a `variant` this
-  release does not know (`Portal.Catalog.ToolchainBuild.variants/0`): a newer
-  release's variant is never built as one of these. The image and its digest are
-  resolved here, on the build host that has the images: the toolchain's image
-  in this node's own `Portal.Toolchains.images/0`, and the job's `image` only
-  when this node does not configure the toolchain at all.
-
-  A job whose `builder_version` is older than the current one
-  (`Portal.Toolchains.stale?/1`) is cancelled before any image or docker
-  call, and writes no row: a bump freezes every row of an older version.
+  `toolchain` (`"1.19/28"`), `image`, `builder_version`, `variant` (`"with"`,
+  `"without"` or a world, see `Portal.Catalog.ToolchainBuild`) and
+  `config_variant` (`Compatibility.ConfigVariants`). A missing `variant` means
+  `with`, a missing `config_variant` means `"default"`; the sweep always sets
+  both because Oban's unique match is a containment a missing key would widen.
+  An unknown variant, an unknown config variant or a stale `builder_version`
+  cancels the job before any docker call and writes no row. The image comes from
+  this node's own `Portal.Toolchains.images/0`; the job's `image` is a fallback.
 
   Exit-code contract, as `Portal.Workers.Build`'s:
 
@@ -41,33 +26,20 @@ defmodule Portal.Workers.ToolchainBuild do
                      → retry
       host 20/21  -> runner error on the build host → retry
 
-  The ingest writes the row for a finished build. The worker writes it itself
-  only when no ingest will: a `fail` for exit 11, and an `error` once the last
-  attempt of a retryable failure is spent, which is what lets the sweep's
-  day-old-error rule retry it later. An `error` never replaces a `pass` or
-  `skipped` row of the same identity: a transient host problem is not news
-  about a build that already worked. The kept row records the failed attempt
-  as `attempted_at`, since the sweep re-opens such a row by its last attempt
-  and would otherwise queue it again at once; its `finished_at` stays the
-  build's own.
+  The worker writes a row itself only when no ingest will: `fail` for exit 11,
+  and `error` once the last attempt is spent, so the sweep's day-old-error rule
+  can retry it. An `error` never replaces a `pass` or `skipped` row of the same
+  identity (a host problem is not news about a build that worked); it only
+  records `attempted_at`.
 
-  `max_attempts` is 2, not `Build`'s 3. A compile failure is a verdict and
-  never retried, here or by the sweep at the same `builder_version` (only a
-  compile a signal killed is built again a week later, see
-  `Portal.Catalog.toolchain_backlog/3`); what is left to retry (exit 10, or 20/21 from the host) is
-  either a transient flake, which one more attempt covers, or something that
-  fails the same way every time, such as a version whose deps do not resolve,
-  where more attempts are wasted builds. The sweep's day-old-error rule gives
-  an `error` row another try later anyway.
+  `max_attempts` is 2: a compile failure is a verdict and never retried, and
+  what is left either clears in one more try or fails the same way every time.
   """
 
   use Oban.Worker,
     queue: :toolchain,
     max_attempts: 2,
-    # One build per identity while one is pending or running, on either
-    # queue: `fields` leaves out Oban's default `:queue`, so a job on
-    # `:toolchain_big` conflicts with one on `:toolchain`. A `Build` job for
-    # the same package and version is another worker, so it never conflicts.
+    # No `:queue` in `fields`: a `:toolchain_big` job conflicts with a `:toolchain` one.
     unique: [
       fields: [:args, :worker],
       keys: [:package, :version, :toolchain, :builder_version, :variant, :config_variant],
@@ -110,8 +82,7 @@ defmodule Portal.Workers.ToolchainBuild do
     end
   end
 
-  # A job without a `variant` was queued before variants existed and is a
-  # `with` build; any value but the two this release builds is not.
+  # A newer release's variant is never built as one of these.
   defp known_variant?(args) do
     case Map.fetch(args, "variant") do
       :error -> true
@@ -130,11 +101,8 @@ defmodule Portal.Workers.ToolchainBuild do
     end
   end
 
-  # `Builder.image_digest/1` answers with the zero digest when it cannot
-  # inspect the image: it is missing on this host or docker is not answering.
-  # Neither is news about the package, so wait for the image rather than spend
-  # an attempt or write a row; with docker down, off the queue until it
-  # answers (`Portal.Builder.AutoPause.defer_image/2`).
+  # Zero digest: image missing or docker down. Not news about the package, so
+  # wait without spending an attempt or writing a row.
   defp build_on(job, _toolchain, image, @zero_digest) do
     Logger.warning(
       "Toolchain build #{describe(job)} waiting: image #{inspect(image)} has no digest"
@@ -153,9 +121,7 @@ defmodule Portal.Workers.ToolchainBuild do
     end)
   end
 
-  # The sweep runs on the web host and names the image from that node's
-  # `NCC_TOOLCHAINS`; the image that runs is the one this node, which has the
-  # images, configures for the toolchain.
+  # The sweep names the web host's image; this node's own config wins.
   defp local_image(args) do
     case Enum.find(Portal.Toolchains.images(), &(&1.toolchain == args["toolchain"])) do
       %{image: image} ->
@@ -183,8 +149,6 @@ defmodule Portal.Workers.ToolchainBuild do
         toolchain: toolchain,
         optional_deps: optional_deps(variant(args)),
         config_variant: input_config_variant(config_variant(args)),
-        # The deterministic sibling, asked for while the setting is on
-        # (`Portal.Deterministic`); the ingest stores whatever the run built.
         deterministic: Portal.Deterministic.enabled?()
       }
       |> put_world(variant(args))
@@ -203,11 +167,8 @@ defmodule Portal.Workers.ToolchainBuild do
     outcome
   end
 
-  # A toolchain run gets the smaller `NCC_TOOLCHAIN_MEMORY`, one on
-  # `:toolchain_big` `NCC_TOOLCHAIN_BIG_MEMORY`. The attempt after one is
-  # OOM-killed (exit 137) moved to `:toolchain_big` when a node runs it
-  # (`retry/6`); when none did, it runs here at the build limit instead. It has
-  # one target, so there is no concurrency to lower.
+  # After an OOM (exit 137) with no `:toolchain_big` node, retry here at the
+  # full build limit.
   defp oom_overrides(%Oban.Job{queue: "toolchain_big"}),
     do: %{memory: Builder.toolchain_big_memory()}
 
@@ -235,8 +196,7 @@ defmodule Portal.Workers.ToolchainBuild do
   defp optional_deps(:without), do: "exclude"
   defp optional_deps(_world), do: "world"
 
-  # A world build names its world and sends the members, so the worker image
-  # needs no copy of the list.
+  # Members are sent so the worker image needs no copy of the list.
   defp put_world(build_args, variant) when variant in [:with, :without], do: build_args
 
   defp put_world(build_args, variant) do
@@ -245,8 +205,6 @@ defmodule Portal.Workers.ToolchainBuild do
     Map.merge(build_args, %{world: name, world_members: members})
   end
 
-  # A pinned build (`Portal.Workers.PinnedBuild`) sends its set and builds
-  # nothing else: the set is the closure.
   defp put_pins(build_args, %{"pins" => %{} = pins}),
     do: Map.merge(build_args, %{optional_deps: "pinned", pins: pins})
 
@@ -284,9 +242,7 @@ defmodule Portal.Workers.ToolchainBuild do
     retry(job, run_id, image_digest, "worker/runner exit #{exit_code}", excerpt_from(build.log))
   end
 
-  # A full disk or a noexec scratch root is the host's problem and clears up
-  # on its own or not at all; as in `Portal.Workers.Build`, wait rather than
-  # spend the attempts, with this node off the queue meanwhile.
+  # Host problems: wait with this node off the queue rather than spend attempts.
   defp handle({:error, {:insufficient_disk, _free, _needed} = reason}, job, run_id, _digest) do
     Logger.error("Toolchain build deferred for #{describe(job)}: not enough disk")
     defer(job, run_id, reason)
@@ -318,11 +274,8 @@ defmodule Portal.Workers.ToolchainBuild do
     AutoPause.defer(job.queue, AutoPause.check_for(reason, "toolchain"))
   end
 
-  # An OOM-killed run with an attempt left retries on `:toolchain_big` rather
-  # than on this host: Oban's retry keeps the row's queue, so moving the
-  # executing row moves the next attempt, inside the same attempt cap. Only
-  # while a node runs that queue; otherwise the retry stays here, at the
-  # build limit (`oom_overrides/1`).
+  # Oban's retry keeps the row's queue, so moving the executing row moves the
+  # next attempt to `:toolchain_big` within the same attempt cap.
   defp move_after_oom(%Oban.Job{queue: "toolchain", attempt: attempt, max_attempts: max} = job)
        when attempt < max do
     if MemoryRouting.move_to_big(job.id) do
@@ -348,10 +301,7 @@ defmodule Portal.Workers.ToolchainBuild do
       "kind" => "toolchain",
       "run_id" => run_id,
       "image_digest" => image_digest,
-      # The package, version and toolchain this job was queued for, not
-      # whatever the result reports: the ingest checks the result against
-      # them and keys the row on them, so the row and the sweep's backlog
-      # agree on the identity (see `Portal.Workers.Ingest`).
+      # The job's identity, not the result's, so the row and the backlog agree.
       "package" => args["package"],
       "version" => args["version"],
       "toolchain" => args["toolchain"],
@@ -374,8 +324,6 @@ defmodule Portal.Workers.ToolchainBuild do
     end
   end
 
-  # A pinned build's ingest (`Ingestion.ingest_pinned/2`) is keyed on the
-  # pinned identity the job was queued for, never on a variant.
   defp pinned_ingest_args(ingest_args, %{"pins" => %{}} = args) do
     ingest_args
     |> Map.delete("variant")
@@ -405,14 +353,8 @@ defmodule Portal.Workers.ToolchainBuild do
     write_row(%Oban.Job{args: args}, :error, reason, args["run_id"], args["image_digest"])
   end
 
-  # Best-effort: the row is what keeps the sweep from re-enqueueing the build
-  # tomorrow, not the job's result. Failing to write it is logged and the job's
-  # own outcome stands. It runs under the identity's lock, as an ingest does
-  # (`Ingestion.lock_toolchain_identity/1`). An `:error` is no verdict, so it
-  # keeps the transient count of the `:error` row it replaces; a `:fail`
-  # (exit 11) is one and resets it.
-  # A job of an older `builder_version` writes no row: its version is
-  # frozen (`Portal.Toolchains.stale?/1`).
+  # Best effort, under the identity's lock as an ingest does. `:error` is no
+  # verdict and keeps the transient count; `:fail` resets it.
   defp write_row(%Oban.Job{args: args} = job, status, reason, run_id, digest) do
     if Portal.Toolchains.stale?(args["builder_version"]) do
       Logger.warning(
@@ -437,8 +379,6 @@ defmodule Portal.Workers.ToolchainBuild do
       config_variant: config_variant(args)
     }
 
-    # A failed create inside it can roll the transaction back before
-    # `write_locked_row/6` logs it, so log the rollback here.
     Portal.Repo.transaction(fn ->
       :ok = Ingestion.lock_toolchain_identity(identity)
       write_locked_row(job, identity, status, reason, run_id, image_digest)
@@ -492,8 +432,6 @@ defmodule Portal.Workers.ToolchainBuild do
     Package |> Ash.Query.filter(name == ^name) |> Ash.read_one!(domain: Portal.Catalog)
   end
 
-  # A pass or skipped row of the same identity stays as it is, verdict and
-  # files alike.
   defp kept(package_id, args) do
     variant = variant(args)
     config_variant = config_variant(args)
@@ -509,13 +447,8 @@ defmodule Portal.Workers.ToolchainBuild do
     |> Ash.read_one!(domain: Portal.Catalog)
   end
 
-  # The sweep re-queues a kept row once it has aged (a `skipped` for shipping
-  # priv files, a `pass` that dropped its optional dependencies for a
-  # transient reason or does not record its compile-time config reads, or a
-  # row revoked for its withheld closure, all after 7 days; see
-  # `Portal.Catalog.toolchain_backlog/3`). Its failed rebuild records the
-  # attempt, so the identity waits out the week again instead of coming back
-  # in every sweep; `finished_at` is left alone.
+  # Recording the attempt makes an aged row wait out the week again instead of
+  # returning in every sweep.
   defp retried(row, job) do
     case row |> Ash.Changeset.for_update(:retried, %{}) |> Ash.update(domain: Portal.Catalog) do
       {:ok, _row} -> :ok
@@ -526,9 +459,6 @@ defmodule Portal.Workers.ToolchainBuild do
   defp reason(message, nil), do: message
   defp reason(message, log), do: message <> "\n\n" <> log
 
-  # Every terminal path above cleans up by returning; an exception would skip
-  # them and leave the scratch dir and no row behind. Do the same bookkeeping,
-  # then re-raise so Oban still sees the real error.
   defp with_crash_cleanup(job, run_id, fun) do
     fun.()
   rescue
@@ -590,16 +520,13 @@ defmodule Portal.Workers.ToolchainBuild do
   defp describe_config_variant("default"), do: ""
   defp describe_config_variant(name), do: " [#{name}]"
 
-  # Names the run's scratch dir and container on this node. A package's builds
-  # on two toolchains can start in the same millisecond, so a node-unique
-  # integer follows the time.
+  # Builds on two toolchains can start in the same millisecond.
   defp run_id(package, version),
     do:
       "tc-#{package}-#{version}-#{System.system_time(:millisecond)}-" <>
         "#{System.unique_integer([:positive])}"
 
-  # A snooze raises `attempt`, and Oban's default backoff is quartic in it; cap
-  # it at an hour as `Portal.Workers.Build` does.
+  # A snooze raises `attempt` and the default backoff is quartic: cap at an hour.
   @impl Oban.Worker
   def backoff(%Oban.Job{} = job), do: job |> Oban.Worker.backoff() |> min(3600)
 

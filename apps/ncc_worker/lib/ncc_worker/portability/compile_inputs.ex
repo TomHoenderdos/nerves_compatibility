@@ -1,105 +1,48 @@
 defmodule NccWorker.Portability.CompileInputs do
   @moduledoc """
-  The build's `compile_inputs` (compile-time inputs spec, section 2): every
-  environment variable the package's closure read at compile time, and what
-  it read, instead of a refusal. Shape: `Compatibility.CompileInputs`.
+  The build's `compile_inputs`: every environment variable and other
+  compile-time input the package's closure read, recorded instead of refused.
+  Shape: `Compatibility.CompileInputs`. Called by `NccWorker.Portability`.
 
-  A read (`os:getenv/1`, its value from the tracer's return capture) is
-  `set_by: "build"` when an earlier write in the same build (`os:putenv/2`,
-  `os:unsetenv/1`) set the value it returned: in the Mix VM, the latest
-  write of that name before it, when its value is the one returned; in a
-  child VM, whose clock is its own, a Mix-VM write of that value. Such a
-  value follows from the build's own inputs, so a client does not compare
-  it, as long as the writer's inputs were recorded: `inputs: "recorded"`
-  when the write has a source file and every env read from that file before
-  it is itself recorded, `"unknown"` otherwise. Any other read is
-  `set_by: "host"`. Only a write made in the package's closure (its owner
-  the package or a closure dependency) is the build's: one in the
-  project's own `mix.exs` or outside every window is something a client's
-  project does not do. A child-VM read is matched by value to a Mix-VM
-  write made at any time, by design: the clocks do not compare, and a
-  write of the same value elsewhere in the build is rare.
+  ## env items
 
-  A read in a dependency's `mix.exs` that R4 found cannot reach a
-  compile-relevant key (`slice_allowed`) is no input, unless its file also
-  writes the environment: then it may decide what the write sets.
+    * A read is `set_by: "build"` when an earlier closure write set the value it
+      returned: in the Mix VM, the latest write of that name; in a child VM,
+      whose clock does not compare, any Mix-VM write of that value. Writes in
+      the project's own `mix.exs` or outside every window do not count.
+      `inputs` is `"recorded"` when every env read before the write (in its
+      file, or in its VM when it has no file) is recorded and no `native_build`
+      activity preceded it in that window, else `"unknown"`.
+    * Any other read is `set_by: "host"`, or `"nerves"` for a firmware build
+      when the value holds a `roots:` path (`NERVES_TOOLCHAIN`,
+      `NERVES_SYSTEM`), cut there so a client compares at its own paths.
+    * A `mix.exs` read R4 marked `slice_allowed` is no input, unless that file
+      also writes the environment.
+    * The value is `"unrecordable"` (matches nothing) when not captured, under a
+      private-looking name (`NCC_*`, TOKEN, SECRET, PASSW, API_KEY, PRIVATE,
+      CREDENTIAL, `_PASS`, `_PWD`, `_KEY`, `_AUTH`, `_PROXY`, `AUTH`), or a URL
+      with userinfo. The builder holds no secret; this keeps public manifests
+      that way. An unset variable is recorded whatever its name: it reveals
+      nothing, and a client without it matches.
+    * Reading the whole environment, more than 128 variables, or an invalid
+      name (`Compatibility.CompileInputs.name?/1`) is `env_all`.
 
-  A value the trace did not capture, could not record, read under a
-  private-looking name (`NCC_*`; a name with TOKEN, SECRET, PASSW, API_KEY,
-  PRIVATE or CREDENTIAL; one ending in `_PASS`, `_PWD`, `_KEY`, `_AUTH` or
-  `_PROXY`, or `AUTH` itself; in any case), or that holds a URL with
-  userinfo (`scheme://user:pass@`) is `"unrecordable"`, which matches
-  nothing: the builder's environment holds no secret, and this keeps it
-  that way in public manifests. A variable that was unset (`:error`) is
-  recorded as unset whatever its name: that reveals nothing, and a client
-  without it matches (yamerl's `rebar.config.script` always reads
-  `GITHUB_TOKEN`). Reading the whole environment, more than
-  128 variables, or a name no variable can have (empty, with `=` or NUL,
-  over 256 bytes, not a string: `Compatibility.CompileInputs.name?/1`) is
-  `env_all`.
+  ## other items
 
-  Each kind has its own cap, and the caps together fit the shared 320-item
-  cap of `Compatibility.CompileInputs`: 128 `env` items, 96 `config_order`
-  items (`Compatibility.CompileInputs.max_config_order_items/0`), 64 `probe`
-  items and 32 of every other kind (`platform_define` items among them, rebar3's
-  `platform_define` regexes the OTP major does not decide, `Rebar`). A `config_order` input the shared shape rejects (a
-  name no item may carry) records `config_unrecorded` instead. A kind over its cap records that it
-  was not recorded instead (`env_all` for `env`, `config_unrecorded` for
-  the rest), so the list never grows past the shared cap and the build is
-  never dropped for it.
+    * `endian`, `os_type`, `system_info` (keys a native tool picked its archive
+      by) and `mix_target` carry the traced compile's own value; without a
+      known one they are `config_unrecorded`, never nothing. `os_type` drops
+      `name` only when every read provably reaches the family alone.
+    * `probe`: one item per question the builder answered "absent", or that is
+      declared-absent, with `definers` for a module. A firmware target gets
+      them only when its trace records `probe_inputs:`.
 
-  A compile-time read of the byte order (`endian_reads`, `Events`) is one
-  `endian` item, valued with the byte order `build/5` is given (the traced
-  compile's, from the tracer's start line); without a known one it is
-  `config_unrecorded`.
+  ## caps
 
-  A host-native build's native tool's own read of a `system_info` key it
-  picks the downloaded archive by (B1: a `native_build` observation marked
-  `selection`) is one `system_info` item per key, valued with what the
-  traced compile's VM returned (`build/5`'s `system_info:` option, the
-  tracer's start line); without a known value it is `config_unrecorded`.
-
-  A compile-time read of the OS type (`os_type_reads`, `Events`) is one
-  `os_type` item, valued with the `[family, name]` `build/5` is given (the
-  traced compile's, from the tracer's start line). It carries `name` unless
-  every read is one whose caller keeps only the family (`"scope"`
-  `"family"`: Elixir's `File.rm_rf/1`, or since judge revision 35 a closure
-  dependency's `mix.exs` matching `:os.type()` on the family alone,
-  circuits_uart's `{:win32, _} -> ...; _ -> ...`; or `"covered"`, OTP's
-  `os:type/0` reading `system_info(os_type)` for a caller its own read
-  names) and at least one is `"family"`. Without a known OS type it is
-  `config_unrecorded`.
-
-  A probe the builder answered "absent" (`probe_inputs`, S10:
-  `NccWorker.Portability.Probes`) and a declared-absent one
-  (`declared_absent`) are one `probe` item per question, whichever window
-  asked: `of` the module, the application or the OTP application, `name`
-  what was asked about, and for a module `definers`, the declared packages
-  and their applications, sorted. They have a cap of their own,
-  `Compatibility.CompileInputs.max_probe_items/0`; over it, or with a name
-  the shared shape cannot carry, they record `config_unrecorded`.
-
-  A firmware build's trace (`NccWorker.Portability.target_inputs/3`) adds
-  three things, through `build/5`'s options:
-
-    * `roots:` (`[{name, path}]`, the builder's `NERVES_TOOLCHAIN` and
-      `NERVES_SYSTEM`): a host read whose recorded value holds one of those
-      paths is `set_by: "nerves"`, its value cut at them
-      (`Compatibility.CompileInputs.split/2`), so a client compares it with
-      its own value cut at its own paths. A value that does not cut into
-      the shared shape stays as read.
-    * `target:`: any read of `Mix.target/0` (`target_reads`) is one
-      `mix_target` item with that target; without a valid one it is
-      `config_unrecorded`.
-    * `native_build` observations, the reviewed native build tool's own
-      activity, which records no input: a write made after one in the same
-      window and VM has inputs `"unknown"`, since that activity may have
-      decided its value.
-
-  A write with no source file (a package fun Mix runs as an alias that
-  tail-called `System.put_env/2`, so no frame of it is left) has inputs
-  `"recorded"` only when every env read made before it in its VM, by any
-  owner, is recorded.
+  Per-kind caps fit the shared 320-item cap: 128 `env`, 96 `config_order`, 64
+  `probe`, 32 of every other kind. Over its cap, or not carriable by the shared
+  shape, a kind records `env_all` or `config_unrecorded` instead, so the list
+  never outgrows the cap and the build is never dropped for it.
   """
 
   alias Compatibility.{CompileInputs, RecordedValue}
@@ -109,10 +52,7 @@ defmodule NccWorker.Portability.CompileInputs do
   @env_all %{"kind" => "env_all"}
   @unrecorded %{"kind" => "config_unrecorded"}
   @private ~r/\ANCC_|TOKEN|SECRET|PASSW|API_KEY|PRIVATE|CREDENTIAL|_PASS\z|_PWD\z|_KEY(\z|_)|(\A|_)AUTH\z|_PROXY\z/i
-  # `:error`, as the tracer captures an unset variable's `os:getenv/1`.
   @unset :error |> :erlang.term_to_binary([:deterministic]) |> Base.url_encode64(padding: false)
-  # A URL carrying userinfo (`scheme://user:pass@host`, `scheme://token@`),
-  # anywhere in the decoded value.
   @userinfo_url ~r{[a-z][a-z0-9+.-]*://[^/?#@\s]*@}i
 
   @spec build([{term(), term()}], [map()], term(), term(), keyword()) :: [map()]
@@ -161,13 +101,8 @@ defmodule NccWorker.Portability.CompileInputs do
       )
   end
 
-  # S10 review U7: a firmware target's build gets no probe items (a device
-  # misses every one); its declared-absent records stay, as before S10. A
-  # host build and a host-native one (`target: "host"`) get them. Stream
-  # S12: a firmware target whose trace records its inputs (`probe_inputs:`)
-  # gets the probes its trace would otherwise refuse, which the host client
-  # decides; its declared-absent records still stay records, so a build
-  # without such a probe serves devices as before.
+  # A device misses every probe, so a firmware target gets probe items only when
+  # its trace records them (`probe_inputs:`); the host client decides those.
   defp target_probe_inputs(decided, target, _probe?) when target in [nil, "host"],
     do: probe_inputs(decided)
 
@@ -179,13 +114,7 @@ defmodule NccWorker.Portability.CompileInputs do
 
   defp target_probe_inputs(_decided, _target, _probe?), do: []
 
-  # S10: every probe the builder answered "absent" (`probe_inputs`, from
-  # `NccWorker.Portability.Probes`), and every declared-absent one, its
-  # declared packages and their applications the definers. One item per
-  # question, whichever window asked; the portal adds the module index's
-  # definers at ingest. A name the shared shape cannot carry, or more than
-  # `Compatibility.CompileInputs.max_probe_items/0`, record
-  # `config_unrecorded`: never nothing.
+  # The portal adds the module index's definers at ingest.
   defp probe_inputs(decided) do
     probes =
       for {_owner, {:observe, kind, item}} <- decided,
@@ -206,9 +135,8 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  # Stream S12: a module of a package a closure member declares only for
-  # other envs or targets (`Declared`'s `env_gated`) past the review gate
-  # rides as `declared`, as an optional one's does.
+  # A package declared only for other envs or targets rides as `declared`, as
+  # an optional one does.
   defp probe_item("probe_inputs", %{"of" => "module"} = item) do
     probe = module_probe(item["name"], List.wrap(item["definers"]))
 
@@ -228,8 +156,7 @@ defmodule NccWorker.Portability.CompileInputs do
         List.wrap(item["declared"]) ++ List.wrap(item["declared_apps"])
       )
 
-    # S10 round 3: the declared packages that pass the review gate; their
-    # presence decides the item (`Compatibility.CompileInputs`).
+    # Packages that pass the review gate; their presence decides the item.
     case List.wrap(item["optional_of"]) do
       [] -> probe
       packages -> Map.put(probe, "declared", packages)
@@ -256,8 +183,6 @@ defmodule NccWorker.Portability.CompileInputs do
 
   defp merge_definers(first, _same), do: first
 
-  # The firmware build's target, for its `Mix.target/0` reads: an item a
-  # client compares, never nothing.
   defp target_inputs(decided, target) do
     cond do
       not Enum.any?(decided, &match?({_owner, {:observe, "target_reads", _}}, &1)) -> []
@@ -266,7 +191,6 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  # Only the two Nerves paths, and only a path that is one.
   defp roots(roots) when is_list(roots) do
     for {name, path} <- roots,
         name in CompileInputs.nerves_roots(),
@@ -276,10 +200,6 @@ defmodule NccWorker.Portability.CompileInputs do
 
   defp roots(_roots), do: []
 
-  # Any byte-order read in the closure (`Events`, `endian_reads`) is one
-  # `endian` item with the byte order the traced compile ran with (the
-  # tracer's start line). A read whose byte order is not known records
-  # `config_unrecorded`, which no client matches: never nothing.
   defp endian_inputs(decided, endian) do
     cond do
       not Enum.any?(decided, &match?({_owner, {:observe, "endian_reads", _}}, &1)) -> []
@@ -288,11 +208,6 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  # B1: every `system_info` key a native tool's own read picked the archive
-  # by (a `native_build` observation marked `selection`) is one
-  # `system_info` item, valued with what the traced compile's VM returned
-  # (`system_info`, the tracer's start line), in the keys' order. A key
-  # whose value is not known records `config_unrecorded`: never nothing.
   defp system_info_inputs(decided, system_info) do
     read = for {_owner, {:observe, "native_build", %{"selection" => key}}} <- decided, do: key
 
@@ -305,11 +220,7 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  # Any OS-type read in the closure is one `os_type` item with the OS type
-  # the traced compile ran with. The name is left out only when every read
-  # provably reaches the family alone; a read whose scope is missing or
-  # unknown reaches the whole tuple. Without a known OS type the item is
-  # `config_unrecorded`, which no client matches: never nothing.
+  # A read whose scope is missing or unknown reaches the whole tuple.
   defp os_type_inputs(decided, os_type) do
     case for({_owner, {:observe, "os_type_reads", read}} <- decided, do: read["scope"]) do
       [] -> []
@@ -348,9 +259,7 @@ defmodule NccWorker.Portability.CompileInputs do
     others ++ orders
   end
 
-  # A config_order, platform_define or config_all input the shared shape
-  # rejects (a name no item may carry, an over-long regex) would make the portal
-  # reject the whole list: it is not recorded instead.
+  # One input the shared shape rejects would make the portal reject the whole list.
   defp carriable(%{"kind" => kind} = input)
        when kind in ["config_order", "platform_define", "config_all"] do
     case CompileInputs.validate([input]) do
@@ -373,7 +282,6 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  # A recorded value holding a Nerves path, cut at it; anything else as read.
   defp host(base, []), do: Map.put(base, "set_by", "host")
 
   defp host(%{"value" => value} = base, roots) do
@@ -388,9 +296,7 @@ defmodule NccWorker.Portability.CompileInputs do
     end
   end
 
-  # An unset variable reveals nothing, whatever its name: its value is
-  # recorded so a client without it matches. Only a set value can hold a
-  # secret.
+  # An unset variable reveals nothing, whatever its name.
   defp value_of(%{"name" => name, "returned" => @unset}) when is_binary(name), do: @unset
 
   defp value_of(%{"name" => name, "returned" => returned})
@@ -403,8 +309,7 @@ defmodule NccWorker.Portability.CompileInputs do
 
   defp value_of(_read), do: CompileInputs.unrecordable()
 
-  # Matched on the raw ETF bytes, where a string value sits as it is: no
-  # term is decoded.
+  # Matched on the raw ETF bytes: no untrusted term is decoded.
   defp userinfo?(returned) do
     case Base.url_decode64(returned, padding: false) do
       {:ok, bytes} -> Regex.match?(@userinfo_url, bytes)
@@ -427,9 +332,7 @@ defmodule NccWorker.Portability.CompileInputs do
     |> Enum.max_by(& &1["ts"], fn -> nil end)
   end
 
-  # The string a recorded `{:ok, binary}` holds, read from its bytes alone
-  # (an ETF small tuple of the atom `ok` and a binary, nothing after): no
-  # term is decoded. Any other shape is `:error`, and the value stays as read.
+  # Reads `{:ok, binary}` from the ETF bytes alone: no untrusted term is decoded.
   defp decode(value) do
     with {:ok, bin} <- Base.url_decode64(value, padding: false),
          <<131, 104, 2, rest::binary>> <- bin,
@@ -446,8 +349,7 @@ defmodule NccWorker.Portability.CompileInputs do
   defp ok_atom(<<100, 2::16, "ok", rest::binary>>), do: {:ok, rest}
   defp ok_atom(_bin), do: :error
 
-  # Only a value the trace recorded can match: two missing or unrecordable
-  # captures say nothing about each other.
+  # Two missing or unrecordable captures say nothing about each other.
   defp same_value(%{"value" => returned} = write, returned) when is_binary(returned) do
     if RecordedValue.acceptable?(returned), do: write
   end
@@ -465,8 +367,7 @@ defmodule NccWorker.Portability.CompileInputs do
       else: "unknown"
   end
 
-  # Native build activity (`native_build`) in the write's own window and VM
-  # before it: what it did is no input anyone records.
+  # Native build activity records no input, so a later write's inputs are unknown.
   defp native_before?(write, native) do
     Enum.any?(native, fn {owner, item} ->
       owner == write["owner"] and item["vm"] == write["vm"] and before?(item, write)

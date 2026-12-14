@@ -71,8 +71,7 @@ defmodule Compatibility.Index.LatestByPackageSystem do
   Loads and validates a latest_by_pkg_system.json file.
   """
   @spec load(Path.t()) :: {:ok, t()} | {:error, term()}
-  # Local-file loader for operator-selected index/metadata paths. No HTTP route calls this API.
-  # Callers accepting web input must validate paths before invoking this loader.
+  # Operator-selected local paths only; web callers must validate first.
   # sobelow_skip ["Traversal.FileModule"]
   def load(path) do
     with {:ok, content} <- File.read(path),

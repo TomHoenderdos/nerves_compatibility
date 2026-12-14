@@ -1,7 +1,6 @@
 defmodule Portal.Catalog.SystemResult do
   @moduledoc """
-  One row per (package × Nerves system × run). Replaces the entries of
-  `latest_by_pkg_system.json`.
+  One row per (package × Nerves system × run).
   """
 
   use Ash.Resource,
@@ -83,10 +82,8 @@ defmodule Portal.Catalog.SystemResult do
   @spec refusal_released() :: String.t()
   def refusal_released, do: @refusal_released
 
-  # A reason naming a probe, a plugin or a rebar3 rule or hook is in the
-  # package's own code (or a dependency's), whatever system it was built
-  # for: it holds every firmware system of the version (review S10). The
-  # 1b withhold's taint tag names none of them, and holds its system only.
+  # A probe, plugin or rebar3 hook lives in the package's code whatever the system,
+  # so it holds every firmware system of the version; a taint tag holds its own only.
   @version_wide ~r/probe|plugin|rebar3|hook/i
 
   @doc """
@@ -118,11 +115,8 @@ defmodule Portal.Catalog.SystemResult do
 
     custom_indexes do
       index([:run_id])
-      # Covers `Portal.Catalog.stats_json/0`'s GROUP BY, so counting every
-      # result is an index-only scan rather than a pass over the blob-heavy
-      # heap. It replaces an index on `(system_pkg, status)` that no query
-      # filtered or grouped by. Partial, like the query: carried copies are
-      # not counted.
+      # Index-only scan for `Portal.Catalog.stats_json/0` instead of the blob-heavy heap;
+      # partial because carried copies are not counted.
       index([:system_pkg, :system_version, :status],
         name: "catalog_system_results_stats_index",
         where: "carried_from_run_id IS NULL"
@@ -181,15 +175,12 @@ defmodule Portal.Catalog.SystemResult do
       ])
     end
 
-    # What `Portal.Precompiled.ElfFacts.store_for/1` read from the result's
-    # published priv files once their blobs were stored.
     update :store_elf_facts do
       accept([:native, :portable, :elf_needs])
     end
 
-    # Withdraws this result's files from the precompiled API (spec section 7,
-    # "One withheld rule"): its run, status and logs stay as they are. No
-    # action undoes it; putting a result back is a deliberate SQL step.
+    # Withdraws only the precompiled files; run, status and logs stay. No action
+    # undoes it: putting a result back is a deliberate SQL step.
     update :withdraw_publication do
       change(set_attribute(:unpublished_at, &DateTime.utc_now/0))
     end
@@ -218,19 +209,13 @@ defmodule Portal.Catalog.SystemResult do
       public?(true)
     end
 
-    # The worker has always reported this and nobody stored it, which left the
-    # only per-target cost signal on the floor: a run compiles the same
-    # dependency tree once per system, so knowing which system is expensive is
-    # the whole basis for deciding what to cache or drop.
+    # The per-target cost signal for deciding what to cache or drop.
     attribute :duration_sec, :float do
       public?(true)
     end
 
-    # `duration_sec` alone cannot say whether a shared build cache is worth
-    # building: it lumps the dependency compile (cacheable) together with the
-    # rootfs and image assembly (not cacheable). Keys: deps_sec, firmware_sec,
-    # scan_sec (release_sec on runs from before the determinism pass was
-    # dropped). A failed system carries deps_sec only.
+    # Splits the cacheable dependency compile from image assembly. Keys: deps_sec,
+    # firmware_sec, scan_sec (release_sec on old runs); a failure has deps_sec only.
     attribute :phase_timings, :map do
       public?(true)
     end
@@ -243,33 +228,24 @@ defmodule Portal.Catalog.SystemResult do
       public?(true)
     end
 
-    # The `.app` file's compile_env reads as the worker recorded them:
     # `[%{"app", "path", "value"}]`, value a base64url deterministic term of
-    # `{:ok, v}` or `:error`. Nil for results from images before it was
-    # recorded or when the worker could not read the .app file.
+    # `{:ok, v}` or `:error`; nil when unrecorded.
     attribute :compile_env, {:array, :map} do
       public?(true)
     end
 
-    # The compile-time inputs a client checks itself
-    # (`Compatibility.CompileInputs`); nil before they were recorded, or when
-    # the build's list was malformed (then `compile_env` is nil too).
+    # Checked by the client itself (`Compatibility.CompileInputs`).
     attribute :compile_inputs, {:array, :map} do
       public?(true)
     end
 
-    # 1 when `compile_env` also lists the trace's compile-time config reads
-    # (a published `pure_elixir` result, R5); nil otherwise. Exempts the
-    # result from the withheld list. Carried copies keep it.
+    # 1 when `compile_env` also lists the trace's config reads; exempts the
+    # result from the withheld list.
     attribute :compile_env_rule, :integer do
       public?(true)
     end
 
-    # The precompiled portability rule that decided a `pure_elixir` result's
-    # publication (result.json `host_portability.portability_rule`, 1..9), so
-    # the results one rule published can be found again; nil on every other
-    # system and on results ingested before it was recorded. Carried copies
-    # keep it.
+    # Rule that published a `pure_elixir` result, so one rule's results can be found again.
     attribute :portability_rule, :integer do
       public?(true)
     end
@@ -278,27 +254,14 @@ defmodule Portal.Catalog.SystemResult do
       public?(true)
     end
 
-    # The package's transitive dependency closure as *this system's* build
-    # locked it, same shape as `Run.deps_lock`. A firmware run's per-target
-    # optional-dependency pass can recompile a passing target with the
-    # package's optional deps added and publish that target's files with
-    # them; when it does, the target's lock differs from the run's and this
-    # is where it is recorded. Nil on every system that kept the run's own
-    # build (every system before the pass existed, and any target the pass
-    # did not touch or could not keep).
+    # Set only when the optional-deps pass republished this target with a lock
+    # that differs from `Run.deps_lock`; nil when the target kept the run's build.
     attribute :deps_lock, :map do
       public?(true)
     end
 
-    # The other builds this target publishes beside its own, each
-    # `%{"variant", "file_manifest", "compile_env", "deps_lock"}`; nil for
-    # none. Today only "without": a firmware target that kept the package's
-    # optional deps also publishes its first build, made without them, under
-    # the run's lock (`NccWorker.OptionalDepsTargets`). Every other column
-    # describes this row's own build, and every reader that counts rows
-    # (stats, coverage, the latest status) counts the target once. Its
-    # files' memberships are the row's (`Portal.Catalog.ArtifactMembership`),
-    # so the blob endpoint serves them under the same gate as the row's own.
+    # Extra builds the target publishes (today only "without" optional deps).
+    # Readers that count rows count the target once; the files share the row's gate.
     attribute :published_variants, {:array, :map} do
       public?(true)
     end
@@ -315,86 +278,48 @@ defmodule Portal.Catalog.SystemResult do
       public?(true)
     end
 
-    # Set when the result's precompiled files were withdrawn; every
-    # precompiled selector leaves it out (`Portal.Catalog`'s withheld clause
-    # and `reject_withheld_results/4`, beside `Portal.Precompiled.Withheld`).
-    # Carried copies keep it.
+    # Every precompiled selector leaves a withdrawn result out. Carried copies keep it.
     attribute :unpublished_at, :utc_datetime_usec do
       public?(true)
     end
 
-    # Which tool set `unpublished_at`: `rule2_revocation/0` for
-    # `Portal.Precompiled.ToolchainRevocation`, `baked_build_path/0` for
-    # `Portal.Precompiled.FirmwareBuildPathWithdrawal`,
-    # `superseded_by_refusal/0` for `Portal.Precompiled.FirmwareRefusal`, nil
-    # for every other way, so each tool lists and undoes only its own.
-    # Carried copies keep it, and so does a later build of a firmware target
-    # that a revocation holds (`rejudged_reasons/0`).
+    # Which tool set `unpublished_at`, so each tool lists and undoes only its own.
     attribute :unpublished_reason, :string do
       public?(true)
     end
 
-    # The row's other holds (`Portal.Precompiled.Holds`): `unpublished_reason`
-    # and `unpublished_at` are one, each entry here another, `%{"reason",
-    # "at"}` (`at` ISO 8601 with microseconds). The row is served only when
-    # it has none; a check constraint keeps `unpublished_at` set while any is
-    # here. Carried copies keep them.
+    # Further holds beyond `unpublished_*` (`Portal.Precompiled.Holds`). Served only
+    # with none; a check constraint keeps `unpublished_at` set while any is here.
     attribute :other_holds, {:array, :map} do
       public?(true)
     end
 
-    # A firmware target's baked build path verdict as the worker wrote it
-    # (`NccWorker.FirmwareBuildRoot`'s outcome: `status` "pass" or "skipped",
-    # `reason`, `observations`, and per judged variant `variants`). Only a
-    # passing target of a run whose worker judged it has one; nil reads as
-    # unjudged. A refusal here withdraws older runs' builds of the same
-    # version and target (`Portal.Precompiled.FirmwareRefusal`). Carried
-    # copies keep it.
+    # Nil reads as unjudged. A refusal withdraws older builds of the same version
+    # and target (`Portal.Precompiled.FirmwareRefusal`).
     attribute :build_root, :map do
       public?(true)
     end
 
-    # A `pure_elixir` result's declared-absent probe record, from its run's
-    # `host_portability` trace (otp-probe round 6, R5-6), for
-    # `Portal.Catalog.ModuleIndex.recheck/1`.
     attribute :declared_absent, {:array, :map} do
       public?(true)
     end
 
-    # The rebar3 plugin releases a firmware target's build ran
-    # (`NccWorker.FirmwarePlugins`), each `%{"name", "version", "sha256",
-    # "owners"}`, stored whole or not at all (`max_plugin_releases/0`); `[]`
-    # when it ran none, nil when unrecorded (a host result, a target that did
-    # not pass, an older worker, a malformed record). A record only: nothing
-    # reads it to serve or withhold. Carried copies keep it.
+    # Stored whole or not at all; a record only, nothing serves or withholds by it.
     attribute :rebar3_plugins, {:array, :map} do
       public?(true)
     end
 
-    # A firmware target's judge verdict as the worker wrote it
-    # (`NccWorker.FirmwareInputs`: `status` "pass", "skipped" or "unjudged",
-    # `reason`, `classes`). Only a passing target that published files when
-    # the judge ran has one; nil reads as unjudged. A "skipped" one withdraws
-    # older runs' builds of the same version and target
-    # (`Portal.Precompiled.FirmwareRefusal`). Carried copies keep it.
+    # Nil reads as unjudged. "skipped" withdraws older builds of the same version
+    # and target (`Portal.Precompiled.FirmwareRefusal`).
     attribute :firmware_judge, :map do
       public?(true)
     end
 
-    # The toolchain the build's lock resolved for this system
-    # (result.json `toolchain`, `%{"package", "version"}`) and the system
-    # release's full OTP version (`otp_full`, e.g. "29.1.2"). Only on a
-    # passing target build from an image that reports them; nil otherwise.
     attribute(:toolchain_pkg, :string, public?: true)
     attribute(:toolchain_version, :string, public?: true)
     attribute(:otp_full, :string, public?: true)
 
-    # Read from the published priv files after ingest
-    # (`Portal.Precompiled.ElfFacts`): whether any is ELF, whether every ELF
-    # file reads as a loadable object whose needs are known, and those needs,
-    # soname => sorted symbol versions. Nil when not computed: a host result,
-    # a target without priv files, a blob that could not be read, or a
-    # result ingested before they were recorded.
+    # Computed after ingest by `Portal.Precompiled.ElfFacts`; nil when not computed.
     attribute(:native, :boolean, public?: true)
     attribute(:portable, :boolean, public?: true)
     attribute(:elf_needs, :map, public?: true)
@@ -409,26 +334,19 @@ defmodule Portal.Catalog.SystemResult do
       public?(true)
     end
 
-    # Set when a partial run (argus-only or a subset of targets) did not
-    # rebuild this system and ingestion copied the result from an earlier
-    # run. Points at the run that actually built it, so a chain of partial
-    # runs does not lose where a result came from.
+    # The run that actually built a copied result, so chains of partial runs keep it.
     belongs_to :carried_from_run, Portal.Catalog.Run do
       attribute_type(:uuid)
       allow_nil?(true)
       public?(true)
     end
 
-    # Which stored blobs this system's manifest publishes. Points at the join
-    # table, not at `Portal.Catalog.Artifact`: a blob is shared by every system
-    # that produced those exact bytes, so the artifact registry has no owner
-    # column to hang a `has_many` on.
+    # The join table: a blob is shared by every system with the same bytes.
     has_many :artifact_memberships, Portal.Catalog.ArtifactMembership do
       public?(true)
     end
 
-    # Failures only, and never selected by the dashboard/badge/JSON queries —
-    # those name their columns explicitly. Load it deliberately or not at all.
+    # Failures only. Load it deliberately or not at all.
     has_one :system_log, Portal.Catalog.SystemLog do
       public?(true)
     end

@@ -2,14 +2,10 @@ defmodule NccWorker.Footprint do
   @moduledoc """
   Calculates footprint statistics for a package's compiled artifacts.
 
-  For every target that finished a firmware build (has a release directory),
-  this reads the package's `ebin/` and `priv/` from the target's own compile
-  output, `_build/<target>/lib/<package>/`, the same directory Mix fills in a
-  client project and the one the client installs precompiled files into.
-  The release copy under `rel/*/lib/<package>-<vsn>/` holds the same files
-  with the BEAMs stripped of `debug_info`, which a client cannot consolidate
-  protocols from or run Dialyzer against. It is read only when the build
-  output is not found under the package's name.
+  For every target with a release directory it reads the package's `ebin/` and `priv/`
+  from `_build/<target>/lib/<package>/`, the directory a client installs precompiled
+  files into. The release copy (`rel/*/lib/<package>-<vsn>/`) is only a fallback: its
+  BEAMs lack `debug_info`, so a client could not consolidate protocols or run Dialyzer.
   """
 
   @doc """
@@ -45,7 +41,6 @@ defmodule NccWorker.Footprint do
   """
   @spec calculate(String.t(), String.t(), list()) :: {:ok, map()} | {:error, term()}
   def calculate(project_dir, package_name, systems \\ []) do
-    # Find all release directories across all targets and collect per-target stats
     build_dir = Path.join(project_dir, "_build")
 
     case find_all_release_dirs(build_dir) do
@@ -91,7 +86,6 @@ defmodule NccWorker.Footprint do
     end
   end
 
-  # The target's compile output first, the release copy as the fallback.
   @spec find_package_dir(String.t(), String.t(), String.t(), String.t()) ::
           {:ok, String.t()} | {:error, term()}
   defp find_package_dir(build_dir, target, release_lib_dir, package_name) do
@@ -104,10 +98,8 @@ defmodule NccWorker.Footprint do
 
   @spec find_package_in_release(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   defp find_package_in_release(release_lib_dir, package_name) do
-    # Look for package_name-version directory in release/lib
     case File.ls(release_lib_dir) do
       {:ok, entries} ->
-        # Find directory that starts with package_name-
         package_dir =
           entries
           |> Enum.find(&String.starts_with?(&1, package_name <> "-"))
@@ -161,20 +153,16 @@ defmodule NccWorker.Footprint do
 
       cond do
         File.dir?(path) ->
-          # Recursively collect files from subdirectories
           collect_files_with_hash(path, base_dir)
 
         File.regular?(path) ->
-          # Compute SHA256 and get file info
           file_manifest_entry(path, base_dir)
 
         true ->
-          # Skip symlinks and other file types
           []
       end
     end)
   rescue
-    # If we can't read the directory, return empty list
     _ -> []
   end
 
@@ -199,7 +187,6 @@ defmodule NccWorker.Footprint do
         ebin_manifest = list_files_with_hash(ebin_dir, package_lib_dir)
         priv_manifest = list_files_with_hash(priv_dir, package_lib_dir)
 
-        # Calculate stats from manifest
         ebin_bytes = Enum.sum(Enum.map(ebin_manifest, & &1.size))
         priv_bytes = Enum.sum(Enum.map(priv_manifest, & &1.size))
         ebin_count = length(ebin_manifest)
@@ -229,7 +216,6 @@ defmodule NccWorker.Footprint do
       per_system =
         target_stats
         |> Enum.map(fn stats ->
-          # Keep the target-name fallback until older packages have system mappings.
           key = stats.system_name
 
           {key,
@@ -242,7 +228,7 @@ defmodule NccWorker.Footprint do
         end)
         |> Map.new()
 
-      # Use first system's manifest as representative (files should be same across systems)
+      # The package's files are the same on every target.
       first_manifest = hd(target_stats).file_manifest
 
       total_stats = %{
@@ -262,7 +248,6 @@ defmodule NccWorker.Footprint do
   defp file_manifest_entry(path, base_dir) do
     case compute_file_hash(path) do
       {:ok, sha256, size, mode} ->
-        # Make path relative to base_dir for cleaner output
         relative_path = Path.relative_to(path, base_dir)
         [%{path: relative_path, sha256: sha256, size: size, mode: mode}]
 

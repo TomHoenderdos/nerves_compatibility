@@ -1,46 +1,31 @@
 defmodule Portal.Precompiled.RefusalScope do
   @moduledoc """
-  The scope of a firmware judge refusal for a dependency's taint alone
-  (stream S12, F442), as SQL fragments that `Portal.Precompiled.FirmwareRefusal`
-  and `Portal.Precompiled.Holds` share, so a sweep and an ingest hold agree.
+  The scope of a firmware judge refusal, as SQL fragments that
+  `Portal.Precompiled.FirmwareRefusal` and `Portal.Precompiled.Holds` share,
+  so a sweep and an ingest hold agree.
 
-  Such a refusal proves only that the tainting dependency's release compiled
-  into the refusing build's closure. Its verdict names the dependencies
-  (`firmware_judge.taints`, `NccWorker.FirmwareJudge.taints/2`); with each of
-  them in its own closure (`deps_lock`), its `taint_lock` is those entries,
-  `%{app => %{"version", "checksum"}}`. A build of the refusal's target is in
-  its scope when one of the closures it serves holds one of those entries,
-  or is not on record. A firmware row serves its own build and each of its
-  `published_variants` (S12 fix round 1, review P2), each under its own
-  closure. A refusal with no `taint_lock` (no `taints`, a closure without one
-  of them, or stored before S12) keeps its whole target. A probe, plugin or
-  hook class is the package's own code and is wide, whatever its
-  `taint_lock`.
+  A refusal for a dependency's taint alone proves only that the tainting
+  release compiled into the refusing build's closure. With each of its
+  `firmware_judge.taints` in its own `deps_lock`, its `taint_lock` is those
+  entries (`%{app => %{"version", "checksum"}}`). A build of the refusal's
+  target is in scope when one of the closures it serves (its own build and
+  each of its `published_variants`) holds one of them, or is not on record.
+  A refusal with no `taint_lock` keeps its whole target. A probe, plugin or
+  hook class is the package's own code and is wide, whatever its `taint_lock`.
 
-  A refusal by a natively built dependency's source tree alone (stream
-  S17) names those releases (`firmware_judge.causes`,
-  `NccWorker.FirmwareJudge.causes/2`, `[%{"app", "version"}]`): its wide
-  class `"probe"` comes only from the probes its trace kept for compile
-  inputs, which the same judge records as items on a pass. With its
-  classes exactly `["probe"]` and each cause in its own closure at the
-  named version, its `cause_lock` is those entries. It still holds every
-  build of the version that is no judge pass, on every firmware target.
-  A judge pass built before it is outside its scope (`cause_exempt/4`)
-  only when it comes from the refusal's own worker image and none of the
-  closures it serves holds a cause release, and every one of them is on
-  record. A refusal with no `cause_lock` (no `causes`, a cause its closure
-  does not hold at that version, other classes, or stored before S17)
-  keeps its whole scope. The same image is the same judge code, not the
-  same run settings (`NCC_INPUT`'s `firmware_inputs`, the judge's budget):
-  that is harmless, because a pass from a run with the inputs pass off kept
-  no probe as an input, so any probe would have refused it on its merits,
-  and the refusal's kept probes say nothing about that setting (review T8).
+  A refusal by a natively built dependency's source tree alone names its
+  `firmware_judge.causes`. With classes exactly `["probe"]` and each cause in
+  its own closure at that version, its `cause_lock` is those entries. It
+  still holds every build of the version that is no judge pass, on every
+  firmware target. A judge pass built before it is exempt (`cause_exempt/4`)
+  only when it comes from the same worker image (the same judge code) and
+  every closure it serves is on record and holds no cause release. A
+  refusal with no `cause_lock` keeps its whole scope.
 
   A pinned build is a refusal only while it stands (`pinned_standing/1`):
-  not revoked, revoked with the builder that made it, or built again after
-  its revocation (S12 fix round 2, F1). A system result is one only while
-  its run stands (`run_standing/1`): not revoked, or revoked with the
-  builder that made it (S12 fix round 4).
+  not revoked, revoked with its builder, or built again after its
+  revocation. A system result is one only while its run stands
+  (`run_standing/1`): not revoked, or revoked with its builder.
   """
 
   @builder_revoked "builder revoked"

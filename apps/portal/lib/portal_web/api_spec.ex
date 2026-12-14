@@ -1,17 +1,13 @@
 defmodule PortalWeb.ApiSpec do
   @moduledoc """
   The OpenAPI document for the public JSON API, served at `/api/openapi.json`
-  and rendered for people at `/api/docs`.
+  and rendered at `/api/docs`.
 
-  Built from the router and the `operation` specs on the controllers, so a
-  route and its documentation cannot drift apart. Only the routes
-  `documented_routes/0` returns are asked for an operation: the router also
-  holds HTML pages, the builder API, admin and auth endpoints, none of which
-  belong here, and the controllers behind some of them (`PageController`)
-  serve one documented action next to many undocumented ones.
-
-  Response shapes live in `PortalWeb.ApiSchemas.*`; the controller tests
-  assert every response against them.
+  Built from the router and the controllers' `operation` specs, so a route and
+  its docs cannot drift apart. Only `documented_routes/0` are asked for an
+  operation: the router also holds pages, the builder API and admin routes.
+  Response shapes live in `PortalWeb.ApiSchemas.*`; the controller tests assert
+  every response against them.
   """
 
   @behaviour OpenApiSpex.OpenApi
@@ -21,17 +17,13 @@ defmodule PortalWeb.ApiSpec do
   # Routes under /api that describe the API rather than being part of it.
   @self_paths ["/api/docs", "/api/openapi.json", "/api/precompiled"]
 
-  # Path parameters the controller accepts with or without a `.json` suffix.
-  # The suffixed form is the one the documentation and clients use, so the
-  # spec names that path, and the parameter is the bare value.
+  # The spec names the `.json` path clients use; the parameter is the bare value.
   @json_suffixed %{
     "/api/precompiled/manifests/{package}" => "/api/precompiled/manifests/{package}.json",
     "/api/precompiled/batches/{sequence}" => "/api/precompiled/batches/{sequence}.json"
   }
 
-  # Schemas of documents carried inside a response rather than being one: the
-  # decoded payloads of the signed envelopes. No operation references them, so
-  # they are added to the components explicitly.
+  # Signed envelope payloads: no operation references them, so add them here.
   @payload_schemas [PortalWeb.ApiSchemas.RootPayload, PortalWeb.ApiSchemas.BatchPayload]
 
   @impl OpenApiSpex.OpenApi
@@ -84,9 +76,7 @@ defmodule PortalWeb.ApiSpec do
   @doc "Where the catalog document format is documented."
   def catalog_docs_url, do: repo_url() <> "/blob/main/docs/INDEX_FORMAT.md"
 
-  # The repository is the one the configured issue tracker belongs to, so a
-  # fork's docs link to its own copy of the format documents (and
-  # `PortalWeb.IssueLinkTest` keeps repository URLs out of the source).
+  # From the issue tracker config, so a fork links its own docs.
   defp repo_url do
     :portal
     |> Application.fetch_env!(:issues_url)

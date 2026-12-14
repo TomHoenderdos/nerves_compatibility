@@ -1,7 +1,7 @@
 defmodule Portal.Workers.HostNativeSweep do
   @moduledoc """
   Oban worker (queue `:maintenance`, an hourly cron) that queues host-native
-  builds (B1, `Portal.HostNative.enqueue/3`) of the packages
+  builds (`Portal.HostNative.enqueue/3`) of the packages
   `Portal.HostNative.Selector` names: each candidate's version on every
   configured toolchain (`Portal.Toolchains.images/0`) and every glibc Linux
   triple (`Compatibility.HostTriple.all/0`), each on its triple's own
@@ -10,11 +10,9 @@ defmodule Portal.Workers.HostNativeSweep do
 
   An identity (package, version, toolchain, triple, current
   `Portal.HostNative.builder_version/0`) with a row is not queued again,
-  unless the row is an `error` older than a week, or a row a worker from
-  before B1 wrote (it records no `system_architecture`: a pass it made is
-  refused at ingest for its missing selection, and it skips the elixir_make
-  packages) older than a day, which a new worker then writes; one already
-  queued is not either (`Portal.Workers.HostNativeBuild`'s uniqueness). A
+  unless the row is an `error` older than a week, or a row without
+  `system_architecture` (an older worker's, refused at ingest) older than a
+  day; one already queued is not either. A
   row of an older builder version is rebuilt: bumping the builder version
   rebuilds every package once. Each architecture's queue takes builds until
   it has `max_per_run` waiting, so a slow or offline builder of one
@@ -77,8 +75,6 @@ defmodule Portal.Workers.HostNativeSweep do
 
   defp config, do: Application.get_env(:portal, __MODULE__, [])
 
-  # How many more builds each triple's queue takes: `max` less the
-  # host-native builds waiting there.
   defp room(max) do
     waiting =
       from(j in Oban.Job,
@@ -94,9 +90,6 @@ defmodule Portal.Workers.HostNativeSweep do
     end
   end
 
-  # The candidates' identities without a row to keep, in order, each while
-  # its queue has room and until `max` are queued; a job Oban's uniqueness
-  # finds queued already counts nothing.
   defp sweep(max, room) do
     done = built()
     toolchains = Enum.map(Portal.Toolchains.images(), & &1.toolchain)
@@ -125,8 +118,6 @@ defmodule Portal.Workers.HostNativeSweep do
     |> elem(0)
   end
 
-  # 1 when this call queued the build, 0 when it was queued already or could
-  # not be.
   defp queue({package, version, toolchain, triple}) do
     case HostNative.enqueue(package, version, toolchain: toolchain, triple: triple) do
       {:ok, %Oban.Job{conflict?: true}} ->
@@ -145,9 +136,8 @@ defmodule Portal.Workers.HostNativeSweep do
     end
   end
 
-  # Every identity of the current builder version whose row stands: any but
-  # an error older than a week and a row of a worker from before B1 (no
-  # `system_architecture`) older than a day.
+  # An error older than a week, or a row without `system_architecture` older
+  # than a day, no longer stands.
   defp built do
     now = DateTime.utc_now()
     errors = DateTime.add(now, -@retry_errors_after_days * 86_400, :second)

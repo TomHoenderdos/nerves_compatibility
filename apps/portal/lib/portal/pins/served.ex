@@ -1,31 +1,20 @@
 defmodule Portal.Pins.Served do
   @moduledoc """
-  Which pinned builds (`Portal.Catalog.PinnedBuild`) a manifest lists
-  (lock-driven builds spec, section 3).
+  Which pinned builds (`Portal.Catalog.PinnedBuild`) a manifest lists.
 
-  A pinned build is served when it passed, is neither revoked (every
-  revocation lever, `Portal.Catalog.revoke_run/1` included) nor withdrawn
-  (`unpublished_at`), is the default config variant of a target this release
-  builds (`Portal.Workers.PinnedBuild.targets/0`), was built locally or by a
-  builder that is enrolled and publishing, and is not withheld
-  (`Portal.Precompiled.Withheld`, on its own `deps_lock`, as any build). The
-  files route, the package list and the batch fingerprints apply the same
-  predicate in SQL (`Portal.Catalog`'s `@served_pinned_clause`).
+  Served means: passed, not revoked or withdrawn, default config variant of a
+  target this release builds, built locally or by an enrolled, publishing
+  builder, and not withheld (`Portal.Precompiled.Withheld`, on its own
+  `deps_lock`). `Portal.Catalog`'s `@served_pinned_clause` is the same predicate
+  in SQL; keep the two in step.
 
-  A manifest lists at most 8 closures per (package, version, target,
-  system version) and side of the OTP compiler floor, most distinct
-  reporters first, then the latest first build (`cap/1`); the rest stay
-  stored and unlisted. A client takes only builds of its own side, so the
-  builds of one side never push those of another out: after a
-  `builder_version` bump the frozen pre-fix builds stay listed beside the
-  new ones. A closure built at two builder versions on one side takes one
-  place and ranks at its first build, so a rebuild never pushes a newer
-  closure out; the manifest lists the newest of its builds this host can
-  list.
+  At most 8 closures per (package, version, target, system version) and side of
+  the OTP compiler floor are listed (`cap/1`); the rest stay stored. Sides are
+  capped apart, so frozen pre-fix builds stay listed beside new ones after a
+  `builder_version` bump. A rebuild ranks at its closure's first build, so it
+  never pushes a newer closure out.
 
-  A firmware one (phase 2) is served at its own target and release only:
-  `Portal.Catalog` renders it without the facts that let a client take a
-  build on another release of the system.
+  A firmware build is served at its own target and release only.
   """
 
   require Ash.Query
@@ -56,10 +45,8 @@ defmodule Portal.Pins.Served do
     |> cap(first_builds(package_id))
   end
 
-  # The first verdict of each closure over every builder version, revoked,
-  # withdrawn and withheld rows too: retiring a v1 twin must not let its
-  # rebuild rank as new. An `error` is no verdict (the feed builds its set
-  # again on demand), so it gives no time.
+  # Revoked, withdrawn and withheld rows count too, so a retired twin's rebuild
+  # never ranks as new. An `error` is no verdict and gives no time.
   @first_builds_sql """
   SELECT version, target, system_version, toolchain, pin_hash, min(finished_at)
   FROM catalog_pinned_builds
@@ -79,8 +66,6 @@ defmodule Portal.Pins.Served do
   defp unix(%DateTime{} = at), do: DateTime.to_unix(at, :microsecond)
   defp unix(nil), do: -1
 
-  # A build whose run ran a watched rebar3 plugin release
-  # (`Portal.Precompiled.PluginWatch`).
   defp reject_plugin_withheld(builds) do
     withheld = Portal.Precompiled.PluginWatch.withheld_runs(Enum.map(builds, & &1.run_id))
     Enum.reject(builds, &MapSet.member?(withheld, &1.run_id))
@@ -123,8 +108,6 @@ defmodule Portal.Pins.Served do
     end)
   end
 
-  # A rebuild ranks at its closure's first build, so it never pushes a newer
-  # demand-built closure out of the cap.
   defp first_built(builds) do
     builds
     |> Enum.group_by(&closure/1)
@@ -144,9 +127,7 @@ defmodule Portal.Pins.Served do
   defp closure(row),
     do: {row.version, row.target, row.system_version, row.toolchain, row.pin_hash}
 
-  # The side of the floor its own run's compiler is on, as
-  # `Portal.Catalog.ToolchainBuild.EarlierBuilds.side/1`: a compiler another
-  # run recorded says nothing of this build, so it counts as unknown.
+  # A compiler another run recorded says nothing of this build: unknown side.
   defp side(%{otp_compiler_run_id: run, run_id: run} = build) when is_binary(run),
     do: Portal.Precompiled.OtpFloors.side(build.otp_compiler, build.otp)
 

@@ -1,35 +1,24 @@
 defmodule Portal.BuildCache.L2.Evict do
   @moduledoc """
-  Keeps the L2 bucket under its size mark (`Config.max_bytes`), so that a
-  store with a hard quota keeps accepting uploads.
+  Keeps the L2 bucket under its size mark (`Config.max_bytes`), so a store with a hard
+  quota keeps accepting uploads.
 
-  `run/2` lists the whole bucket and sums the sizes of every object in it,
-  each key counted once. Above the high mark (90 % of `max_bytes`) it
-  deletes objects oldest first (by `LastModified`, ties by key) until the
-  total is at or below the low mark (75 %). Only cache entries are ever
-  deleted: keys of the form `<slug>/<64 hex>.tar.gz` with a shareable slug
-  (`Portal.BuildCache.L2.shareable_slug?/1`). Anything else in the bucket
-  counts toward the total but stays; when those objects alone exceed the low
-  mark, the run deletes nothing and warns, since emptying the cache could not
-  bring the bucket down. Age is the upload
-  time: an entry many builds restore is as old as one nobody uses, since S3
-  keeps no read times. A deleted entry costs one rebuild on the next host
-  that needs it, which then uploads it again.
+  `run/2` lists the whole bucket and sums every object once. Above the high mark (90 %)
+  it deletes oldest first (by `LastModified`, ties by key) down to the low mark (75 %).
+  Only cache entries are deleted: `<slug>/<64 hex>.tar.gz` with a shareable slug
+  (`Portal.BuildCache.L2.shareable_slug?/1`). Other objects count but stay; when they
+  alone exceed the low mark, the run deletes nothing and warns. Age is upload time,
+  since S3 keeps no read times; a deleted entry costs one rebuild, which uploads it
+  again.
 
-  A run is bounded: at most `default_budget_ms/0` (listing included) and
-  `default_max_deletes/0` deletes, and it ends at the first delete that
-  fails, since a store refusing one will likely refuse the next. A listing
-  reads at most 200 pages of 1000 keys; one cut there is warned about, its
-  total is short, and the oldest-first ranking is over the listed part only
-  (S3 lists in key order, not by age), so the run may evict less than it
-  should and not the bucket's oldest objects.
+  A run is bounded by `default_budget_ms/0` (listing included) and
+  `default_max_deletes/0`, and ends at the first failed delete. A listing reads at most
+  200 pages of 1000 keys; a cut listing is warned about, and the run then ranks only
+  the listed part, which is in key order, not by age.
 
-  Nothing here raises: every failure ends the run with a summary saying why
-  (`stopped`). Two hosts evicting at once is harmless, a DELETE of a deleted
-  key is a success.
-
-  `run/2` does nothing (and asks the store nothing) for a read-only config or
-  one with no `max_bytes`.
+  Nothing here raises: every failure ends the run with a `stopped` reason. Two hosts
+  evicting at once is harmless. A read-only config or one with no `max_bytes` does
+  nothing and asks the store nothing.
   """
   require Logger
 

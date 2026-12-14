@@ -1,7 +1,7 @@
 defmodule Portal.Pins.Locks do
   @moduledoc """
   The project locks fed to `Portal.Pins.from_lock/2` with `dry_run: false`
-  (stream S11, `catalog_pin_locks`): each once, by the sha256 of its
+  (`catalog_pin_locks`): each once, by the sha256 of its
   content, with the options it was fed with and the release of its Nerves
   system it names. `Portal.Workers.PinRefeed` feeds them again when that
   system releases, and records the release it fed them at in `refed`.

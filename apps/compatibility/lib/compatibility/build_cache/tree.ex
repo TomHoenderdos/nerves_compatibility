@@ -1,23 +1,18 @@
 defmodule Compatibility.BuildCache.Tree do
   @moduledoc """
   The structural check every build cache entry passes before it becomes
-  visible, and the mode stripping that follows it. Moved out of
-  `Portal.BuildCache.Promotion` (its moduledoc, steps 7 and 8, explains each
-  rule) so the L2 download paths, the portal's (`Portal.BuildCache.L2`) and a
-  remote builder's (`NccAgent.BuildCache`), run exactly the same code over
-  what they extracted. It lives in this shared app so both run one copy.
-  `package: :any` is for those paths, which
-  does not know which package an entry belongs to and so accepts Mix's
-  `priv`/`include` link for any package name.
+  visible, and the mode stripping that follows it. `Portal.BuildCache.Promotion`
+  (moduledoc, steps 7 and 8) explains each rule; the L2 download paths
+  (`Portal.BuildCache.L2`, `NccAgent.BuildCache`) run the same code.
+  `package: :any` is for those paths: they do not know the entry's package,
+  so Mix's `priv`/`include` link is accepted for any package name.
   """
 
   @doc "Checks the tree under `dir`: directories, regular files with one link, Mix's own links."
   @spec check(Path.t(), package: String.t() | :any) :: :ok | {:error, String.t()}
   def check(dir, opts), do: walk(dir, true, Keyword.fetch!(opts, :package))
 
-  # Paths below the candidate root, named by a raw listing of a directory
-  # `lstat` showed is real. Not `File.ls/1`: see `Portal.BuildCache.Promotion`'s
-  # moduledoc, step 7.
+  # Not `File.ls/1`: see `Portal.BuildCache.Promotion`'s moduledoc, step 7.
   # sobelow_skip ["Traversal.FileModule"]
   defp walk(dir, top?, package) do
     case :file.list_dir_all(dir) do
@@ -42,8 +37,7 @@ defmodule Compatibility.BuildCache.Tree do
   end
 
   @doc false
-  # A name as `:file.list_dir_all/1` returns it: a charlist when it decodes
-  # in the native name encoding, a binary of raw bytes when it does not.
+  # `:file.list_dir_all/1` returns raw bytes for a name that does not decode.
   @spec name_string(binary() | charlist()) :: {:ok, String.t()} | :error
   def name_string(name) when is_list(name) do
     case :unicode.characters_to_binary(name) do
@@ -64,9 +58,8 @@ defmodule Compatibility.BuildCache.Tree do
   def name_string(_name), do: :error
 
   @doc false
-  # Every container-chosen string reaches the log through here: escaped, so
-  # a newline cannot forge a line and invalid UTF-8 cannot make the
-  # formatter drop it, and bounded.
+  # Container-chosen strings reach the log escaped and bounded, so a newline
+  # cannot forge a log line.
   def show(term), do: inspect(term, printable_limit: 200, binaries: :as_strings)
 
   defp continue_if_ok(:ok), do: {:cont, :ok}
@@ -96,9 +89,8 @@ defmodule Compatibility.BuildCache.Tree do
   defp check_link(path, _name, _top?, _package), do: {:error, "symlink #{show(path)}"}
 
   @doc false
-  # Whether `target` is the link Mix makes for `name` (`priv` or `include`)
-  # in a build entry: four levels up into `deps*/<package>/<name>`. One
-  # predicate for the walk above and for the L2 link manifest.
+  # The link Mix makes for `priv`/`include`: four levels up into
+  # `deps*/<package>/<name>`. Shared with the L2 link manifest.
   @spec mix_link?(term(), term(), String.t() | :any) :: boolean()
   def mix_link?(name, target, package) when name in ["priv", "include"] and is_binary(target) do
     pkg = if package == :any, do: "[a-z][a-z0-9_]*", else: Regex.escape(package)
@@ -108,18 +100,10 @@ defmodule Compatibility.BuildCache.Tree do
 
   def mix_link?(_name, _target, _package), do: false
 
-  # The container (or, on the L2 download path, the archive) chose every
-  # mode in the tree. Before it becomes visible, drop setuid, setgid and
-  # sticky and group/other write from each directory and regular file, so
-  # nothing in the cache is writable by another user or runs with its owner's
-  # rights, and give the owner read and write (and search, on a directory),
-  # so an applied 0o000 can always be read and removed. Walked with `lstat`
-  # and links left alone: `chmod` on a link would change what it points at.
-  # That lstat-then-chmod is only safe because it runs on a host-private
-  # copy no build can change between the two: Promotion's staging copy
-  # (`Portal.BuildCache.Promotion`'s moduledoc, step 6) or the L2 download
-  # staging dir `Compatibility.BuildCache.Tarball.unpack/3` extracts into. The
-  # names are rechecked here rather than trusted.
+  # The container or archive chose every mode. Drop setuid/setgid/sticky and
+  # group/other write, and give the owner rw(x) so a 0o000 can be removed.
+  # Links are left alone (chmod would follow them). lstat-then-chmod is safe
+  # only on a host-private staging copy no build can change meanwhile.
   @keep_mode 0o755
   @dir_floor 0o700
   @file_floor 0o600

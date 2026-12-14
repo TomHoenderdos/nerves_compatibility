@@ -1,12 +1,11 @@
 defmodule NccAgent.Application do
   @moduledoc """
-  Loads the configuration, installs the egress ruleset (`NccAgent.Egress`;
-  a failure is logged, and the slots refuse to claim until it verifies),
-  checks the docker daemon (`NccAgent.HostCheck`, likewise) and
-  starts the agent: the identity, the updater
-  and one `NccAgent.Slot` per configured slot (each stopped with time to
-  kill its container and hand its lease back). A release without its environment
-  must not spin, so a bad configuration stops the VM before any slot runs.
+  Loads the configuration, installs the egress ruleset (`NccAgent.Egress`)
+  and checks the docker daemon (`NccAgent.HostCheck`), then starts the
+  identity, the updater and one `NccAgent.Slot` per configured slot. A
+  failed egress or host check is logged; slots refuse to claim until it
+  passes. A bad configuration stops the VM, so a release without its
+  environment does not spin.
   """
   use Application
 
@@ -40,9 +39,8 @@ defmodule NccAgent.Application do
     Supervisor.start_link(children, strategy: :one_for_one, name: NccAgent.Supervisor)
   end
 
-  # No job runs yet: whatever is in the scratch dir is left over from a
-  # VM that stopped mid-job, and so is any worker container still running,
-  # which would otherwise keep writing into the binds being removed.
+  # Leftovers of a VM that stopped mid-job; a running container would keep
+  # writing into the binds being removed.
   # sobelow_skip ["Traversal.FileModule"]
   defp clear_scratch(config) do
     NccAgent.Docker.kill_leftovers(config)
@@ -51,8 +49,7 @@ defmodule NccAgent.Application do
     File.mkdir_p(scratch)
   end
 
-  # A failed install must not stop the VM: every slot verifies before each
-  # claim, reinstalls once and claims nothing until the ruleset is in place.
+  # Must not stop the VM: every slot verifies before each claim.
   defp install_egress do
     case NccAgent.Egress.install() do
       :ok -> Logger.info("egress ruleset installed")
@@ -60,8 +57,6 @@ defmodule NccAgent.Application do
     end
   end
 
-  # Logged once at boot for the operator; every slot checks again before
-  # each claim (`NccAgent.Slot`) and claims nothing while it fails.
   defp check_host(config) do
     case NccAgent.HostCheck.check(config) do
       :ok -> Logger.info("docker has runsc and the nofile default builds need")

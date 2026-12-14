@@ -1,57 +1,37 @@
 defmodule NccWorker.Portability.Context do
   @moduledoc """
-  What the judge (`NccWorker.Portability`) knows about one traced compile:
-  the closure the driver compiled (each dependency's source dir, build dir,
-  manager, Hex file list and whether it builds native code), the windows and
-  quiet intervals, the roots R2 searches literals for, the modules the
-  tracer loaded before anything compiled (`preloaded`), the windows
-  package code started a nested compile in, each with every call that
-  marked it (`nested`), the times at which Mix's Erlang compiler returned
-  in each window after it loaded Task (`erlang_compiled`, the Mix VM's
-  only, `erlang_compiled/2`), and, for the VM
-  whose events are being decided, its `code:ensure_loaded/1` probes
-  (`ensured`, `NccWorker.Portability.Probes.ensured/1`), the modules
-  each closure dependency's build holds (`modules`, from its `ebin`), and
-  the modules and applications of the dependencies the closure's members
-  declare and the build lacks (`declared`, `NccWorker.Portability.Declared`).
+  What the judge (`NccWorker.Portability`) knows about one traced compile: the
+  closure (each dependency's source dir, build dir, manager, Hex file list and
+  whether it builds native code), windows and quiet intervals, the R2 roots,
+  modules preloaded before compiling, nested-compile marks, Erlang compiler
+  returns, and for the VM being decided its `ensure_loaded` probes, each
+  dependency's built modules, and declared but missing dependencies.
 
-  Every app here is an OTP app name, as the trace's closure line carries
-  them. The `package` given to `build/4` may be a Hex name that is not its
-  app's: the driver (`mix ncc.trace_compile`) resolved it through the
-  dependency's `:hex` option, and `build/4` takes the app from the closure's
-  `packages`. A package the closure does not name becomes `nil`, which is no
-  dependency, so the judge refuses to judge.
+  Every app is an OTP app name. `build/4` maps the package's Hex name to its
+  app through the closure's `packages`; a package the closure does not name
+  becomes `nil`, and the judge refuses to judge.
 
-  Paths are real paths: every component is checked for a symlink and
-  followed, and `..` applies to the resolved directory, as the OS does it, so
-  `/var` and `/private/var`, or `_build/<env>/lib/<d>/priv` and
-  `deps/<d>/priv`, compare equal (spec R1, "resolved to its real path"). A
-  path that does not exist is resolved as far as it exists: a read of a
-  missing file is still a read of that path. A symlink loop resolves to
-  `nil`, which is neither readable nor writable. Containment compares whole
-  path segments, so `deps/foo-evil` is not under `deps/foo`, and compares
-  them byte for byte: a case variant of an allowed path is refused even on
-  a case-insensitive file system (the worker's is case-sensitive).
+  Paths are real paths (spec R1): every symlink is followed and `..` applies to
+  the resolved directory, as the OS does. A missing path resolves as far as it
+  exists (a read of a missing file is still a read); a symlink loop is `nil`.
+  Containment compares whole segments, byte for byte, so `deps/foo-evil` is not
+  under `deps/foo` and a case variant is refused even on a case-insensitive
+  file system.
 
-  Reads (spec R1 "Files") are allowed under the OTP root, the Elixir
-  install, a non-native closure dependency's build dir, or a closure
-  dependency's source dir when the file is in its Hex file list (a listed
-  directory covers the files under it) and, for a native dependency, not
-  under `priv`. Never the project's own files: they stand for the consumer
-  project. A natively built dependency's `ebin` is not readable either; the
-  judge decides a read of it (`native_ebin_app/2`), as it does a
-  dependency's own compile reading a file in its own `priv` through Mix's
-  link (`linked_priv/2`, judge revision 23). Writes are allowed only
-  under the owning window's dependency's `ebin`, and, for the package's own
-  compile, under its own build `priv` (`own_priv/2`, judge revision 21).
+  Reads (spec R1 "Files") are allowed under the OTP root, the Elixir install, a
+  non-native dependency's build dir, or a dependency's source dir when the file
+  is in its Hex file list (and, if native, not under `priv`). Never the
+  project's own files: they stand for the consumer project. The judge decides
+  reads of a native `ebin` (`native_ebin_app/2`) and of a dependency's own
+  `priv` through Mix's link (`linked_priv/2`). Writes are allowed only under the
+  owning window's `ebin`, and for the package's own compile its build `priv`
+  (`own_priv/2`).
 
-  The Hex file list is the `metadata.config` of the dependency's tarball in
-  the run's Hex cache, used only when its outer checksum is the lock's
-  (`NccWorker.Portability.HexFiles`); without one, no source file of that
-  dependency is readable. A relative path resolves only inside a dependency
-  window, against its source dir, and not at all in a window where user code
-  changed the directory (`set_cwd`): never against this process's own
-  directory.
+  The Hex file list comes from the tarball in the run's Hex cache whose outer
+  checksum is the lock's (`NccWorker.Portability.HexFiles`); without one, no
+  source file of that dependency is readable. A relative path resolves only
+  inside a dependency window, against its source dir, and never after user
+  code changed the directory (`set_cwd`).
   """
 
   alias NccWorker.{DepsLock, HexCache}
@@ -212,8 +192,6 @@ defmodule NccWorker.Portability.Context do
     |> then(&%{&1 | forms_kept: forms_kept(&1, report)})
   end
 
-  # Every module a closure dependency's build holds, as #{module => app},
-  # from the beams in its `ebin` once the compile is done.
   defp modules(listed) do
     for %{"app" => app} = dep <- listed,
         build = install_root(dep["build"]),
@@ -241,7 +219,6 @@ defmodule NccWorker.Portability.Context do
   def snapshot_trees(%__MODULE__{trees: trees, native_trees: native}),
     do: Map.merge(trees, native)
 
-  # `%{app => MapSet of "<Module>.beam"}`.
   defp holders(holders) when is_list(holders) do
     Enum.reduce(holders, %{}, fn {app, module}, acc ->
       Map.update(
@@ -277,7 +254,6 @@ defmodule NccWorker.Portability.Context do
   defp rebar_cache(dir) when is_binary(dir) and dir != "", do: dir
   defp rebar_cache(_dir), do: nil
 
-  # Absolute dirs only, each once, never the deps dir itself.
   defp moved_deps(froms, deps) when is_list(froms) and is_binary(deps) do
     for from <- froms,
         is_binary(from) and Path.type(from) == :absolute,
@@ -289,10 +265,7 @@ defmodule NccWorker.Portability.Context do
 
   defp moved_deps(_froms, _deps), do: []
 
-  # The process each window's sentinel fired in: the driver's, which
-  # compiles every dependency in turn (`Mix.Tasks.Deps.Compile.compile_single/3`),
-  # so the process Mix runs that dependency's tasks and aliases in. An app
-  # with two sentinels, or one with no pid, has none.
+  # An app with two sentinels, or one with no pid, has none.
   defp drivers(sentinels) when is_list(sentinels) do
     sentinels
     |> Enum.group_by(&Map.get(&1, :app), &Map.get(&1, :pid))
@@ -313,25 +286,15 @@ defmodule NccWorker.Portability.Context do
   @spec driver(t(), term()) :: String.t() | nil
   def driver(%__MODULE__{drivers: drivers}, app), do: Map.get(drivers, app)
 
-  # The windows a nested compile or diagnostics capture was started in
-  # (channel `nested_compile`), each with every such call, in trace order
-  # and each once, the Mix VM's before a child VM's: by owner for the Mix
-  # VM's events (`:outside` too), by app for a child VM's. The first is the
-  # one a reason names; a judge that lets a window through by its marks
-  # (`NccWorker.Portability.ConfigReads`) needs every one.
+  # Every mark is kept, not only the first: `ConfigReads` lets a window through
+  # only when all its marks are silent.
   defp nested(ctx, report), do: marks(ctx, report, "nested_compile", &nested_mark?/3)
 
-  # S23 review round 1 (B1): the windows a module was compiled in under an
-  # Env no module body of that file made (`module_compile`:
-  # `:elixir_module.compile/6` but the `defmodule` a module body nests,
-  # `Module.eval_quoted/2,3,4`), by owner, each mark once: a module body
-  # there can name any file and line. Only the patch-invariant version rule
-  # reads them (`NccWorker.Portability.Events`); `nested` stays as it was.
+  # Windows where a module compiled under an Env no module body of that file
+  # made: a module body there can name any file and line.
   defp module_compiles(ctx, report),
     do: marks(ctx, report, "module_compile", &module_compile_mark?/3)
 
-  # Each event of `channel` that `mark?` takes, by owner; `owner/2` runs
-  # only for that channel's events.
   defp marks(ctx, report, channel, mark?) do
     main =
       for %{"channel" => ^channel} = e <- report.events,
@@ -358,19 +321,10 @@ defmodule NccWorker.Portability.Context do
 
   defp module_compile_mark?(_ctx, _event, _owner), do: false
 
-  # S23 review rounds 1 (F3) and 2 (B2, I3): what the patch-invariant
-  # version rule needs to hold for the whole trace. The end line says every
-  # module the Elixir install or OTP ships ran the install's code
-  # (`:ncc_tracer.foreign_loads/2`: the forms' functions run untraced); no
-  # closure dependency's ebin holds a module-body beam (`elixir_compiler_N`,
-  # which the compiler never writes: a hand-made body under any file name);
-  # and package code wrote nothing in the project's build path but a closure
-  # dependency's ebin in the Mix VM, nor under any app's `.mix/` or the
-  # consolidated dir in a child VM (the manifest `CompiledSources` reads, and
-  # the consolidated protocols `foreign_loads` allows, live there; a write
-  # it cannot place counts). Anything else, or no end line, is false. This
-  # holds for the whole trace: one such write anywhere turns every mark off
-  # (fail closed).
+  # The patch-invariant version rule needs, for the whole trace: shipped modules
+  # ran the install's code, no ebin holds a hand-made module-body beam, and package
+  # code wrote nothing in the build path except a dependency's ebin (Mix VM) and
+  # nothing under `.mix/` or the consolidated dir (child VM). Fail closed.
   defp forms_kept(ctx, %Report{ending: %{"foreign_loads" => []}} = report),
     do: not forged_body_beam?(ctx) and not build_written?(ctx, report)
 
@@ -379,11 +333,7 @@ defmodule NccWorker.Portability.Context do
   defp forged_body_beam?(%__MODULE__{modules: modules}),
     do: Enum.any?(Map.keys(modules), &String.starts_with?(&1, "elixir_compiler_"))
 
-  # Round 3 (Fable I4): the whole project build path counts, not only each
-  # closure dependency's own dir: `_build/<env>` above every dependency's
-  # build dir (the wrapper's own app dir and Mix's consolidated dir with it)
-  # and `<project>/_build`. Only file writes are looked at, and their owner
-  # is taken for those alone.
+  # The whole project build path counts, not only each dependency's own dir.
   defp build_written?(ctx, report) do
     builds =
       for app <- Map.keys(ctx.deps), build = build_dir(ctx, app), is_binary(build), do: build
@@ -427,9 +377,8 @@ defmodule NccWorker.Portability.Context do
 
   defp build_write?(_ctx, _event, _owner, _in?), do: false
 
-  # What a child VM may not write under a build path: any app's `.mix` and
-  # Mix's consolidated dir (`<root>/consolidated` in an umbrella, the app's
-  # own `<root>/lib/<app>/consolidated` outside one).
+  # A write there could forge the manifest `CompiledSources` reads or a
+  # consolidated protocol `foreign_loads` allows.
   defp watched?(real, root) do
     case at_or_under?(real, root) && Path.relative_to(real, root) |> Path.split() do
       ["consolidated" | _] -> true
@@ -440,10 +389,8 @@ defmodule NccWorker.Portability.Context do
 
   defp at_or_under?(path, root), do: path == root or under?(path, root)
 
-  # The module body itself made the call (its `elixir_compiler_N` frame is
-  # the caller, frame for frame), under an Env whose file is that body's
-  # own: `defmodule` nested in a module body. Mix compiles a top-level
-  # module from the compiler's own frames, so it is never recorded.
+  # `defmodule` nested in a module body. A top-level module compiles from the
+  # compiler's own frames, so it is never recorded.
   defp own_module_compile?(ctx, %{"user" => %{} = user, "caller" => %{} = caller} = e, owner) do
     keys = ~w(module function arity file line)
     frame = Map.take(user, keys)
@@ -486,12 +433,7 @@ defmodule NccWorker.Portability.Context do
 
   def erlang_compiled(_ctx, _lines), do: %{}
 
-  # S23 review round 2 (I3): the files Kernel.ParallelCompiler was handed in
-  # each closure dependency's window (the `elixir_compile` lines of the Mix
-  # VM, by the window their time falls in), as sets of the paths Mix passed
-  # (relative to the dependency). Taken from the trace, so a manifest
-  # rewritten on disk after the compile cannot add a file. A line that is
-  # not a list of strings adds nothing.
+  # From the trace, so a manifest rewritten on disk after the compile adds nothing.
   defp elixir_compiled(ctx, lines) when is_list(lines) do
     for %{"ts" => ts, "files" => files} <- lines,
         is_list(files),
@@ -519,9 +461,7 @@ defmodule NccWorker.Portability.Context do
     {home, releases}
   end
 
-  # The apps a user-extent `set_cwd` ran for: by its owner and by the window
-  # its timestamp falls in (a cd from the wrapper's `mix.exs` still moves
-  # that window), and by app for a child VM's events.
+  # Also by window time: a cd from the wrapper's `mix.exs` still moves that window.
   defp changed_dir(ctx, report) do
     main =
       for %{"channel" => "cwd"} = event <- report.events,
@@ -537,8 +477,6 @@ defmodule NccWorker.Portability.Context do
     MapSet.new(main ++ children)
   end
 
-  # The modules the Mix VM's tracer loaded before anything compiled, with
-  # their applications (`NccWorker.Portability.Probes`).
   defp preloaded(map) when is_map(map),
     do: for({m, a} <- map, is_binary(m) and is_binary(a), into: %{}, do: {m, a})
 
@@ -547,8 +485,6 @@ defmodule NccWorker.Portability.Context do
   defp list(value) when is_list(value), do: value
   defp list(_value), do: []
 
-  # The package's OTP app: itself when the closure names it, else the one
-  # app the driver resolved its Hex name to.
   defp package_app(package, packages) when is_list(packages) do
     cond do
       package in packages -> package
@@ -754,7 +690,6 @@ defmodule NccWorker.Portability.Context do
     end)
   end
 
-  # nil when the read matches `app`'s tree, else `{:differs, app, detail}`.
   defp dep_tree_check(app, dest, real, members, listing?) do
     rel = Path.split(real) |> Enum.drop(length(Path.split(dest))) |> rel_path()
 
@@ -1117,8 +1052,6 @@ defmodule NccWorker.Portability.Context do
       else: nil
   end
 
-  # `done` holds the resolved prefixes so far, the longest first, down to
-  # "/": each one the path `Path.join/1` of its components gives.
   defp walk([], [path | _], _hops), do: path
   defp walk(["/" | rest], _done, hops), do: walk(rest, ["/"], hops)
   defp walk(["." | rest], done, hops), do: walk(rest, done, hops)
@@ -1195,9 +1128,7 @@ defmodule NccWorker.Portability.Context do
     }
   end
 
-  # The file list of the dependency's Hex tarball, the one whose outer
-  # checksum is the lock's: never `deps/<d>/hex_metadata.config`, which an
-  # untraced build step can rewrite.
+  # Never `deps/<d>/hex_metadata.config`, which an untraced build step can rewrite.
   defp hex_files(app, hex), do: app |> verified_tarball(hex) |> HexFiles.from_tarball()
 
   @doc """

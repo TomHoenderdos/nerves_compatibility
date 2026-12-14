@@ -3,61 +3,34 @@ defmodule Portal.Catalog.CoverageMetrics do
   The two coverage numbers the precompiled work is measured by, per
   configured toolchain (`Portal.Toolchains.images/0`), over every package:
 
-    * **download-weighted coverage**: the summed hex.pm recent downloads of
-      the served packages over those of every counted package, the share of
-      what people install that is served;
-    * **coverage of the packages that compile**: served packages over the
-      counted packages less the compile failures and the Gleam packages. A
-      genuine compile failure fails the user's own compile too, so no build
-      can serve it; and no Elixir before 1.22 compiles a Gleam dependency
-      (Mix's `:gleam` manager, elixir-lang/elixir#14262), so a user has no
-      own compile of one either. Both are counted apart (`compile_failures`,
-      `gleam`); the download-weighted share keeps them.
+    * **download-weighted coverage**: summed hex.pm recent downloads of the
+      served packages over those of every counted package
+    * **coverage of the packages that compile**: served over counted, less
+      compile failures and Gleam packages. A real compile failure fails the
+      user's own compile too, and no Elixir before 1.22 compiles a Gleam
+      dependency, so no build can serve either. Both are reported apart.
 
-  A package is counted at its newest stable release on Hex, a retired one
-  included (`mix hex.retire`: it "is still resolvable and usable"), else its
-  newest prerelease: what a fresh `mix deps.get` resolves. Not the catalog's
-  `latest_version`, which is the highest version tested and can be a
-  prerelease (postgrex 1.0.0-rc.1, while 0.22.4 is served).
+  A package is counted at its newest stable release on Hex, retired included,
+  else its newest prerelease: what a fresh `mix deps.get` resolves (not the
+  catalog's `latest_version`, the highest version tested). Nerves tooling and
+  packages with nothing to compile (`nothing_to_compile`) are left out.
 
-  Counted are the catalog packages the registry lists, less the Nerves
-  tooling (`Portal.Catalog.ToolingSkip`) and the packages with nothing to
-  compile: no served build and a `"no compiled beams"` one, whose own
-  compile only writes the `.app` file. Those are reported apart
-  (`nothing_to_compile`).
+  A package is served by a passing, unrevoked toolchain build of that version
+  (default config, `with` or `without` variant), as `Portal.Catalog.Coverage`
+  counts one, withheld closures included. Builds only the newest client
+  installs (`config_all` or `probe` compile inputs, relocated passes while
+  `relocated_enabled` is on) count, and are reported as `newest_only`;
+  packages whose only passes are relocated are reported as `relocated`.
 
-  A package is served by a passing, unrevoked toolchain build of that
-  version, of the default config and a `with` or `without` variant, as
-  `Portal.Catalog.Coverage` counts one, a build whose closure is withheld
-  included. Builds only the newest client installs count (F390): a pass
-  with a `config_all` compile input (S5, clients from 0.9.0) or a `probe`
-  one (S10, clients from 0.10.0), which earlier clients miss, and a
-  relocated pass (S4, clients from 0.9.0, `Portal.Precompiled.Relocated`)
-  while the `relocated_enabled` setting is on; while it is off a relocated
-  pass serves no one. A package served only by such builds is counted as
-  well in `newest_only` (`newest_only_downloads`). One whose only passes
-  are relocated is counted in `relocated` (`relocated_downloads`), served
-  or not. It is a compile failure when nothing serves it and a toolchain
-  build of the version failed to compile (`"compile failed: ..."`, but not
-  one a signal killed, which is no verdict:
-  `Portal.Catalog.killed_compile_sql/1`), or, with no toolchain build of the
-  version at all, the host compile of its newest run failed. That fallback
-  is the firmware project's compile, so it also counts a dependency
-  resolution that failed against the Nerves project's own dependencies,
-  which a plain Mix project would not hit (about 50 packages on
-  2026-11-21), and a host compile a signal killed: both raise the second
-  percentage a little.
-
-  A package is Gleam when nothing serves it and a toolchain build of the
-  version is skipped for a Gleam build tool, its own (`"Package uses gleam
-  build tool"`) or a dependency's (`"dependency uses gleam build tool:
-  ..."`), or, with no toolchain build of the version at all, a run of the
-  package was skipped for its own Gleam build tool.
+  It is a compile failure when nothing serves it and a toolchain build failed
+  to compile (not killed by a signal, which is no verdict), or with no
+  toolchain build the host compile of its newest run failed. It is Gleam when
+  nothing serves it and a build was skipped for a Gleam build tool, its own or
+  a dependency's.
 
   Computing it reads the registry and runs one query per toolchain over the
-  whole catalog, so the admin Maintenance page shows a stored copy
-  (`store/1`, `latest/0`) that `Portal.Workers.CoverageRefresh` recomputes
-  hourly.
+  whole catalog, so the admin page shows a stored copy that
+  `Portal.Workers.CoverageRefresh` recomputes hourly.
   """
 
   require Ash.Query
@@ -182,8 +155,7 @@ defmodule Portal.Catalog.CoverageMetrics do
   FROM counted
   """
 
-  # At run time, so this module needs no compile-time dependency on the
-  # catalog for the killed-compile clause.
+  # At run time, to avoid a compile-time dependency on the catalog.
   defp counts_sql,
     do: String.replace(@counts_sql, "$KILLED", Portal.Catalog.killed_compile_sql("t"))
 
@@ -311,10 +283,7 @@ defmodule Portal.Catalog.CoverageMetrics do
              nothing_to_compile gleam newest_only newest_only_downloads
              download_percent compile_percent)a
 
-  # The row holds the metrics as JSON, string keys; only the names
-  # `compute/1` writes are read back. A row stored before S4 has no
-  # relocated counts, and one before S10 no newest-only counts: none were
-  # counted then.
+  # Stored as JSON; older rows lack the relocated and newest-only counts.
   defp from_stored(stored) do
     %{
       toolchains:

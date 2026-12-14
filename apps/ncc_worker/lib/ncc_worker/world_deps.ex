@@ -1,33 +1,26 @@
 defmodule NccWorker.WorldDeps do
   @moduledoc """
-  A world build's closure (`NCC_INPUT.optional_deps: "world"`, toolchain
-  mode): the package compiled with exactly the optional dependencies a real
-  application of one common shape has.
+  A world build's closure (`NCC_INPUT.optional_deps: "world"`, toolchain mode): the
+  package compiled with exactly the optional dependencies a real application of one
+  common shape has.
 
   A world is a named set of Hex package names, the prod packages of such an
-  application (the portal's `phx` world is a `mix phx.new` app's). The
-  portal sends the members in `NCC_INPUT`, so the image pins no list; they
-  are checked here (`validate/2`) before anything runs, and a list that fails
-  is a worker failure (exit 10, no result), the way an unknown
-  `optional_deps` value is.
+  application (the portal's `phx` world is a `mix phx.new` app's). The portal sends the
+  members in `NCC_INPUT`, so the image pins no list. `validate/2` checks them before
+  anything runs; a list that fails is a worker failure (exit 10, no result).
 
-  The closure Mix gives a package in an application depends only on which of
-  the optional dependencies reachable from it are present. So the world build
-  adds, at every depth of the package's closure, each unresolved optional
-  dependency that is a member, runs `mix deps.get`, and repeats until a round
-  finds nothing to add (`resolve/4`): phoenix gets bandit, jason and
-  phoenix_html in the first round, decimal (under jason) in the second, and
-  never cowboy or phoenix_view, which are not members. A round is one read of
-  the lock, so phoenix converges in 3 rounds; a round that still finds
-  something to add at the cap (6) is `world_not_converged`.
+  Mix's closure for a package depends only on which reachable optional dependencies are
+  present. So `resolve/4` adds, at every depth, each unresolved optional dependency that
+  is a member, runs `mix deps.get`, and repeats until a round adds nothing (phoenix:
+  bandit, jason and phoenix_html, then decimal; never cowboy). A round still adding at
+  the cap (6) is `world_not_converged`.
 
-  After the last `deps.get` the lock may hold nothing but the package and its
-  closure (`DepsLock.outside_closure/2`): a stray dependency would be
-  loadable while the package compiles, and the application does not have it.
+  Afterwards the lock may hold only the package and its closure
+  (`DepsLock.outside_closure/2`): a stray dependency would be loadable while the
+  package compiles, and the application does not have it.
 
-  There is no fallback. When any step fails, nothing is compiled without the
-  members: the run yields a skipped toolchain build with no files, whose
-  reason says why (`NccWorker.Worker.toolchain_compile/5`).
+  There is no fallback: when any step fails, nothing is compiled without the members,
+  and the run yields a skipped toolchain build with no files and a reason.
   """
 
   alias NccWorker.{DepsLock, LockPolicy, Project}

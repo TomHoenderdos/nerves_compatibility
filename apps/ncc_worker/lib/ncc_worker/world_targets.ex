@@ -1,77 +1,53 @@
 defmodule NccWorker.WorldTargets do
   @moduledoc """
-  The firmware world sub-pass (`NCC_INPUT.firmware_world`): a third build
-  of the package per passing firmware target, beside the build with its
-  optional dependencies and the one without (`NccWorker.OptionalDepsTargets`).
+  The firmware world sub-pass (`NCC_INPUT.firmware_world`): a third build of the package
+  per passing firmware target, beside the builds with and without its optional
+  dependencies (`NccWorker.OptionalDepsTargets`).
 
-  It is the package compiled with, at every depth of its closure, each
-  unresolved optional dependency that a fresh `mix nerves.new` app has in
-  its prod env (`Compatibility.Worlds.firmware_members/1`, sent by the
-  portal), resolved by the same fixpoint as a toolchain world build
-  (`NccWorker.WorldDeps.resolve/4`). nerves_motd gets muontrap and
-  nerves_time, not nerves_time_zones; a package whose closure has an
-  optional edge to jason gets jason, which nerves 1.x brings into every
-  default app.
+  It adds, at every depth of the closure, each unresolved optional dependency a fresh
+  `mix nerves.new` app has in prod (`Compatibility.Worlds.firmware_members/1`), with the
+  toolchain world's fixpoint (`NccWorker.WorldDeps.resolve/4`). It runs after the
+  optional pass, once every status and both builds are settled and `mix.exs`/`mix.lock`
+  are restored, and changes none of them. A kept target gains a `published_variants`
+  entry `"world_<name>"` under `_build/<target>/lib/.<package>.world_<name>`.
 
-  It runs after the optional pass, when every status, the build with and
-  the build without are settled and `mix.exs`/`mix.lock` are restored, and
-  it changes none of them. Each kept target gains a `published_variants`
-  entry `"world_<name>"`, its files under
-  `_build/<target>/lib/.<package>.world_<name>`.
+  Steps (the code marks them):
 
-  In order (see `run/2`):
-
-    1. Nothing when the run is past 75 minutes, the pass's budget is spent,
-       no target passed, or no world member is reachable from the lock
-       (`WorldDeps.first_round/3`): then the world closure is the one the
-       project has, and nothing is copied or compiled.
-    2. `mix.exs` and `mix.lock` snapshotted; each passing target's
-       published build (`_build/<t>/lib/<package>`) has its `priv`/`include`
-       links made its own (`OptionalDepsTargets.own_links/1`), so nothing
+    1. Nothing when the run is past 75 minutes, the budget is spent, no target passed,
+       or no member is reachable from the lock (`WorldDeps.first_round/3`).
+    2. Snapshot `mix.exs` and `mix.lock`; make each passing target's published build own
+       its `priv`/`include` links (`OptionalDepsTargets.own_links/1`), so nothing
        written through `deps_<t>` reaches it.
-    3. `_build/<t>/lib` copied (`cp -a`) to `_build/<t>.world/lib`, without
-       any `.<package>.*` dir. Everything below builds under
-       `MIX_BUILD_PATH=_build/<t>.world` and nothing under `_build/<t>`.
-    4. The fixpoint once, in the first target's world env. Its closure is
-       Hex packages only, so it holds for every target. The world closure
-       equal to the build without's (the run lock) stops it
-       ("same_closure_as_without"), as does a lock entry it added outside
-       the closure ("world_extra_deps"); a target whose build with has the
-       same closure is dropped ("same_closure_as_with").
-    5. In every remaining target's world build path, the package and every
-       lock entry whose closure the fixpoint changed are removed
-       (`DepsLock.changed_closures/2`): Mix does not rebuild ecto because
-       jason appeared, and the package would expand ecto's macros as
-       built without it. So is every dependency the build with may have
+    3. Copy `_build/<t>/lib` to `_build/<t>.world/lib` (`cp -a`), without `.<package>.*`
+       dirs. Every later build uses `MIX_BUILD_PATH=_build/<t>.world`.
+    4. Run the fixpoint once, in the first target's world env (a Hex-only closure, so it
+       holds for every target). Stop when the closure equals the run lock's
+       ("same_closure_as_without") or adds a stray entry ("world_extra_deps"); drop a
+       target whose build with has the same closure ("same_closure_as_with").
+    5. In each world build path, remove the package and every build Mix would wrongly
+       keep: entries whose closure changed (`DepsLock.changed_closures/2`; Mix does not
+       rebuild ecto because jason appeared), dependencies the build with may have
        compiled with an optional dependency the world lacks
-       (`DepsLock.built_with_unresolved/2`): the copy holds the build path
-       as that pass left it, and Mix rebuilds nothing when one goes away.
-       So is every lock entry the run lock lacks: its build in the copy, if
-       any, is the build with's, under that pass's closure of it.
-    6. Serially, per other target: `mix deps.get` into its own deps path,
-       the lock policy, and the lock byte-equal to the fixpoint's
-       ("world_lock_moved" otherwise).
+       (`DepsLock.built_with_unresolved/2`), and entries the run lock lacks.
+    6. Serially, per other target: `mix deps.get`, the lock policy, and a lock
+       byte-equal to the fixpoint's ("world_lock_moved" otherwise).
     7. Concurrently: `mix compile`, the beam scan and the compile_env.
-    8. A kept target's build is owned, renamed to its variant dir and
-       checked against its scan (`OptionalDepsTargets.verify_files/2`).
-    9. Every passing target's published build, and its build without, are
-       checked again against what they recorded. A mismatch means this
-       pass touched a published build: `{:error,
-       {:optional_deps_revert_failed, _}}`, a retried run.
-    10. The world build paths removed and the snapshot restored; a restore
-        that fails is the same error.
+    8. Own, rename and verify a kept target's build (`OptionalDepsTargets.verify_files/2`).
+    9. Check every published build and build without against what they recorded. A
+       mismatch means this pass touched one: `{:error, {:optional_deps_revert_failed,
+       _}}`, a retried run.
+    10. Remove the world build paths and restore the snapshot; a failed restore is the
+        same error.
 
-  Anything else drops the world for the targets it concerns, logged in the
-  target's log, with one of the reasons "deps_get_failed",
-  "lock_policy_violation", "world_not_converged", "world_extra_deps",
-  "world_lock_moved", "target_compile_failed", "timeout", "copy_failed",
-  "files_changed", "same_closure_as_with", "same_closure_as_without",
-  "deps_lock_unreadable", "mix_exs_edit_failed", "stale_build_not_removed",
-  "run_budget_exhausted" or "no_passing_target".
+  Any other failure drops the world for the targets it concerns, logged in the target's
+  log, with one of the reasons "deps_get_failed", "lock_policy_violation",
+  "world_not_converged", "world_extra_deps", "world_lock_moved", "target_compile_failed",
+  "timeout", "copy_failed", "files_changed", "same_closure_as_with",
+  "same_closure_as_without", "deps_lock_unreadable", "mix_exs_edit_failed",
+  "stale_build_not_removed", "run_budget_exhausted" or "no_passing_target".
 
-  Every `mix`, Hex or copy step goes through a runner
-  (`OptionalDepsTargets.default_runners/0`, plus `copy`), so tests stay
-  offline.
+  Every `mix`, Hex and copy step goes through a runner
+  (`OptionalDepsTargets.default_runners/0`, plus `copy`), so tests stay offline.
   """
 
   alias NccWorker.{DepsLock, OptionalDepsTargets, Project, WorldDeps}
@@ -308,9 +284,8 @@ defmodule NccWorker.WorldTargets do
 
   defp same_as_with?(_system, _world_lock), do: false
 
-  # Lock entries the fixpoint added that the package never reaches: they
-  # would be loadable while it compiles. The template's own entries were
-  # there before and are every Nerves app's.
+  # Entries the fixpoint added that the package never reaches would be loadable
+  # while it compiles. The template's own entries are every Nerves app's.
   defp strays(before, after_lock, world_lock) do
     reach = MapSet.new(Map.keys(world_lock))
 
@@ -322,15 +297,8 @@ defmodule NccWorker.WorldTargets do
 
   defp names(lock), do: lock |> Map.keys() |> Enum.sort()
 
-  # Step 5. Besides the closures the fixpoint changed, every dependency
-  # the optional pass's build with may have compiled with an optional
-  # dependency the world does not add: the copy holds `_build/<t>/lib` as
-  # that build left it, and the restored lock makes Mix rebuild none of
-  # them. Such a dependency was only built with it on a target whose lib
-  # holds its build. And every entry the run lock lacks: whatever build of
-  # it the copy holds is the build with's, made under that pass's lock, and
-  # Mix keeps it at the same lock entry even where the world's closure of it
-  # differs (an optional dep of its own only the fixpoint added).
+  # Step 5. The copy holds the build with's `_build/<t>/lib`, which Mix keeps
+  # at the same lock entry even where the world's closure of it differs.
   defp remove_stale(state, params) do
     changed =
       [params.package | DepsLock.changed_closures(state.lock_before, state.lock_after)] ++
@@ -564,8 +532,6 @@ defmodule NccWorker.WorldTargets do
   defp append_variant(system, variant),
     do: Map.put(system, :published_variants, List.wrap(system[:published_variants]) ++ [variant])
 
-  # Every build this pass owned the links of is checked again: the build
-  # the target publishes, and its build without when it has one.
   defp post_check(params, owned) do
     Enum.find_value(owned, :ok, fn {name, _} = target ->
       system = params.systems[name]
@@ -641,10 +607,8 @@ defmodule NccWorker.WorldTargets do
     File.write(log_file, line <> "\n", [:append])
   end
 
-  # `cp -a`, so the copy keeps the timestamps Mix's staleness checks read,
-  # and the relative `priv` links of every dependency, which resolve the
-  # same from `_build/<t>.world/lib` (the same depth).
-  # Literal arguments, worker-generated paths, no shell.
+  # `-a` keeps the timestamps Mix's staleness checks read and the relative `priv`
+  # links. Literal arguments, worker-generated paths, no shell.
   # sobelow_skip ["CI.System"]
   defp copy_lib(from, to) do
     case System.cmd("cp", ["-a", from, to], stderr_to_stdout: true) do

@@ -36,10 +36,8 @@ defmodule NccWorker.Portability.MixExsSlice do
   Two narrower questions about one line of an analysed file, for reads the
   trace records rather than refuses: whether an Elixir-version read there
   is a direct literal comparison (`direct_version_line?/3`), and whether an
-  `:os.type()` read there reaches the OS family alone
-  (`os_family_line?/2`, judge revision 35: circuits_uart's `case :os.type()
-  do {:win32, _} -> ...; _ -> ... end`), so its build records the family
-  without the name.
+  `:os.type()` read there reaches the OS family alone (`os_family_line?/2`),
+  so its build records the family without the name.
   """
 
   @not_compile_relevant ~w(deps docs package description name source_url homepage_url
@@ -220,11 +218,7 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   def direct_version_line?(_analysis, _line, _mfa), do: false
 
-  # `{kind, line, ok?}` for every `System` and `Version` call or reference
-  # in `ast`: a `System.version()` read is ok only as a direct argument of
-  # a literal comparison, a `Version` call only when it is one; any other
-  # call on either module, and either name used any other way (a bare
-  # `System`, `Elixir.Version`), never is.
+  # `{kind, line, ok?}` for every `System` and `Version` call or reference.
   defp version_nodes({{:., _, [mod, fun]}, meta, args}, acc)
        when is_atom(fun) and is_list(args) do
     line = meta[:line]
@@ -268,9 +262,6 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp exact_alias({:__aliases__, _, [name]}) when name in [:System, :Version], do: name
   defp exact_alias(_mod), do: nil
 
-  # An `alias`, `import` or `require` whose arguments name `Version` or
-  # `System` anywhere (`alias A.Version`, `as: System`, `A.{Version}`), or
-  # a module defined under either name.
   defp renames_version?(ast) do
     walk_any?(ast, fn
       {form, _, args} when form in [:alias, :import, :require] and is_list(args) ->
@@ -392,21 +383,14 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   defp module_name(_name, _parent), do: nil
 
-  # Forms that call nothing at run time and hand their parts on: data, a
-  # block, a clause, Kernel's branches, and the operators the compiler turns
-  # into branches or BIF calls, none of which can call `os:type/0`.
+  # These compile to data, branches or BIFs, none of which can call `os:type/0`.
   @inert_forms [:__block__, :{}, :%{}, :|, :->, :if, :unless, :=, :and, :or, :not] ++
                  [:==, :!=, :===, :!==]
 
-  # `{kind, line, ok?}` for every `:os.type()` read in `ast` (`:read`, ok
-  # only in one of the places `os_family_line?/2` names) and for every call
-  # or form outside `@inert_forms` (`:other`, never ok). `at` is the line of
-  # the nearest enclosing node that has one, for the atoms, which carry
-  # none; `m?` whether `match?` is Kernel's.
-  # A one-line def: its body is walked, its head only judged. A head that is
-  # not plain fails every line it spans and the def's own: a default
-  # argument runs in the clause Elixir generates for it, at the default's
-  # line (the def's own on one line), with the mix.exs frame on top.
+  # `{kind, line, ok?}` per `:os.type()` read and per call outside
+  # `@inert_forms`. `at` is the nearest enclosing line (atoms carry none);
+  # `m?` is whether `match?` is Kernel's. A non-plain def head fails its
+  # lines: a default argument runs at its own line with the mix.exs frame.
   defp os_nodes({kind, meta, [head, [do: body]]}, at, m?, acc) when kind in [:def, :defp] do
     at = line_of(meta, at)
 
@@ -453,7 +437,6 @@ defmodule NccWorker.Portability.MixExsSlice do
     os_nodes(args, at, m?, [{kind, at, false} | acc])
   end
 
-  # Every other remote call, and every anonymous call.
   defp os_nodes({{:., _, dot}, meta, args}, at, m?, acc) when is_list(dot) and is_list(args) do
     at = line_of(meta, at)
     os_nodes([dot | args], at, m?, [{:other, at, false} | acc])
@@ -468,8 +451,6 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp os_nodes({form, meta, args}, at, m?, acc) when form in @inert_forms and is_list(args),
     do: os_nodes(args, line_of(meta, at), m?, acc)
 
-  # Every other local call or macro (a helper, `inspect`, `raise`, `try`,
-  # `fn`, `&`, a sigil, `<<>>`, `+`, `in`, `|>`, a `match?` of the file's).
   defp os_nodes({head, meta, args}, at, m?, acc) do
     at = line_of(meta, at)
     os_nodes([head, args], at, m?, [{:other, at, false} | acc])
@@ -480,11 +461,10 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp os_nodes(list, at, m?, acc) when is_list(list),
     do: Enum.reduce(list, acc, &os_nodes(&1, at, m?, &2))
 
-  # A capture's or an MFA's atoms.
   defp os_nodes(atom, at, _m?, acc) when atom in [:os, :type], do: [{:other, at, false} | acc]
   defp os_nodes(_leaf, _at, _m?, acc), do: acc
 
-  # A statement of a block that is not its last: its value is dropped.
+  # Not a block's last statement, so its value is dropped.
   defp statement_nodes({:=, meta, [pattern, subject]} = stmt, at, m?, acc) do
     if os_read?(subject) do
       at = line_of(meta, at)
@@ -497,7 +477,6 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   defp statement_nodes(stmt, at, m?, acc), do: os_nodes(stmt, at, m?, acc)
 
-  # A def head that runs nothing: a name and plain patterns, no guard.
   defp plain_head?({:when, _, _}), do: false
 
   defp plain_head?({name, _, args}) when is_atom(name) and is_list(args),
@@ -506,8 +485,6 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp plain_head?({name, _, ctx}) when is_atom(name) and is_atom(ctx), do: true
   defp plain_head?(_head), do: false
 
-  # Variables, `_`, literals and data: no default (`\\`), pin, `=`, struct,
-  # binary, `<>`, attribute or macro.
   defp plain_pattern?({name, meta, ctx}) when is_atom(name) and is_list(meta) and is_atom(ctx),
     do: true
 
@@ -525,7 +502,6 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   defp plain_pattern?(_node), do: false
 
-  # Every line a node of `ast` carries.
   defp node_lines(ast) do
     {_ast, lines} =
       Macro.prewalk(ast, [], fn
@@ -542,8 +518,7 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp os_read?({{:., _, [:os, :type]}, meta, []}) when is_list(meta), do: true
   defp os_read?(_node), do: false
 
-  # Every clause a family pattern, the last a catch-all: no clause binds
-  # anything, and none is missing for any 2-tuple (no CaseClauseError).
+  # The last clause is a catch-all so no CaseClauseError carries the tuple.
   defp family_clauses?([_ | _] = clauses),
     do: Enum.all?(clauses, &family_clause?/1) and catch_all?(List.last(clauses))
 
@@ -557,7 +532,6 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp catch_all?({:->, _, [[pattern], _body]}), do: underscore?(pattern) or any_pair?(pattern)
   defp catch_all?(_clause), do: false
 
-  # `{atom, _}` or `{_, _}` (a two-element tuple is its own AST).
   defp family_tuple?({head, tail}),
     do: underscore?(tail) and (underscore?(head) or is_atom(head))
 
@@ -566,9 +540,8 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp any_pair?({head, tail}), do: underscore?(head) and underscore?(tail)
   defp any_pair?(_pattern), do: false
 
-  # `{variable, _}` or `{_, _}`: meets every 2-tuple and binds the family at
-  # most. An atom head would raise a MatchError carrying the tuple; a
-  # special form (`__MODULE__`) is an atom too.
+  # No atom head: it would raise a MatchError carrying the tuple
+  # (`__MODULE__` is an atom too).
   defp family_binding?({head, tail}),
     do: underscore?(tail) and (underscore?(head) or variable?(head))
 
@@ -582,7 +555,6 @@ defmodule NccWorker.Portability.MixExsSlice do
   defp underscore?({:_, meta, ctx}) when is_list(meta) and is_atom(ctx), do: true
   defp underscore?(_node), do: false
 
-  # What can bring a macro into the file besides Kernel's.
   defp macro_source?({form, _, args}) when form in [:require, :import] and is_list(args),
     do: true
 
@@ -643,7 +615,6 @@ defmodule NccWorker.Portability.MixExsSlice do
 
   defp within_depth?(_leaf, _depth), do: true
 
-  # The one top-level module that does `use Mix.Project`.
   defp module_body(ast) do
     modules = for {:defmodule, _, [_name, [do: body]]} <- top_level(ast), do: statements(body)
 
@@ -874,8 +845,7 @@ defmodule NccWorker.Portability.MixExsSlice do
     index |> reach([ast], MapSet.new(), MapSet.new()) |> Enum.all?(&calls_allowed?(&1, defined))
   end
 
-  # Every AST the value reaches through local calls and attributes, with the
-  # module-body conditions those definitions sit under.
+  # Includes the module-body conditions the reached definitions sit under.
   defp reach(_index, [], _seen, acc), do: MapSet.to_list(acc)
 
   defp reach(index, [ast | rest], seen, acc) do
@@ -970,9 +940,7 @@ defmodule NccWorker.Portability.MixExsSlice do
        when is_atom(name) and is_atom(ctx),
        do: MapSet.member?(attrs, name)
 
-  # A remote call by a tainted name (`__MODULE__.version()`, or any module:
-  # over-approximation) and every local call, capture or no-parens
-  # reference, by name whatever the arity.
+  # By name on any module and any arity: a deliberate over-approximation.
   defp tainted_ref?({:., _, [_mod, fun]}, %{funs: funs}) when is_atom(fun),
     do: MapSet.member?(funs, fun)
 

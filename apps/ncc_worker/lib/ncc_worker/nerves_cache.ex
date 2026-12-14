@@ -1,43 +1,28 @@
 defmodule NccWorker.NervesCache do
   @moduledoc """
-  Where Nerves reads and writes its artifacts in this container, and what a
-  run tells the host about them (isolation spec, section 1).
+  Where Nerves reads and writes its artifacts in this container, and what a run tells
+  the host about them.
 
-  Nerves 2.0.0-pre.3 resolves both directories from the environment
-  (`Nerves.Paths`: `NERVES_ARTIFACTS_DIR`, `NERVES_DL_DIR`), and an artifact
-  lives at `<artifacts dir>/<app>-<version>`. It is valid when its
-  `.fingerprint` matches; otherwise Nerves removes the entry with
-  `File.rm_rf!/1`, extracts a fresh one and writes `.fingerprint` last.
+  Nerves resolves `NERVES_ARTIFACTS_DIR` and `NERVES_DL_DIR` from the environment. An
+  artifact at `<artifacts dir>/<app>-<version>` is valid when its `.fingerprint`
+  matches; otherwise Nerves `rm_rf!`s it and extracts a fresh one, `.fingerprint` last.
 
   The host mounts the shared cache at `/nerves-cache`:
 
-    * A build mounts it read-only and gets a per-run symlink farm
-      (`:farm`): `/work/nerves/artifacts/` holds one link per entry of
-      `/nerves-cache/artifacts/`, and `/work/nerves/dl/` starts empty. A cached
-      artifact resolves through its link. One the cache lacks, or whose
-      fingerprint does not match, Nerves extracts into the run dir instead
-      (`rm_rf!` on a link removes the link, never its target), and the build
-      passes either way. Those real directories are the run's misses
-      (`report/2`); the host decides, without trusting the report, which to
-      warm.
-    * A warm run (`mode: "warm_nerves"`, `NccWorker.WarmNerves`) mounts it
-      read-write and farms `/nerves-cache/staging/<run_id>/artifacts` the same
-      way (`:staging`), so only what is missing or mismatched is downloaded.
-      `install_staged/1` then renames what Nerves extracted into
-      `artifacts/`. Nothing else ever writes the cache.
-    * `NCC_NERVES_CACHE_RW=1`, set by `Portal.Builder` for the one-release
-      rollback, points both variables straight at the mounted cache
-      (`:direct`), as builds did before the farm.
+    * A build mounts it read-only and gets a per-run symlink farm (`:farm`) under
+      `/work/nerves/`. A missing or mismatched artifact is extracted into the run dir
+      (`rm_rf!` on a link removes only the link). Those real dirs are the run's misses
+      (`report/2`); the host decides which to warm without trusting the report.
+    * A warm run (`NccWorker.WarmNerves`) mounts it read-write and farms
+      `staging/<run_id>/artifacts` (`:staging`); `install_staged/1` renames what Nerves
+      extracted into `artifacts/`. Nothing else writes the cache.
+    * `NCC_NERVES_CACHE_RW=1` is the rollback: both variables point at the mount
+      (`:direct`).
 
-  Every mode also points `XDG_DATA_HOME` at `/work/nerves/data`.
-  nerves_bootstrap's `UpdateChecker` creates `<XDG_DATA_HOME>/nerves` (else
-  `~/.nerves`) when its application starts. The container root is read-only,
-  so without a writable dir the app fails to start, its compile hook never
-  runs `Nerves.export_env/0`, and `mix firmware` builds for the host and
-  raises "No Nerves package is supplying an Erlang runtime". `prepare/2`
-  marks the check done there, so bootstrap does not ask hex.pm either.
-
-  Nothing refers to `/home/nerves/.nerves`.
+  Every mode points `XDG_DATA_HOME` at `/work/nerves/data`: on the read-only root,
+  nerves_bootstrap's `UpdateChecker` cannot create its dir, the app fails to start, and
+  `mix firmware` builds for the host. `prepare/2` also marks the check done, so
+  bootstrap does not call hex.pm.
   """
 
   alias NccWorker.DepsLock
@@ -87,8 +72,6 @@ defmodule NccWorker.NervesCache do
     end
   end
 
-  # nerves_bootstrap's check file (`NervesBootstrap.UpdateChecker`), touched
-  # so it counts as checked and nothing writes or fetches at app start.
   # data_dir is under the container's own /work mount, from prepare/2.
   # sobelow_skip ["Traversal.FileModule"]
   defp materialize_data_dir(data_dir) do

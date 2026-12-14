@@ -12,13 +12,11 @@ defmodule PortalWeb.MfaController do
   alias Portal.Accounts.{RecoveryCodes, Totp}
   alias PortalWeb.UserAuth
 
-  # Shares the password form's budget; see `Portal.RateLimiter`.
+  # Shares the password form's budget.
   plug PortalWeb.Plugs.RateLimit,
        [bucket: :auth, html: {__MODULE__, :rate_limited}] when action in [:totp_verify]
 
   @doc false
-  # The challenge page again, with the reason as a flash; the conn already
-  # carries the 429 status.
   def rate_limited(conn, message) do
     conn
     |> put_flash(:error, message)
@@ -42,11 +40,8 @@ defmodule PortalWeb.MfaController do
   end
 
   defp check(conn, user, code) do
-    # Recovery codes are checked first so a locked-out TOTP counter can never
-    # refuse a valid, unused recovery code -- a deliberate behaviour change,
-    # not an oversight. Wrong guesses still fall through to `Totp.verify/3`
-    # below, so the lockout still rate-limits brute-force attempts on both
-    # credential types.
+    # Recovery codes first, so a TOTP lockout never refuses a valid one; wrong
+    # guesses still hit the `Totp.verify/3` lockout.
     case RecoveryCodes.consume(user, code) do
       :ok ->
         finish(conn, user, :recovery_code)

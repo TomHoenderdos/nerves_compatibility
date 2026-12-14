@@ -9,7 +9,6 @@ defmodule PortalWeb.BuilderEndpoint do
   plug Plug.RequestId
   plug Plug.Telemetry, event_prefix: [:phoenix, :builder_endpoint]
 
-  # Body parsing lives in the router pipelines, after the certificate check,
-  # so an unauthenticated client can never make the portal spool multipart.
+  # Bodies are parsed after the certificate check, so no anonymous spooling.
   plug PortalWeb.BuilderRouter
 end

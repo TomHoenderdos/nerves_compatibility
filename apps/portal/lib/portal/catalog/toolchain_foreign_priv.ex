@@ -1,35 +1,24 @@
 defmodule Portal.Catalog.ToolchainForeignPriv do
   @moduledoc """
-  The host's check of a toolchain build's foreign priv files (foreign priv
-  spec 4.2): the archives its compile wrote into kino's build priv, which
-  the worker judged in the container, are proved again here from what the
-  host fetched itself, before any is published:
+  The host's check of a toolchain build's foreign priv files: the archives its
+  compile wrote into kino's build priv, which the worker judged in the
+  container, are proved again from what the host fetched itself before any is
+  published:
 
-    1. the entries' shape (`Compatibility.ForeignPriv.check_entries/3`),
-       before anything is read;
-    2. kino in the build's `deps_lock`, its tarball signed by the registry
-       and the lock's (`ToolchainPriv.signed_release/4`), its
-       `lib/kino/js.ex` the reviewed one of the build's rule;
-    3. the writer's own tarball (`ToolchainPriv.signed_tarball/2`);
-    4. each blob (at most 10 MiB) hashing to its entry, and
-       `Compatibility.KinoAssets.verify/1` on it, its module's beam blob and
+    1. the entries' shape (`Compatibility.ForeignPriv.check_entries/3`);
+    2. with kino in the build's lock, every beam exporting `__assets_info__/0`
+       has an entry, so a missing archive is never published on the container's
+       word (read without making atoms);
+    3. kino in `deps_lock`, its tarball signed (`ToolchainPriv.signed_release/4`),
+       its `lib/kino/js.ex` the reviewed one of the build's rule;
+    4. the writer's own signed tarball (`ToolchainPriv.signed_tarball/2`);
+    5. each blob (at most 10 MiB, from the run's files dir or the store) hashing
+       to its entry, and `Compatibility.KinoAssets.verify/1` on it, its beam and
        the writer's tarball, naming the entry's `assets_path`.
 
-  A blob is read from the run's files dir, or from the store when an
-  earlier ingest put it there (as `Portal.Catalog.Ingestion` stages it),
-  and must hash to its entry either way; one in neither refuses.
-
-  Before any of it, with kino in the build's lock, every beam of the build
-  that exports `__assets_info__/0` must have its entry, so a missing archive
-  or a writer pass with no list at all is never published on the
-  container's word; the beams are read without making atoms of them
-  (`Compatibility.KinoAssets.exports_assets_info/1`).
-
-  `{:refused, why}` is stored as a fail with no files and logged as a
-  security event; `{:error, _}` (Hex unavailable, a blob not staged yet)
-  retries the job. The
-  writer's app in its `cdn_url` must be the job's package: a writer whose
-  app is not its Hex name is refused, fail closed.
+  `{:refused, why}` is stored as a fail with no files and logged as a security
+  event; `{:error, _}` retries the job. A writer whose app is not its Hex name
+  is refused, fail closed.
   """
 
   require Logger
@@ -67,13 +56,8 @@ defmodule Portal.Catalog.ToolchainForeignPriv do
   defp shape(:ok), do: :ok
   defp shape({:error, why}), do: {:refused, why}
 
-  # S4's second half on the host (foreign priv spec 3.3): with kino in its
-  # lock, every beam of the build that exports `__assets_info__/0` is a
-  # module with an entry, so the host never takes the container's word that
-  # the list is whole. A build without kino in its lock has no asset module
-  # that could load an archive (kino's own builds among them). Each beam is
-  # read by its own sha, one at a time, without making an atom of it
-  # (`Compatibility.KinoAssets.exports_assets_info/1`).
+  # The host never takes the container's word that the list is whole. Without
+  # kino in the lock no asset module could load an archive.
   defp complete(%{"deps_lock" => %{} = lock} = build, entries, opts) do
     if Map.has_key?(lock, ForeignPriv.target()) do
       listed = MapSet.new(List.wrap(entries), & &1["module"])
@@ -112,9 +96,6 @@ defmodule Portal.Catalog.ToolchainForeignPriv do
 
   defp ebin_beams(_build), do: []
 
-  # `{:ok, module}` when the beam exports `__assets_info__/0`, `{:ok, nil}`
-  # when it does not; a beam that is not its sha, or cannot be read as one,
-  # refuses; one not staged yet is the retryable error staging gives.
   defp asset_module(%{"path" => path} = entry, opts) do
     case blob(entry["sha256"], entry["size"], @max_beam_bytes, opts) do
       {:ok, bytes} ->
@@ -233,9 +214,7 @@ defmodule Portal.Catalog.ToolchainForeignPriv do
 
   defp beam_entry(_build, module), do: {:error, "#{module} has no beam in the build"}
 
-  # A blob the run staged, or one the store already holds, read under the
-  # cap, by its own sha and size; `{:unstaged, sha}` when neither holds it
-  # yet, which the ingest retries, as staging does.
+  # `{:unstaged, sha}` when neither holds it yet, which the ingest retries.
   defp blob(sha, size, max, opts)
        when is_binary(sha) and is_integer(size) and size >= 0 and size <= max do
     with true <- Regex.match?(@sha, sha),

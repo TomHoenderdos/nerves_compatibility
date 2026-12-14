@@ -1,71 +1,34 @@
 defmodule NccWorker.Tracer do
   @moduledoc """
-  Runs the judge compile under the compile-time trace (precompiled
-  portability spec, R1). Copies the tracer's beams (`src/ncc_tracer*.erl` and
-  the `mix ncc.trace_compile` driver) into `<trace_dir>/ebin`, then runs
-  `timeout --kill-after=10 <sec> elixir -pa <ebin> -S mix ncc.trace_compile`
-  in the project, which recompiles the closure of `packages` one dependency
-  at a time and writes `trace-*.jsonl` into `trace_dir`
-  (`NccWorker.Tracer.Report`).
+  Runs the judge compile under the compile-time trace. Installs the tracer's beams into
+  `<trace_dir>/ebin` and runs
+  `timeout --kill-after=10 <sec> elixir -pa <ebin> -S mix ncc.trace_compile`, which
+  recompiles the closure of `packages` one dependency at a time and writes
+  `trace-*.jsonl` (`NccWorker.Tracer.Report`). The recompile replaces
+  `_build/host/lib/<dep>`, so what a caller archives afterwards is the traced output.
 
-  The recompile replaces `_build/host/lib/<dep>` for every closure
-  dependency, so whatever a caller scans and archives afterwards is the
-  traced compile's own output.
+  `mode: :judge` (default) recompiles the closure only; `:host` also compiles the project
+  (`NccWorker.HostTrace`). Any other mode raises before anything runs.
 
-  `mode: :host` makes the traced compile the run's host compile: it also
-  compiles the project, after the closure (`NccWorker.HostTrace`). The
-  default, `:judge`, recompiles the closure only. Any other mode raises
-  `ArgumentError` before anything runs.
+  Invariants:
 
-  The container is swept once the compile is over
-  (`NccWorker.ProcessSweep.clear/1`, `sweep/2`), as
-  `NccWorker.Portability.run/3` sweeps it before the judge reads anything:
-  a process alive while a window is open could rewrite what the compile
-  reads and put it back before any check looks, and one alive after it
-  could rewrite what was judged before it is archived. A sweep that leaves
-  survivors, or cannot run in a portal build, fails the trace
-  (`left_running/0`).
+    * The container is swept after the compile (`sweep/2`), and the driver sweeps before
+      each dependency's window closes (`NCC_TRACE_SWEEP`, exit 87). A process alive across
+      a window could rewrite what is judged or archived, so survivors, or a sweep that
+      cannot run, fail the trace (`left_running/0`).
+    * `timeout(1)` bounds the compile and kills its process group, so no orphan rewrites
+      `_build` after this returns. Exit 124 is `{:error, :timeout}`, 137
+      `{:error, :killed}`; callers treat every error as "portability could not be judged".
+    * The timeout is the smaller of `timeout_ms` and what is left of the run
+      (`timeout_sec/2`).
 
-  Inside the compile the driver sweeps too, before each dependency's window
-  closes (`:ncc_tracer_sweep`, `window_sweep:`): a natively built
-  dependency's `make`, cmake or cargo is not traced, and a process it leaves
-  behind must not live on into a later window. The worker asks for it with
-  its own start time (`NCC_TRACE_SWEEP`) only where its own sweep runs, and
-  the driver sweeps only where pid 1 started then. One that leaves survivors
-  or cannot run ends the compile with exit 87, `{:error,
-  :window_sweep_failed}`.
-
-  `timeout(1)` bounds the compile and kills its whole process group, so no
-  orphaned compile goes on rewriting `_build` after this returns. Without
-  `timeout` on the PATH nothing is run. Exit 124 (timed out) is
-  `{:error, :timeout}` and exit 137 (killed: `timeout(1)`'s kill-after, or
-  an out-of-memory kill) is `{:error, :killed}`; the caller treats every
-  error as "portability could not be judged". The timeout is the smaller of
-  `timeout_ms` and what is left of the run (`timeout_sec/2`, from
-  `run_started_at:`, the run's start in monotonic seconds).
-
-  A firmware target's trace (`NccWorker.FirmwareInputs`) runs the compile as
-  that target's firmware build ran: `wrapper:` (an executable, `fakeroot`)
-  goes between `timeout` and `elixir`; `argv:` is what the compile's
-  `System.argv/0` returns (`["firmware"]`, not `["ncc.trace_compile"]`); and
-  `late_env:` (`[{name, value}]`) is put in the compile's environment only
-  once `Mix.Dep.load_and_cache/0` has evaluated every dependency's `mix.exs`,
-  where Nerves's own `nerves_bootstrap.init` exports its env, and the
-  dependencies are then loaded again, as the compile's own `deps.loadpaths`
-  loads them after it: what they are compiled with (a dependency's `deps:`,
-  a rebar3 dependency's evaluated `rebar.config.script`) comes from that
-  second load. Neither of the
-  last two reaches the VM through its env: the driver reads them from
-  `driver.etf` in `trace_dir` before the tracer starts, and a trace whose
-  file is unreadable fails.
-
-  A differential build's variant (`NccWorker.Portability.Differential`)
-  passes `plain_args:`, words put after the task on the command line: the
-  Mix VM's plain arguments, which the driver ignores.
-
-  A guarded-module proof build (`NccWorker.Portability.GuardedProof`, S9)
-  asks for one more: `first:` (package names) compiles those packages'
-  closure before the packages' own.
+  Other builds: a firmware target's trace (`NccWorker.FirmwareInputs`) passes `wrapper:`
+  (e.g. `fakeroot`), `argv:` (the compile's `System.argv/0`) and `late_env:`, which is set
+  only after every dependency's `mix.exs` is evaluated, where `nerves_bootstrap.init`
+  exports its env, and the dependencies then load again. `argv:` and `late_env:` reach the
+  driver through `driver.etf`, never the VM env. `plain_args:`
+  (`NccWorker.Portability.Differential`) adds words the driver ignores; `first:`
+  (`NccWorker.Portability.GuardedProof`) compiles those packages' closure first.
   """
 
   alias NccWorker.{OptionalDepsTargets, OsKill, ProcessSweep}
@@ -89,19 +52,15 @@ defmodule NccWorker.Tracer do
 
   @timeout_exit 124
   @killed_exit 137
-  # The driver's own exit when a sweep at a window boundary failed
-  # (`Elixir.Mix.Tasks.Ncc.TraceCompile`'s SWEEP_EXIT).
+  # Must match the driver's SWEEP_EXIT (`Elixir.Mix.Tasks.Ncc.TraceCompile`).
   @window_sweep_exit 87
 
-  # How long after `timeout(1)`'s own deadline (plus its 10 s kill-after)
-  # the Elixir side gives up waiting. A backstop only.
+  # Backstop past `timeout(1)`'s own deadline and its 10 s kill-after.
   @backstop_ms 30_000
 
-  # How long leftover processes get to die once signalled.
   @reap_wait_ms 5_000
 
-  # `trace_stats["tracer_error"]` of a trace around which processes were
-  # left running that could not be killed: one may still write the build.
+  # Unkillable processes were left running: one may still write the build.
   @left_running ~w(group_survived cleanup_unverified writers_survived presweep_survived
                    sweep_survived)
 
@@ -264,8 +223,6 @@ defmodule NccWorker.Tracer do
     e -> {:error, {:tracer_unreadable, Exception.message(e)}}
   end
 
-  # Every file installed is still there with the same content, and none
-  # was added.
   defp unchanged(ebin, installed) do
     case digests(ebin) do
       {:ok, ^installed} ->
@@ -291,14 +248,9 @@ defmodule NccWorker.Tracer do
     end
   end
 
-  # The modules a bare VM of this toolchain has loaded once it runs code
-  # (`elixir -e`, with the compile's own environment): erts's, kernel's,
-  # stdlib's and Elixir's boot; and Mix's own modules every way a user
-  # compiles a dependency has loaded by then (`MixBase`, measured per
-  # toolchain, round 4). The tracer takes as loaded for the user only a
-  # module both loaded before it started and in this list (round 3, R2-6);
-  # one Mix, Hex or the driver loaded otherwise is traced and judged like
-  # any other. A list that cannot be made fails the trace.
+  # The modules a bare VM of this toolchain loads, plus Mix's base (`MixBase`).
+  # The tracer skips only a module both loaded before it started and in this
+  # list; any other is traced and judged. A list that cannot be made fails the trace.
   # sobelow_skip ["CI.System", "Traversal.FileModule"]
   defp base_loaded(elixir, trace_dir, env) do
     script =
@@ -348,10 +300,6 @@ defmodule NccWorker.Tracer do
     end
   end
 
-  # A differential build's variant asks for more plain arguments for the
-  # Mix VM (`NccWorker.Portability.Differential`): after the task, whose
-  # driver ignores its arguments. Anything but a list of strings raises
-  # before anything runs.
   defp plain_args(opts) do
     case Keyword.get(opts, :plain_args, []) do
       words when is_list(words) ->
@@ -377,8 +325,7 @@ defmodule NccWorker.Tracer do
   @spec driver_input_file(String.t()) :: String.t()
   def driver_input_file(trace_dir), do: Path.join(trace_dir, @driver_input)
 
-  # Written only for a trace that asks for either, as an ETF map the driver
-  # reads with `binary_to_term/2`'s `safe`.
+  # The driver reads it with `binary_to_term/2`'s `safe`.
   # sobelow_skip ["Traversal.FileModule"]
   defp driver_input(trace_dir, opts) do
     argv = Keyword.get(opts, :argv)
@@ -417,9 +364,7 @@ defmodule NccWorker.Tracer do
       {"NCC_TRACE_MODE", Atom.to_string(mode)},
       {"NCC_TRACE_SWEEP", Keyword.get_lazy(opts, :window_sweep, &window_sweep/0)},
       {"NCC_TRACE_BASE", Path.join(trace_dir, @base_loaded)},
-      # S9's guarded-module proof build only (`NccWorker.Portability.GuardedProof`):
-      # packages whose closure compiles first. Unset otherwise, so every
-      # other compile's env is as before.
+      # Unset unless asked for, so every other compile's env stays the same.
       {"NCC_TRACE_FIRST", first_env(Keyword.get(opts, :first, []))},
       {"MIX_OS_DEPS_COMPILE_PARTITION_COUNT", nil}
     ]
@@ -428,19 +373,15 @@ defmodule NccWorker.Tracer do
   defp first_env([]), do: nil
   defp first_env(names), do: Enum.join(names, ",")
 
-  # `holders:` (S4, a relocation's second build): `[{app, module}]`, the
-  # modules whose calls later windows record (`:ncc_tracer.holders/2`).
+  # `holders:`: `[{app, module}]` whose calls later windows record.
   defp holders_env(holders), do: Enum.map_join(holders, ",", fn {app, mod} -> "#{app}:#{mod}" end)
 
   @doc "The driver's exit status when a sweep at a window boundary failed."
   @spec window_sweep_exit() :: pos_integer()
   def window_sweep_exit, do: @window_sweep_exit
 
-  # The worker's own start time as pid 1, which the driver's sweep checks
-  # before it kills anything (`:ncc_tracer_sweep`): asked for only where the
-  # worker's own sweep runs, its container. One that cannot be read is
-  # passed as one that never matches, so the trace fails rather than goes
-  # unswept.
+  # pid 1's start time, which the driver's sweep checks before it kills. An
+  # unreadable one never matches, so the trace fails rather than goes unswept.
   defp window_sweep do
     if ProcessSweep.environment() == :ok do
       case ProcessSweep.start_time(1) do
@@ -450,9 +391,7 @@ defmodule NccWorker.Tracer do
     end
   end
 
-  # The compile runs in a monitored, unlinked process: a crash there is an
-  # error here, never an exit signal that takes the worker down with it.
-  # `cmd:` replaces `cmd/5` (tests only).
+  # Monitored, not linked: a crash in the compile never takes the worker down.
   defp exec(timeout, args, project_dir, env, timeout_sec, opts) do
     caller = self()
     ref = make_ref()
@@ -495,7 +434,6 @@ defmodule NccWorker.Tracer do
     kind, reason -> {:error, {:cmd_failed, {kind, reason}}}
   end
 
-  # Past the backstop the process is killed, as `Task.shutdown/2` did.
   defp await(pid, monitor, ref, backstop) do
     receive do
       {^ref, :result, result} ->
@@ -523,11 +461,8 @@ defmodule NccWorker.Tracer do
     end
   end
 
-  # The BEAM starts every port program (System.cmd, rebar3, a Makefile's
-  # cc) in a process group of its own, so kill_group/1 does not reach them.
-  # Whatever still carries the judge compile's MIX_BUILD_PATH once it is
-  # over is killed (`OptionalDepsTargets.reap_writers/1`, /proc, so Linux);
-  # one that survives fails the run.
+  # Port programs get their own process group, out of kill_group's reach, so
+  # whatever still carries MIX_BUILD_PATH is killed; a survivor fails the run.
   defp reap(env, opts) do
     find = Keyword.get(opts, :cleanup_find, &System.find_executable/1)
     reap = Keyword.get(opts, :reap, &OptionalDepsTargets.reap_writers(&1, find))
@@ -538,17 +473,8 @@ defmodule NccWorker.Tracer do
     end
   end
 
-  # `timeout(1)` makes itself the leader of a new process group, so its pid
-  # is the group's id. Whatever the compile left running in the group (a
-  # backgrounded job) is killed here, after a normal exit as after a
-  # timeout. That reaches only what forked without a port: a port program,
-  # or a process that started a session of its own (setsid), has left the
-  # group; reap/2 kills those by build path, and `sweep/2` kills whatever
-  # else is left (`NccWorker.ProcessSweep`).
-  #
-  # The signal does not need kill(1) (`NccWorker.OsKill`). What fails the run
-  # is a member that survives, as /proc shows it; without /proc a group that
-  # could not be signalled at all cannot be shown empty, and fails it too.
+  # `timeout(1)` leads a new process group, so its pid is the group id. A
+  # member that survives fails the run; without /proc, so does a failed signal.
   defp kill_group(ref, find) do
     receive do
       {^ref, :os_pid, pid} ->
@@ -582,9 +508,7 @@ defmodule NccWorker.Tracer do
     end
   end
 
-  # The judge compile runs package code, as the host compile does; the
-  # executables are the image's timeout and elixir and the arguments are
-  # fixed. A port rather than System.cmd, for timeout(1)'s pid.
+  # Fixed executables (the image's timeout, elixir); a port for timeout(1)'s pid.
   # sobelow_skip ["CI.System"]
   defp cmd(caller, ref, command, [args, project_dir, env], log) do
     port =

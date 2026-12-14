@@ -6,31 +6,20 @@ defmodule Portal.Catalog.LatestRun do
 
   ## Latest version
 
-  `Package.latest_version` is the highest version the package has a run of,
-  by Hex's precedence (`compare/2`): `Version.compare/2`, so a pre-release
-  counts and sorts below its own release, as Hex's own `latest_version` and
-  the registry's version order (`Portal.HexRegistry`, which
-  `Portal.Workers.UpdateCheck` compares against) do. Hex only publishes
-  versions that parse; one that does not has no place in the order, and
-  supersedes or is superseded by any other, as every run did before.
+  `Package.latest_version` is the highest version the package has a run of, by
+  Hex's precedence (`compare/2`), as Hex and `Portal.HexRegistry` order them. A
+  version that does not parse has no place in the order.
 
-  Ingest (`Portal.Catalog.Ingestion`) only ever moves it up: a run of an
-  older release (a forced build, a lock-driven build, a drift rebuild) is
-  kept and served for its own version, by the precompiled API among others,
-  and leaves the package row as it was: `latest_version`, `description`,
-  `native_components` and `last_run_at` describe the latest version. A
-  latest version with no run (`Ingestion.ingest_toolchain/2` creates a
-  package it has not seen that way) is taken over by the first run of any
-  version.
+  Ingest only ever moves it up: a run of an older release (forced, lock-driven,
+  drift rebuild) is kept and served for its own version but leaves the package
+  row alone. A latest version with no run is taken over by the first run.
 
   ## Latest run
 
   The package's newest run of its latest version: newest `finished_at`, then
-  newest `inserted_at`, plain `DESC` (Postgres's NULLS FIRST, so an
-  unfinished run sorts first). A package with no run of its latest version,
-  which ingest never leaves behind, falls back to its newest run of any
-  version rather than to none. `query/0` is the rule for Ecto, `sql/1` for
-  raw SQL and `pick/2` for runs already read newest first.
+  newest `inserted_at`, plain `DESC` (NULLS FIRST, so an unfinished run sorts
+  first), else its newest run of any version. `query/0` is the rule for Ecto,
+  `sql/1` for raw SQL and `pick/2` for runs already read newest first.
   """
 
   import Ecto.Query, only: [from: 2]

@@ -50,7 +50,6 @@ defmodule Portal.HexSearchCache do
   def reset, do: :ets.delete_all_objects(@table)
 
   @doc false
-  # Drop every entry that expired by `now_ms`.
   def sweep(now_ms),
     do: :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:"=<", :"$1", now_ms}], [true]}])
 

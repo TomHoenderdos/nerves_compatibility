@@ -1,42 +1,28 @@
 defmodule Portal.Precompiled.OtpCompilerBackfill do
   @moduledoc """
-  Fills `otp_compiler` on rows made before it was recorded (review H2), from
-  the image that built them: an image is content-addressed, so the OTP
-  release under its digest is a fact of it, read once per digest.
+  Fills `otp_compiler` on rows made before it was recorded, from the image
+  that built them: an image is content-addressed, so the OTP release under
+  its digest is a fact of it. The client misses a build with no recorded
+  compiler release for every major with a floor (`Portal.Precompiled.OtpFloors`),
+  so without this older builds stop serving on 27, 28 and 29.
 
-  The client misses a build that does not say which release compiled it for
-  every user of a major with a compiler floor (`Portal.Precompiled.OtpFloors`),
-  so without this every build made before the fix stops serving anyone on
-  27, 28 or 29 the moment the client ships its floor.
+  The digest-to-release mapping comes from:
 
-  The mapping, digest to full OTP release, comes from these sources:
+    * `from_runs/0`: digests whose builds already recorded their release;
+    * `ops/otp-compiler-digests.sh`: the release of each `unresolved/0`
+      digest a build host still has, as JSON;
+    * an image-history table (base image `OTP_VERSION` per digest). Entries
+      may be `%{"release" => ..., "evidence" => ...}`; only the release is read.
 
-    * `from_runs/0`: the digests whose runs, toolchain, pinned or host-native
-      builds already recorded their release (`toolchain.otp_full`,
-      `otp_compiler`, a host-native build's `otp_full`, its own VM's);
-    * the operator: `ops/otp-compiler-digests.sh` reads the release of each
-      digest `unresolved/0` lists that a build host still has, and prints
-      the mapping as JSON;
-    * an image-history table: per digest an image of the published worker
-      or toolchain repositories, the base it is built on (its layers are a
-      prefix of the image's), and that base's own `OTP_VERSION`. Each entry
-      may carry its evidence beside the release
-      (`%{"release" => ..., "evidence" => ...}`); only the release is read.
+  No source overrides another: a digest named with two releases is left out
+  (`merge/1`) and stays unknown.
 
-  No source overrides another: a digest two sources name with two releases
-  is left out (`merge/1`), so it stays unknown rather than take the last
-  file's word.
-
-  `apply/1` writes a release only into a row of its digest that has none of
-  its own run (`otp_compiler_run_id` is not its `run_id`), whose OTP major
-  is the release's, and stamps it with the row's own run; so it is
-  idempotent, never overwrites what a build recorded, and a row whose digest
-  no host can read any more stays unknown. It fills every row of the digest,
-  of every `variant` and `config_variant` alike (one image compiled them
-  all, and the release is the image's), in toolchain builds, their
-  earlier builds (each by its own digest), pinned builds and runs' `toolchain`
-  map (a run's results read it from there). Each write changes the row, so
-  the next batch renders the package again.
+  `apply/1` writes only rows of the digest with no release of their own run
+  and the release's OTP major, and stamps them with the row's own run. So it
+  is idempotent and never overwrites what a build recorded. It fills every
+  `variant` and `config_variant` alike (one image compiled them all): toolchain
+  builds, their earlier builds, pinned builds and runs' `toolchain` map. Each
+  write changes the row, so the next batch renders the package again.
 
   Run over rpc on the web host, dry run first:
 
@@ -53,8 +39,7 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   @zero "sha256:" <> String.duplicate("0", 64)
   @release ~r/\A\d{1,4}(\.\d{1,6}){1,5}\z/
   @batch 500
-  # Every statement's own limit: well above the slowest batch, and above
-  # the default 15 s that a full scan of `earlier_builds` can pass.
+  # Above the default 15 s, which a full scan of `earlier_builds` can pass.
   @query_timeout :timer.minutes(5)
 
   @type mapping :: %{String.t() => String.t()}
@@ -301,8 +286,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     {:ok, written}
   end
 
-  # Opens the rollback record, a new file (`:exclusive`), and hands `fun` a
-  # writer that appends one batch as a JSON line and syncs it to disk.
   defp with_record(path, fun) do
     case :file.open(path, [:write, :exclusive, :raw, :binary]) do
       {:ok, fd} ->
@@ -337,8 +320,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     end)
   end
 
-  # Rows without a release of their own, per digest, kind and OTP major:
-  # `[digest, major, n]` rows; `$1`, when not NULL, the digests to count.
   @count_toolchain """
   SELECT image_digest, otp, count(*) FROM catalog_toolchain_builds
   WHERE otp_compiler_run_id IS DISTINCT FROM run_id AND run_id IS NOT NULL
@@ -366,8 +347,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   GROUP BY 1, 2
   """
 
-  # `%{digest => %{kind => %{major => n}}}` for `digests`, or, with nil,
-  # every digest's totals as `%{kind => n}`.
   defp counts_by_digest(digests) do
     rows =
       tagged(
@@ -431,8 +410,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   RETURNING t.id, t.run_id
   """
 
-  # Every row of `digest` the release fills, by kind, as written (ids, with
-  # the run each was stamped with): the rollback record.
   defp apply_digest(digest, release, batch, record) do
     major = major(release)
 
@@ -463,8 +440,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     }
   end
 
-  # Runs `step` (one transaction each) until it writes nothing more, handing
-  # each committed batch to `committed` before the next one starts.
   defp batches(step, committed, acc \\ []) do
     case Repo.transaction(step, timeout: @query_timeout) do
       {:ok, []} ->
@@ -489,8 +464,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     for [id, run] <- rows, do: [Ecto.UUID.load!(id), run]
   end
 
-  # An earlier build the release fills: of the digest and the release's
-  # major, with a run id (a JSON string) its stamp is not.
   @earlier_entry """
   e->>'image_digest' = $1 AND e->>'otp' = $3 AND jsonb_typeof(e->'run_id') = 'string'
     AND (e->>'otp_compiler_run_id') IS DISTINCT FROM (e->>'run_id')
@@ -504,13 +477,10 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
   """
 
   @doc false
-  # The statement that reads the rows whose earlier builds a batch fills
-  # (review M2: under the row lock the write needs).
+  # Reads under the row lock the write needs.
   @spec earlier_rows_sql() :: String.t()
   def earlier_rows_sql, do: @earlier_rows
 
-  # One batch: the rows (locked) whose earlier builds include one the
-  # release fills; each such entry takes it.
   defp fill_earlier(digest, release, major, batch) do
     %{rows: rows} =
       Repo.query!(@earlier_rows, [digest, batch, major], timeout: @query_timeout)
@@ -561,8 +531,8 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     end
   end
 
-  # One committed batch per line. Any line that is not one (a write a crash
-  # cut short) refuses the whole rollback, so nothing is undone on a guess.
+  # A line a crash cut short refuses the whole rollback: nothing is undone on
+  # a guess.
   defp decode_lines(text) do
     text
     |> String.split("\n", trim: true)
@@ -629,7 +599,6 @@ defmodule Portal.Precompiled.OtpCompilerBackfill do
     n
   end
 
-  # An earlier build the run stamped, while it still holds that release.
   defp unstamp(
          %{"run_id" => run, "otp_compiler_run_id" => run, "otp_compiler" => release} = e,
          n,

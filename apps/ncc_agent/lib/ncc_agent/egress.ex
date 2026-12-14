@@ -1,6 +1,6 @@
 defmodule NccAgent.Egress do
   @moduledoc """
-  The builder's egress ruleset (isolation design, section 3): chain
+  The builder's egress ruleset: chain
   `NCC-EGRESS` in the rootful daemon's `DOCKER-USER` chain, written and
   checked by `priv/egress.sh` (`NccAgent.Config` `egress_script`).
 
@@ -45,7 +45,6 @@ defmodule NccAgent.Egress do
   defp cmd(script, action) do
     case System.cmd(script, [action], stderr_to_stdout: true) do
       {output, 0} ->
-        # install output (e.g. "v6 rules skipped") is for the operator;
         # verify runs before every claim, so its output stays at debug.
         level = if action == "install", do: :info, else: :debug
         Logger.log(level, "egress #{action}: #{String.trim(output)}")

@@ -1,6 +1,6 @@
 defmodule Portal.HostNative.Selector do
   @moduledoc """
-  The packages `Portal.Workers.HostNativeSweep` builds host-native (B1): each
+  The packages `Portal.Workers.HostNativeSweep` builds host-native: each
   package whose newest run declares `rustler_precompiled` or
   `cc_precompiler` as a required dependency (`declared`, the package's own
   dependencies as its build's lock listed them), at the newest stable

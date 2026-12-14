@@ -3,11 +3,9 @@ defmodule Portal.Catalog.CoverageReport do
   The last `Portal.Catalog.Coverage.report/1`, as
   `Portal.Workers.CoverageRefresh` stored it, and when it was computed.
 
-  Computing the report asks the Hex registry about every ranked package, so
-  the admin Maintenance page shows this stored copy rather than computing it
-  on each load. One row, keyed `"latest"`, replaced by each refresh; read it
-  through `Portal.Catalog.Coverage.latest/0`, which gives the report back in
-  the shape `report/1` returns.
+  Computing the report asks the Hex registry about every ranked package, so the
+  admin page shows this stored copy. One row, keyed `"latest"`; read it through
+  `Portal.Catalog.Coverage.latest/0`.
   """
 
   use Ash.Resource,

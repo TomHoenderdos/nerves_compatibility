@@ -2,20 +2,11 @@ defmodule Portal.HexMetaBackfill do
   @moduledoc """
   Fills in hex.pm metadata for packages already in the catalog.
 
-  `Portal.Workers.Ingest` enqueues a `Portal.Workers.PackageMeta` job for every
-  package it ingests from now on, so this module exists for the packages that
-  were ingested before that hook did. Both go through the same worker; this one
-  only decides which names to send and how fast.
-
-  Staggered one per second, the same as `Portal.UpstreamBackfill` and for the
-  same reason: a catalog-wide sweep is one hex.pm request per package, and
-  hex.pm rate-limits. At ~2,500 packages the sweep takes roughly 45 minutes of
-  wall clock on the `intake` queue, during which each package is an independent
-  job that retries on its own without costing the sweep its progress.
-
-  Run by hand from a remote console to fill gaps. Download counts do go stale,
-  so `Portal.Workers.HexMetaRefresh` also calls this weekly with
-  `only_missing: false`.
+  `Portal.Workers.Ingest` enqueues `Portal.Workers.PackageMeta` for new
+  packages; this sends the existing ones through the same worker. Jobs are
+  staggered one per second because each is a hex.pm request and hex.pm
+  rate-limits. Run by hand to fill gaps; `Portal.Workers.HexMetaRefresh` calls
+  it weekly with `only_missing: false` because download counts go stale.
   """
 
   require Ash.Query

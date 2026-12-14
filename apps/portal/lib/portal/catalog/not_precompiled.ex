@@ -1,41 +1,23 @@
 defmodule Portal.Catalog.NotPrecompiled do
   @moduledoc """
-  Why packages are not precompiled: the current `skipped` toolchain builds
-  (`Portal.Catalog.ToolchainBuild`) and the `fail` ones whose host compile
-  failed (`"compile failed: ..."`, which name their compiler error), each
-  reason sorted into a root cause by `Portal.Catalog.SkipReasons`, for the
-  admin Not precompiled tab. A `fail` the worker gave for itself
-  (`"worker: ..."`) says nothing about the package and is left out.
+  Why packages are not precompiled, for the admin Not precompiled tab: current
+  `skipped` toolchain builds and `fail`s whose host compile failed
+  (`"compile failed: ..."`), each reason classified by `Portal.Catalog.SkipReasons`.
+  A `"worker: ..."` fail says nothing about the package and is left out.
 
-  ## Which builds count
+  Which builds count:
 
-    * Revoked rows are left out, and so are the rows of a config variant
-      other than `"default"` (`ToolchainBuild`, "Config variants"): a skip
-      under a `phx_prod` overlay speaks only for clients with that config,
-      the way `Portal.Catalog.toolchain_counts/0` counts default rows only.
-      Both optional-dependency `variant`s count
-      (`ToolchainBuild.optional_deps_variants/0`), and no other: a world
-      build's skip speaks only for apps of that world's shape (a
-      `closure_only` build), and a newer release's variant is not read at
-      all.
+    * Not revoked, config variant `"default"` only (as `Portal.Catalog.toolchain_counts/0`),
+      and only the `ToolchainBuild.optional_deps_variants/0` variants: other
+      variants speak only for apps of their own shape.
     * Per package and toolchain, only the newest version with a verdict
-      counts: the highest version (stable before pre-release, as
-      `Portal.Catalog.Coverage` picks) among the non-revoked rows whose
-      status is not `:error`. An `:error` is a build still being retried, not
-      a verdict, so a newer version with only errors leaves the older
-      version's skip standing. A newer version that passed hides the older
-      skip.
-    * One row per package and reason: the toolchains (and variants) that
-      skipped for the same reason collapse into one, with their toolchains
-      listed and the highest version.
+      (stable before pre-release). `:error` is a build still retrying, not a
+      verdict, so it leaves the older skip standing; a newer pass hides it.
+    * One row per package and reason, toolchains collapsed.
 
-  A package skipped for two reasons counts once in each of their classes,
-  so class counts can add up to more than the number of packages.
-
-  Two queries, then classification in Elixir (once per distinct reason),
-  memoised in `Portal.Catalog.Cache` because a LiveView mounts twice and
-  the numbers change only with ingests. The aggregations below are pure
-  functions over `rows/0`.
+  A package with two reasons counts once in each class, so class counts can
+  exceed the package count. Memoised in `Portal.Catalog.Cache`: a LiveView
+  mounts twice and the numbers change only with ingests.
   """
 
   import Ecto.Query, only: [from: 2]
@@ -109,7 +91,6 @@ defmodule Portal.Catalog.NotPrecompiled do
     |> Enum.sort_by(&{-&1.downloads, &1.package, &1.reason || ""})
   end
 
-  # `{package_id, toolchain} => newest version with a verdict`.
   defp latest_versions do
     from(b in "catalog_toolchain_builds",
       where:
@@ -219,8 +200,6 @@ defmodule Portal.Catalog.NotPrecompiled do
     end)
   end
 
-  # One row per package, the first (most downloaded) kept; `rows` is sorted
-  # by downloads already.
   defp unique_packages(rows) do
     rows
     |> Enum.uniq_by(& &1.package)

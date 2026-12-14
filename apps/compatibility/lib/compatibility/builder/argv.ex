@@ -2,34 +2,25 @@ defmodule Compatibility.Builder.Argv do
   @moduledoc """
   The `docker run` argument list for one worker build container.
 
-  A pure function of a plain map, so every host that starts a worker — the
-  portal's own builders, and remote build VMs — runs the same sandbox: the same
-  flags, mounts, environment and limits. Callers resolve their configuration,
-  paths and user into the map; this module alone decides what the container
-  gets. `test/fixtures/argv/post_isolation.exs` pins the result, and every
-  caller's tests compare against that fixture.
+  A pure function of a plain map, so every host that starts a worker (portal
+  builders and remote builders) runs the same sandbox. Callers resolve paths,
+  user and config into the map; this module alone decides what the container
+  gets. `test/fixtures/argv/post_isolation.exs` pins the result.
 
-  `:paths` are host paths. The build cache, when given, is always mounted
-  read-only: a build runs untrusted package code, and the host-side promotion
-  is the cache's only writer. The Nerves cache is mounted at `/nerves-cache`
-  as `:nerves_cache_mode` says: `:readonly` for every build, `:warm` (read-write)
-  for the warm run that is its only writer, and `:rw` (read-write, plus
-  `NCC_NERVES_CACHE_RW=1` so the worker skips its symlink farm) for the
-  one-release rollback. The Hex cache is mounted at `/hex-cache` as
-  `:hex_cache_mode` says: `:readonly` (the default) for every build, whose
-  worker seeds a per-run `HEX_HOME` from it (`NccWorker.HexCache`) and whose
-  downloads only the host promotes (`Compatibility.HexCache`), `:rw`
-  (read-write, plus `NCC_HEX_CACHE_RW=1` so the worker uses it as its
-  `HEX_HOME` again) for the one-release rollback, and `:legacy` (read-write,
-  no env) for an image without the `ncc.hex-cache=seeded` label, whose
-  worker writes `/hex-cache` itself. `hex_cache_mode/2` picks one.
+  Caches (`:paths` are host paths):
 
-  Every container runs under gVisor (`runtime_flag/0`), with no other
-  runtime to fall back to: a host without `runsc` fails every build. Every
-  container also has a memory limit (`:memory`, `memory_limit?/1`), and a
-  spec without one raises: docker-ncc's authz policy denies a container
-  without it, and under gVisor's kvm platform, which does not enforce the
-  pids limit, it is the only bound on a fork bomb.
+    * build cache: always read-only; host-side promotion is its only writer.
+    * `/nerves-cache` by `:nerves_cache_mode`: `:readonly` for builds, `:warm`
+      (rw) for the warm run, its only writer, `:rw` (rw plus
+      `NCC_NERVES_CACHE_RW=1`) for the one-release rollback.
+    * `/hex-cache` by `:hex_cache_mode` (`hex_cache_mode/2`): `:readonly` for
+      builds, `:rw` (plus `NCC_HEX_CACHE_RW=1`) for the rollback, `:legacy`
+      (rw, no env) for an image without the `ncc.hex-cache=seeded` label.
+
+  Every container runs under gVisor (`runtime_flag/0`) with no fallback, and
+  must have a memory limit, or `build/1` raises: docker-ncc's authz policy
+  denies a container without one, and under gVisor's kvm platform, which
+  ignores the pids limit, it is the only bound on a fork bomb.
   """
 
   @type paths :: %{
@@ -86,9 +77,7 @@ defmodule Compatibility.Builder.Argv do
       cpu_env(spec) ++ concurrency_env(spec) ++ [image]
   end
 
-  # A comma in a mount source is a field separator in `--mount`'s own
-  # `type=bind,source=...,target=...` syntax, so it would inject extra mount
-  # options rather than naming a path.
+  # A comma would inject extra `--mount` options.
   defp validate_paths!(paths) do
     Enum.each(paths, fn {_key, value} ->
       if is_binary(value) and String.contains?(value, ",") do
@@ -123,8 +112,6 @@ defmodule Compatibility.Builder.Argv do
     end
   end
 
-  # docker reads a leading `-` as the start of another flag rather than the
-  # image argument.
   defp validate_image!(image) do
     if String.starts_with?(image, "-") do
       raise ArgumentError,
@@ -143,18 +130,11 @@ defmodule Compatibility.Builder.Argv do
       Map.fetch!(spec, :user),
       "--cap-drop=ALL",
       "--security-opt=no-new-privileges",
-      # The image is the root filesystem and nothing may change it: a package
-      # that writes outside the mounts gets EROFS. /tmp and ~/.cache are the
-      # two places the toolchain legitimately writes, and they are bound to
-      # per-run scratch below.
+      # /tmp and ~/.cache, the toolchain's only write targets, are per-run binds.
       "--read-only",
-      # A runaway `make -j` or a fork bomb dies here rather than exhausting the
-      # host's pid table.
       "--pids-limit",
       "4096",
-      # Package code that escapes the container lands in the gVisor sentry,
-      # not on the host kernel. Under the kvm platform the pids limit above
-      # is not enforced; only `--memory` bounds a fork bomb there.
+      # An escape lands in the gVisor sentry, not the host kernel.
       @runtime_flag
     ]
   end
@@ -166,10 +146,7 @@ defmodule Compatibility.Builder.Argv do
   @spec runtime_flag() :: String.t()
   def runtime_flag, do: @runtime_flag
 
-  # Buildroot cross-compiles will use every core they are given. On a host that
-  # shares the machine with other services, an unbounded build starves them, so
-  # deployments can cap what a single build may take. An unset CPU cap means
-  # unbounded; the memory limit is never unset (`validate_memory!/1`).
+  # A CPU cap keeps a build from starving other services on a shared host.
   defp limits(spec) do
     [{:cpus, "--cpus"}, {:memory, "--memory"}]
     |> Enum.flat_map(fn {key, flag} ->
@@ -185,9 +162,7 @@ defmodule Compatibility.Builder.Argv do
       bind(Map.fetch!(paths, :work), "/work"),
       bind(Map.fetch!(paths, :out), "/out"),
       bind(Map.fetch!(paths, :files), "/files"),
-      # Per-run, disk-backed, removed with the rest of the run by the caller.
-      # Not tmpfs: that is RAM, and `mix firmware` (fwup, mksquashfs,
-      # fakeroot) puts whole rootfs images in /tmp.
+      # Not tmpfs: `mix firmware` puts whole rootfs images in /tmp.
       bind(Map.fetch!(paths, :tmp), "/tmp"),
       bind(Map.fetch!(paths, :cache), "/home/nerves/.cache"),
       nerves_cache_mount(Map.fetch!(paths, :nerves_cache), nerves_cache_mode),
@@ -197,12 +172,8 @@ defmodule Compatibility.Builder.Argv do
     ])
   end
 
-  # S4: a build that may relocate builds its package again under
-  # `/home/ncc-relocate` and under `/Users` (`Compatibility.Relocation.bases/0`),
-  # on a root that is otherwise read-only: per-run scratch dirs, removed
-  # with the run, like /tmp. The first is under `/home/` but outside the
-  # container's `HOME`, one of the roots R2 searches. No other build gets
-  # them.
+  # Writable per-run scratch for a relocating build's second and third
+  # builds (`Compatibility.Relocation.bases/0`); no other build gets them.
   defp relocate_mounts(%{second: second, third: third}) do
     bases = Compatibility.Relocation.bases()
     [bind(second, bases.second), bind(third, bases.third)]
@@ -212,34 +183,24 @@ defmodule Compatibility.Builder.Argv do
 
   defp bind(source, target), do: ["--mount", "type=bind,source=#{source},target=#{target}"]
 
-  # Read-only for a build: Nerves only checks an artifact's `.fingerprint`,
-  # so a build that could write here could swap a toolchain binary or a
-  # rootfs under every later firmware on the host. The worker resolves
-  # through a per-run symlink farm instead (`NccWorker.NervesCache`); the
-  # warm run is the cache's only writer.
+  # Read-only: Nerves only checks `.fingerprint`, so a writable cache would
+  # let a build swap a toolchain or rootfs under every later firmware.
   defp nerves_cache_mount(dir, :readonly),
     do: ["--mount", "type=bind,source=#{dir},target=/nerves-cache,readonly"]
 
   defp nerves_cache_mount(dir, mode) when mode in [:warm, :rw], do: bind(dir, "/nerves-cache")
 
-  # Only the rollback tells the worker: it then points Nerves straight at
-  # the mounted cache, as builds did before the farm.
   defp nerves_cache_env(:rw), do: ["-e", "NCC_NERVES_CACHE_RW=1"]
   defp nerves_cache_env(mode) when mode in [:readonly, :warm], do: []
 
-  # Read-only for a build: one that could write here could leave a
-  # `hex.config` naming its own mirror, or a registry cache with its own
-  # checksums, for every later build on the host to trust. The worker
-  # resolves through a per-run `HEX_HOME` seeded from it instead
-  # (`NccWorker.HexCache`), and the host promotes what a build downloaded
-  # only after checking it against Hex (`Compatibility.HexCache`).
+  # Read-only: a writable cache would let a build leave a `hex.config` or
+  # registry cache with its own mirror or checksums for later builds to trust.
   defp hex_cache_mount(dir, :readonly),
     do: ["--mount", "type=bind,source=#{dir},target=/hex-cache,readonly"]
 
   defp hex_cache_mount(dir, mode) when mode in [:rw, :legacy], do: bind(dir, "/hex-cache")
 
-  # Only the rollback tells the worker. An unlabelled image predates the
-  # variable and ignores it, so `:legacy` sends nothing.
+  # An unlabelled image ignores the variable, so `:legacy` sends nothing.
   defp hex_cache_env(:rw), do: ["-e", "NCC_HEX_CACHE_RW=1"]
   defp hex_cache_env(mode) when mode in [:readonly, :legacy], do: []
 
@@ -285,10 +246,8 @@ defmodule Compatibility.Builder.Argv do
 
   defp build_cache_mount(nil), do: []
 
-  # Read-only: a build runs untrusted package code, and one that could
-  # write here could plant beams under another dependency's key. What a
-  # build compiles goes to /out/build-cache, and the host-side promotion
-  # is the cache's only writer, moving in what it accepts after the run exits.
+  # Read-only: a writable cache would let package code plant beams under
+  # another dependency's key. Host-side promotion is the only writer.
   defp build_cache_mount(dir),
     do: ["--mount", "type=bind,source=#{dir},target=/build-cache,readonly"]
 
@@ -302,14 +261,8 @@ defmodule Compatibility.Builder.Argv do
       "HOME=/home/nerves",
       "-e",
       "HEX_HOME=/hex-cache",
-      # Nerves extracts prebuilt system tarballs with the external `tar`, and
-      # GNU tar restores ownership by default when it believes it is root.
-      # Rootless hosts pass `0:0` as :user, so it does believe that, and every
-      # chown then fails against --cap-drop=ALL: tar exits 2 and
-      # Nerves.Artifact.Cache.put/2 raises. Dropping the chown is the fix, not
-      # granting CAP_CHOWN back to a container that builds untrusted package
-      # code. Under a rootful daemon we run as our own non-root uid, where this
-      # is already tar's default, so it is a no-op there.
+      # As uid 0 GNU tar chowns, which fails under --cap-drop=ALL. Drop the
+      # chown rather than grant CAP_CHOWN to untrusted code.
       "-e",
       "TAR_OPTIONS=--no-same-owner"
     ]
@@ -322,29 +275,11 @@ defmodule Compatibility.Builder.Argv do
     end
   end
 
-  # `--cpus` is a CFS quota, not a core assignment: `nproc` inside the container
-  # still reports every core the host has. Nothing in the build reads the quota,
-  # so each container started a BEAM with one scheduler per *host* core, and BEAM
-  # schedulers busy-wait by default. Five concurrent builds on six cores left the
-  # host at 21% system time with a run queue of 20: a fifth of the machine spent
-  # spinning and being throttled instead of compiling. Tell the runtimes how much
-  # CPU they actually have.
-  #
-  # ERL_FLAGS covers the worker's own VM and any `erl` it starts; mix and elixir
-  # read ELIXIR_ERL_OPTIONS instead, and that is where the compile parallelism
-  # lives.
-  #
-  # MAKEFLAGS raises make's parallelism to the quota. elixir_make passes no -j,
-  # so without it a NIF's C code builds on one core however many the container
-  # has; duckdbex 0.6.0 (435 C++ files at -O3) took 47 min per 32-bit ARM
-  # target that way and timed out on a loaded host. It is a raise, not a cap:
-  # a user's `mix compile` runs make serially, so a Makefile that is not
-  # parallel-safe fails only here. That happened once (circuits_spi 2.1.0 on
-  # rpi4, creating obj/ while compiling into it) and was removed on 2026-10-06;
-  # the elixir-circuits Makefiles were fixed upstream (order-only directory
-  # prerequisites, released 2026-10-08 to 10-13) and it came back on
-  # 2026-10-26. A NIF failing with "No such file or directory" on an object
-  # file on one target only is that class of bug, not an incompatibility.
+  # `--cpus` is a quota: nproc still shows every host core, so the BEAM would
+  # start a busy-waiting scheduler per host core. Tell the runtimes the quota.
+  # MAKEFLAGS: elixir_make passes no -j, so big NIFs would build on one core.
+  # A Makefile that is not parallel-safe fails only here ("No such file" on
+  # one target's object file): that is a package bug, not an incompatibility.
   defp cpu_env(spec) do
     case cpu_quota(spec) do
       nil ->
@@ -353,8 +288,7 @@ defmodule Compatibility.Builder.Argv do
       quota ->
         beam_flags = "+S #{quota}:#{quota} +sbwt none +sbwtdcpu none +sbwtdio none"
 
-        # sqfstar has the same blind spot and started a thread per host core
-        # for every rootfs; the worker turns this into `-processors`.
+        # sqfstar also sizes threads by host cores; the worker passes `-processors`.
         [
           "-e",
           "ERL_FLAGS=#{beam_flags}",
@@ -368,8 +302,7 @@ defmodule Compatibility.Builder.Argv do
     end
   end
 
-  # Whole cores only, and never zero: a fractional cap still needs at least one
-  # scheduler to make progress.
+  # Whole cores, at least one.
   defp cpu_quota(spec) do
     with value when not is_nil(value) <- Map.get(spec, :cpus),
          {cpus, _rest} <- Float.parse(to_string(value)) do
@@ -379,11 +312,8 @@ defmodule Compatibility.Builder.Argv do
     end
   end
 
-  # How many targets the worker may build at once inside one container. Unset
-  # means one, the serial behaviour this started with. Worth raising only
-  # together with the CPU cap: the targets share whatever `--cpus` allows, and
-  # the gain comes from overlapping the single-threaded stretches (release
-  # assembly, squashfs, fwup), not from finding more cores.
+  # Targets built at once in one container; unset means one. The gain is
+  # overlapping single-threaded stretches (release, squashfs, fwup).
   defp concurrency_env(spec) do
     case Map.get(spec, :build_concurrency) do
       nil -> []

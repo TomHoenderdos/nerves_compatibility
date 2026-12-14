@@ -11,8 +11,7 @@ defmodule Portal.HexPackageLookup do
 
   import Ecto.Query, only: [from: 2]
 
-  # Someone is waiting on the form. One slow CDN answer must not hold their
-  # request through Req's retry schedule or `Portal.HexDeps`' 30 s default.
+  # Someone is waiting on the form: no retries, no 30 s default timeout.
   @request_opts [retry: false, receive_timeout: 5_000]
 
   @doc """

@@ -1,125 +1,51 @@
 defmodule Portal.Pins do
   @moduledoc """
-  The operator's entry point to pinned builds (lock-driven builds spec,
-  phase 1): from a project's `mix.lock`, the pin set of every package in it
-  (`Compatibility.Pins`), and a `Portal.Workers.PinnedBuild` for each whose
-  closure is not served yet.
+  The operator's entry point to pinned builds: from a project's `mix.lock`, the
+  pin set of every package in it (`Compatibility.Pins`), and a
+  `Portal.Workers.PinnedBuild` for each whose closure is not served yet. It only
+  lists unless given `dry_run: false`.
 
       Portal.Pins.from_lock("/path/to/mix.lock", toolchain: "1.20/29")
       Portal.Pins.from_lock(File.read!("mix.lock"), dry_run: false, cap: 20)
 
-  The lock is read without being evaluated (`Portal.Pins.Lock`). For each
-  Hex entry of the public repository, the package's closure is walked along
-  the lock's own edges: an edge whose target the lock holds is pinned at the
-  lock's version, required or optional, unless it is an optional edge into a
-  test or doc tool (`Compatibility.Pins.dev_only/0`), which a lock cannot
-  mark `only: :test`; a required edge whose target is absent refuses the set
-  (`member_missing`). A set is refused when a member is not a Hex release of
-  the public repository (`non_hex`: a git, path or private dependency), is
-  Nerves tooling (`tooling`), does not satisfy an edge's requirement into it
-  (`unsatisfied`, which is what an `override: true` leaves), or the set does
-  not validate. A lock's `make` manager says nothing: erlang.mk packages such
-  as cowboy list it and are pure Erlang.
+  The lock is read without being evaluated (`Portal.Pins.Lock`). Each public Hex
+  entry's closure is walked along the lock's own edges, optional ones included,
+  except optional edges into test or doc tools (`Compatibility.Pins.dev_only/0`).
+  A set is refused as `member_missing`, `non_hex` (git, path or private),
+  `tooling`, `unsatisfied` (what `override: true` leaves) or `invalid`. A `make`
+  manager says nothing: erlang.mk packages such as cowboy are pure Erlang.
 
-  A pure-BEAM set is built on the toolchain path (phase 1, target
-  `pure_elixir`). A set with a member that is a native marker
-  (`Portal.NativeClosure.markers/0`) or a `nerves*` package, as
-  `Portal.NativeClosure` reads a closure, is built on the firmware path
-  (phase 2, `Portal.Pins.FirmwareBuild`): one target, the lock's
-  `nerves_system_*` entry (`nerves_system_br` aside), at its exact release.
-  A lock with several needs `system:` naming one, or every native set is
-  skipped as `ambiguous_system`; one with none skips them as `no_system`.
-  The release must be one this release can build exactly: a system the
-  worker builds (`unsupported_system` otherwise), a Nerves 2 release, whose
-  own `nerves` requirement in the lock accepts the Nerves the worker's
-  template pins (`Compatibility.Nerves.buildable?/1`; `unbuildable_system`
-  otherwise: a Nerves 1 era system requires `nerves ~> 1.11`; a release's
-  major says nothing, trellis numbers its Nerves 2 releases 0.6.x), in the ABI table
-  with its OTP (`system_abi_unknown` otherwise; a `system_abi` run reads
-  it), and on the firmware image's OTP major (`system_otp` otherwise, phase
-  4). Each reason names the system and release.
+  A pure-BEAM set builds on the toolchain path (target `pure_elixir`). A set with
+  a native marker or a `nerves*` package builds on the firmware path
+  (`Portal.Pins.FirmwareBuild`), on the lock's one `nerves_system_*` at its exact
+  release (`system:` picks one of several). Else it is refused as `no_system`,
+  `ambiguous_system`, `unsupported_system`, `unbuildable_system` (judged by the
+  release's own `nerves` requirement, never its major), `system_abi_unknown` or
+  `system_otp` (not the firmware image's OTP major).
 
-  Then, in package order, each set is skipped when its build is already
-  `judged` (a pinned build row of the key, its target and release included,
-  that is not an `error`, at the current `builder_version` or an older one:
-  a bump freezes the older rows, so the feed never builds a set an older
-  pinned build passed, refused or skipped again at the new version; an
-  older `error` is no verdict), `served` (on the toolchain path, a toolchain build
-  of the version on the toolchain, of any builder version or variant,
-  passing, unrevoked, with exactly these `deps`, itself or as an earlier
-  build; on the firmware path, that or a passing, served system result of
-  the version for the target at the release, of a run on the firmware
-  toolchain, whose own lock or a published variant's is exactly these
-  `deps`), or `queued_dup` (a pinned build job of the key still
-  incomplete). The rest are checked against the signed registry
-  (`Portal.HexDeps`): the package's and every pin's outer checksum must be
-  the lock's, and none may be retired as `security` or `invalid`. At most
-  `cap:` (50) are queued over both paths, at priority 3: a toolchain build
-  on the toolchain queue `Portal.Toolchains.MemoryRouting` picks, a firmware
-  build on `:builds`; the rest are listed as `cap`. That is level with the
-  speculative toolchain backlog and anonymous scan requests, and Oban runs
-  one priority in `scheduled_at` order, so pinned builds run in the order
-  they were queued instead of starving below a backlog that is refilled all
-  the time (which kept the first 252 pinned jobs at 9 from ever running),
-  and never ahead of an owner's or a GitHub scan request (0 and 1).
+  In package order a set is skipped as `judged` (a non-`error` pinned row of its
+  key at the current or an older `builder_version`: a bump never rebuilds an
+  older verdict), `served` (a passing, unrevoked build with exactly these `deps`)
+  or `queued_dup`. The rest must match the signed registry (`Portal.HexDeps`):
+  every outer checksum the lock's, none retired as `security` or `invalid`. At
+  most `cap:` (50) are queued, at priority 3: level with the speculative backlog
+  so pinned builds run in queue order instead of starving, and behind owner and
+  GitHub scan requests (0, 1).
 
-  With `deterministic: true`, and only while the `deterministic_builds_enabled`
-  setting is on (`Portal.Deterministic`), a closure served or judged by a
-  build without a deterministic sibling is queued for one: a pinned build
-  of the set asks for its sibling as any build does while the setting is
-  on, and its sibling is listed with `build.erl_compiler_options`, the only
-  entries a client whose project sets `ERL_COMPILER_OPTIONS=deterministic`
-  takes. A set then counts as `served` only when the manifest
-  lists a sibling of exactly its closure on the path's toolchain, at
-  `pure_elixir` or, on the firmware path, at its target and release: the
-  manifest's own selection, so whatever keeps a sibling out of it
-  (`Portal.Deterministic.served/1`, `served_pinned/1`, a firmware sibling
-  beside a build that lost its key) keeps it out here. Its key's pinned row
-  stays `judged` unless it is a served pass of the current
-  `builder_version` (passing, neither revoked nor withdrawn) whose sibling
-  was never tried for
-  (`Portal.Catalog.PinnedBuild`'s `sibling_attempted`), that owns no
-  sibling row, revoked or not, and whose closure no listed sibling serves.
-  A closure with a revoked sibling of any owner
-  (`Portal.Precompiled.DeterministicRevocation`) is never queued for one
-  again (`sibling_revoked`). Any other set served without a sibling is
-  queued as a sibling backfill (the job's `sibling_backfill`), and the
-  key's row records the attempt in the transaction that queues it, so a
-  closure is queued for its sibling once whether its rebuild ever ingests
-  or not. The rebuild replaces the row only with a pass whose sibling held;
-  any other outcome leaves the row as it was (`Portal.Workers.PinnedBuild`).
-  A key without a row gets the rebuild's own verdict row, with the attempt,
-  and an `error` row that records one is `judged` too; any other `error`
-  row is no verdict, with or without the option. A pinned build runs no
-  optional pass (`optional_deps: "pinned"`), so the firmware sibling's
-  refusal of a target that kept or dropped optional dependencies never
-  applies to it. The report then says whether the setting held sets to
-  siblings (`deterministic`), counts the sets queued for a sibling alone
-  (`no_sibling`) and marks each queued set with it.
+  With `deterministic: true` and the `deterministic_builds_enabled` setting on, a
+  set counts as `served` only when the rendered manifest lists a sibling of
+  exactly its closure; otherwise it is queued as a sibling backfill. The attempt
+  is recorded on the key's row in the same transaction, so a closure is queued
+  for its sibling once whatever its rebuild does, and the rebuild replaces the
+  row only with a pass whose sibling held. A closure with a revoked sibling is
+  never queued again (`sibling_revoked`). Run it on the node that holds the
+  artifact store, or every served closure looks sibling-less.
 
-  Run `deterministic: true` on a node that holds the artifact store (the
-  web host): a set is served with a sibling only when the rendered manifest
-  lists it, and the manifest lists only files this node holds, so on a node
-  without them every served closure looks sibling-less and is queued once.
-  Before the first call with `dry_run: false`, every node that runs
-  `:toolchain` or `:builds` must run this release: a node before it ignores
-  `sibling_backfill` and may write a failed or skipped rebuild over the
-  served row (the attempt recorded when the job was queued still holds, so
-  the closure is not queued again).
-
-  It only lists unless given `dry_run: false`. Options: `target:` (the
-  toolchain path's, `"host"`), `toolchain:` (the toolchain path's, the first
-  configured toolchain by default), `system:` (a `nerves_system_*` the lock
-  holds), `system_release:` (the firmware path at another release of that
-  system: the lock's sets as they are, the release and its own `nerves`
-  requirement from the signed registry, `{:error, {:unknown_system_release,
-  name, release}}` for one it does not list), `cap:`, `deterministic:`
-  (`false` by default), `hex:` (a module with `releases/2`, for tests).
-
-  A call with `dry_run: false` on a lock with a Nerves system stores the
-  lock (`Portal.Pins.Locks`) with its options and its own release of the
-  system, and `Portal.Workers.PinRefeed` feeds it again with
-  `system_release:` when the system releases (stream S11).
+  Options: `target:`, `toolchain:`, `system:`, `system_release:` (the firmware
+  path at another release of the lock's system), `cap:`, `deterministic:`,
+  `hex:` (tests). A real feed of a lock with a Nerves system is stored
+  (`Portal.Pins.Locks`) so `Portal.Workers.PinRefeed` feeds it again when the
+  system releases.
   """
 
   require Ash.Query
@@ -129,13 +55,9 @@ defmodule Portal.Pins do
   alias Portal.Precompiled.ManifestEntry
 
   @default_cap 50
-  # Level with the toolchain backlog and anonymous scan requests (3),
-  # behind owner and GitHub scan requests (0, 1); see the moduledoc.
+  # Level with the toolchain backlog, behind owner and GitHub scan requests (0, 1).
   @priority 3
-  # The firmware image's toolchain, `"<Elixir minor>/<OTP major>"`: every
-  # firmware pinned build is keyed on it, and its OTP major is the one a
-  # release's must be (`Portal.Catalog.Ingestion` refuses a result built on
-  # another).
+  # A system release's OTP major must match: `Portal.Catalog.Ingestion` refuses another.
   @firmware_toolchain "1.20/29"
   @dev_only Set.dev_only()
   @incomplete ~w(available scheduled executing retryable suspended)
@@ -183,8 +105,6 @@ defmodule Portal.Pins do
         },
         firmware: firmware(system, lines),
         cap: cap,
-        # `nil` without the option, else whether the setting holds sets to
-        # their siblings.
         deterministic: deterministic && Portal.Deterministic.enabled?()
       }
 
@@ -194,9 +114,6 @@ defmodule Portal.Pins do
     end
   end
 
-  # A real feed of a lock with a Nerves system is stored
-  # (`Portal.Pins.Locks`), with the lock's own release of it, so a newer
-  # release feeds it again (`Portal.Workers.PinRefeed`).
   defp store(content, {name, version}, toolchain, deterministic) when is_binary(name) do
     Portal.Pins.Locks.store(content, %{
       system: name,
@@ -208,10 +125,8 @@ defmodule Portal.Pins do
 
   defp store(_content, _system, _toolchain, _deterministic), do: :ok
 
-  # `system_release:` (`Portal.Workers.PinRefeed`): the lock's system entry
-  # at that release, with that release's own `nerves` requirement from the
-  # signed registry; the sets and their closures are the lock's, only the
-  # firmware path's release moves. nil keeps the lock as it is.
+  # Only the system's release moves, with its own `nerves` requirement from the
+  # signed registry; the sets stay the lock's.
   defp at_release(entries, system, nil, _hex), do: {:ok, entries, system}
 
   defp at_release(_entries, {:none, _reason}, _release, _hex),
@@ -253,8 +168,6 @@ defmodule Portal.Pins do
     |> Keyword.get(:firmware_toolchain, @firmware_toolchain)
   end
 
-  # The lock's system: `{name, version}`, or `{:none, reason}` when native
-  # sets have none to build on.
   defp system(entries, nil) do
     case systems(entries) do
       [] -> {:ok, {:none, "no_system"}}
@@ -270,8 +183,7 @@ defmodule Portal.Pins do
     end
   end
 
-  # Every public `nerves_system_*` release the lock holds but the Buildroot
-  # base every system depends on.
+  # `nerves_system_br` is the Buildroot base every system depends on, not a system.
   defp systems(entries) do
     for {app, %{source: :hex, repo: "hexpm", hex: hex, version: version}} <- entries,
         String.starts_with?(app, "nerves_system_"),
@@ -279,7 +191,6 @@ defmodule Portal.Pins do
         do: {app, version}
   end
 
-  # A system entry's own `nerves` requirement, nil without one.
   defp nerves(%{deps: deps}) do
     case Enum.find(deps, &(&1.app == "nerves")) do
       %{requirement: requirement} -> requirement
@@ -287,12 +198,8 @@ defmodule Portal.Pins do
     end
   end
 
-  # The firmware path's context for the lock's system, or the reason every
-  # native set is refused (see the moduledoc). `lines` is each system's own
-  # `nerves` requirement, which says the release's Nerves line: a Nerves 2
-  # release of any major (trellis 0.6.x, x86_64 1.35.x, rpi4 2.x) accepts the
-  # worker's Nerves (`Compatibility.Nerves.buildable?/1`), a Nerves 1 era one
-  # does not.
+  # A release's major says nothing about its Nerves line (trellis 0.6.x is Nerves 2);
+  # its own `nerves` requirement does.
   defp firmware({:none, reason}, _lines), do: {:refused, reason, nil}
 
   defp firmware({name, version} = system, lines) do
@@ -338,8 +245,7 @@ defmodule Portal.Pins do
     end
   end
 
-  # A count, or the call is refused: `length(queue) < cap` holds for every
-  # integer against `nil` or a string, which would lift the bound.
+  # `length(queue) < cap` is always true against `nil` or a string, lifting the bound.
   defp cap(cap) when is_integer(cap) and cap >= 0, do: {:ok, cap}
   defp cap(cap), do: {:error, {:invalid_cap, cap}}
 
@@ -347,8 +253,7 @@ defmodule Portal.Pins do
   defp deterministic(true), do: {:ok, true}
   defp deterministic(value), do: {:error, {:invalid_deterministic, value}}
 
-  # A lock's text, or a path to one: the operator's rpc call names a file
-  # on the host it runs on.
+  # The operator's rpc call names a file on the host it runs on.
   # sobelow_skip ["Traversal.FileModule"]
   defp read(lock) do
     if String.starts_with?(String.trim_leading(lock), "%{") do
@@ -396,7 +301,6 @@ defmodule Portal.Pins do
        else: [set(app, entry, entries)]
   end
 
-  # A git, path or private-repository entry is never pinned.
   defp candidate(app, entry, _entries), do: [refused(app, entry[:version], "non_hex")]
 
   defp refused(package, version, reason),
@@ -447,8 +351,6 @@ defmodule Portal.Pins do
       "checksum" => String.downcase(entry.checksum)
     }
 
-  # The closure along the lock's edges, or the first reason it cannot be
-  # pinned.
   defp walk([], _entries, seen), do: {:ok, seen}
 
   defp walk([app | rest], entries, seen) do
@@ -533,9 +435,6 @@ defmodule Portal.Pins do
     |> put_deterministic(queued, ctx.deterministic)
   end
 
-  # Only with `deterministic: true`, so a call without it reports what it
-  # always did: whether the setting held sets to their siblings, and how
-  # many were queued for a sibling alone.
   defp put_deterministic(report, _queued, nil), do: report
 
   defp put_deterministic(report, queued, held?) do
@@ -552,8 +451,6 @@ defmodule Portal.Pins do
     %{name: name, version: version, refused: reason}
   end
 
-  # A native set takes the firmware path, or its refusal; every check
-  # after that is the path's own.
   defp verdict(%{native: true} = set, %{firmware: {:ok, path, _system}} = ctx, hex, room?),
     do: path_verdict(set, path, ctx.deterministic == true, hex, room?)
 
@@ -570,7 +467,6 @@ defmodule Portal.Pins do
     end
   end
 
-  # A set that needs a build: its job still queued, the cap, the registry.
   defp queue_verdict(set, path, need, hex, room?) do
     cond do
       queued?(set, path) -> "queued_dup"
@@ -579,9 +475,6 @@ defmodule Portal.Pins do
     end
   end
 
-  # Whether the set needs a build: `{:skip, "judged" | "served"}`, else
-  # `:unserved`, or, holding sets to their siblings, `:no_sibling` for a
-  # closure served without a listed sibling (see the moduledoc).
   defp need(set, path, false) do
     cond do
       match?(%{verdict?: true}, pinned_row(set, path)) -> {:skip, "judged"}
@@ -598,8 +491,7 @@ defmodule Portal.Pins do
     end
   end
 
-  # A closure served by a regular build: an `error` row of its key that
-  # records a sibling attempt is that backfill's own row.
+  # An `error` row that records a sibling attempt is that backfill's own row.
   defp served_sibling(set, path, row),
     do: sibling(set, path, "served", match?(%{attempted?: true}, row))
 
@@ -640,8 +532,7 @@ defmodule Portal.Pins do
     |> put_path(path)
   end
 
-  # The toolchain path names its image; the firmware path its release, and
-  # its build host its own worker image.
+  # The firmware build host uses its own worker image.
   defp put_path(args, %{path: :toolchain, image: image}), do: Map.put(args, "image", image)
 
   defp put_path(args, %{path: :firmware, system_version: version}),
@@ -663,17 +554,11 @@ defmodule Portal.Pins do
     |> then(fn {queued, conflicts} -> {Enum.reverse(queued), Enum.reverse(conflicts)} end)
   end
 
-  # A set queued only for its missing sibling is a sibling backfill: its
-  # rebuild replaces the key's row only with a pass whose sibling held
-  # (`Portal.Workers.PinnedBuild`).
   defp put_backfill(args, :no_sibling), do: Map.put(args, "sibling_backfill", true)
   defp put_backfill(args, _need), do: args
 
-  # A backfill's job and the attempt on its key's row, in one transaction:
-  # the attempt holds whether the rebuild ever ingests or not, and whatever
-  # release ingests it (`Portal.Catalog.PinnedBuild`'s upsert never lowers
-  # it). A conflict marks nothing: the key's job already queued is not this
-  # one.
+  # Job and attempt in one transaction, so the attempt holds whether the rebuild
+  # ever ingests or not. A conflict marks nothing: the queued job is not this one.
   defp insert_job(changeset, :no_sibling) do
     Portal.Repo.transaction(fn ->
       case Oban.insert(changeset) do
@@ -686,9 +571,7 @@ defmodule Portal.Pins do
 
   defp insert_job(changeset, _need), do: Oban.insert(changeset)
 
-  # Under the key's lock, as every write of a pinned row; a key without a
-  # row has nothing to mark, and its rebuild writes its verdict with the
-  # attempt.
+  # Under the key's lock, as every pinned row write. No row: the rebuild writes the attempt.
   defp mark_attempted(%Oban.Job{args: args} = job) do
     identity = Portal.Workers.PinnedBuild.identity(args)
     :ok = Portal.Catalog.Ingestion.lock_pinned_identity(identity)
@@ -711,19 +594,8 @@ defmodule Portal.Pins do
   defp queue(%{path: :firmware}, _set, _queue_for), do: :builds
   defp queue(%{path: :toolchain}, set, queue_for), do: queue_for.(set.package)
 
-  # The key's pinned build row: whether it is a verdict (anything but an
-  # `error`), a served pass whose sibling was never tried for (no attempt
-  # recorded, and no sibling row of its own, revoked or not: a row written
-  # before attempts were recorded may own one), and whether it records a
-  # sibling attempt.
-  #
-  # A row of an older builder version than `$6` is frozen by the bump
-  # (`Portal.Toolchains`): a verdict of it (pass, fail or skipped) is the
-  # key's verdict while the current version has none, so the feed never
-  # builds its set again at the current version, for a sibling neither (it
-  # is never bare). An older `error` serves nothing and is no verdict, as a
-  # current one. So the row read is the first verdict, the current
-  # version's before an older one, else the current version's error.
+  # An older builder version's verdict is frozen by the bump and still counts; an
+  # `error` is never a verdict. Read: current verdict, else older, else current error.
   @pinned_row_sql """
   SELECT pb.status <> 'error',
          pb.builder_version = $6
@@ -742,8 +614,6 @@ defmodule Portal.Pins do
   LIMIT 1
   """
 
-  # A default build of the version on the toolchain, any builder version or
-  # variant, that serves exactly this closure, itself or as an earlier build.
   @served_sql """
   SELECT 1 FROM catalog_toolchain_builds t
   JOIN catalog_packages p ON p.id = t.package_id
@@ -755,11 +625,7 @@ defmodule Portal.Pins do
   LIMIT 1
   """
 
-  # A regular firmware build of the version for the target at the release,
-  # passing and served (an unrevoked run and, for a carried result, the run
-  # that built it; built here or by an enrolled, publishing builder), of a
-  # run on the firmware toolchain, whose own lock (else its run's) or a
-  # published variant's serves exactly this closure.
+  # Served only if built here or by an enrolled, publishing builder, as the manifest does.
   @served_target_sql """
   SELECT 1 FROM catalog_system_results s
   JOIN catalog_runs r ON r.id = s.run_id
@@ -786,9 +652,6 @@ defmodule Portal.Pins do
   LIMIT 1
   """
 
-  # A revoked sibling (`Portal.Precompiled.DeterministicRevocation`) of the
-  # version built over exactly this closure, by any owner: a toolchain or
-  # pinned build's own lock, a system result's own lock or else its run's.
   @sibling_revoked_sql """
   SELECT 1 FROM catalog_deterministic_builds d
   JOIN catalog_packages p ON p.id = d.package_id
@@ -807,9 +670,6 @@ defmodule Portal.Pins do
   LIMIT 1
   """
 
-  # The key's row as `%{verdict?, bare?, attempted?}` (`bare?` a served pass
-  # whose run never tried for a sibling, `Portal.Catalog.PinnedBuild`'s
-  # `sibling_attempted`), `nil` without one.
   defp pinned_row(set, path) do
     params = [
       set.package,
@@ -844,16 +704,7 @@ defmodule Portal.Pins do
     Portal.Repo.query!(@served_target_sql, params).rows != []
   end
 
-  # Whether the manifest lists a deterministic sibling of exactly
-  # this closure (`Portal.Catalog.precompiled_manifest/1`: an entry of the
-  # version's `builds` of kind regular with `build.erl_compiler_options`,
-  # `Portal.Precompiled.ManifestEntry`): the manifest's own selection, so a
-  # sibling the setting, a revocation, a withdrawal of its build, a withheld
-  # closure or a missing file keeps out, or a firmware one beside a build
-  # that lost its key (`Portal.Deterministic`), is none here either. A
-  # toolchain build's sibling serves either path, as its build does
-  # (`@served_sql`); a firmware target's only its own target and release.
-  # The default config variant only, as `@served_sql`'s.
+  # The manifest's own selection, so whatever keeps a sibling out of it keeps it out here.
   defp sibling_listed?(set, path) do
     lock = Set.to_lock(set.pins["deps"])
 
@@ -883,8 +734,7 @@ defmodule Portal.Pins do
 
   defp at_target?(_target, _build, _path), do: false
 
-  # A revoked sibling stays withdrawn: its closure is never built again for
-  # one, on any path.
+  # A revoked sibling stays withdrawn: never rebuilt for its closure, on any path.
   defp sibling_revoked?(set) do
     params = [set.package, set.version, Set.to_lock(set.pins["deps"])]
     Portal.Repo.query!(@sibling_revoked_sql, params).rows != []
@@ -898,9 +748,6 @@ defmodule Portal.Pins do
     Portal.Repo.query!(@queued_sql, [@incomplete, key]).rows != []
   end
 
-  # The signed registry's word on the package and every pin: the lock's
-  # outer checksum, and not retired as security or invalid. `:queue` when
-  # all hold, else the first reason.
   @doc """
   The feed's registry check of a stored pinned set (`pins`, as a
   `Portal.Catalog.PinnedBuild` row holds it) of `package` `version`:

@@ -26,13 +26,11 @@ defmodule NccWorker.HexMetadata do
   """
   @spec fetch(String.t(), String.t() | nil) :: {:ok, map()} | {:error, term()}
   def fetch(package_name, version \\ nil) do
-    # First, fetch the package info to get description
     package_url = "https://hex.pm/api/packages/#{package_name}"
 
     with {:ok, %{status: 200, body: pkg_body}} <- Req.get(package_url),
          description <- get_in(pkg_body, ["meta", "description"]) || "No description",
          github_url <- extract_github_url(pkg_body),
-         # Then fetch the release info for dependencies
          {:ok, dependencies} <- fetch_dependencies(package_name, version) do
       {:ok,
        %{
@@ -52,9 +50,7 @@ defmodule NccWorker.HexMetadata do
     end
   end
 
-  # Hex packages ship a free-form `meta.links` map — keys are human labels
-  # like "GitHub" / "Source" / "Docs" / "Homepage". Pick the first URL
-  # whose host is github.com. Returns nil when none match.
+  # `meta.links` keys are free-form labels, so match on the URL's host.
   defp extract_github_url(pkg_body) do
     links = get_in(pkg_body, ["meta", "links"]) || %{}
 
@@ -70,12 +66,10 @@ defmodule NccWorker.HexMetadata do
 
   @spec fetch_dependencies(String.t(), String.t() | nil) :: {:ok, list()} | {:error, term()}
   defp fetch_dependencies(package_name, version) do
-    # Use Hex API to fetch release info for dependencies
     url =
       if version do
         "https://hex.pm/api/packages/#{package_name}/releases/#{version}"
       else
-        # Need to get the latest release version first
         "https://hex.pm/api/packages/#{package_name}"
       end
 
@@ -89,7 +83,6 @@ defmodule NccWorker.HexMetadata do
           end
 
         if release_info do
-          # Return release info so caller can parse with runtime info
           {:ok, release_info}
         else
           {:ok, nil}
@@ -143,13 +136,10 @@ defmodule NccWorker.HexMetadata do
   """
   @spec parse_dependencies(map(), list()) :: list()
   def parse_dependencies(release_info, runtime_apps \\ []) do
-    # Convert runtime_apps to strings for comparison
     runtime_app_names = Enum.map(runtime_apps, &to_string/1) |> MapSet.new()
 
     (release_info["requirements"] || %{})
     |> Enum.map(fn {name, req_info} ->
-      # The dependency is runtime if it appears in the runtime_apps list
-      # Use the "app" field from Hex if available, otherwise use the dependency name
       app_name = req_info["app"] || name
       is_runtime = MapSet.member?(runtime_app_names, app_name)
 
@@ -165,9 +155,8 @@ defmodule NccWorker.HexMetadata do
   end
 
   defp latest_stable_release(body) do
-    # Get latest stable release from releases array
     releases = body["releases"] || []
-    # Find the latest non-alpha/beta/rc release
+
     Enum.find(releases, List.first(releases), fn rel ->
       version = rel["version"]
       !String.contains?(version, ["-alpha", "-beta", "-rc"])

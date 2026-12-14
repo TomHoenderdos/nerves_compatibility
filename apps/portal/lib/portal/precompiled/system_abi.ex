@@ -44,7 +44,6 @@ defmodule Portal.Precompiled.SystemAbi do
     negative_cache: true
   ]
 
-  # Results that are published: not withdrawn, from a run not revoked.
   @published """
   FROM catalog_system_results s
   JOIN catalog_runs r ON r.id = s.run_id
@@ -118,7 +117,6 @@ defmodule Portal.Precompiled.SystemAbi do
     :ok
   end
 
-  # The versions each system has a row for, as stored.
   defp known_versions do
     Row
     |> Ash.Query.select([:system_pkg, :version])
@@ -161,7 +159,6 @@ defmodule Portal.Precompiled.SystemAbi do
     )
   end
 
-  # A release version, or nil for a pre-release or anything that is not one.
   defp release_version(version) when is_binary(version) do
     case Version.parse(version) do
       {:ok, %Version{pre: []} = parsed} -> parsed

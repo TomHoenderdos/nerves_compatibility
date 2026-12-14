@@ -378,7 +378,6 @@ defmodule BeamScanner.Analyzer do
   defp classify_from_module(mod) when is_atom(mod) do
     mod_str = Atom.to_string(mod)
 
-    # Treat non-Elixir modules without compiler metadata as Erlang by default.
     if String.starts_with?(mod_str, "Elixir."), do: :elixir, else: :erlang
   end
 

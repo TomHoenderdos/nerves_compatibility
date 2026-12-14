@@ -1,53 +1,22 @@
 defmodule Portal.Catalog.Cache do
   @moduledoc """
-  Short-lived memo for the catalog's derived aggregates.
+  Short-lived memo for the catalog's derived aggregates (dashboard, stats,
+  failure clusters). Each is a query over every package, and a LiveView mounts
+  twice per page view, so recomputing per mount buys nothing: the numbers only
+  change when a build lands.
 
-  The dashboard, stats and failure-cluster pages are all built from the same
-  three tables -- every package, its latest run, and every system result
-  belonging to those runs. They were first folded in Elixir: on 2026-09-11
-  that was 2,506 packages, 2,575 runs and 9,463 system results, and
-  `Portal.Catalog.dashboard/2` measured 655ms warm / 1850ms cold on
-  production. Postgres aggregates them now, which on a seeded catalog nine
-  times that size takes ~170ms for the dashboard -- still a query over every
-  package per computation.
+  A TTL rather than invalidation on ingest: ingest runs on build hosts with no
+  distribution to the web host, so a broadcast would never arrive. Bounded
+  staleness is fine for build results.
 
-  A LiveView mounts twice: once to render the static HTML and again when the
-  socket connects. Both mounts run `mount/3`, so every visitor paid that cost
-  twice -- and the second one is exactly when Phoenix's `topbar` progress bar is
-  on screen, which is the slow "loading bar" users see on first load.
+  * A fresh entry is read straight from ETS, with no GenServer call.
+  * A stale entry is served at once and refreshed in the background.
+  * Concurrent callers for one key share one computation: each holds a
+    database connection, so a stampede turns a slow page into an outage.
+  * `ttl_ms: 0` (the test environment) calls straight through.
 
-  These aggregates are counts and rankings over completed builds. Builds arrive
-  from scan requests, not on a schedule, and the queues are usually idle, so the
-  numbers are unchanged between the two mounts of a single page view and almost
-  always unchanged between page views. Recomputing them per mount buys nothing.
-
-  ## Why a TTL rather than invalidation on ingest
-
-  Ingestion happens on the build host; the dashboard is served from the web
-  host. They are separate releases with no distribution between them
-  (`Node.list()` is empty on both), so a PubSub broadcast from the ingesting
-  node would never reach the node holding the stale entry. A TTL needs no
-  coordination and is therefore correct on every node independently. The cost
-  is bounded staleness, which for a build-results dashboard is not a cost.
-
-  ## Behaviour
-
-  * A fresh entry is served straight from ETS -- no GenServer call, so readers
-    never contend with each other.
-  * A stale entry is served immediately and a refresh runs in the background.
-    Only the very first caller after a restart ever waits for a computation.
-  * Concurrent callers for the same key share one computation. This is the part
-    that matters under load: each computation holds a database connection
-    while Postgres reads every package's latest results, so a stampede of them
-    is how a slow page becomes an outage.
-  * `ttl_ms: 0` disables the cache completely and calls straight through. The
-    test environment uses it, so tests observe their own writes and no state
-    leaks between them through a shared ETS table.
-
-  A computation that raises is not cached. The exception is re-raised in each
-  waiting caller with its original stacktrace, leaving this process alive --
-  a failing query must not take down the table and turn a slow page into a
-  broken one.
+  A computation that raises is not cached; it is re-raised in each waiting
+  caller and this process stays alive.
   """
 
   use GenServer
@@ -56,9 +25,8 @@ defmodule Portal.Catalog.Cache do
 
   @table __MODULE__
 
-  # Long enough that a burst of visitors shares one computation, short enough
-  # that a newly ingested build shows up while someone is still looking at the
-  # page that made them curious.
+  # Long enough for a burst of visitors to share one computation, short enough
+  # that a new build shows up soon.
   @default_ttl_ms :timer.seconds(60)
 
   @doc """
@@ -82,17 +50,13 @@ defmodule Portal.Catalog.Cache do
             value
 
           {:stale, value} ->
-            # `GenServer.cast/2` swallows a send to an unregistered name, so this
-            # stays safe even if the cache is on its way down.
             GenServer.cast(__MODULE__, {:refresh, key, fun, ttl})
             value
 
           :miss ->
             unwrap(call_refresh(key, fun, ttl))
 
-          # The table exists only once this process has started. Anything
-          # reaching the catalog before then -- a release `eval` task, which
-          # starts the repo but no applications -- computes rather than crashes.
+          # A release `eval` starts the repo but not this process: compute, don't crash.
           :no_table ->
             fun.()
         end
@@ -102,9 +66,8 @@ defmodule Portal.Catalog.Cache do
   defp call_refresh(key, fun, ttl) do
     GenServer.call(__MODULE__, {:fetch, key, fun, ttl}, :infinity)
   catch
-    # Racing a shutdown. The scope here is deliberately just the call: catching
-    # around `fun.()` as well would swallow a `:noproc` raised *by* the
-    # computation and silently run it a second time.
+    # Racing a shutdown. Catch around the call only, or a `:noproc` raised by
+    # the computation would run it twice.
     :exit, {:noproc, _} -> {:ok, fun.()}
     :exit, {:normal, _} -> {:ok, fun.()}
   end
@@ -122,8 +85,7 @@ defmodule Portal.Catalog.Cache do
 
   @impl true
   def handle_call({:fetch, key, fun, ttl}, from, state) do
-    # Re-check under the server: between this caller's miss and its call, another
-    # caller may already have stored a value or started computing one.
+    # Another caller may have stored a value since this caller's miss.
     case lookup(key) do
       {:fresh, value} -> {:reply, {:ok, value}, state}
       _ -> {:noreply, start_or_join(state, key, fun, ttl, from)}
@@ -141,8 +103,6 @@ defmodule Portal.Catalog.Cache do
     {:noreply, start_or_join(state, key, fun, ttl, nil)}
   end
 
-  # A computation finished. Store it if it succeeded, and hand the outcome to
-  # everyone who blocked on it.
   @impl true
   def handle_info({:result, pid, outcome}, state) do
     case pop_inflight(state, pid) do
@@ -166,9 +126,7 @@ defmodule Portal.Catalog.Cache do
     end
   end
 
-  # The computation died without reporting -- killed, or an exit that `try`
-  # cannot catch. Waiters must not hang, so fail them explicitly; any stale
-  # entry stays put and the next reader triggers a fresh attempt.
+  # Killed without reporting: fail the waiters so they do not hang.
   @impl true
   def handle_info({:DOWN, _mon, :process, pid, reason}, state) do
     case pop_inflight(state, pid) do
@@ -185,8 +143,6 @@ defmodule Portal.Catalog.Cache do
   @impl true
   def handle_info(_msg, state), do: {:noreply, state}
 
-  # One computation per key. A second caller for a key already being computed
-  # joins the existing waiter list instead of starting a duplicate.
   defp start_or_join(state, key, fun, ttl, from) do
     case Enum.find(state.inflight, fn {_pid, {k, _ttl, _waiters, _mon}} -> k == key end) do
       {pid, {^key, ttl0, waiters, mon}} ->
@@ -195,10 +151,8 @@ defmodule Portal.Catalog.Cache do
       nil ->
         parent = self()
 
-        # `spawn_monitor`, not `Task.async`: a Task is *linked*, so a
-        # computation killed from outside would take this process -- and the
-        # whole table -- down with it. Monitored and unlinked, the same kill
-        # arrives as a `:DOWN` this process handles.
+        # Not `Task.async`: a linked task killed from outside would take the
+        # table down with it.
         {pid, mon} =
           spawn_monitor(fn ->
             outcome =
@@ -237,9 +191,7 @@ defmodule Portal.Catalog.Cache do
         :miss
     end
   rescue
-    # No such table -- the cache has not started. Narrower than a catch around
-    # the whole fetch, which would also swallow an ArgumentError raised by the
-    # cached computation and re-run it.
+    # Rescued here, not around the fetch, so a computation's ArgumentError is not re-run.
     ArgumentError -> :no_table
   end
 

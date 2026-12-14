@@ -1,39 +1,27 @@
 defmodule NccWorker.Portability.DifferentialBeams do
   @moduledoc """
-  The comparison of a differential build (`NccWorker.Portability.Differential`):
-  whether the app a package's first build wrote is the app a variant build
-  wrote, the variant having compiled the same closure with a host value
-  changed and at a build root of its own.
+  Compares the app a package's first build wrote with the app a variant
+  build wrote (`NccWorker.Portability.Differential`). The variant compiles
+  the same closure with one host value changed, at its own build root.
 
-  The standard is the zero-false-hit check's (`:beam_lib.strip/1` and the
-  residue a build root leaves), stricter where a running program can see
-  the difference:
+  The rules are stricter than `:beam_lib.strip/1` where a running program
+  can see the difference:
 
-    * the same `ebin` file names, every file that is not a beam the same
-      bytes, and the same `priv` tree: the same relative paths, types,
-      permission bits and bytes, a link the same target;
-    * every beam the same chunk ids, and every chunk the same bytes but for
-      `CInf`, `Dbgi` and `ExCk`: compile metadata, debug info and the type
-      checker's signatures, which `strip/1` drops too and whose order a
-      compile's own async streams shuffle (a spec union, the definitions'
-      order). `Docs` and `Attr` are compared, which `strip/1` does not:
-      `Code.fetch_docs/1` and `module_info(:attributes)` read them at
-      runtime;
-    * `LitT` (and a compressed `Docs`) inflated first, under a bound;
-      `FunT` may differ in each fun's `old_uniq` alone and `Attr` in the
-      `vsn` md5 alone, both derived from the module's md5, which a build
-      root in the literals changes.
+    * the same `ebin` names, non-beam files byte-equal, and the same `priv`
+      tree (paths, types, permission bits, bytes, link targets);
+    * every beam the same chunk ids and bytes, except `CInf`, `Dbgi` and
+      `ExCk`, whose order a compile's async streams shuffle. `Docs` and
+      `Attr` are compared: they are read at runtime;
+    * `LitT` and a compressed `Docs` are inflated first. `FunT` may differ
+      only in `old_uniq` and `Attr` only in the `vsn` md5: both come from
+      the module md5, which a build root in the literals changes.
 
-  `roots` is `{first, variant}`, the two build roots. When they have the
-  same byte length every occurrence of the variant's in the variant's bytes
-  is read as the first's (every length field stays right), so a build root
-  in a literal or a line table is no difference; R2 judges those already
-  (`NccWorker.Portability.BuildRoot`). Otherwise nothing is substituted and
-  the bytes must be the same.
+  `roots` is `{first, variant}`. When both roots have the same byte length,
+  the variant's root is read as the first's, so a build root in a literal
+  is no difference (spec R2, `NccWorker.Portability.BuildRoot`, judges it).
 
-  The beams are untrusted (package code wrote them): no `:beam_lib`, no
-  atom is created and every inflation is bounded. Never raises: a file
-  that cannot be read is `{:error, why}`, never a match.
+  The beams are untrusted: no `:beam_lib`, no new atoms, every inflation
+  bounded. Never raises; an unreadable file is `{:error, why}`.
   """
 
   alias NccWorker.Portability.{Context, Etf}
@@ -151,8 +139,7 @@ defmodule NccWorker.Portability.DifferentialBeams do
 
   defp same_chunk?(_id, a, b, sub), do: substitute(b, sub) == a
 
-  # Two chunks that inflated (each under its declared size) to the same
-  # bytes; one that does not inflate is never the same.
+  # A chunk that does not inflate is never the same.
   defp same_inflated({:ok, x}, {:ok, y}, sub), do: substitute(y, sub) == x
   defp same_inflated(_a, _b, _sub), do: false
 
@@ -168,15 +155,12 @@ defmodule NccWorker.Portability.DifferentialBeams do
   defp term_bytes(<<131, 80, size::32, compressed::binary>>), do: Etf.inflate(compressed, size)
   defp term_bytes(bytes), do: {:ok, bytes}
 
-  # The fun table without each entry's last word, `old_uniq`: the same funs
-  # at the same labels, indices and free-variable counts.
+  # Drops each entry's last word, `old_uniq`.
   defp funs_but_uniq(<<count::32, table::binary>>) when byte_size(table) == count * 24,
     do: {:ok, for(<<keep::binary-size(20), _uniq::32 <- table>>, do: keep)}
 
   defp funs_but_uniq(_bytes), do: :error
 
-  # The `vsn` md5 zeroed wherever `{vsn, [Integer]}` is encoded, whatever
-  # the atom's encoding.
   defp without_vsn(bytes) do
     Enum.reduce(@vsn_atoms, bytes, fn atom, acc -> zero_vsn(acc, <<104, 2>> <> atom <> @one) end)
   end
@@ -195,9 +179,7 @@ defmodule NccWorker.Portability.DifferentialBeams do
   defp zero_int(<<97, _, 106, rest::binary>>), do: <<97, 0, 106>> <> rest
   defp zero_int(rest), do: rest
 
-  # The beam's chunks as `[{id, bytes}]`, from an uncompressed (or gzipped,
-  # inflated under the cap) `FOR1 ... BEAM` file whose chunks fill it
-  # exactly, each id once.
+  # Chunks must fill the file exactly, each id once.
   defp chunks(<<31, 139, _::binary>> = gz) do
     case Etf.gunzip(gz, @max_file_bytes) do
       {:ok, beam} -> chunks(beam)
@@ -231,7 +213,6 @@ defmodule NccWorker.Portability.DifferentialBeams do
 
   defp read_chunks(_bytes, _acc), do: :error
 
-  # A dir's entry names, sorted; a missing dir is an error.
   # sobelow_skip ["Traversal.FileModule"]
   defp list(dir) do
     case File.ls(dir) do
@@ -241,7 +222,7 @@ defmodule NccWorker.Portability.DifferentialBeams do
     end
   end
 
-  # A regular file's bytes, under the cap, read without following a link.
+  # Never follows a link.
   # sobelow_skip ["Traversal.FileModule"]
   defp read(path) do
     case File.lstat(path) do
@@ -262,9 +243,6 @@ defmodule NccWorker.Portability.DifferentialBeams do
     end
   end
 
-  # The two `priv` entries at `rel`: both missing, the same link target,
-  # the same regular file (permission bits and bytes), or two directories
-  # whose entries compare the same.
   # sobelow_skip ["Traversal.FileModule"]
   defp compare_tree(a, b, rel, sub) do
     case {File.lstat(a), File.lstat(b)} do
@@ -294,9 +272,8 @@ defmodule NccWorker.Portability.DifferentialBeams do
     end
   end
 
-  # A link names the same target when both resolve, from their own dirs, to
-  # the same path: Mix links a build's `priv` to the dependency's sources by
-  # a relative path, whose `..` count follows the build root's depth.
+  # Compare resolved targets: Mix links `priv` by a relative path whose `..`
+  # count follows the build root's depth.
   # sobelow_skip ["Traversal.FileModule"]
   defp same_link(a, b, rel, sub) do
     case {File.read_link(a), File.read_link(b)} do
@@ -310,8 +287,7 @@ defmodule NccWorker.Portability.DifferentialBeams do
     end
   end
 
-  # The target's real path when it resolves (a link above it, macOS's `/var`
-  # for `/private/var`, names the same dir), else the expanded text.
+  # Real path, so macOS `/var` and `/private/var` compare equal.
   defp target(link, target) do
     path = Path.expand(target, Path.dirname(link))
     Context.realpath(path) || path

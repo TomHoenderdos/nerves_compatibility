@@ -9,49 +9,27 @@ defmodule PortalWeb.Plugs.RateLimit do
   ## Options
 
     * `:bucket` -- whose `{hits, window_ms}` applies, read from
-      `Portal.RateLimiter.limit/1` on every request so config can change it
-      (required)
-    * `:by` -- `:ip` (default) counts per client; `:global` counts every
-      client together, for a budget that is ours rather than theirs
+      `Portal.RateLimiter.limit/1` on every request (required)
+    * `:by` -- `:ip` (default) per client; `:global` for a budget that is ours
     * `:json` -- extra fields for a JSON 429 body, next to `error`
     * `:html` -- `{module, function}` called as `function(conn, message)` to
-      render an HTML 429, so a form can come back with a flash rather than a
-      bare text page. The conn already carries the status and `retry-after`.
-      Without it, HTML requests get `text/plain`
-    * `:peek` -- `true` checks the budget without spending it
-      (`Portal.RateLimiter.peek/5`), for a budget the action spends itself
-      with `spend/2` once a request has succeeded
-    * `:limit`, `:window_ms`, `:enabled`, `:clock` -- override the config
-      and the clock; for tests
+      render an HTML 429 (e.g. a form with a flash); otherwise `text/plain`
+    * `:peek` -- `true` checks without spending (`Portal.RateLimiter.peek/5`),
+      for an action that calls `spend/2` itself once it succeeded
+    * `:limit`, `:window_ms`, `:enabled`, `:clock` -- overrides for tests
 
   ## Client address
 
-  Production sits behind a reverse proxy on the same host, so the TCP peer,
-  `conn.remote_ip`, is the proxy's loopback address for every request. A
-  limit keyed on it would be one budget for the whole world. So when, and
-  only when, the peer is loopback, the client is the *last* entry of
-  `X-Forwarded-For`: Apache's `mod_proxy` appends the address it accepted the
-  connection from, so that entry is the proxy's own observation, while every
-  entry before it is whatever the client chose to send. A peer that is not
-  loopback is the client itself and its `X-Forwarded-For` is ignored.
+  Production sits behind a reverse proxy on the same host, so the TCP peer is
+  loopback for every request. Only when the peer is loopback, the client is
+  the *last* `X-Forwarded-For` entry: `mod_proxy` appends that one itself, and
+  every earlier entry is client-chosen. A non-loopback peer is the client and
+  its header is ignored. `::ffff:a.b.c.d` reads as IPv4 on both. Any local
+  process can forge the header; on a single-tenant host that is acceptable.
 
-  An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is read as the IPv4 address
-  it carries, on the peer and on the forwarded entry alike: with the listener
-  bound to `::`, a proxy connecting to `127.0.0.1` arrives as
-  `::ffff:127.0.0.1`.
-
-  Any process on the host that can reach the listener on loopback can set
-  `X-Forwarded-For` to whatever it likes. On a single-tenant host that is
-  only ourselves, which is acceptable.
-
-  ## Keys
-
-  An IPv4 client is counted by its address, an IPv6 client by its /64: one
-  subscriber usually holds a whole /64, and counting each of its 2^64
-  addresses apart would make the limit meaningless.
-
-  `conn.remote_ip` itself is left alone: nothing else in the portal reads it
-  and the builder endpoint's limits want the real TCP peer.
+  IPv4 clients count by address, IPv6 clients by /64 (one subscriber holds a
+  whole /64). `conn.remote_ip` is left alone: the builder endpoint's limits
+  want the real TCP peer.
   """
 
   @behaviour Plug

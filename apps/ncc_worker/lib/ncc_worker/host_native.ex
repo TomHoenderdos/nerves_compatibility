@@ -1,47 +1,33 @@
 defmodule NccWorker.HostNative do
   @moduledoc """
-  A host-native run's verdict (`mode: "host_native"`, `NccWorker.RunScope`,
-  design addendum for #85): a NIF package built on a toolchain image for
-  this builder's own glibc Linux triple (`Compatibility.HostTriple`), whose
-  beams and priv native files a client on the same triple may install when
-  it opted in. The run itself is `NccWorker.Worker`'s (a plain project, the
-  package, the traced host compile with `target: "host", host_native: true`,
-  `NccWorker.Portability`); this module judges what it built and describes
-  it as `host_native_build`.
+  A host-native run's verdict (`mode: "host_native"`): a NIF package built on a
+  toolchain image for this builder's glibc Linux triple (`Compatibility.HostTriple`),
+  whose beams and priv native files an opted-in client on the same triple may install.
+  `NccWorker.Worker` runs the traced host compile; this module judges the result and
+  describes it as `host_native_build`.
 
-  A build passes only when the trace passed and all of these hold, the
-  first failure being the reason:
+  A build passes only when the trace passed and all of these hold (the first failure
+  is the reason):
 
     * the package's beams: at least one, scanned whole, Elixir or Erlang;
-    * its priv, walked as `NccWorker.StaticPriv.read/3` walks it (one link
-      to its own source priv, regular files with one link, at most 500
-      files and 128 MiB): every file that is not ELF is static data its
-      verified Hex tarball carries (`Compatibility.StaticPriv`), and every
-      ELF file is a 64-bit `ET_DYN` object of the triple's machine
-      (`Compatibility.Elf`), at most 64 MiB, and no file it publishes
-      outside priv is ELF;
-    * that tarball ships checksum files (a downloader: rustler_precompiled,
-      elixir_make's precompilers), and every ELF file is a member of an
-      archive in the run's own cache dirs whose bytes have the sum a
-      checksum file lists for its name (`Compatibility.NifOrigin`); those
-      archives are archived too, and `origins` names them. A package with
-      no checksum file compiled its native files in this run, and those are
-      refused (`Compatibility.NifOrigin.compiled_refusal/1`): nothing checks
-      the CPU features its build flags assumed of the builder.
+    * its priv, walked as `NccWorker.StaticPriv.read/3` walks it (at most 500 files and
+      128 MiB): every non-ELF file is static data of its verified Hex tarball
+      (`Compatibility.StaticPriv`), every ELF file is a 64-bit `ET_DYN` object of the
+      triple's machine, at most 64 MiB, and nothing it publishes outside priv is ELF;
+    * the tarball ships checksum files (a downloader such as rustler_precompiled), and
+      every ELF file is a member of a cached archive whose sum a checksum file lists
+      (`Compatibility.NifOrigin`). A package without checksum files compiled its
+      native code in this run and is refused: nothing checks the CPU features its
+      build flags assumed of the builder.
 
-  B1 (exact-origin builds): a pass also names the one archive its native
-  files came from as `selection` (`Compatibility.NifSelection`: the archive,
-  its sum, what its name says the downloader picked, and the one `https`
-  URL the trace saw it fetched from), records the VM's
-  `system_architecture`, and its compile inputs hold the downloader's
-  reads of `system_architecture` and `nif_version` as `system_info` items
-  with exactly this VM's values (`NifSelection.check/1`). A build without
-  that record is refused ("no exact origin: ..."): a client takes host-native
-  builds by default only by it.
+  Exact origin: a pass also names the one archive its native files came from as
+  `selection` (`Compatibility.NifSelection`: archive, sum, and the one `https` URL the
+  trace saw), and its compile inputs hold the downloader's `system_architecture` and
+  `nif_version` reads with this VM's values (`NifSelection.check/1`). Without that
+  record it is refused: clients take host-native builds by default only by it.
 
-  The beams and the native files ship as one build, so the pair is
-  consistent by construction. `native_files` records each ELF file's facts
-  for the record; the portal recomputes them from the archived blobs.
+  Beams and native files ship as one build, so the pair is consistent by construction.
+  The portal recomputes `native_files` from the archived blobs.
   """
 
   alias Compatibility.{Elf, HostTriple, NifOrigin, NifSelection}
@@ -54,7 +40,6 @@ defmodule NccWorker.HostNative do
   @max_priv_files 500
   @max_priv_bytes 128 * 1024 * 1024
   @max_elf 64 * 1024 * 1024
-  # The cache walk for downloaded archives: how deep and how many entries.
   @max_cache_depth 6
   @max_cache_entries 20_000
   @unverifiable "ships native files whose checksum file could not be read"
@@ -187,8 +172,7 @@ defmodule NccWorker.HostNative do
         package_checksum: DepsLock.package_checksum(project_dir, package),
         declared: DepsLock.declared(project_dir, package),
         portability_rule: 2,
-        # The trace a host-native build is judged on is a target trace
-        # (`target: "host"`), which never sets the native side apart.
+        # A host-native trace is a target trace, which never sets the native side apart.
         judge_revision: Portability.judge_revision(Keyword.put(opts, :target, "host")),
         manager: verdict[:manager],
         compile_observations: with_host_time(verdict[:observations], host_result)
@@ -244,10 +228,7 @@ defmodule NccWorker.HostNative do
     end
   end
 
-  # B1: the one archive the origins name and the URL the trace saw it
-  # fetched from, checked with the build's own facts and the trace's
-  # system_info inputs (`NifSelection.check/1`). Only a passing trace has
-  # inputs to check; a refused one keeps its own reason.
+  # Only a passing trace has inputs to check; a refused one keeps its own reason.
   defp exact(build, origins, %{status: :pass} = verdict) do
     urls = get_in(verdict, [:observations, "selection_urls"]) || []
 
@@ -271,8 +252,7 @@ defmodule NccWorker.HostNative do
   defp rule_of({:ok, _passed}), do: :ok
   defp rule_of({:skip, _reason} = skip), do: skip
 
-  # A pass names the config and env reads its files depend on; one that
-  # does not could have dropped them and never publishes.
+  # A pass without config and env reads could have dropped them, so it never publishes.
   defp require_inputs(%{status: :pass, compile_env: env, compile_inputs: inputs} = verdict)
        when is_list(env) and is_list(inputs),
        do: verdict
@@ -319,8 +299,6 @@ defmodule NccWorker.HostNative do
     )
   end
 
-  # The raw `BeamScanner` result; a missing or unreadable build reads as no
-  # beams.
   defp scan(app_dir) do
     if File.dir?(app_dir), do: BeamScanner.analyze(app_dir), else: %{beam_count: 0}
   rescue
@@ -338,8 +316,7 @@ defmodule NccWorker.HostNative do
   defp beam_rules(%{beam_count: 0}), do: {:skip, "no compiled beams"}
   defp beam_rules(_scan), do: {:skip, "beam scan incomplete"}
 
-  # The package's own Hex tarball, used only while it is still the one the
-  # lock names: its checksum files and static priv data are judged from it.
+  # Used only while it is still the tarball the lock names.
   defp tarball(project_dir, package, home) do
     with {:ok, release} <- DepsLock.package_release(project_dir, package),
          home when is_binary(home) and home != "" <- home || System.get_env("HEX_HOME"),
@@ -366,9 +343,8 @@ defmodule NccWorker.HostNative do
     end
   end
 
-  # Every native file the build publishes is judged in priv: an ELF file
-  # under any other key (a Makefile writing into ebin, which a beam can
-  # `load_nif` from) would escape the ELF rules and the origin check.
+  # An ELF file elsewhere (e.g. ebin, which `load_nif` can use) would escape the ELF
+  # rules and the origin check.
   defp outside_priv(app_dir, manifest) do
     manifest
     |> Enum.reject(fn {key, _entries} -> key == "priv" end)
@@ -444,8 +420,8 @@ defmodule NccWorker.HostNative do
     }
   end
 
-  # The scan's manifest, which `NccWorker.FileArchiver` archives from, must
-  # list exactly the priv files judged here, byte for byte.
+  # `NccWorker.FileArchiver` archives from this manifest, so it must list exactly the
+  # priv files judged here.
   defp manifest(scan, files) do
     manifest = BeamScan.normalize(scan)["footprint"]["file_manifest"]
     listed = for e <- manifest["priv"] || [], into: MapSet.new(), do: {e["path"], e["sha256"]}
@@ -458,9 +434,6 @@ defmodule NccWorker.HostNative do
 
   defp sha256(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
 
-  # A downloader's native files must each come from an archive its checksum
-  # files pin (`Compatibility.NifOrigin`); a package with none compiled them
-  # in the run, which is refused (`NifOrigin.compiled_refusal/1`).
   defp origins([first | _] = natives, tarball, opts) do
     case NifOrigin.checksum_files(tarball) do
       {:ok, checksums} when map_size(checksums) == 0 ->
@@ -514,8 +487,6 @@ defmodule NccWorker.HostNative do
     |> Enum.uniq()
   end
 
-  # `{name, path, bytes}` of the first file in `dirs` for each archive name
-  # a checksum file lists, whose bytes have a listed sum for that name.
   defp archives(checksums, dirs) do
     sums =
       Enum.reduce(checksums, %{}, fn {_file, entries}, acc ->

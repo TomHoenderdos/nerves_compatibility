@@ -1,28 +1,20 @@
 defmodule NccWorker.Portability.PrivRoots do
   @moduledoc """
-  Spec R2 for the package's own build `priv` (judge revision 21): the files
-  the package's own compile wrote there (`NccWorker.Portability.PrivRepro`)
-  must not hold any of the roots R2 searches beams for
-  (`NccWorker.Portability.Context.roots/1`: the project dir, so every
-  closure source path and the build path under it, the OTP root, the
-  Elixir install, `HOME`, `MIX_HOME` and `HEX_HOME`).
+  Spec R2 for the package's own build `priv`: the files its own compile
+  wrote there (`NccWorker.Portability.PrivRepro`) must not hold any root R2
+  searches beams for (`NccWorker.Portability.Context.roots/1`).
 
-  The second build varies the build path and the time, nothing else: it
-  compiles the same `deps/` with the same OTP, Elixir and homes, so a file
-  that holds the source path of the module being compiled (`env.file` in a
-  `__before_compile__/1` hook, which is in no beam and no read) or the OTP
-  install is the same in both builds, and no user's own compile writes it.
-  Such a file refuses as `"bakes the build path: priv/<path>"`.
+  The second build varies only the build path and the time, so a file that
+  holds a source path (`env.file` in a `__before_compile__/1` hook, in no
+  beam and no read) or the OTP install is the same in both builds, yet no
+  user's compile writes it. Such a file refuses as
+  `"bakes the build path: priv/<path>"`.
 
-  Every regular file under `priv` is searched as it is, and a file that
-  starts with the gzip magic (an `:erl_tar` `:compressed` archive, a
-  `:zlib.gzip/1` file) is searched inflated as well, every member, at most
-  64 MiB out. A file that starts so but does not inflate, a link or any
-  other file type, more than 2,000 entries or 64 MiB of files is an error,
-  which the judge makes could-not-judge. Not searched: a root split across
-  parts, or packed in any other compression, or in a gzip inside one
-  (R2's own limits for beams are alike: a root split across terms is not
-  found). Never raises.
+  Every regular file is searched as is, and a gzip file inflated as well
+  (every member, at most 64 MiB out). A gzip that does not inflate, a link
+  or other file type, over 2,000 entries or 64 MiB is an error (the judge
+  makes it could-not-judge). A root split across parts or in another
+  compression is not found, as with R2 for beams. Never raises.
   """
 
   @max_entries 2_000
@@ -71,8 +63,6 @@ defmodule NccWorker.Portability.PrivRoots do
 
   defp holds?(bytes, pattern), do: :binary.match(bytes, pattern) != :nomatch
 
-  # Every gzip member (`reset` at each member's end), at most @max_inflated
-  # bytes out.
   defp gunzip(bytes) do
     z = :zlib.open()
 
@@ -101,8 +91,6 @@ defmodule NccWorker.Portability.PrivRoots do
 
   defp inflate_loop(_z, _other, _acc, _size), do: {:error, "does not inflate"}
 
-  # `[{rel, bytes}]`, sorted, of every regular file under `dir`, read with
-  # `lstat`. Bounded in entries and bytes.
   # sobelow_skip ["Traversal.FileModule"]
   defp files(dir) do
     case File.lstat(dir) do
@@ -162,8 +150,7 @@ defmodule NccWorker.Portability.PrivRoots do
     end
   end
 
-  # No more than the size `lstat` gave: a file that grew since is not the
-  # file that was walked.
+  # A file that grew since `lstat` is not the file that was walked.
   # sobelow_skip ["Traversal.FileModule"]
   defp read(path, rel, size, {files, entries, bytes}) do
     case File.open(path, [:read, :raw, :binary], &IO.binread(&1, size + 1)) do

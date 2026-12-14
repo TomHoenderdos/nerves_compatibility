@@ -1,76 +1,40 @@
 defmodule Portal.Catalog.ToolchainBuild do
   @moduledoc """
   One build of a pure-BEAM package version for one toolchain (Elixir minor /
-  OTP major, e.g. `"1.19/28"`), for `Mix.install` users rather than Nerves
-  targets.
+  OTP major, e.g. `"1.19/28"`), for `Mix.install` users rather than Nerves targets.
 
-  ## Why not a `Portal.Catalog.Run`
-
-  Everything that shows a package's state reads its newest `Run`: package
-  pages, stats, badges, and ingestion's carry of systems a partial run left
-  out. A toolchain build is not a compatibility verdict for a Nerves target, so
-  storing it as a run would let it become a package's "latest run" and replace
-  real per-system results with a host-only build. Its own table keeps those
-  readers unchanged.
-
-  Its files are stored blobs like any run's (`Portal.Catalog.Artifact`), and
-  `Portal.Catalog.ArtifactMembership` rows owned by this build record which
-  blobs it produced.
+  It is not a `Portal.Catalog.Run`: package pages, stats, badges and ingestion's
+  carry read the newest run, and a host-only build must never become a package's
+  "latest run". Its blobs are `Portal.Catalog.Artifact`s, linked by
+  `Portal.Catalog.ArtifactMembership` rows this build owns.
 
   ## Variants
 
-  A package compiles differently when one of its optional dependencies is
-  loadable, and a client takes a build only when its lock agrees with the
-  build's on them (decimal next to jason, or no decimal at all). So a version
-  is built per `variant`: `:with` adds every optional dependency a fresh lock
-  would (the worker's optional-dependency pass), `:without` leaves the pass
-  out. `optional_deps` is what the worker reported doing, and a `:with` build
-  that kept one is what makes the `:without` build wanted
-  (`Portal.Catalog.toolchain_backlog/3`). A row written before variants
-  existed was built the `:with` way, which is the default.
+  A client takes a build only when its lock agrees with the build's on optional
+  dependencies, so a version is built per `variant`: `:with` adds every optional
+  dependency a fresh lock would, `:without` leaves them out (wanted only when a
+  `:with` build kept one, `Portal.Catalog.toolchain_backlog/3`). `:with` is the default.
+  A world variant, `:world_<name>` (`Compatibility.Worlds`), adds optional
+  dependencies of the world at any depth; it is served only as a `closure_only`
+  manifest entry and built only while `world_variants_enabled` is on.
 
-  A world variant, `:world_<name>` (`Compatibility.Worlds`), adds every
-  optional dependency at any depth of the closure that is a member of the
-  world, until nothing changes: the closure Mix gives the package in an app
-  of that shape. Its `optional_deps` also records `world` and `rounds`. A
-  world row is served only as a `closure_only` manifest entry, which only
-  a client that checks the whole env closure takes
-  (`Portal.Catalog.precompiled_manifest/1`); it is wanted only while the
-  `world_variants_enabled` setting is on (`Portal.Toolchains.worlds/0`).
-
-  A newer release may store a variant this one does not know (`variants/0`).
-  Such a row is not this release's to read: the primary read filters it out
-  in SQL, before Ash would load its `variant` (an atom cast that raises on a
-  name this VM has no atom for, and that skips `one_of` for one it has), and
-  every raw SQL reader of the table restricts itself to `variants_sql/0`. It
-  is never served, counted, shown or rebuilt here, and a create still takes
-  only `variants/0`.
+  A row of a variant this release does not know (`variants/0`) is never read,
+  served, counted or rebuilt: the primary read filters it out in SQL before Ash
+  casts the atom, and every raw SQL reader uses `variants_sql/0`.
 
   ## Config variants
 
-  A package that reads compile-time config compiles differently under the
-  config a client's project sets, and a client takes a build only when its
-  config agrees with the one the build was made in. So a version is also
-  built per `config_variant`: `"default"` writes no config at all, and a
-  `Compatibility.ConfigVariants` name (`"phx_prod"`, ...) has the worker
-  write that variant's overlay as the project's config before compiling. A
-  row written before config variants existed was built without an overlay,
-  which is the default.
+  A version is also built per `config_variant`: `"default"` writes no config, a
+  `Compatibility.ConfigVariants` name has the worker write that overlay first.
 
-  The identity is `(package_id, version, toolchain, builder_version,
-  variant, config_variant)`: a new build of the same inputs replaces the row
-  (`:upsert`), and bumping `builder_version` keeps older builds side by side.
-  A passing rebuild that resolved another dependency lock keeps the build it
-  replaced published as one of the row's `earlier_builds`
-  (`Portal.Catalog.ToolchainBuild.EarlierBuilds`), so a project still locked
-  at the older dependency keeps its hit.
-  Were the five-column index from before config variants recreated (a
-  rollback), only the default could be stored again
-  (`Portal.Catalog.ToolchainIdentity`).
+  The identity is `(package_id, version, toolchain, builder_version, variant,
+  config_variant)`: a rebuild replaces the row (`:upsert`), and a new
+  `builder_version` keeps older builds side by side. A passing rebuild with
+  another dependency lock keeps the replaced build in `earlier_builds`
+  (`Portal.Catalog.ToolchainBuild.EarlierBuilds`), so older locks keep their hit.
   """
 
-  # The primary read filters by variant on purpose, relationship loads
-  # included (moduledoc, "Variants").
+  # The primary read filters by variant on purpose (moduledoc, "Variants").
   use Ash.Resource,
     domain: Portal.Catalog,
     data_layer: AshPostgres.DataLayer,
@@ -111,10 +75,8 @@ defmodule Portal.Catalog.ToolchainBuild do
   @transient_cap 5
   @withheld_revocation "withheld closure"
   @probe_revocation "compile-time probe revoked (own)"
-  # The one revocation with that reason a rebuild may undo (`probe_revocation_cutover/0`).
   @probe_revocation_cutover ~U[2026-11-21 13:01:33.162146Z]
-  # The reasons a passing rebuild that proves the cause gone un-revokes
-  # (`:unrevoke_rebuilt`, `Portal.Catalog.Ingestion`).
+  # The reasons a passing rebuild that proves the cause gone un-revokes.
   @rebuilt_revocations [@withheld_revocation, @probe_revocation]
   @optional_deps_variants [:with, :without]
   @world_variants Compatibility.Worlds.variants()
@@ -244,12 +206,11 @@ defmodule Portal.Catalog.ToolchainBuild do
   end
 
   actions do
-    # Every read, relationship loads included, leaves out a row of a variant
-    # this release does not know (moduledoc, "Variants").
+    # Leaves out a row of a variant this release does not know.
     read :read do
       primary?(true)
       filter(expr(variant in ^@variants))
-      # As the default read had: streams and stream-strategy bulk actions.
+      # Streams and stream-strategy bulk actions need it.
       pagination(keyset?: true, offset?: true, required?: false)
     end
 
@@ -287,9 +248,8 @@ defmodule Portal.Catalog.ToolchainBuild do
       change(Portal.Catalog.RelocationMark)
       upsert?(true)
       upsert_identity(:unique_config_identity)
-      # Every mutable field, so a rebuild fully replaces the previous outcome:
-      # a field the new build leaves nil (a cleared `reason`) must not survive.
-      # `revoked_at` is deliberately absent: a rebuild does not un-revoke.
+      # A rebuild fully replaces the outcome; a nil field must not survive.
+      # `revoked_at` is absent on purpose: a rebuild does not un-revoke.
       upsert_fields([:compile_env_run_id, :foreign_priv_run_id, :relocation_run_id | @mutable])
     end
 
@@ -297,55 +257,35 @@ defmodule Portal.Catalog.ToolchainBuild do
       change(set_attribute(:revoked_at, &DateTime.utc_now/0))
     end
 
-    # The earlier builds of the identity (`EarlierBuilds`), written by the
-    # ingest that replaced one and by `Portal.Workers.ClosureDrift` before it
-    # queues a rebuild, each under the identity's ingest lock.
+    # Written under the identity's ingest lock (ingest, `Portal.Workers.ClosureDrift`).
     update :record_earlier_builds do
       accept([:earlier_builds])
     end
 
-    # A rebuild of a re-opened identity that failed keeps the row it was
-    # re-opened from (`Portal.Workers.ToolchainBuild`), and records that
-    # attempt: the backlog re-opens a row by its last attempt, so the
-    # identity then waits out its interval again rather than coming back next
-    # sweep. `finished_at` stays the build's own, which the manifest serves.
-    # The failure was not a transient "could not be judged", so it ends any
-    # run of those: `transient_cap/0` counts them in a row, and the row goes
-    # back to the weekly retry.
+    # A failed rebuild keeps the row and records the attempt, so the identity
+    # waits out its interval again; a real failure resets the transient count.
     update :retried do
       change(set_attribute(:attempted_at, &DateTime.utc_now/0))
       change(set_attribute(:transient_attempts, 0))
     end
 
-    # A kept row whose rebuild came back as a transient "could not be judged":
-    # the attempt counts towards `transient_cap/0`, and the backlog retries
-    # it after a day rather than a week (`Portal.Catalog.toolchain_backlog/3`).
+    # A transient "could not be judged" rebuild: counts towards
+    # `transient_cap/0` and is retried after a day rather than a week.
     update :retried_transient do
       accept([:transient_attempts])
       change(set_attribute(:attempted_at, &DateTime.utc_now/0))
     end
 
-    # An operator's record that a revoked row was revoked for its withheld
-    # closure (`Portal.Catalog.mark_withheld_revoked/2`), which the backlog
-    # rebuilds once with its config reads recorded. Only a row that is
-    # revoked: the reason never stands on a row that is still published.
-    # The earlier builds the revocation hid go (`EarlierBuilds`): the rebuild
-    # un-revokes the row, and a release that does not know the column would
-    # bring them back with it, where this one's ingest drops them.
+    # Only a revoked row: the reason never stands on a published row. The
+    # earlier builds go, so the un-revoking rebuild cannot bring them back.
     update :mark_withheld_revoked do
       change(set_attribute(:revoked_reason, @withheld_revocation))
       change(set_attribute(:earlier_builds, nil))
       change(filter(expr(not is_nil(revoked_at))))
     end
 
-    # The rebuild of a row revoked for its withheld closure recorded its
-    # config reads, so the withheld list no longer applies to it; that of a
-    # row revoked for a compile-time probe (at or before
-    # `probe_revocation_cutover/0`) recorded its probe inputs, so the probe
-    # is judged afresh. The caller names the reason its proof is for
-    # (`reason`, one of the two), and only a row revoked with exactly that
-    # reason is un-revoked: one reason's proof never takes another's
-    # revocation off. A row revoked for any other reason stays revoked.
+    # Only a row revoked with exactly the given reason is un-revoked: one
+    # reason's proof never takes another's revocation off.
     update :unrevoke_rebuilt do
       argument :reason, :string do
         allow_nil?(false)
@@ -365,11 +305,7 @@ defmodule Portal.Catalog.ToolchainBuild do
       change(set_attribute(:revoked_reason, nil))
     end
 
-    # Records what a row from before builds reported their optional
-    # dependencies says about them (`Portal.Catalog.UnrecordedOptionalDeps`):
-    # metadata only, so nothing a client is served changes. Only a row that
-    # still reports nothing is written; a report that landed meanwhile is the
-    # build's own and is kept.
+    # Metadata only; a report the build itself wrote meanwhile is kept.
     update :record_optional_deps do
       accept([:optional_deps])
       change(filter(expr(is_nil(optional_deps))))
@@ -401,15 +337,12 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # Version of the build procedure. Bumped when the way builds are made
-    # changes, so new builds do not overwrite ones made the old way.
+    # Bumped when the build procedure changes, so new builds do not overwrite old ones.
     attribute :builder_version, :integer do
       allow_nil?(false)
       public?(true)
     end
 
-    # `:with` or `:without` the package's optional dependencies; see the
-    # moduledoc.
     attribute :variant, :atom do
       allow_nil?(false)
       public?(true)
@@ -417,10 +350,6 @@ defmodule Portal.Catalog.ToolchainBuild do
       constraints(one_of: @variants)
     end
 
-    # The config variant (precompiled portability spec, R7) the build was
-    # made in: "default" (no overlay) or a `Compatibility.ConfigVariants`
-    # name, whose overlay the worker wrote as the project's config. Part of
-    # the identity.
     attribute :config_variant, :string do
       allow_nil?(false)
       public?(true)
@@ -437,7 +366,6 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # Exact Elixir and OTP versions the build ran under.
     attribute :elixir, :string do
       public?(true)
     end
@@ -446,17 +374,12 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # The full OTP release whose compiler built the files (`28.5.0.10`), the
-    # worker's `toolchain.otp_full`; published as `otp_compiler` and compared
-    # with the OTP compiler floors (`Portal.Precompiled.OtpFloors`). nil for a
-    # build from before it was recorded.
+    # Compared with the OTP compiler floors (`Portal.Precompiled.OtpFloors`).
     attribute :otp_compiler, :string do
       public?(true)
     end
 
-    # The run that recorded `otp_compiler`; the manifest publishes the value
-    # only while it is the row's own `run_id` (a release that does not know
-    # the column re-ingests the row and leaves it).
+    # `otp_compiler` is published only while this is the row's own `run_id`.
     attribute :otp_compiler_run_id, :string do
       public?(true)
     end
@@ -465,12 +388,10 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # The worker's run id, linking the row to its build output.
     attribute :run_id, :string do
       public?(true)
     end
 
-    # Same shape as `Portal.Catalog.Run.deps_lock`.
     attribute :deps_lock, :map do
       public?(true)
     end
@@ -479,7 +400,6 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # Same shape as `Portal.Catalog.Run.declared`.
     attribute :declared, {:array, :map} do
       public?(true)
     end
@@ -488,26 +408,18 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # The compile-time inputs a client checks itself
-    # (`Compatibility.CompileInputs`); nil before they were recorded, or when
-    # the build's list was malformed (then `compile_env` is nil too).
+    # A malformed list is stored as nil, and `compile_env` with it.
     attribute :compile_inputs, {:array, :map} do
       public?(true)
     end
 
-    # S10 fix round 1: the modules a passing build's compile defined outside
-    # its ebin (`NccWorker.Portability.DefinedModules`), sorted; nil when
-    # they cannot be told, or before they were recorded. With the ebin they
-    # are the package's exact module list, which the manifest serves.
+    # Modules defined outside the ebin; with the ebin, the exact module list served.
     attribute :defined_modules, {:array, :string} do
       public?(true)
     end
 
-    # Foreign priv spec 4.1: the archives this build's compile wrote into
-    # kino's priv, each re-proved on the host (`Portal.Catalog.ToolchainForeignPriv`),
-    # the rule that let them through, and the run whose write set them
-    # (`Portal.Catalog.ForeignPrivMark`): the list counts only while that is
-    # the row's `run_id` (`Portal.Precompiled.ForeignPriv.counted/1`).
+    # Counts only while `foreign_priv_run_id` is the row's `run_id`
+    # (`Portal.Precompiled.ForeignPriv.counted/1`).
     attribute :foreign_priv, {:array, :map} do
       public?(true)
     end
@@ -520,11 +432,8 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # S4: the worker's record of the occurrences of its deps and build paths
-    # in this build's own beams (`Compatibility.Relocation`), checked for
-    # its shape at ingest, and the run whose write set it
-    # (`Portal.Catalog.RelocationMark`): the record counts only while that is
-    # the row's `run_id` (`Portal.Precompiled.Relocated.counted/1`).
+    # Counts only while `relocation_run_id` is the row's `run_id`
+    # (`Portal.Precompiled.Relocated.counted/1`).
     attribute :relocation, :map do
       public?(true)
     end
@@ -533,9 +442,7 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # A relocated build's files, which `file_manifest` (nil for it) lists for
-    # any other build: a release before S4 reads `file_manifest` alone, so it
-    # serves nothing of a relocated build.
+    # Kept apart from `file_manifest` so a release that cannot relocate serves none of it.
     attribute :relocated_file_manifest, :map do
       public?(true)
     end
@@ -544,84 +451,57 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # The worker's `optional_deps` report: `added`, `dropped`, `skipped` and
-    # `reason`, as `result.json` has them.
     attribute :optional_deps, :map do
       public?(true)
     end
 
-    # The precompiled verdict's rule. 1: `BuildSelection.portable?/4` AND the
-    # compile-time trace's refusals (P1); nil for builds made before the
-    # trace. Rule 2 is P4's.
+    # 1: `BuildSelection.portable?/4` and the compile-time trace's refusals.
     attribute :portability_rule, :integer do
       public?(true)
     end
 
-    # What `portable?/4` alone said: its skip reason, nil when it passed.
     attribute :rule1_reason, :string do
       public?(true)
     end
 
-    # The worker's judge revision (`NccWorker.Portability.judge_revision/1`)
-    # the verdict was made under; nil for a build from before revisions and
-    # for a host-side error row. The backlog reopens a `skipped` row below
-    # its toolchain's newest revision once (`Portal.Catalog`,
-    # `@judge_reopen`); `Portal.Precompiled.ToolchainRevocation` revokes by
-    # it (`judge_revision:`).
+    # The backlog reopens a `skipped` row below the newest revision once.
     attribute :judge_revision, :integer do
       public?(true)
     end
 
-    # The manager Mix built the package with ("mix", "rebar3" or "make"), as
-    # the worker's trace recorded it (precompiled judge refinements, item
-    # 1); nil when unknown. Published as the manifest's `build.manager`, which
-    # a client compares with its own `Mix.Dep.manager`.
+    # A client compares it with its own `Mix.Dep.manager`.
     attribute :manager, :string do
       public?(true)
     end
 
-    # What the compile-time trace observed (`NccWorker.Portability`),
-    # bounded at ingest. The container's word; nothing re-judges it.
+    # The container's word, bounded at ingest; nothing re-judges it.
     attribute :compile_observations, :map do
       public?(true)
     end
 
-    # 1 when `compile_env` also lists the compile-time config reads the
-    # worker's trace observed across the package's closure (precompiled
-    # portability spec, R5); nil when it is the `.app`'s list alone. Such a
+    # 1 when `compile_env` lists the closure's traced config reads; such a
     # build is exempt from the withheld list (`Portal.Precompiled.Withheld`).
     attribute :compile_env_rule, :integer do
       public?(true)
     end
 
-    # The `run_id` of the write that set `compile_env_rule`, set in that
-    # same write (`Portal.Catalog.ToolchainBuild.MarkRun`); nil with no
-    # rule. The mark counts only while this is the row's own `run_id`
-    # (`Portal.Precompiled.Withheld.records_config_reads?/1`): a release
-    # that does not know this column replaces `run_id` and `compile_env` on
-    # a rebuild and leaves both mark columns as they were.
+    # The mark counts only while this is the row's own `run_id`: an older
+    # release's rebuild replaces `run_id` but leaves the mark columns.
     attribute :compile_env_run_id, :string do
       public?(true)
     end
 
-    # Transient "could not be judged" results in a row for this identity
-    # (`Portal.Catalog.Ingestion`); a build with a verdict resets it.
     attribute :transient_attempts, :integer do
       allow_nil?(false)
       default(0)
       public?(true)
     end
 
-    # Why the row was revoked, when the backlog or a rebuild acts on it:
-    # `withheld_revocation/0`, `probe_revocation/0`.
     attribute :revoked_reason, :string do
       public?(true)
     end
 
-    # The builds of this identity a rebuild with another dependency lock
-    # replaced, newest first (`Portal.Catalog.ToolchainBuild.EarlierBuilds`).
-    # Written only by `:record_earlier_builds`, never by an upsert, so a
-    # release that does not know the column leaves it as it was.
+    # Never written by an upsert, so a release that does not know it leaves it.
     attribute :earlier_builds, {:array, :map} do
       public?(true)
     end
@@ -630,14 +510,10 @@ defmodule Portal.Catalog.ToolchainBuild do
       public?(true)
     end
 
-    # When a failed rebuild last kept this row (the `:retried` action); nil
-    # until then, and again once a rebuild replaces the row.
     attribute :attempted_at, :utc_datetime_usec do
       public?(true)
     end
 
-    # Set by an admin to pull the build's files from publication, as
-    # `Portal.Catalog.Run.revoked_at`.
     attribute :revoked_at, :utc_datetime_usec do
       public?(true)
     end

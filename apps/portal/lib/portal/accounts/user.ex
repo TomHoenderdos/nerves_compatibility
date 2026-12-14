@@ -74,9 +74,8 @@ defmodule Portal.Accounts.User do
       ])
     end
 
-    # Link or unlink providers. `Portal.Accounts.Identities` is the only
-    # caller; it owns the rules about when that is allowed. An unlink revokes
-    # the account's sessions in the same write.
+    # Only `Portal.Accounts.Identities` calls this; it owns the link rules. An
+    # unlink revokes the account's sessions in the same write.
     update :set_links do
       accept([
         :hex_username,
@@ -148,12 +147,8 @@ defmodule Portal.Accounts.User do
       public?(true)
     end
 
-    # Every session that started before this instant is signed out. The
-    # session store is the signed cookie, so there is no server-side session
-    # to delete; `Portal.Accounts.session_user/2` compares this with the
-    # `:session_started_at` each login stamps instead. Nil until the first
-    # revocation, which leaves every session valid, including those from
-    # before sessions carried a start time. Microseconds, so that a
+    # Sessions started before this are signed out: sessions live in the signed
+    # cookie, so there is nothing server-side to delete. Microseconds, so a
     # revocation and the login after it rarely share a tick.
     attribute(:sessions_valid_after, :utc_datetime_usec)
 

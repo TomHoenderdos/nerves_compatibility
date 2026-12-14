@@ -1,31 +1,17 @@
 defmodule PortalWeb do
   @moduledoc """
-  The entrypoint for defining your web interface, such
-  as controllers, components, channels, and so on.
-
-  This can be used in your application as:
-
-      use PortalWeb, :controller
-      use PortalWeb, :html
-
-  The definitions below will be executed for every controller,
-  component, etc, so keep them short and clean, focused
-  on imports, uses and aliases.
-
-  Do NOT define functions inside the quoted expressions
-  below. Instead, define additional modules and import
-  those modules here.
+  The entrypoint for defining the web interface: `use PortalWeb, :controller`,
+  `use PortalWeb, :html` and so on. Keep the quoted blocks to imports, uses and
+  aliases; define functions in other modules.
   """
 
-  # No `robots.txt`: it is served by `PortalWeb.SitemapController` so its
-  # `Sitemap:` directive can be built from the endpoint's host.
+  # No `robots.txt`: `PortalWeb.SitemapController` builds it from the host.
   def static_paths, do: ~w(assets fonts images favicon.ico)
 
   def router do
     quote do
       use Phoenix.Router, helpers: false
 
-      # Import common connection and controller functions to use in pipelines
       import Plug.Conn
       import Phoenix.Controller
       import Phoenix.LiveView.Router
@@ -68,27 +54,21 @@ defmodule PortalWeb do
     quote do
       use Phoenix.Component
 
-      # Import convenience functions from controllers
       import Phoenix.Controller,
         only: [get_csrf_token: 0, view_module: 1, view_template: 1]
 
-      # Include general helpers for rendering HTML
       unquote(html_helpers())
     end
   end
 
   defp html_helpers do
     quote do
-      # HTML escaping functionality
       import Phoenix.HTML
-      # Core UI components
       import PortalWeb.CoreComponents
 
-      # Common modules used in templates
       alias Phoenix.LiveView.JS
       alias PortalWeb.Layouts
 
-      # Routes generation with the ~p sigil
       unquote(verified_routes())
     end
   end

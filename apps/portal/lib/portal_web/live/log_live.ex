@@ -1,21 +1,16 @@
 defmodule PortalWeb.LogLive do
   @moduledoc """
-  One build log, for one system of a package's latest run.
+  One build log, for one system of a package's latest run. Deep-linkable, so a
+  maintainer can paste the URL into an issue.
 
-  Deep-linkable, so a maintainer can paste the URL into an issue.
+  The log is output from an unreviewed third-party package, so:
 
-  Two rules govern this page, and both come from the content being compile
-  output from an unreviewed third-party Hex package:
-
-    * The filter is a case-insensitive substring, never a regex. A
-      user-supplied pattern is a ReDoS against this LiveView process.
-    * Nothing here uses `raw/1`. HEEx escapes every interpolation, and that is
-      the only thing standing between a package's log and the browser.
+    * the filter is a case-insensitive substring, never a regex (ReDoS);
+    * nothing uses `raw/1`: HEEx escaping is the only thing between the log
+      and the browser.
 
   Every line that names an error (`PortalWeb.SiteComponents.log_hit?/2`) is
-  marked in the `--night` panel (`.n-log`, `site.css`), not only the first:
-  this is the full log and the reader filters it down. The mark is worked
-  out once per line at mount, with the downcased copy the filter uses.
+  marked, worked out once per line at mount.
   """
 
   use PortalWeb, :live_view
@@ -65,11 +60,8 @@ defmodule PortalWeb.LogLive do
      |> assign(:first_hit, first_hit(visible))}
   end
 
-  # `phx-change` payloads are decoded by `Plug.Conn.Query`, so `filter[a]=b`
-  # arrives as a map and `filter` can be missing entirely. Without this clause
-  # the crash remounts the view, which re-runs the queries and re-splits a log
-  # body of up to 800 KB into ~16k line tuples — an unauthenticated loop the
-  # caller controls.
+  # A malformed payload must not crash: each remount re-splits an 800 KB log,
+  # an unauthenticated loop the caller controls.
   def handle_event("filter", _params, socket), do: {:noreply, socket}
 
   @impl true
@@ -142,31 +134,21 @@ defmodule PortalWeb.LogLive do
     """
   end
 
-  # A marked line's attributes, or none: one dynamic per line either way, and
-  # an empty one for every line that is not marked. The id is the target of
-  # the "jump to the first error" link, which `first_hit/1` points at the
-  # first marked line still shown, so a filter never leaves it dead.
   defp hit_attrs(false, _number), do: []
   defp hit_attrs(true, number), do: [id: "log-L#{number}", "data-hit": true]
 
-  # The widest line number, in `ch`, so the text column never shifts (`.n-log__no`).
   defp number_width(count), do: "#{count |> Integer.digits() |> length() |> max(3)}ch"
 
-  # The number of the first marked line of `lines` (the shown ones), or nil.
   defp first_hit(lines) do
     Enum.find_value(lines, fn {_text, _downcased, number, hit} -> hit && number end)
   end
 
-  # Decimal megabytes, as `docs/DESIGN_SYSTEM.md` section 4 shows sizes.
   defp megabytes(bytes) when is_integer(bytes),
     do: "#{:erlang.float_to_binary(bytes / 1_000_000, decimals: 1)} MB"
 
   defp megabytes(_bytes), do: "larger than shown"
 
-  # Each line carries a downcased copy built once here rather than on every
-  # keystroke. Re-downcasing a 16k-line log per debounced change threw away
-  # ~800 KB of garbage each time to recompute a string that never changes.
-  # The mark is worked out here too, with one compiled pattern for the log.
+  # Downcased once here, not on every keystroke.
   defp number_lines(body) do
     pattern = log_hit_pattern()
 
@@ -179,9 +161,6 @@ defmodule PortalWeb.LogLive do
     end)
   end
 
-  # A newline-terminated log splits into a final "" that is not a line. It was
-  # being counted and rendered as a blank numbered row, so a 200-line log
-  # reported "201 lines".
   defp drop_trailing_blank(lines) do
     case List.last(lines) do
       "" -> Enum.drop(lines, -1)

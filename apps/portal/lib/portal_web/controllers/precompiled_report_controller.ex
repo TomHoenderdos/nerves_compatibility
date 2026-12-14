@@ -58,9 +58,7 @@ defmodule PortalWeb.PrecompiledReportController do
     end
   end
 
-  # The router only peeks at the global buckets; only a newly stored report
-  # spends them, so neither refused requests nor duplicates (which store
-  # nothing) use up everyone's budget.
+  # Only a newly stored report spends the global budget.
   defp spend_global(conn) do
     for bucket <- [:precompiled_report_global, :precompiled_report_global_day] do
       RateLimit.spend(conn, bucket: bucket, by: :global)

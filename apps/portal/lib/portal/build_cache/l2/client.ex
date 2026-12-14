@@ -49,9 +49,8 @@ defmodule Portal.BuildCache.L2.Client do
     end
   end
 
-  # The request runs in a task killed at `timeout`: Req's receive timeout
-  # measures inactivity, not total time, and nothing at all bounds a send.
-  # Whatever the task raises, throws or exits with comes back as an error.
+  # A task killed at `timeout`: Req's receive timeout measures inactivity, not
+  # total time, and nothing else bounds a send.
   defp bounded(fun, timeout) do
     task =
       Task.async(fn ->
@@ -70,8 +69,6 @@ defmodule Portal.BuildCache.L2.Client do
   end
 
   @doc false
-  # A caught `kind, reason` as an error term: `{:exception, message}` for a
-  # raise, `{:exit, reason}` and `{:throw, value}` otherwise.
   @spec caught(:error | :exit | :throw, term()) :: term()
   def caught(:error, reason),
     do: {:exception, Exception.message(Exception.normalize(:error, reason, []))}
@@ -321,14 +318,9 @@ defmodule Portal.BuildCache.L2.Client do
     )
   end
 
-  # One retry, and only on a connection the server had already closed: the
-  # pool hands out a kept-alive connection the S3 server timed out, and the
-  # request fails before a byte of it is sent. Every request here is
-  # idempotent (GET, HEAD, LIST, DELETE, and a PUT of a content-addressed
-  # object with the body in memory), so `fun` builds and sends it again from scratch,
-  # signed afresh. Not Req's own `retry:`: it re-runs the request steps on the
-  # already signed request, and the second SigV4 signature it adds makes the
-  # server answer 403.
+  # One retry, only on a kept-alive connection the server had closed; every
+  # request here is idempotent. Not Req's `retry:`: it signs the request a
+  # second time, and S3 answers 403.
   defp once_more_if_closed(fun) do
     case fun.() do
       {:error, %Req.TransportError{reason: :closed}} -> fun.()

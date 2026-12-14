@@ -1,51 +1,34 @@
 defmodule NccWorker.Deterministic do
   @moduledoc """
   The deterministic sibling of a toolchain build (`NCC_INPUT.deterministic:
-  true`, judge revision 29; design addendum to option (a)): the package's
-  closure compiled again with `ERL_COMPILER_OPTIONS=deterministic`, judged
-  under the same rules as the build, and published apart from it so that only
-  a client whose own project sets exactly that option takes it.
+  true`): the package's closure compiled again with
+  `ERL_COMPILER_OPTIONS=deterministic`, judged under the same rules, and
+  published apart so only a client whose project sets exactly that option
+  takes it.
 
-  The sibling is its own traced compile, never a second window of the
-  build's: Elixir reads `ERL_COMPILER_OPTIONS` once per VM, into a
-  persistent_term, on the first module it compiles, so a later window of the
-  same VM compiles Elixir modules without the option whatever the env says.
-  It is `NccWorker.Portability.run/3` in judge mode over the package's whole
-  closure, as a user's deterministic project compiles every dependency with
-  the option, at a build path of its own (`_build/deterministic`, beside the
-  build's `_build/host`, whose files are not touched), with the build's own
-  env, `HEX_HOME`, lock snapshot and tree snapshot (`judged_with`: the ones
-  the build's passing trace was judged on) and its own trace dir and log.
-  So every input the build's verdict rests on is checked again for the
-  sibling's own compile: the trace and its windows, the tree and built
-  checks, R2, the rebar3 rules, its own second build for priv it writes
-  (`PrivRepro`), and the static rules on its own `ebin` and `priv`
-  (`NccWorker.Worker.toolchain_build/6` with `build_path:`).
+  It is its own traced compile (`NccWorker.Portability.run/3` in judge mode)
+  at `_build/deterministic`, never a second window of the build's VM:
+  Elixir reads `ERL_COMPILER_OPTIONS` once per VM. It reuses the build's env,
+  `HEX_HOME` and the lock and tree snapshots the build was judged on, so
+  every check the build's verdict rests on runs again for the sibling.
 
-  Only after a build that passed, and never when the build's own compile
-  read or set `ERL_COMPILER_OPTIONS` (or read the whole environment, or set
-  more variables than its observations hold): there the option is an input
-  the package itself acts on. The sibling then passes only when it is the
-  build but for what the option changes: the same lock, checksum, declared
-  dependencies, manager, `compile_env`, `compile_inputs` and `built_priv`;
-  the same `priv` files (the same bytes, but for the files `built_priv` lists,
-  which its own second build reproduced); and an `ebin` that
-  `Compatibility.DeterministicBeams.compare_ebin/2` takes. Anything else, a
-  sibling that could not be judged included, is `skipped` with its reason and
-  changes nothing about the build.
+  It runs only after a passing build whose compile did not read or set
+  `ERL_COMPILER_OPTIONS`. It passes only when it is the build but for what
+  the option changes: the same lock, checksum, declared deps, manager,
+  `compile_env`, `compile_inputs`, `built_priv` and `priv` files, and an
+  `ebin` that `Compatibility.DeterministicBeams.compare_ebin/2` accepts.
+  Anything else is `skipped` and leaves the build unchanged.
 
-  Two outcomes are a worker failure instead (`{:error, _}`, exit 10): a
-  sibling trace that left processes running that could not be killed, and a
-  build whose files no longer hash to its manifest once the sibling is over.
-  Either may have changed what the run is about to archive.
+  Two outcomes fail the worker (exit 10), because either may change what the
+  run archives: sibling processes that could not be killed, and build files
+  that no longer hash to their manifest.
   """
 
   alias Compatibility.DeterministicBeams
   alias NccWorker.{HexHome, HostTrace, Portability, Tracer, Worker}
 
   @build_dir "deterministic"
-  # `NccWorker.Portability`'s cap on `env_writes`: a list this long may have
-  # dropped the one that matters.
+  # `NccWorker.Portability`'s `env_writes` cap: a full list may have dropped one.
   @env_writes_cap 50
 
   @not_passed "the build without the option did not pass"
@@ -81,10 +64,8 @@ defmodule NccWorker.Deterministic do
   end
 
   @doc false
-  # Public for tests.
   @spec eligible(map()) :: :ok | {:skip, String.t()}
-  # A relocated build (`NccWorker.Portability.Relocate`) gets no sibling:
-  # nothing relocates one, and the portal lists none beside it.
+  # Nothing relocates a sibling, and the portal lists none beside a relocated build.
   def eligible(%{relocation: %{}}), do: {:skip, @relocated}
 
   def eligible(%{status: "pass", compile_inputs: inputs} = normal) when is_list(inputs) do
@@ -128,7 +109,7 @@ defmodule NccWorker.Deterministic do
     }
   end
 
-  # The sibling's own build dir under the run's project, emptied first.
+  # The sibling's own build dir under the run's project.
   # sobelow_skip ["Traversal.FileModule"]
   defp sibling(project_dir, package_name, paths, toolchain, normal, judged_with, opts) do
     build_path = build_path(project_dir)
@@ -205,16 +186,14 @@ defmodule NccWorker.Deterministic do
 
   defp hex_home(opts), do: Keyword.get_lazy(opts, :hex_home, fn -> System.get_env("HEX_HOME") end)
 
-  # As `NccWorker.HostTrace` treats its own trace: a process that could not
-  # be killed may still write a build dir, the build's among them.
+  # An unkillable process may still write a build dir, the build's among them.
   defp writers_stopped(verdict) do
     if get_in(verdict, [:observations, "trace_stats", "tracer_error"]) in Tracer.left_running(),
       do: {:error, :deterministic_left_running},
       else: :ok
   end
 
-  # The build's files, which the run archives by path after this, still
-  # hash to the manifest that names them.
+  # The run archives the build's files by path after this.
   defp unchanged(project_dir, package_name, normal) do
     app_dir = Path.join([project_dir, "_build", "host", "lib", package_name])
 
@@ -232,7 +211,7 @@ defmodule NccWorker.Deterministic do
       :ok ->
         sibling
 
-      # Foreign priv spec 3.6: no foreign files on any status but pass.
+      # No foreign files on any status but pass.
       {:error, why} ->
         Map.merge(sibling, %{
           status: "skipped",
@@ -249,7 +228,6 @@ defmodule NccWorker.Deterministic do
            compile_inputs built_priv foreign_priv_rule)a
 
   @doc false
-  # Public for tests.
   @spec same_build(map(), map(), String.t(), String.t()) :: :ok | {:error, String.t()}
   def same_build(normal, sibling, normal_dir, sibling_dir) do
     with :ok <- same_fields(normal, sibling),
@@ -262,9 +240,7 @@ defmodule NccWorker.Deterministic do
     end
   end
 
-  # Foreign priv archives (spec 3.8): the same paths, and each pair the same
-  # members, read from kino's dir beside each build's own (`<lib>/kino`);
-  # the two compiles stamp different tar times, so the bytes may differ.
+  # Compared by members, not bytes: the two compiles stamp different tar times.
   defp same_foreign(normal, sibling, normal_dir, sibling_dir) do
     paths = fn build ->
       build |> Map.get(:foreign_priv) |> List.wrap() |> Enum.map(& &1["path"]) |> Enum.sort()
@@ -287,8 +263,7 @@ defmodule NccWorker.Deterministic do
     a != :unreadable and a == archive_members(rel, sibling_dir)
   end
 
-  # `rel` checked to be an archive path before it is joined: a path below
-  # kino's build dir beside `app_dir`, one of the run's own build dirs.
+  # `rel` is checked to be an archive path before it is joined.
   # sobelow_skip ["Traversal.FileModule"]
   defp archive_members(rel, app_dir) do
     with {:ok, _dir, _hash} <- Compatibility.ForeignPriv.parse_path(rel),
@@ -307,8 +282,7 @@ defmodule NccWorker.Deterministic do
     end
   end
 
-  # The same paths and modes; the same bytes but for a file the package's
-  # own compile wrote, which each build's own second build reproduced.
+  # Files the package's compile wrote (`built_priv`) may differ in bytes.
   defp same_priv(normal, sibling) do
     built = MapSet.new(normal.built_priv || [])
     key = fn e -> {e["path"], e["mode"], MapSet.member?(built, e["path"]) || e["sha256"]} end
@@ -325,9 +299,7 @@ defmodule NccWorker.Deterministic do
   defp entries(%{} = manifest), do: (manifest["ebin"] || []) ++ (manifest["priv"] || [])
   defp entries(_manifest), do: []
 
-  # The manifest's ebin files, by their names, as the bytes on disk; one
-  # that no longer hashes to its entry reads as missing. `app_dir` is one of
-  # the run's own build dirs.
+  # `app_dir` is a run build dir; a file not matching its hash reads as missing.
   # sobelow_skip ["Traversal.FileModule"]
   defp ebin(%{"ebin" => entries}, app_dir) when is_list(entries) do
     for %{"path" => "ebin/" <> name = path, "sha256" => sum} <- entries,

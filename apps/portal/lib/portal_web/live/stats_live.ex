@@ -147,10 +147,7 @@ defmodule PortalWeb.StatsLive do
     """
   end
 
-  # stats_json().by_system is keyed "<system_pkg>@<system_version>" -> counts
-  # map. Drop synthetic forced@ rows and assessments. Board order, then the
-  # newest system version first; a system `BoardOrder` does not know (a
-  # retired board) goes after every board it does, by name.
+  # Drops synthetic forced@ rows and assessments.
   defp by_system_rows(stats) do
     arch_labels = arch_labels()
     rank = BoardOrder.boards() |> Enum.with_index() |> Map.new(fn {b, i} -> {b.system_pkg, i} end)
@@ -179,8 +176,6 @@ defmodule PortalWeb.StatsLive do
     |> Enum.sort_by(&{Map.get(rank, &1.system, map_size(rank)), &1.system})
   end
 
-  # `Enum.sort_by/3` is stable, so the board sort above keeps this order
-  # inside each system. A version that does not parse sorts last.
   defp sort_version(version) do
     case Version.parse(version) do
       {:ok, parsed} -> parsed
@@ -188,9 +183,6 @@ defmodule PortalWeb.StatsLive do
     end
   end
 
-  # Each board's group label ("arm32", "rv", "x86"), the one every grid
-  # header uses; a system `BoardOrder` does not know keeps
-  # `Architecture.label/1`'s.
   defp arch_labels do
     groups = Map.new(BoardOrder.groups(), &{&1.group, &1.label})
     Map.new(BoardOrder.boards(), &{&1.system_pkg, Map.fetch!(groups, &1.group)})
@@ -201,9 +193,8 @@ defmodule PortalWeb.StatsLive do
     pass = get.([:pass, "pass"])
     fail = get.([:fail, "fail"])
     error = get.([:error, "error"])
-    # Skipped is counted: the worker skips the other targets once the host and
-    # rpi4 have both failed, so leaving skips out would shrink every target's
-    # Total but rpi4's and make the rows incomparable.
+    # Counted: the worker skips other targets after host and rpi4 fail, so
+    # leaving skips out would make the rows incomparable.
     skipped = get.([:skipped, "skipped"])
 
     %{

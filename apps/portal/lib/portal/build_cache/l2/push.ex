@@ -1,23 +1,18 @@
 defmodule Portal.BuildCache.L2.Push do
   @moduledoc """
   One-time, resumable push of an existing local build cache into L2: every
-  `<root>/<slug>/<64hex>` entry that a HEAD does not find in the bucket is
-  packed and uploaded through `Portal.BuildCache.L2.upload/5`. Resumable
-  because the HEAD is the state: run it again and it carries on. Bounded by
-  `limit` entries and `max_bytes` uploaded. Runs under `mix
-  portal.build_cache.push` or `bin/portal eval`.
+  `<root>/<slug>/<64hex>` entry a HEAD does not find in the bucket is packed and
+  uploaded through `Portal.BuildCache.L2.upload/5`. The HEAD is the state, so a rerun
+  carries on. Bounded by `limit` entries and `max_bytes`. Runs under
+  `mix portal.build_cache.push` or `bin/portal eval`.
 
-  Slugs and keys are walked in sorted order so a bounded run is repeatable.
-  Only shareable slugs (`Portal.BuildCache.L2.shareable_slug?/1`) are
-  walked; any other slug directory is reported as ignored.
-  Staging directories, symlinks and strays are ignored: only a real
-  directory named by a 64-hex key is an entry. Every entry under the root
-  already passed `Portal.BuildCache.Promotion` with its package name bound,
-  and the entry does not record that name, so the upload binds `:any`.
+  Slugs and keys are walked in sorted order, so a bounded run is repeatable. Only
+  shareable slugs (`Portal.BuildCache.L2.shareable_slug?/1`) and real directories named
+  by a 64-hex key are entries. Every entry already passed `Portal.BuildCache.Promotion`
+  with its package bound, but does not record the name, so the upload binds `:any`.
 
   Options: `root`, `slug`, `limit`, `max_bytes`, `dry_run`, `config` (a
-  `Portal.BuildCache.L2.Config`, or `nil` for off) and `io` (an IO device,
-  default `:stdio`).
+  `Portal.BuildCache.L2.Config`, or `nil` for off) and `io` (default `:stdio`).
   """
   alias Portal.BuildCache.L2
   alias Portal.BuildCache.L2.{Client, Config}

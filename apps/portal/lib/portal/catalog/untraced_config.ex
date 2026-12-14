@@ -1,43 +1,26 @@
 defmodule Portal.Catalog.UntracedConfig do
   @moduledoc """
-  The compile-time config an untraced firmware build's files depend on that
-  its `.app` does not list (stream S11): a firmware build without
-  `compile_inputs` (an untraced or unjudged target, a published variant, a
-  pinned firmware build) is published with these as extra `compile_env`
-  items. A toolchain build's trace lists such reads itself (R5), and so does a
-  judged firmware target's (`NccWorker.FirmwareInputs`).
+  Extra `compile_env` items for a firmware build without `compile_inputs` (untraced
+  or unjudged target, published variant, pinned firmware build): the compile-time
+  config its files depend on that its `.app` does not list. Traced toolchain builds
+  and judged firmware targets (`NccWorker.FirmwareInputs`) list these themselves.
 
-  Each item carries the value the builder's compile read, as
-  `Application.fetch_env/2` gave it in the builder's Mix VM: what a user's
-  Mix VM reads too when its config leaves the key alone, so a user with no
-  config of it matches and one who sets it misses. The client compares
-  exactly that (`Precompiled.CompileEnv.lookup/2`).
+  Each item carries the value the builder's Mix VM read via `Application.fetch_env/2`,
+  which a user's VM reads too when its config leaves the key alone. The client
+  compares exactly that (`Precompiled.CompileEnv.lookup/2`).
 
-    * **Logger's keys.** Every `Logger` macro reads `:logger`'s
-      `compile_time_purge_matching`, `always_evaluate_messages` and
-      `compile_time_purge_level` while its caller compiles. Mix loads
-      `:logger` with its `.app` env, which holds `[]` and `false` for the
-      first two from Elixir 1.17 to 1.20 and nothing for the third, and the
-      worker's firmware project sets none of them. So `{:ok, []}`,
-      `{:ok, false}` and `:error`, as R5 records them on every toolchain
-      build; only for a build on those Elixir minors.
-    * **The package's own keys.** Each `[key]` item R5 wrote in the
-      `compile_env` of a toolchain build of the same version, whose read the
-      trace names the package as the owner of (`own_keys/2`). A key of an
-      app Mix loads before any compile (`:elixir`, `:logger`, `:mix`,
-      `:iex`, `:ex_unit`) keeps the value R5 recorded on the build's Elixir
-      minor, from a default config variant build; it is left out when no
-      such build recorded one or they recorded different ones. A key of
-      any other app is unset: the worker's firmware project sets none of
-      them, and R5 records a reader of its own app or one in its dependency
-      tree as unset, as the client's lookup sees it. One that a default
-      build recorded as set is left out rather than contradicted.
+    * **Logger's keys.** Every `Logger` macro reads `compile_time_purge_matching`,
+      `always_evaluate_messages` and `compile_time_purge_level` at compile time. On
+      Elixir 1.17 to 1.20 the `.app` env gives `{:ok, []}`, `{:ok, false}` and
+      `:error`, and the firmware project sets none of them.
+    * **The package's own keys** (`own_keys/2`), from toolchain builds of the same
+      version. A key of a preloaded app (`:elixir`, `:logger`, `:mix`, `:iex`,
+      `:ex_unit`) keeps the single value default builds recorded on that minor, else
+      it is left out. Any other app's key is unset (the firmware project sets none),
+      unless a default build recorded it as set; then it is left out.
 
-  A key the build already lists keeps its own item, and a key of `:nerves`,
-  the one app the worker's firmware project configures (the Nerves
-  template with `--no-nerves-pack`, and `NccWorker.Project`'s
-  `rootfs_type`), is never listed. Left out, a key keeps today's behaviour:
-  no check.
+  A key the build already lists keeps its own item. `:nerves` keys are never listed:
+  the firmware project configures that app. A key left out is not checked.
   """
 
   alias Portal.Catalog.ToolchainBuild
@@ -88,7 +71,7 @@ defmodule Portal.Catalog.UntracedConfig do
           ),
         else: []
 
-    # R5's own record of a Logger key wins over the `.app` table.
+    # A recorded Logger key wins over the `.app` table.
     recorded = Map.new(own_items)
     listed = MapSet.new(env, &{&1["app"], &1["path"]})
 
@@ -105,9 +88,6 @@ defmodule Portal.Catalog.UntracedConfig do
     env ++ added
   end
 
-  # A preloaded app's key: the one value a default build on the minor
-  # recorded. Any other app's: unset, unless a default build recorded it as
-  # set.
   defp own_value(app, values) when app in @preloaded do
     case values do
       %MapSet{} -> if MapSet.size(values) == 1, do: Enum.at(values, 0)
@@ -166,8 +146,7 @@ defmodule Portal.Catalog.UntracedConfig do
   end
 
   @doc false
-  # `own_keys/2`'s rows (`[version, app, key, elixir, default?, value]`) by
-  # version.
+  # Rows are `[version, app, key, elixir, default?, value]`.
   @spec group([list()]) :: %{String.t() => own()}
   def group(rows) do
     rows

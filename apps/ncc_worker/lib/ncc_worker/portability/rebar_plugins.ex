@@ -1,54 +1,45 @@
 defmodule NccWorker.Portability.RebarPlugins do
   @moduledoc """
   The rebar3 plugins a rebar3 app's build installed, each pinned to a
-  reviewed Hex release (precompiled judge, stream S5 item 8).
+  reviewed Hex release.
 
-  rebar3 installs a dependency's `plugins` inside `rebar3 bare compile`,
-  with their own dependencies, from Hex at whatever release its registry
-  cache resolves; no lock names them. A plugin's `init/1` runs in the traced
-  child VM, but what it does to rebar3's state (a compiler it adds, the
-  `erl_opts` it sets) no event shows. So `NccWorker.Portability.Rebar` lets
-  only reviewed plugins through by name, and this module holds every
-  release a build installed to the exact releases that were reviewed, by
-  version and Hex outer checksum (`pins/0`): the plugins' own releases and
-  those of every dependency they pull. A release not in the table refuses,
-  naming the plugin and its version.
+  rebar3 installs a dependency's `plugins` (and their dependencies) inside
+  `rebar3 bare compile`, from Hex at whatever release its registry cache
+  resolves; no lock names them. A plugin's `init/1` runs in the traced child
+  VM, but what it does to rebar3's state (an added compiler, `erl_opts`) no
+  event shows. So `NccWorker.Portability.Rebar` lets only reviewed plugins
+  through by name, and this module holds every installed release to the
+  reviewed version and Hex outer checksum (`pins/0`). A release not in the
+  table refuses, naming the plugin and its version.
 
-  rebar3 extracts each one into `<app>/_build/default/plugins/<name>` (the
-  `prod` profile links to it) and keeps its tarball in its cache,
-  `<cache>/hex/hexpm/packages/<name>-<version>.tar`, where `<cache>` is
-  `REBAR_CACHE_DIR` or `$HOME/.cache/rebar3` of the compile. A release is the
-  reviewed one only when all of these hold:
+  rebar3 extracts each one into `<app>/_build/default/plugins/<name>` and
+  keeps its tarball at `<cache>/hex/hexpm/packages/<name>-<version>.tar`
+  (`REBAR_CACHE_DIR` or `$HOME/.cache/rebar3`). A release is the reviewed one
+  only when:
 
-    * its `hex_metadata.config` names it and its version, and the table pins
-      that version;
+    * its `hex_metadata.config` names it and a pinned version;
     * its cached tarball hashes to the pinned checksum;
     * its dir holds exactly the tarball's files, byte for byte, plus
-      `hex_metadata.config` (the tarball's `metadata.config`), the `.erl`
-      rebar3's leex or yecc compiler wrote next to a `.xrl` or `.yrl` the
-      release ships in `src`, and an `ebin` of `<name>.app` (its own
-      application, with the `env` its `.app.src` gives, so the `providers`
-      whose `init/1` rebar3 runs, and modules its sources define) and beams
-      that each hold the module their file is named for, one its sources
-      define (or the tarball's own `ebin` files): no file planted, changed
-      or left out.
+      `hex_metadata.config`, the `.erl` leex or yecc wrote next to a shipped
+      `.xrl` or `.yrl`, and an `ebin` of `<name>.app` (the `env` its
+      `.app.src` gives, so the same `providers`, and only modules its
+      sources define) and beams that each hold the module they are named
+      for: no file planted, changed or left out.
 
   Every entry of every `_build/<profile>/plugins` dir is judged (a link must
-  name a plugin dir of the same name under `_build`), and the same under the
-  `base_dir` the app's config sets (`NccWorker.Portability.Rebar.base_dirs/2`:
-  jhn_stdlib's `.build`), and every reviewed plugin the app's config names
-  must be installed. A dir that cannot be
-  read, a missing tarball or an unknown cache dir cannot be judged.
+  name a plugin dir of the same name under `_build`), also under the
+  `base_dir` the app's config sets (`Rebar.base_dirs/2`), and every reviewed
+  plugin the config names must be installed. An unreadable dir, a missing
+  tarball or an unknown cache dir cannot be judged.
 
-  A new release of a plugin or of one of its dependencies refuses until it
-  is reviewed and added to `pins/0`; see the S5 design note for how.
+  A new release of a plugin or its dependencies refuses until it is reviewed
+  and added to `pins/0`.
   """
 
   alias Compatibility.KinoAssets
   alias NccWorker.Portability.{HexFiles, Rebar}
 
-  # The most distinct plugin releases a build's record holds (review S5 R3):
-  # the 12 reviewed packages, a few releases each. A build that ran more
+  # The 12 reviewed packages, a few releases each. A build that ran more
   # refuses rather than record part of them.
   @max_releases 64
   @max_tarball_bytes 32 * 1024 * 1024
@@ -146,10 +137,7 @@ defmodule NccWorker.Portability.RebarPlugins do
     end
   end
 
-  # `%{name => real dir}` of every plugin under `dest/<base>/*/plugins`, for
-  # each of `bases` (`Rebar.base_dirs/2`: `_build`, and the `base_dir`
-  # rebar3 built the app under, coverage drop 2026-11-22, F9). A name found
-  # in two dirs that are not one dir cannot be judged.
+  # A name found in two dirs that are not one dir cannot be judged.
   defp installed(dest, moved, bases) do
     Enum.reduce_while(bases, {:ok, %{}}, fn base, {:ok, acc} ->
       with {:ok, found} <- installed_under(Path.join(dest, base), moved),
@@ -230,8 +218,6 @@ defmodule NccWorker.Portability.RebarPlugins do
     end)
   end
 
-  # A plugin's own dir, or rebar3's link from another profile to a plugin
-  # dir of the same name under `_build`.
   # sobelow_skip ["Traversal.FileModule"]
   defp entry(build, moved, path, name) do
     case File.lstat(path) do
@@ -255,14 +241,8 @@ defmodule NccWorker.Portability.RebarPlugins do
     end
   end
 
-  # A link's target under a deps dir the trace renamed (`moved`, each
-  # `{from, to}`: `NccWorker.FirmwareInputs.in_build_layout/4` moves the
-  # run's `deps/` to the target's `deps_<target>`), named in the dir it
-  # moved to. rebar3 links the `prod` profile's plugin to the `default`
-  # profile's dir by its absolute path, so after the rename the link names
-  # the old dir; the dir itself moved with the rename, is the one rebar3
-  # runs, and the checks below still hold it to its app's `_build` and to
-  # the pin. Any other target is as it is.
+  # `FirmwareInputs.in_build_layout/4` renames `deps/`, but rebar3's `prod`
+  # plugin link still names the old absolute dir; the checks still apply.
   defp moved(real, moved) do
     Enum.find_value(moved, real, fn {from, to} ->
       if String.starts_with?(real, from <> "/"),
@@ -346,10 +326,8 @@ defmodule NccWorker.Portability.RebarPlugins do
     end
   end
 
-  # rebar3's leex and yecc compilers write the module they generate from a
-  # `.xrl` or `.yrl` the release ships next to it in `src` (hex_core's
-  # `safe_erl_term`): such an `.erl` is the release's, when the release
-  # ships no file at that path.
+  # leex/yecc output next to a shipped `.xrl`/`.yrl` (hex_core's
+  # `safe_erl_term`) counts as the release's.
   defp generated?({"src/" <> _ = path, _bytes}, files) do
     Path.extname(path) == ".erl" and not Map.has_key?(files, path) and
       Enum.any?([".xrl", ".yrl"], &Map.has_key?(files, Path.rootname(path) <> &1))
@@ -357,11 +335,7 @@ defmodule NccWorker.Portability.RebarPlugins do
 
   defp generated?(_file, _files), do: false
 
-  # `ebin` (review S5 N3): `<name>.app`, the release's own application with
-  # the env its `.app.src` gives (whose `providers` decide which modules'
-  # `init/1` rebar3 runs) and modules its sources define; and beams, each
-  # holding the module its file is named for, one its sources define. Or a
-  # file the tarball itself ships there, byte for byte.
+  # The `.app` env decides the `providers` whose `init/1` rebar3 runs.
   defp ebin_ok?(ebin, files, name, generated) do
     sources = Map.merge(files, Map.new(generated))
     modules = defined_modules(sources)
@@ -379,8 +353,6 @@ defmodule NccWorker.Portability.RebarPlugins do
       end)
   end
 
-  # The modules a release's sources define: an `.erl`'s `-module`, a leex or
-  # yecc file's own name (what it generates).
   defp defined_modules(sources) do
     for {"src/" <> _ = path, text} <- sources,
         module = source_module(Path.extname(path), path, text),
@@ -442,7 +414,6 @@ defmodule NccWorker.Portability.RebarPlugins do
 
   defp application(_text, _name), do: :error
 
-  # A property of an application, `[]` when it is not there.
   defp prop(props, key) do
     Enum.find_value(props, [], fn
       {{:atom, ^key}, value} -> value
@@ -450,8 +421,7 @@ defmodule NccWorker.Portability.RebarPlugins do
     end)
   end
 
-  # The outer Hex tar is not compressed (no larger than `tarball`), and
-  # `Rebar.contents_tar/1` inflates `contents.tar.gz` under 64 MiB.
+  # The outer Hex tar is uncompressed; `Rebar.contents_tar/1` caps the inner.
   # sobelow_skip ["DOS.Tar"]
   defp tarball_files(tarball) do
     with {:ok, [{_, metadata}]} <-
@@ -466,8 +436,7 @@ defmodule NccWorker.Portability.RebarPlugins do
     _ -> :error
   end
 
-  # Every regular file under `dir`, relative, with its bytes; anything else
-  # (a link, a device) is not a release's file.
+  # A link or device is not a release's file.
   defp walk(dir), do: walk(dir, "", {:ok, [], 0, 0})
 
   # sobelow_skip ["Traversal.FileModule"]

@@ -3,11 +3,7 @@ defmodule PortalWeb.Router do
 
   import Oban.Web.Router
 
-  # Sobelow's Config.CSP check only recognises a policy passed straight to
-  # `put_secure_browser_headers/2`'s own headers map. It cannot see the
-  # policy `PortalWeb.Plugs.ContentSecurityPolicy` sets right after, so it
-  # flags all three pipelines below as missing one; each pipeline really does
-  # ship one. See `PortalWeb.Plugs.ContentSecurityPolicy`'s moduledoc.
+  # Sobelow cannot see the policy `PortalWeb.Plugs.ContentSecurityPolicy` sets.
   # sobelow_skip ["Config.CSP"]
   pipeline :browser do
     plug :accepts, ["html"]
@@ -29,17 +25,9 @@ defmodule PortalWeb.Router do
     plug OpenApiSpex.Plug.PutApiSpec, module: PortalWeb.ApiSpec
   end
 
-  # Miss reports from the precompiled client. Rate limits first, then the
-  # body: `PortalWeb.Plugs.BodyParsers` left it unread in the endpoint, and
-  # `PortalWeb.Plugs.ReportBody` reads at most 256 KiB of JSON. The routes
-  # below set `log: false`, so no dispatch line with the parameters (the
-  # contact among them) is logged; nothing here logs the client address.
-  # The per-client bucket counts every request, a DELETE included. The two
-  # global buckets are only peeked at here and spent by the controller on a
-  # newly stored report (201), so junk or duplicates sent from many
-  # addresses cannot lock real reporters out. A DELETE has its own pipeline
-  # with only the per-client bucket: a spent global budget must never stop
-  # someone retracting their report.
+  # Rate limits before the body is read. Routes set `log: false`, so the contact
+  # is never logged. Global buckets are spent only on a new report (201), so
+  # junk cannot lock real reporters out; DELETE never meets a global budget.
   pipeline :precompiled_reports do
     plug :accepts, ["json"]
     plug PortalWeb.Plugs.RateLimit, bucket: :precompiled_report
@@ -63,13 +51,8 @@ defmodule PortalWeb.Router do
     plug PortalWeb.Plugs.RateLimit, bucket: :precompiled_report
   end
 
-  # `/precompiled`, the page about the precompiled client, and its docs. No
-  # session and a policy that loads nothing but its own self-hosted fonts: the
-  # pages have no script of their own, only inline styles, self-hosted woff2
-  # and a `data:` favicon. `PrecompiledHomeController.allow_analytics/1` adds
-  # the analytics origin when the Umami tag renders. One literal string:
-  # Sobelow's Config.CSP reads a concatenated policy as dynamic and reports it
-  # missing.
+  # No session; the policy allows only self-hosted fonts and inline styles.
+  # One literal string: Sobelow reads a concatenated policy as missing.
   pipeline :precompiled_home do
     plug :accepts, ["html"]
 
@@ -79,22 +62,13 @@ defmodule PortalWeb.Router do
     }
   end
 
-  # For endpoints a browser calls with `fetch`, not by navigating: they need a
-  # session and a CSRF check like any other browser route, but they answer
-  # JSON. `:browser` cannot serve them -- it opens with `plug :accepts,
-  # ["html"]`, which 406s the `accept: application/json` that `webauthn.js`
-  # sends, before the controller runs. Same hazard as the sitemap scope below,
-  # opposite direction. Adding "json" to `:browser` instead would teach every
-  # HTML route in the app to negotiate JSON, which is not a trade worth making
-  # for two endpoints.
+  # `fetch` endpoints: session and CSRF like `:browser`, but answering JSON,
+  # which `:browser`'s `accepts ["html"]` would 406.
   # sobelow_skip ["Config.CSP"]
   pipeline :browser_json do
     plug :accepts, ["json"]
     plug :fetch_session
-    # `PasskeyController` sets a flash for the page the browser navigates to
-    # next, and `put_flash/3` raises "flash not fetched" without this. It is
-    # `:fetch_live_flash` rather than `:fetch_flash` so the value lands in the
-    # same session key `:browser` reads back.
+    # Live flash, so the next page under `:browser` reads it back.
     plug :fetch_live_flash
     plug :protect_from_forgery
     plug :put_secure_browser_headers
@@ -111,14 +85,7 @@ defmodule PortalWeb.Router do
     plug PortalWeb.Plugs.RequireLogin
   end
 
-  # `:browser_json` for signed-in callers. Same reasoning as above: the four
-  # `/settings/security` endpoints `webauthn.js` reaches with `fetch` answer
-  # JSON, and `:authenticated` opens with `:browser`'s `plug :accepts,
-  # ["html"]`, which raises `Phoenix.NotAcceptableError` on the `accept:
-  # application/json` those calls send, before the controller ever runs.
-  # `RequireLogin` is safe here only because `:fetch_live_flash` is above it —
-  # it announces the bounce to `/login` with `put_flash/3`, which raises
-  # without a fetched flash.
+  # `:browser_json` for signed-in callers. `RequireLogin` needs the fetched flash.
   # sobelow_skip ["Config.CSP"]
   pipeline :authenticated_json do
     plug :accepts, ["json"]
@@ -141,9 +108,7 @@ defmodule PortalWeb.Router do
       live "/packages/:name/log/:system", LogLive, :show
       live "/failure_clusters", FailureClustersLive, :index
       live "/failing", TopFailingLive, :index
-      # /warnings stays unrouted: WarningsLive is a placeholder that renders
-      # "coming soon" and nothing else. Re-add this route and a nav link in
-      # site_header.ex once there are real warnings to show.
+      # /warnings stays unrouted until WarningsLive has real warnings to show.
       live "/stats", StatsLive, :index
     end
 
@@ -188,17 +153,13 @@ defmodule PortalWeb.Router do
     post "/auth/passkey/verify", PasskeyController, :login_verify
   end
 
-  # No pipeline on purpose. `:browser` starts with `plug :accepts, ["html"]`,
-  # which would 406 a crawler that asks for `application/xml`, and neither
-  # response needs a session, flash or CSRF token. `robots.txt` moved out of
-  # `PortalWeb.static_paths/0` to get here — see `SitemapController`.
+  # No pipeline: `:browser` would 406 a crawler asking for `application/xml`.
   scope "/", PortalWeb do
     get "/sitemap.xml", SitemapController, :index
     get "/robots.txt", SitemapController, :robots
   end
 
-  # No pipeline: a deploy probes this over plain HTTP on loopback, with no
-  # session, cookie or `accept` header (`ops/blue-green.sh`).
+  # No pipeline: deploys probe it with no session, cookie or `accept` header.
   scope "/", PortalWeb do
     get "/health", HealthController, :show
   end
@@ -220,8 +181,7 @@ defmodule PortalWeb.Router do
 
     post "/settings/providers/:provider/unlink", ProviderAuthController, :unlink
 
-    # POST rather than DELETE for removals, matching the `post` admin routes
-    # above: plain forms, no `data-method` JavaScript.
+    # POST for removals: plain forms, no `data-method` JavaScript.
     get "/settings/security", SecurityController, :show
     post "/settings/security/reauth", SecurityController, :reauth
     post "/settings/security/passkeys/:id/delete", SecurityController, :delete_passkey
@@ -244,23 +204,14 @@ defmodule PortalWeb.Router do
   scope "/admin" do
     pipe_through [:admin]
 
-    # `:on_mount` is not redundant with the `:admin` pipeline. The pipeline
-    # runs on the initial HTTP request only; a LiveView reconnect is
-    # authenticated by the signed session token from that dead render, which
-    # LiveView honours for up to 14 days. Without the hook, an admin who had
-    # this dashboard open before the passkey requirement shipped keeps
-    # reconnecting to it. `Oban.Web.Router.__options__/2` appends its own
-    # `Oban.Web.Authentication` after ours, so ours decides first.
-    # `PortalWeb.ObanResolver`: no queue scaling, whose Pro-only controls
-    # the custom Oban engine would otherwise expose.
+    # `:on_mount` too: the pipeline guards only the first request, while a
+    # reconnect's session token lives up to 14 days.
     oban_dashboard("/oban",
       resolver: PortalWeb.ObanResolver,
       csp_nonce_assign_key: :csp_nonce,
       on_mount: [{PortalWeb.Plugs.RequireAdmin, :require_admin_passkey}]
     )
 
-    # Same reasoning as the Oban dashboard: the pipeline guards the first HTTP
-    # request, the on_mount guards every LiveView reconnect after it.
     get "/argus/export.ndjson", PortalWeb.ArgusExportController, :export
 
     live_session :admin,
@@ -279,9 +230,6 @@ defmodule PortalWeb.Router do
     end
   end
 
-  # The API's own description: the machine-readable spec, and the same spec
-  # rendered as an HTML page in the site layout. Neither is part of the spec
-  # (`PortalWeb.ApiSpec.documented_routes/0` leaves them out).
   scope "/api" do
     pipe_through :api_spec
 
@@ -342,17 +290,12 @@ defmodule PortalWeb.Router do
     get "/precompiled/docs/:guide", PrecompiledDocsController, :show
   end
 
-  # The API's own root sends a browser to `/precompiled`; any other client gets
-  # a 404. Also `/api/precompiled/`: the router ignores a trailing slash, and
-  # a pull zone asks for exactly that when someone opens the content host's
-  # `/`. No pipeline, so no `accepts` plug turns a client away before the
-  # controller decides.
+  # No pipeline, so no `accepts` plug turns a client away before the controller.
   scope "/api", PortalWeb do
     get "/precompiled", PrecompiledHomeController, :api_root
   end
 
-  # Every route in this scope must have an `operation` spec on its controller
-  # action; `PortalWeb.ApiSpecTest` fails on one that does not.
+  # Every route here needs an `operation` spec (`PortalWeb.ApiSpecTest`).
   scope "/api", PortalWeb do
     pipe_through :api
 
@@ -373,9 +316,7 @@ defmodule PortalWeb.Router do
     get "/precompiled/batch.json", CatalogApiController, :precompiled_batch
     get "/precompiled/batches/:sequence", CatalogApiController, :precompiled_batch_history
 
-    # Schema-v2 catalog JSON API (docs/INDEX_FORMAT.md). `/packages` is the
-    # whole catalog; it is served from `Portal.Catalog.Cache`, so repeated hits
-    # share one computation a minute instead of each loading the catalog.
+    # Schema-v2 catalog JSON API (docs/INDEX_FORMAT.md).
     get "/packages", CatalogApiController, :packages
     get "/packages/:name", CatalogApiController, :package
     get "/stats", CatalogApiController, :stats

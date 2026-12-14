@@ -1,6 +1,6 @@
 defmodule Portal.NervesCache do
   @moduledoc """
-  Host-side policy for the shared Nerves cache (isolation spec, section 1).
+  Host-side policy for the shared Nerves cache.
 
   Builds mount the cache read-only (`Portal.Builder.nerves_cache_mode/1`) and
   report what they had to extract themselves as `result.json`
@@ -31,19 +31,15 @@ defmodule Portal.NervesCache do
 
   @warm_pairs_per_run 4
 
-  # Distinct misses looked at before any Hex lookup. A real run has at most one
-  # system per default target plus their toolchains, about thirteen; the cap
-  # only stops a forged report from turning one build into many owner lookups.
+  # A real run has about thirteen misses; the cap stops a forged report from
+  # turning one build into many owner lookups.
   @max_misses_considered 16
 
   @warm_owner "nerves"
   @pair_name ~r/\Anerves_(system|toolchain)_[a-z0-9_]+\z/
 
-  # Node-local memo of pairs a successful `request_warm/3` has queued, keyed
-  # by `{image_digest, name, version}`, so `recently_warmed/2` still bounds
-  # repeats once `Oban.Plugins.Pruner` deletes the completed job row it also
-  # reads (12 h, `apps/portal/config/config.exs`) -- well inside the day this
-  # moduledoc promises.
+  # Keeps the one-day bound after `Oban.Plugins.Pruner` deletes completed
+  # warm jobs (12 h).
   @warmed_memo :portal_nerves_cache_warmed
   @warmed_memo_ttl_ms :timer.hours(24)
 
@@ -95,12 +91,8 @@ defmodule Portal.NervesCache do
     end
   end
 
-  # Stops asking Hex as soon as four pairs are owned, same as the old
-  # `Stream.filter |> Enum.take/2` -- and, unlike it, also stops on the first
-  # `:hex_api_unavailable` instead of working through the rest of the misses
-  # one blocking lookup at a time. A build with a dozen locked misses during a
-  # Hex outage would otherwise make that many sequential 5+5s lookups, none of
-  # which can come back owned, before ingest gets enqueued.
+  # Stops on the first `:hex_api_unavailable`: during a Hex outage each further
+  # lookup only blocks ingest, and none can come back owned.
   defp owned_by_nerves(candidates, owners) do
     candidates
     |> Enum.reduce_while([], fn {name, _version} = pair, acc ->
@@ -121,8 +113,6 @@ defmodule Portal.NervesCache do
   defp add_if_owned(_pair, _name, _other, acc), do: {:cont, acc}
 
   @doc false
-  # `{name, version}` for a well-formed Nerves system or toolchain pair, else
-  # nothing. Shared with the recently-warmed lookup over Oban args.
   @spec pair_tuple(term()) :: [{String.t(), String.t()}]
   def pair_tuple(%{"name" => name, "version" => version})
       when is_binary(name) and is_binary(version) and byte_size(version) <= 64 do
@@ -139,7 +129,7 @@ defmodule Portal.NervesCache do
     |> Keyword.get(:owners, &Portal.HexPm.owners/1)
   end
 
-  # Every state but discarded and cancelled, as `WarmNerves`' uniqueness.
+  # As `WarmNerves`' uniqueness.
   @warm_states ~w(suspended available scheduled executing retryable completed)
 
   @doc """
@@ -199,8 +189,6 @@ defmodule Portal.NervesCache do
     ArgumentError -> :ok
   end
 
-  # Unexpired entries of `@warmed_memo` for `image_digest`, read with a
-  # partial-key `match_object/2` rather than scanning the whole table.
   defp memoized_warmed(image_digest, now) do
     :ets.match_object(@warmed_memo, {{image_digest, :_, :_}, :_})
     |> Enum.filter(fn {_key, at} -> now - at < @warmed_memo_ttl_ms end)
@@ -437,10 +425,8 @@ defmodule Portal.NervesCache do
     end
   end
 
-  # The deploy warm's `catalog_run_memory` row, as `Portal.Workers.WarmNerves`
-  # writes one. The release `eval` it runs under starts no applications, so
-  # the repo is started for the insert when it is not running; a failure is
-  # logged and never fails the warm.
+  # The release `eval` starts no applications, so start the repo if needed;
+  # a failure never fails the warm.
   defp record_memory(build_args, result, started_at) do
     record = fn -> RunMemory.record(:warm, build_args, result, %{started_at: started_at}) end
 
@@ -463,8 +449,7 @@ defmodule Portal.NervesCache do
       :ok
   end
 
-  # A `<name>-<version>` cache entry `pair_tuple/1` accepts. Names have no
-  # `-`, so the first one splits off the version, prerelease and all.
+  # Names have no `-`, so the first one splits off the version.
   defp entry?(entry) when is_binary(entry) do
     case String.split(entry, "-", parts: 2) do
       [name, version] -> pair_tuple(%{"name" => name, "version" => version}) != []

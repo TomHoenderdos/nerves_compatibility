@@ -1,14 +1,11 @@
 defmodule Compatibility.RebarPlugins do
   @moduledoc """
-  The rebar3 plugin releases reviewed for the precompiled judge (stream S5
-  item 8), shared by the worker, which lets a build run only a pinned
-  release (`NccWorker.Portability.RebarPlugins`), and the portal, which
-  serves a build that ran one only while Hex has no release of that package
-  outside the review (`Portal.Precompiled.PluginWatch`).
-
-  Every release of the 12 packages on Hex on 2026-11-21 was reviewed (the S5
-  design note, `ops/factory/s5-plugin-review/` in the docs repo): the six
-  plugins and every dependency their releases' Hex requirements reach.
+  The rebar3 plugin releases reviewed for the precompiled judge, shared by
+  the worker, which lets a build run only a pinned release
+  (`NccWorker.Portability.RebarPlugins`), and the portal, which serves a
+  build that ran one only while Hex has no release of that package outside
+  the review (`Portal.Precompiled.PluginWatch`). The review covers every
+  release of six plugins and every dependency their requirements reach.
 
     * `pins/0`: the releases a build may run, by version and Hex outer
       checksum. Each plugin release's `init/1` closure only registers

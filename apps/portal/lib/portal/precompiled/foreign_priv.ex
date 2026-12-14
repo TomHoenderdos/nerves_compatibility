@@ -1,12 +1,10 @@
 defmodule Portal.Precompiled.ForeignPriv do
   @moduledoc """
-  Foreign priv builds on the portal (foreign priv spec 4): a build whose
-  compile wrote Kino.JS archives into kino's priv. Such a build counts as
-  one only while its list's run mark is its own `run_id` (`counted/1`),
-  renders only as an entry of kind foreign (its `foreign_priv` entries)
-  while the `foreign_priv_enabled` setting is on (`Portal.Catalog`), and
-  kino's own builds render only as foreign too (phase 0b, `target?/1`,
-  `build.foreign_priv_target`).
+  Foreign priv builds: a build whose compile wrote Kino.JS archives into
+  kino's priv. Such a build counts only while its list's run mark is its own
+  `run_id` (`counted/1`). It renders only as an entry of kind foreign while the
+  `foreign_priv_enabled` setting is on (`Portal.Catalog`); kino's own builds
+  render only as foreign too (`target?/1`).
   """
 
   @doc "A build's foreign entries while they are its own run's, else `[]`."

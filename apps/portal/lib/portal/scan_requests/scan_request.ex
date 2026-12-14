@@ -84,11 +84,8 @@ defmodule Portal.ScanRequests.ScanRequest do
       allow_nil?(false)
       public?(true)
 
-      # `:admin_manual` is an admin queueing a package from the admin page. It
-      # is deliberately distinct from `:anonymous_manual`, which is a stranger's
-      # submission waiting for review: the two have opposite trust and opposite
-      # priority, and folding them together would put admin requests into the
-      # approval list they are meant to bypass.
+      # `:admin_manual` and `:anonymous_manual` have opposite trust and
+      # priority; merged, admin requests would land in the approval list.
       constraints(
         one_of: [
           :hex_owner,

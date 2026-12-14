@@ -1,60 +1,40 @@
 defmodule Compatibility.Relocation do
   @moduledoc """
-  Relocatable builds (S4): a beam that holds the builder's deps or build
-  path, rewritten to a user's own paths so that it is that user's own
-  compile.
+  Relocatable builds: a beam that holds the builder's deps or build path,
+  rewritten to a user's own paths so that it is that user's own compile.
 
-  A build that bakes a path (spec R2, "bakes the build path") is compiled a
-  second time at another root. `prove/4` takes the two beams and the two
-  builds' paths, the slots `%{"deps" => deps_path, "build" => build_path}`
-  (`Mix.Project.deps_path/0` and `build_path/0` of each compile, absolute):
+  A build that bakes a path is compiled a second time at another root.
+  `prove/4` takes both beams and both builds' slots, `%{"deps" => deps_path,
+  "build" => build_path}` (absolute `Mix.Project` paths):
 
-    * every occurrence of a slot in the first beam is found where a rewrite
-      can reach it: a binary, a charlist or an atom inside a literal of the
-      literal table (`LitT`), an atom of the atom table (`AtU8`), a term of
-      the attribute chunk (`Attr`) or a file name of the line table
-      (`Line`). Each is recorded as an occurrence (below). A slot anywhere
-      else (the string table, the code, a map key, a compressed literal
-      table, a literal it cannot read) is not provable;
-    * the first beam relocated to the second build's slots (`relocate/4`)
-      must then be the second beam chunk for chunk: every chunk but `CInf`,
-      `Dbgi` and `Docs`, which are metadata and stay as they are, as in
-      every served beam. That covers what `beam_lib:strip/1` keeps (`Line`,
-      `Type`, `AtU8`, `Code`, `StrT`, `ImpT`, `ExpT`, `FunT`, `LitT`,
-      `Meta`) and `Attr`, `LocT` and `ExCk` as well. A path that was hashed,
-      sliced, measured or used to read a file at compile time shows up as a
-      difference the rewrite does not make, and is not provable;
-    * a protocol that holds a slot is not provable: Mix's consolidation
-      recompiles a protocol from its `Dbgi`, which is not rewritten.
+    * every slot occurrence in the first beam must be where a rewrite reaches
+      it: a binary, charlist or atom in a `LitT` literal, an `AtU8` atom, an
+      `Attr` term or a `Line` file name. Anywhere else (string table, code,
+      map key, compressed literal table) is not provable;
+    * the first beam relocated to the second's slots (`relocate/4`) must
+      equal the second beam in every chunk but `CInf`, `Dbgi` and `Docs`. A
+      path that was hashed, sliced or used to read a file shows up as a
+      difference and is not provable;
+    * a protocol that holds a slot is not provable: consolidation recompiles
+      it from the unrewritten `Dbgi`.
 
-  `relocate/4` is what the compiler would have written at the other paths
-  (`beam_asm` and `beam_dict`, OTP 28): each changed literal is
-  `term_to_binary(term, [{:minor_version, 2}, :deterministic])`, an atom is
-  rewritten in place (atoms are numbered in the order the compiler met
-  them, which no path changes), the line table's file names likewise; the
-  module's md5 is taken again over the essential chunks (`AtU8`, `Code`,
-  `StrT`, `ImpT`, `ExpT`, `FunT` with every `old_uniq` zeroed, `LitT`,
-  `Meta`), each fun's `old_uniq` is its first 27 bits, and a default `vsn`
-  (the old md5) becomes the new one. It refuses what a compile at the new
-  paths would have written differently: two literals, atoms or file names
-  that become equal (the compiler shares one), an atom over 255
-  characters, a recorded occurrence the beam does not hold, and any slot
-  value left in a rewritten chunk afterwards.
+  `relocate/4` writes what the compiler (OTP 28 `beam_asm`) would have at
+  the other paths: changed literals as `term_to_binary(term, [{:minor_version,
+  2}, :deterministic])`, atoms and file names in place, the module md5 taken
+  again, each fun's `old_uniq` and a default `vsn` from it. It refuses what
+  such a compile would write differently: two values that become equal, an
+  atom over 255 characters, a missing occurrence, or a slot left behind.
 
-  An occurrence is `%{"chunk", "index", "term", "kind", "parts"}`: the
-  chunk (`LitT`, `AtU8`, `Attr`, `Line`), the literal's index (from 0),
-  the atom's (from 1) or the file name's (from 0), the path to the value
-  inside the literal or the attribute list (element indices of tuples and
-  lists, a proper list's tail at its length; a map value's index among the
-  map's keys in term order), the kind (`binary`, `charlist`, `atom`) and
-  the value as a template, text and slot names in turn:
-  `["", "deps", "/fine/c_include"]` is `<deps>/fine/c_include`.
+  An occurrence is `%{"chunk", "index", "term", "kind", "parts"}`: the chunk,
+  the literal's (from 0), atom's (from 1) or file name's (from 0) index, the
+  path inside the term (tuple and list indices, a list's tail at its length,
+  a map value's index in key order), the kind (`binary`, `charlist`, `atom`)
+  and a template of text and slot names in turn: `["", "deps",
+  "/fine/c_include"]` is `<deps>/fine/c_include`.
 
-  The beams are untrusted. Each is read by this module's own IFF reader
-  (an uncompressed beam whose chunks fill it, each once); only the
-  literals and attribute terms that hold a slot value are decoded, each at
-  most 4 MiB, which can make atoms: the worker runs this in a VM of its own
-  run. Never raises.
+  The beams are untrusted: an own IFF reader, and only literals and
+  attributes that hold a slot are decoded (at most 4 MiB), which can make
+  atoms, so the worker runs this in a VM of its own run. Never raises.
   """
 
   @slots ["deps", "build"]
@@ -130,8 +110,6 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # `fun` over `items`, its `{:ok, list}` results joined in order; the first
-  # other result is the result.
   defp flat_map_ok(items, fun) do
     Enum.reduce_while(items, {:ok, []}, fn item, {:ok, acc} ->
       case fun.(item) do
@@ -141,8 +119,6 @@ defmodule Compatibility.Relocation do
     end)
   end
 
-  # `fun` folded over `items` from `{:ok, acc}`; the first other result is
-  # the result.
   defp fold_ok(items, acc, fun) do
     Enum.reduce_while(items, {:ok, acc}, fn item, {:ok, acc} ->
       case fun.(item, acc) do
@@ -202,35 +178,22 @@ defmodule Compatibility.Relocation do
   @max_record_bytes 256 * 1024
   @max_leaf_bytes 4096
 
-  # The worker's first build: its host compile in `<work dir>/proj`, the
-  # work dir `/work` in the container (`Compatibility.Builder.Argv`).
   @first %{"deps" => "/work/proj/deps", "build" => "/work/proj/_build/host"}
 
-  # The worker's other two roots, in production: the second under
-  # `/home/ncc-relocate`, the third under `/Users`, each a per-run scratch
-  # dir the portal binds there for a build that may relocate
-  # (`Portal.Builder`, `Compatibility.Builder.Argv`). The second is under
-  # `/home/` but not under the container's `HOME` (`/home/nerves`) or any
-  # other root R2 searches: a root that holds one of those cannot be told
-  # from it, and the extra build would hold nothing (the umbrella
-  # re-review's Q2). Frozen: client 0.9.0 holds every record to exactly
-  # this layout (`pinned_problem/1`), so another layout needs another
+  # The second root is under `/home/` but outside `HOME` and every other
+  # root the judge searches, or it could not be told apart. Frozen: clients
+  # hold records to this layout (`pinned_problem/1`); a change needs a new
   # record version.
   @home "/home/ncc-relocate"
   @users "/Users"
 
-  # The second root, under a home: lower case, no space, of middle length,
-  # its deps path sorting before its build path, its project dir `app`,
-  # holding a dot-dir, Mix.install's `.cache/mix/installs`, `nix/store`,
-  # `src`, `code`, `projects`, `@` and `~`.
+  # The two roots differ in case, spaces, length, depth and path order, so
+  # a path baked in any common user layout shows up as a difference.
   @second_cache ".cache/mix/installs/elixir-1.20.5-erts-16.4.0.2"
   @second_dirs ["nix/store/src/code/projects", "x_y@z~0.d", "app"]
   @second_deps "deps"
   @second_build "out.d/host-1"
 
-  # The third root, under `/Users`: upper case and spaces, long and deep,
-  # its build path sorting before its deps path, its project dir another
-  # name, holding `Library` and `Projects` and every letter and digit.
   @third_dirs [
     "Library/Mobile Documents",
     "ABCDEFGHIJKLMNOPQRSTUVWXYZ",
@@ -426,8 +389,6 @@ defmodule Compatibility.Relocation do
 
   defp file_problem(file, _ebin, _apps), do: "a malformed file entry #{inspect(file, limit: 3)}"
 
-  # The text after a `build` slot that is not Mix's layout under a build
-  # path, or nil.
   defp build_tail(%{"parts" => parts}, apps) do
     parts
     |> Enum.chunk_every(2, 1, :discard)
@@ -439,8 +400,6 @@ defmodule Compatibility.Relocation do
 
   @app_dirs ~w(ebin priv include .mix)
 
-  # Nothing, `/consolidated/...`, or `/lib/<app>/<dir>` and below, `<dir>`
-  # one of an app's own dirs and `<app>` one of `apps` when given.
   defp mix_layout?("", _apps), do: true
   defp mix_layout?("/consolidated/" <> _, _apps), do: true
 
@@ -466,7 +425,6 @@ defmodule Compatibility.Relocation do
 
   defp occurrence?(_occ), do: false
 
-  # Text and slot names in turn, odd in length, at least one slot.
   defp template?([_text, _slot | _] = parts) do
     parts
     |> Enum.with_index()
@@ -615,7 +573,7 @@ defmodule Compatibility.Relocation do
     with {:ok, items, rest} <- etf_many(n, rest, []), do: {:ok, List.to_tuple(items), rest}
   end
 
-  # Each item takes at least one byte, so `n` is bounded by what is left.
+  # Each item takes at least a byte, so a huge `n` fails before allocating.
   defp etf_many(0, rest, acc), do: {:ok, Enum.reverse(acc), rest}
   defp etf_many(n, rest, _acc) when n > byte_size(rest), do: :error
 
@@ -646,8 +604,6 @@ defmodule Compatibility.Relocation do
 
   defp overlap?(x, y), do: String.contains?(x, y) or String.contains?(y, x)
 
-  # The two builds' paths must differ everywhere, so a value equal in both
-  # beams can hold neither.
   defp distinct(from, to) do
     if Enum.any?(Map.values(from), fn f -> Enum.any?(Map.values(to), &overlap?(f, &1)) end),
       do: {:refuse, "the two builds share a path"},
@@ -658,7 +614,6 @@ defmodule Compatibility.Relocation do
 
   defp contains?(data, needles) when is_binary(data), do: :binary.match(data, needles) != :nomatch
 
-  # The template of `s`: text and slot names in turn.
   defp parts(s, slots) do
     by_value = Map.new(slots, fn {name, value} -> {value, name} end)
 
@@ -728,13 +683,9 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # `ExCk` (Elixir's checker info) and `Attr` are plain `term_to_binary/1`
-  # of a term with maps in it, and OTP orders a small map's atom keys by
-  # atom index, so two compiles of one source may write one term in other
-  # bytes (the pilot's bamboo and digital_token). Both are read only as terms
-  # (Elixir's checker and `beam_lib` decode them, and neither is in the
-  # module's md5), so they are compared in a normal form: the term,
-  # `:deterministic`. Every other chunk byte for byte.
+  # Small maps order atom keys by atom index, so two compiles can encode one
+  # `ExCk`/`Attr` term in other bytes. Both are only read as terms and are
+  # outside the md5, so they compare in a deterministic normal form.
   @as_terms ~w(ExCk Attr)
 
   defp differs?(id, a, b) when id in @as_terms and is_binary(a) and is_binary(b),
@@ -844,8 +795,7 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # A value that holds a path is recorded as text around slots, so it must
-  # be UTF-8 (the record is JSON) and small (it goes into every manifest).
+  # UTF-8 because the record is JSON; small because it goes into every manifest.
   defp leaf_problem(value) do
     cond do
       not String.valid?(value) -> {:refuse, "a path in text that is not UTF-8"}
@@ -856,9 +806,7 @@ defmodule Compatibility.Relocation do
 
   defp decode(<<131, 80, _::binary>>), do: {:refuse, "a compressed term"}
 
-  # Misc.BinToTerm, reviewed: only a literal or attribute term that holds a
-  # slot value is decoded, at most 4 MiB and never compressed; it may make
-  # atoms (the worker's own run VM) and nothing in it is ever called.
+  # Misc.BinToTerm: bounded, uncompressed, in the worker's per-run VM; nothing called.
   # sobelow_skip ["Misc.BinToTerm"]
   defp decode(etf) when byte_size(etf) <= @max_term_bytes do
     {:ok, :erlang.binary_to_term(etf)}
@@ -868,8 +816,6 @@ defmodule Compatibility.Relocation do
 
   defp decode(_etf), do: {:refuse, "a term over 4 MiB"}
 
-  # `{path, kind, value}` of every binary, charlist and atom under `term`
-  # that holds a slot value, in walk order.
   defp leaves(term, path, needles) when is_binary(term) do
     if contains?(term, needles), do: {:ok, [{path, "binary", term}]}, else: {:ok, []}
   end
@@ -889,7 +835,6 @@ defmodule Compatibility.Relocation do
       :error ->
         {items, tail} = split_list(term, [])
 
-        # A proper list's tail, `[]`, holds nothing.
         if(tail == [], do: items, else: items ++ [tail])
         |> Enum.with_index()
         |> all_leaves(path, needles)
@@ -916,7 +861,6 @@ defmodule Compatibility.Relocation do
 
   defp deep_contains?(term, needles), do: match?({:ok, [_ | _]}, leaves(term, [], needles))
 
-  # A proper, non-empty list of code points.
   defp charlist([_ | _] = list) do
     if proper?(list) and Enum.all?(list, &codepoint?/1),
       do: {:ok, List.to_string(list)},
@@ -931,11 +875,9 @@ defmodule Compatibility.Relocation do
 
   defp codepoint?(c), do: is_integer(c) and (c in 0..0xD7FF or c in 0xE000..0x10FFFF)
 
-  # A list's items and its tail (`[]` for a proper list).
   defp split_list([h | t], acc), do: split_list(t, [h | acc])
   defp split_list(tail, acc), do: {Enum.reverse(acc), tail}
 
-  # A map's pairs in term order, as `:maps.iterator(map, :ordered)` gives them.
   defp ordered(map), do: map |> :maps.iterator(:ordered) |> next([])
 
   defp next(iter, acc) do
@@ -947,8 +889,7 @@ defmodule Compatibility.Relocation do
 
   # --- the literal table ---------------------------------------------------------
 
-  # OTP 28 writes it uncompressed (a zero word, then the count); a
-  # compressed one (OTP 27 and before) is not read.
+  # Only OTP 28's uncompressed table is read.
   defp literals(<<0::32, count::32, rest::binary>>), do: entries(rest, count, [])
   defp literals(_data), do: {:refuse, "a compressed literal table"}
 
@@ -966,8 +907,6 @@ defmodule Compatibility.Relocation do
 
   # --- the atom table --------------------------------------------------------
 
-  # `{format, atoms}`: OTP 28's long atoms (a negative count, each length a
-  # compact-term `u`) or the older byte lengths.
   defp atoms(<<count::signed-32, rest::binary>>) when count < 0,
     do: read_atoms(rest, -count, :long, [])
 
@@ -1005,7 +944,7 @@ defmodule Compatibility.Relocation do
     <<length(names)::32, body::binary>>
   end
 
-  # `beam_asm:encode(?tag_u, N)` for the lengths an atom can have.
+  # `beam_asm:encode(?tag_u, N)`.
   defp compact_u(n) when n < 16, do: <<n::4, 0::4>>
   defp compact_u(n) when n < 2048, do: <<div(n, 256)::3, 1::2, 0::3, rem(n, 256)::8>>
 
@@ -1043,8 +982,6 @@ defmodule Compatibility.Relocation do
       "parts" => parts(name, slots)
     }
 
-  # The atom indices the import, export, local and fun tables name a module
-  # or a function by.
   defp names_in_code(chunks) do
     imports = for <<m::32, f::32, _a::32 <- table(chunks, "ImpT", 12)>>, i <- [m, f], do: i
     exports = for id <- ["ExpT", "LocT"], <<f::32, _::64 <- table(chunks, id, 12)>>, do: f
@@ -1061,8 +998,6 @@ defmodule Compatibility.Relocation do
 
   # --- the line table ----------------------------------------------------------
 
-  # `{head, items, names}`: the five header words, the line items' bytes as
-  # they are, and the file names, each a 16-bit length and UTF-8.
   defp line_table(<<0::32, _bits::32, _instrs::32, lines::32, count::32, rest::binary>> = data) do
     with {:ok, names_at} <- skip_items(rest, lines, 0),
          <<items::binary-size(^names_at), names::binary>> <- rest,
@@ -1075,8 +1010,6 @@ defmodule Compatibility.Relocation do
 
   defp line_table(_data), do: {:refuse, "unreadable line table"}
 
-  # The bytes the `lines` line items take: each a compact `i` (a line), with
-  # a compact `a` (a file name's index) before it when the file changes.
   defp skip_items(_rest, 0, at), do: {:ok, at}
 
   defp skip_items(rest, lines, at) do
@@ -1090,7 +1023,7 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # A compact term's tag and size in bytes (`beam_asm:encode/2`).
+  # Tag and size of a compact term (`beam_asm:encode/2`).
   defp compact(<<b, _::binary>>) when Bitwise.band(b, 8) == 0, do: {:ok, Bitwise.band(b, 7), 1}
 
   defp compact(<<b, _, _::binary>>) when Bitwise.band(b, 16) == 0,
@@ -1236,7 +1169,6 @@ defmodule Compatibility.Relocation do
   defp rewrite_at(occ, term, from, to),
     do: update_in_term(term, occ["term"], &replace(&1, occ, from, to))
 
-  # The value at `path` replaced by `fun`'s result.
   defp update_in_term(term, [], fun), do: fun.(term)
 
   defp update_in_term(term, [i | path], fun)
@@ -1277,7 +1209,6 @@ defmodule Compatibility.Relocation do
 
   defp rejoin(items, tail), do: Enum.reduce(Enum.reverse(items), tail, &[&1 | &2])
 
-  # The recorded value, as the beam holds it, becomes its value at `to`.
   defp replace(value, %{"kind" => kind, "parts" => parts}, from, to) when is_list(parts) do
     if as_kind(kind, render(parts, from)) == {:ok, value},
       do: as_kind(kind, render(parts, to)),
@@ -1291,9 +1222,7 @@ defmodule Compatibility.Relocation do
   defp as_kind("binary", s), do: {:ok, s}
   defp as_kind("charlist", s), do: {:ok, String.to_charlist(s)}
 
-  # DOS.StringToAtom, reviewed: an atom the beam itself holds, at the other
-  # paths, which loading the relocated beam would make anyway; at most one
-  # per recorded occurrence, and at most 255 characters.
+  # DOS.StringToAtom: one atom per occurrence, which loading the beam makes anyway.
   # sobelow_skip ["DOS.StringToAtom"]
   defp as_kind("atom", s) do
     if String.length(s) <= 255,
@@ -1323,8 +1252,6 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # The names (atoms from 1, file names from 0) with each occurrence's index
-  # rewritten; an atom must stay at most `max` characters.
   defp rewrite_names(names, occs, base, from, to, max) do
     indexed = names |> Enum.with_index(base) |> Map.new(fn {n, i} -> {i, n} end)
 
@@ -1348,9 +1275,7 @@ defmodule Compatibility.Relocation do
     _ -> {:refuse, "an unreadable occurrence"}
   end
 
-  # `beam_asm:module_md5/1`: the essentials' data in their order, with
-  # every fun's `old_uniq` zeroed. MD5 because the compiler's own module
-  # hash is MD5; it is recomputed to match, not used to authenticate.
+  # `beam_asm:module_md5/1`: recomputed to match the compiler, not to authenticate.
   # sobelow_skip ["Crypto.WeakHash"]
   defp md5(chunks) do
     @essentials
@@ -1384,9 +1309,8 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # `Attr` with its occurrences rewritten and a default `vsn` (the old md5)
-  # set to the new md5. A `vsn` that is neither the old md5 nor set by the
-  # module itself means the md5 is not taken as the compiler takes it.
+  # A `vsn` that is neither the old md5 nor the module's own means our md5
+  # differs from the compiler's.
   defp rewrite_attr(chunks, occs, from, to, old, new) do
     case List.keyfind(chunks, "Attr", 0) do
       nil when occs == [] ->
@@ -1436,7 +1360,6 @@ defmodule Compatibility.Relocation do
 
   defp put_vsn(_attrs, _old, _new), do: {:refuse, "unreadable attributes"}
 
-  # No slot value of `from` may be left in a rewritten chunk.
   defp nothing_left(chunks, from, _to) do
     needles = needles(from)
 
@@ -1446,7 +1369,6 @@ defmodule Compatibility.Relocation do
     end
   end
 
-  # A protocol (`__protocol__/1` exported) is consolidated from its `Dbgi`.
   defp not_protocol(_chunks, []), do: :ok
 
   defp not_protocol(chunks, _occs) do

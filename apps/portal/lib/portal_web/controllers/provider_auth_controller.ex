@@ -16,8 +16,7 @@ defmodule PortalWeb.ProviderAuthController do
 
   @pending_ttl_seconds 600
 
-  # Every start and completion asks the provider's API; see
-  # `Portal.RateLimiter`. `unlink` and `choose_username` ask nothing.
+  # Starts and completions call the provider's API.
   plug PortalWeb.Plugs.RateLimit,
        [bucket: :provider_auth]
        when action in [
@@ -62,11 +61,8 @@ defmodule PortalWeb.ProviderAuthController do
     end
   end
 
-  # Same fork as the password sign-in in `PageController.create_session/2`.
-  # Also clears `:pending_identity` -- a stray submit to `/auth/choose-username`
-  # replaying an old cookie must not be able to create a second account once
-  # this identity has already signed somebody in. `UserAuth.complete_login/3`
-  # clears it too, but the second-factor branch never reaches that.
+  # Clears `:pending_identity` here too, since the second-factor branch never
+  # reaches `complete_login/3`; a replayed cookie must not mint a second account.
   defp finish_login(conn, user, method) do
     conn = delete_session(conn, :pending_identity)
 
@@ -135,8 +131,6 @@ defmodule PortalWeb.ProviderAuthController do
     )
   end
 
-  # Why the provider name could not simply become the username: the page
-  # should not claim a name is taken when it was never usable here at all.
   defp choose_reason(identity) do
     if Portal.Accounts.valid_username?(String.downcase(identity.username)),
       do: :taken,
@@ -213,8 +207,6 @@ defmodule PortalWeb.ProviderAuthController do
 
     {conn, kind, text} =
       case Identities.unlink(conn.assigns.current_user, provider) do
-        # The unlink signed out every session on the account; the one that
-        # did it, under a fresh step-up, stays.
         {:ok, revoked} ->
           {UserAuth.restamp_session(conn, revoked), :info, "#{label} unlinked."}
 
@@ -232,9 +224,7 @@ defmodule PortalWeb.ProviderAuthController do
     conn |> put_flash(kind, text) |> redirect(to: security())
   end
 
-  # Step-up for accounts with no passkey or TOTP: prove it again with the
-  # provider that is linked. The identity must be *the* linked one -- anyone
-  # can approve a device code with an account of their own.
+  # Must be *the* linked identity: anyone can approve a device code with their own.
   def start_confirm(conn, %{"provider" => provider}) do
     with_provider(conn, provider, fn provider ->
       if provider in Mfa.accepted_reauth_methods(conn.assigns.current_user) do

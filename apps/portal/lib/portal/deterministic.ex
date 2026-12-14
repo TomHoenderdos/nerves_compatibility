@@ -1,43 +1,25 @@
 defmodule Portal.Deterministic do
   @moduledoc """
-  Deterministic siblings (design addendum to option (a)): a toolchain
-  build's package compiled again in the same run with
+  Deterministic siblings: a build's package compiled again in the same run with
   `ERL_COMPILER_OPTIONS=deterministic` (`NccWorker.Deterministic`), stored as
-  `Portal.Catalog.DeterministicBuild` and published as manifest entries
-  with `build.erl_compiler_options`, which only a client whose project sets
-  exactly that option takes, in place of the version's other builds.
+  `Portal.Catalog.DeterministicBuild` and published with `build.erl_compiler_options`.
+  Only a client whose project sets exactly that option takes it, in place of the
+  version's other builds.
 
-  Everything here is behind the `deterministic_builds_enabled` setting
-  (`Portal.Settings`, off by default): with it off no toolchain or firmware
-  run is asked for a sibling (`Portal.Workers.ToolchainBuild`,
-  `Portal.Workers.Build`, `Portal.Pins.FirmwareBuild`, a remote lease's
-  claim), no manifest lists one
-  (`served/1`), and `Portal.Catalog`'s SQL selectors (the files route, the
-  batch fingerprints) leave them out by the same predicate. Rows ingested
-  while it was on stay stored.
+  Everything is behind the `deterministic_builds_enabled` setting (off by default):
+  with it off no run is asked for a sibling, no manifest lists one, and
+  `Portal.Catalog`'s SQL selectors leave them out by the same predicate. Rows
+  ingested while it was on stay stored.
 
-  A sibling is served only beside its toolchain build, while that build is
-  served (a pass, not revoked, not withheld, a named config variant only
-  beside its served default: every lever that withdraws a toolchain build)
-  and of the run the sibling was built in, and only while the sibling
-  itself passed and is not revoked
-  (`Portal.Precompiled.DeterministicRevocation`). Every file its manifest
-  lists must be a stored membership of it.
+  A sibling is served only beside its own served build (toolchain, pinned, or a
+  firmware target's system result), from the same run, while the sibling itself
+  passed and is not revoked (`Portal.Precompiled.DeterministicRevocation`). Every
+  lever that withdraws the build withdraws the sibling. Every file it lists must be
+  a stored membership of it. A newer build without a sibling takes the key, and its
+  sibling with it.
 
-  A pinned build's sibling is served beside its served pinned build, and a
-  firmware target's (`NccWorker.FirmwareDeterministic`, asked for by a
-  firmware run while the setting is on) beside its system result's own
-  build while that result is served: not withdrawn
-  (`Portal.Precompiled.FirmwareRefusal`,
-  `Portal.Precompiled.FirmwareBuildPathWithdrawal`), not withheld, of an
-  unrevoked run whose builder publishes, and its own build the one the
-  manifest lists for its key. A newer run of the same version, target,
-  toolchain, release and lock that brought no sibling takes the key, and
-  its sibling with it, as a toolchain or pinned rebuild without one does.
-
-  A build gets a sibling only when it is built while the setting is on.
-  `Portal.Pins.from_lock/2`'s `deterministic: true` queues a pinned build
-  for each closure of a project's lock that is served without one.
+  `Portal.Pins.from_lock/2` with `deterministic: true` queues a pinned build for each
+  served closure of a lock that has no sibling.
   """
 
   require Ash.Query
@@ -169,7 +151,6 @@ defmodule Portal.Deterministic do
   def replace(%ToolchainBuild{} = toolchain_build, sibling),
     do: replace_owned(toolchain_build, :toolchain_build_id, sibling)
 
-  # A pinned build's sibling, the same way (`Portal.Catalog.Ingestion`).
   def replace(%PinnedBuild{} = pinned_build, sibling),
     do: replace_owned(pinned_build, :pinned_build_id, sibling)
 
@@ -194,8 +175,7 @@ defmodule Portal.Deterministic do
 
   def store(%SystemResult{}, _sibling, _run), do: :ok
 
-  # `owner` is the column the sibling's build is named by. The SQL is one of
-  # two literals (`delete_sql/1`); the id is a bound parameter.
+  # The SQL is one of two literals (`delete_sql/1`); the id is a bound parameter.
   # sobelow_skip ["SQL.Query"]
   defp replace_owned(build, owner, sibling) do
     Repo.query!(delete_sql(owner), [Ecto.UUID.dump!(build.id)])

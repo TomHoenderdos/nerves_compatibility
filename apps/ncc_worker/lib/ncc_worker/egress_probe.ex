@@ -1,6 +1,6 @@
 defmodule NccWorker.EgressProbe do
   @moduledoc """
-  The in-build half of the per-host egress check (isolation spec, section 3).
+  The in-build half of the per-host egress check.
 
   With `NCC_INPUT.egress_probe` set, the worker tries a TCP connect to each
   target before any `mix` runs and records what happened, so an operator can

@@ -2,30 +2,15 @@ defmodule Portal.Catalog.Browse do
   @moduledoc """
   One page of the `/packages` listing, read from Postgres.
 
-  The listing used to be built from `Portal.Catalog.latest_by_pkg_json/0`: every
-  package, its latest run and that run's system results, loaded through Ash and
-  folded in Elixir, then mapped, filtered and sorted per mount, per keystroke
-  and per "load more". On 2026-10-06 that was 22,141 packages, 23,344 runs and
-  47,455 system results, and `GET /packages` took 1.9-8.7s in the server log,
-  while the same reads in `psql` took 16ms (packages), 55ms (latest run per
-  package) and 70ms (all system results). The time was in the application, so
-  the fix is to stop moving the catalog into it: Postgres filters, sorts, counts
-  and pages, and only the cards on the page are built here.
+  Postgres filters, sorts, counts and pages; only the cards on the page are
+  built here. Loading the whole catalog into the app per request was far too
+  slow.
 
-  The listing is the union of catalog packages and placeholders -- names with
-  an open or failed scan request and no catalog row yet, so someone who asked
-  for a package can find it before (or after a failed) first build.
-
-  Entries are the card fields minus `href`: links are the web layer's to build.
-
-  A card also carries `systems` (`%{system_pkg => status}`, the latest run's
-  system results keyed without `@version`, for `Portal.Catalog.BoardOrder`),
-  `native` (the package's `native_components` map, or `nil`), `checked_at`
-  (the package's `last_run_at`) and `verdict` (`Portal.Catalog.Verdict.of/2`
-  over the run's statuses and the package's basis), which the `/packages`
-  board grid, kind tag, "Checked" column and verdict pill render. A
-  placeholder has none of a real run, so all four are empty (`%{}`, `nil`,
-  `nil`, `nil`).
+  The listing is the union of catalog packages and placeholders: names with an
+  open or failed scan request and no catalog row yet, so someone who asked for
+  a package can find it. Entries are the card fields minus `href`. A card also
+  carries `systems`, `native`, `checked_at` and `verdict`; a placeholder has
+  them empty.
 
   The verdict filter and its chip counts read one cached value,
   `verdict_buckets/0`, which sorts every package by the same rule in SQL.
@@ -66,9 +51,7 @@ defmodule Portal.Catalog.Browse do
 
     rows =
       from(l in subquery(listing),
-        # Byte order, which is what `Enum.sort_by(& &1.name)` gave the list
-        # before it moved here. The database collation would interleave case
-        # and punctuation differently and reorder existing pages.
+        # Byte order: the database collation would reorder case and punctuation.
         order_by: fragment("? COLLATE \"C\"", l.name),
         offset: ^offset,
         limit: ^limit
@@ -136,9 +119,6 @@ defmodule Portal.Catalog.Browse do
     Cache.fetch(:browse_verdict_buckets, &compute_verdict_buckets/0)
   end
 
-  # Two queries: the packages, one aggregate over `bucket_query/0`; and the
-  # placeholders (a different table, `portal_scan_requests`), counted the
-  # way the unfiltered listing unions them in.
   defp compute_verdict_buckets do
     placeholders =
       from(l in subquery(placeholders("%%")), select: count())
@@ -186,19 +166,14 @@ defmodule Portal.Catalog.Browse do
     |> Map.put(:all, buckets.packages + placeholders)
   end
 
-  # `LIKE '%term%'` rather than `strpos`: a trigram index can serve the former,
-  # and on production `strpos` scanned the whole name index to answer a search
-  # (10,888 heap fetches for "circ").
+  # `LIKE '%term%'`, not `strpos`: only the former can use a trigram index.
   defp pattern(q) do
     term = q |> to_string() |> String.downcase()
     escaped = String.replace(term, ["\\", "%", "_"], &("\\" <> &1))
     "%" <> escaped <> "%"
   end
 
-  # No filter: the union of catalog packages and placeholders, as before.
-  # A verdict or kind filter drops placeholders and narrows the catalog side
-  # by `filters`: a placeholder has no run yet, so it has no verdict and no
-  # kind to match.
+  # A placeholder has no verdict or kind, so any filter drops placeholders.
   defp listing(pattern, %{verdict: nil, kind: nil}) do
     union_all(packages(pattern), ^placeholders(pattern))
   end
@@ -224,14 +199,8 @@ defmodule Portal.Catalog.Browse do
     )
   end
 
-  # `Portal.Catalog.Verdict.of/2` in SQL, one row per catalog package: the
-  # WHENs are its `cond` clauses, in the same order, over the statuses of the
-  # package's latest run and its `native_components` basis. A package with no
-  # run, or a run with no results, is `none`. `assumed_basis` is the basis
-  # half alone, for `assumed_excluded`.
-  #
-  # Grouped by `p.id`, the primary key, so the package's own columns can be
-  # read in the select without being grouped by.
+  # `Portal.Catalog.Verdict.of/2` in SQL: keep the WHENs in step with its
+  # `cond` clauses, in the same order.
   defp bucket_query do
     latest =
       from(r in LatestRun.query(),
@@ -296,9 +265,7 @@ defmodule Portal.Catalog.Browse do
 
   defp apply_verdict_filter(query, :issues), do: where_id_in(query, verdict_buckets().issues)
 
-  # By basis rather than by id: assumed packages are most of the catalog,
-  # far too many ids to bind. The few with an assumed basis but another
-  # verdict are taken back out.
+  # By basis, not by id: assumed packages are most of the catalog, too many ids to bind.
   defp apply_verdict_filter(query, :assumed) do
     excluded = verdict_buckets().assumed_excluded
 
@@ -313,9 +280,7 @@ defmodule Portal.Catalog.Browse do
     dynamic([p], fragment("lower(?->>'nif_language') = ?", p.native_components, ^lang))
   end
 
-  # Pure Elixir and registry-assessed packages are assumed compatible
-  # without a firmware build -- the same condition `kind_tag/1` and
-  # `PortalWeb.IndexLive.pure_elixir?/1` read as "pure Elixir" / "assumed".
+  # Same condition as `PortalWeb.IndexLive.pure_elixir?/1`; keep them in step.
   defp assumed_clause do
     dynamic(
       [p],
@@ -326,11 +291,8 @@ defmodule Portal.Catalog.Browse do
     )
   end
 
-  # One row per name. An open request wins over a failed one for the same
-  # package, because a rebuild is under way.
-  #
-  # `NOT EXISTS` rather than `name NOT IN (catalog names)`: the list form sent
-  # all 22k catalog names as a parameter and cost 330ms per call on production.
+  # An open request wins over a failed one, because a rebuild is under way.
+  # `NOT EXISTS`, not `NOT IN (names)`: the list form binds every catalog name.
   defp placeholders(pattern) do
     requests =
       from(r in "portal_scan_requests",
@@ -408,9 +370,6 @@ defmodule Portal.Catalog.Browse do
     }
   end
 
-  # The system statuses of each package's latest run, for the packages on the
-  # page only, keyed by `system_pkg` without `@version`. Same latest-run rule
-  # as `Portal.Catalog` (`LatestRun`).
   defp systems_by_package([]), do: %{}
 
   defp systems_by_package(package_ids) do

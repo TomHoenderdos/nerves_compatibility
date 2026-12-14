@@ -1,10 +1,8 @@
 defmodule Portal.Pins.Lock do
   @moduledoc """
-  Reads a project's `mix.lock` on the portal host without evaluating it
-  (the worker evaluates locks only inside its container): the text is
-  quoted with every atom encoded as data, never interned, and only literals
-  are read back. Anything that is not a literal map of lock entries is
-  refused.
+  Reads a project's `mix.lock` on the portal host without evaluating it (only
+  the worker evaluates locks, inside its container): atoms are encoded as data,
+  never interned, and anything but a literal map of lock entries is refused.
 
   Each entry comes back as `%{source: :hex, hex, version, managers, deps,
   repo, checksum}`, with `deps` as `%{app, hex, requirement, optional}`, or
@@ -100,9 +98,7 @@ defmodule Portal.Pins.Lock do
     end
   end
 
-  # The quoted form back to a term: atoms (encoded by `parse/1`) as their
-  # names, maps, tuples, lists, strings, numbers and booleans. Anything else
-  # (a call, a variable, an interpolation) is not a literal.
+  # A call, a variable or an interpolation is not a literal.
   defp literal({@marker, name}) when is_binary(name), do: {:ok, name}
   defp literal({:%{}, _meta, pairs}) when is_list(pairs), do: pairs |> all() |> map(&Map.new/1)
 

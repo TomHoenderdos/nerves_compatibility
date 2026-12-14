@@ -4,27 +4,17 @@ defmodule Portal.Catalog.FirmwareDrift.Attempts do
   the run it would replace and the fingerprint of its inputs
   (`fingerprint/3`), in `firmware_drift_attempts`.
 
-  A rebuild that lands a run makes that run the package's latest, so the
-  next drift run judges the new one: a target that failed in it is no
-  longer a passing target and is not rebuilt. A rebuild that lands no run
-  (its job discarded or cancelled after its attempts, its lease failed)
-  leaves the old run the latest, still drifted, and it would be queued
-  again every day, a failing build taking a place under the cap each time.
-  So an attempt on the run that is still the latest, with the same
-  fingerprint, and no build of the package on the way, means the rebuild
-  landed no run, and it waits (`failed?/2`) until its fingerprint changes:
+  A rebuild that lands no run (job discarded or cancelled, lease failed)
+  leaves the old run latest and still drifted, so it would be queued again
+  every day, taking a place under the cap. An attempt on the still-latest run
+  with the same fingerprint and no build on the way waits (`failed?/2`) until:
 
-    * a newer release of a dependency or of the system: the changes it
-      names move (`to`), or another one joins them;
-    * other targets;
-    * a judge that changed: `Portal.Catalog.FirmwareDrift`'s own
-      (`@revision` there) or the workers' (the newest `judge_revision` a
-      toolchain build reported);
-    * a week passing (`@retry_after_days`), for a failure that was the
-      host's (a builder gone silent, a full disk) and for a worker fix that
-      left the judge alone. A new worker image is no signal of its own: the
-      registry digest changes with every commit (the `ncc.commit` label),
-      and so does the one builds record.
+    * a dependency or system release moves, or another change joins;
+    * the targets differ;
+    * a judge changed (`FirmwareDrift`'s `@revision` or the workers'
+      `judge_revision`);
+    * a week passed (`@retry_after_days`), for host failures and worker fixes.
+      A new worker image is no signal: its digest changes with every commit.
   """
 
   import Ecto.Query, only: [from: 2]

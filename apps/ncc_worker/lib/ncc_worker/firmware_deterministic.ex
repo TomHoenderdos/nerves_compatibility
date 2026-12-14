@@ -1,87 +1,46 @@
 defmodule NccWorker.FirmwareDeterministic do
   @moduledoc """
-  The deterministic sibling of a firmware target's build (`NCC_INPUT.deterministic:
-  true`, the flag a toolchain run's `NccWorker.Deterministic` reads): the
-  package alone compiled again for the target with
-  `ERL_COMPILER_OPTIONS=deterministic`, in the target's own build env and
-  build tree, over the closure the firmware build already compiled, and
-  published apart from the build so that only a client whose own project
-  sets exactly that option takes it.
+  The deterministic sibling of a firmware target's build (`NCC_INPUT.deterministic: true`):
+  the package alone compiled again for the target with
+  `ERL_COMPILER_OPTIONS=deterministic`, in the target's build env and tree, and published
+  apart so that only a client whose project sets exactly that option takes it.
 
-  A sibling is its own `mix compile`, a VM started with the option, never a
-  part of the firmware build's: Elixir reads `ERL_COMPILER_OPTIONS` once per
-  VM. The closure is not compiled again, so only the package's own beams
-  are compiled with the option, where a user's deterministic project
-  compiles every dependency with it too. What the option changes in a
-  dependency is its compile metadata (`CInf`, `Dbgi`, `Docs`) and, for an
-  Erlang dependency, its source paths: the line table's file names and
-  `?FILE` literals become base names, and with them its md5, default `vsn`
-  and funs' `old_uniq`. The package's compile can only see any of that
-  through dependency code it runs at compile time (a parse transform, a
-  macro or module attribute that calls the dependency and embeds what it
-  returns, a compile-time `module_info/1` or stacktrace). In practice what
-  it embeds then is a dependency's source path where the user's build has
-  its base name: the bare dependency source path class the baked build path
-  rule already publishes as observed (`NccWorker.FirmwareBuildRoot`). A
-  package that embedded a dependency's md5, `vsn` or compile info at
-  compile time would differ too; none is known, and nothing here detects
-  it. The design measured package-alone siblings equal to whole-closure
-  ones (option (a)). A toolchain build's sibling (`NccWorker.Deterministic`)
-  does not rest on this argument: it compiles the whole closure with the
-  option.
+  A sibling is its own `mix compile` (Elixir reads `ERL_COMPILER_OPTIONS` once per VM).
+  The closure is not compiled again: the design measured package-alone siblings equal to
+  whole-closure ones. The package can only see the difference through dependency code it
+  runs at compile time; what it then embeds is a dependency's source path, which the baked
+  build path rule (`NccWorker.FirmwareBuildRoot`) already handles. An embedded md5, `vsn`
+  or compile info would also differ; none is known and nothing here detects it. A
+  toolchain sibling (`NccWorker.Deterministic`) compiles the whole closure instead.
 
-  It runs last, once the optional pass, the firmware world, R2
-  (`NccWorker.FirmwareBuildRoot`) and the compile inputs
-  (`NccWorker.FirmwareInputs`) have settled what each target publishes, and
-  only on a target that passed and publishes its own build (R2 did not
-  withhold it), whose build was made against the run's lock (no `deps_lock`
-  of its own: a target that kept its optional dependencies was compiled
-  against a closure the project no longer holds), that the optional pass
-  did not try and drop (it rebuilt the closure's builds the new lock
-  changed with the optional dependencies loadable, and put back only the
-  package's own build), and whose recorded
-  `compile_inputs`, if any, neither read `ERL_COMPILER_OPTIONS` nor the
-  whole environment. A passing target that publishes and is not eligible
-  gets a `skipped` sibling with the reason; any other target gets none.
+  It runs last, only on a target that passed, publishes its own build, was built against
+  the run's lock (no `deps_lock`), was not tried and dropped by the optional pass, and
+  whose `compile_inputs` read neither `ERL_COMPILER_OPTIONS` nor the whole environment.
+  A publishing target that is not eligible gets a `skipped` sibling with the reason.
 
   In order (see `put/3`):
 
     1. Nothing when the run is past 75 minutes ("run budget exhausted").
-    2. Serially, per target: its published build
-       (`_build/<target>/lib/<package>`), once checked file by file against
-       its manifest (`NccWorker.OptionalDepsTargets.verify_files/2`; one
-       that does not hold is skipped and left alone), renamed to
-       `.<package>.det-build`
-       and its `priv`/`include` links made its own
-       (`NccWorker.OptionalDepsTargets.own_links/1`), so nothing the
-       sibling compile writes through `deps_<target>` reaches it.
-    3. Concurrently: `mix compile` under `timeout(1)` in the target's env
-       plus the option, into the target's log, bounded by the per-system
-       timeout and the pass's budget. The package is the one app missing
-       from the build path, so Mix compiles it alone.
-    4. Serially, per target: writers left running reaped
-       (`NccWorker.OptionalDepsTargets.reap_writers/1`); a compiled
-       sibling renamed to `.<package>.deterministic`, its links owned and
-       scanned there, where `NccWorker.FileArchiver` reads it; the
-       published build put back and checked file by file against its
-       manifest (`OptionalDepsTargets.verify_files/2`).
-    5. The sibling passes only when its files are what its scan recorded,
-       it lists the build's ebin and priv paths with the build's modes,
-       its priv files are the build's bytes, its ebin passes
-       `Compatibility.DeterministicBeams.compare_ebin/2` against the
-       build's (every beam compiled with the option, Elixir code and md5
-       unchanged, Erlang changes confined to what the option touches), and
-       R2 passes on its own dir: the option changes an Erlang module's
-       literals (`?FILE`), so its beams are judged on their own.
-    6. `mix.lock` the bytes it was before the pass; one the compile
-       changed is written back and every sibling of the pass is skipped.
+    2. Serially: the published build, checked against its manifest, renamed to
+       `.<package>.det-build` with its links made its own, so the sibling compile
+       cannot write into it.
+    3. Concurrently: `mix compile` with the option, bounded by the per-system timeout
+       and the pass's budget. The package is the one app missing, so Mix compiles it
+       alone.
+    4. Serially: writers reaped; the sibling renamed to `.<package>.deterministic`, its
+       links owned and scanned there (where `NccWorker.FileArchiver` reads it); the
+       published build put back and checked against its manifest.
+    5. The sibling passes only when its files match its scan, its ebin/priv paths and
+       modes match the build's, its priv bytes match, its ebin passes
+       `Compatibility.DeterministicBeams.compare_ebin/2`, and R2 passes on its own dir
+       (the option changes Erlang `?FILE` literals).
+    6. `mix.lock` must be unchanged; a changed lock is written back and every sibling
+       is skipped.
 
-  Anything else skips the sibling with its reason and changes nothing about
-  the target: its status, firmware, log tail and files stay what they were.
-  Two outcomes fail the run instead (`{:error, _}`, exit 10): a published
-  build that cannot be moved back or no longer hashes to its manifest, and
-  writers of a build path that survive the reap. Either may have changed
-  what the run is about to archive.
+  Anything else skips the sibling and leaves the target as it was. Two outcomes fail the
+  run (`{:error, _}`, exit 10), because either may have changed what the run archives: a
+  published build that cannot be put back or no longer matches its manifest, and writers
+  that survive the reap.
 
   Every step that runs `mix`, scans, judges or kills goes through a runner
   (`t:runners/0`), so tests replace them.
@@ -99,13 +58,10 @@ defmodule NccWorker.FirmwareDeterministic do
           required(:enabled) => boolean(),
           required(:project_dir) => String.t(),
           required(:package) => String.t(),
-          # In system order.
           required(:targets) => [target()],
           required(:timeout_sec) => pos_integer(),
           required(:concurrency) => pos_integer(),
-          # The pass's wall-clock budget from its start (default 600 s).
           optional(:budget_sec) => non_neg_integer(),
-          # How long the run had taken when the pass was called.
           optional(:run_elapsed_sec) => non_neg_integer()
         }
 
@@ -203,8 +159,6 @@ defmodule NccWorker.FirmwareDeterministic do
 
   def put(systems, _ctx, _runners), do: {:ok, systems, []}
 
-  # A passing target whose own build is published: R2 or a failed scan
-  # did not take its files away.
   defp publishes?(%{status: status, beam_scan: %{"footprint" => %{"file_manifest" => %{}}}})
        when status in [:pass, "pass"],
        do: true
@@ -212,7 +166,6 @@ defmodule NccWorker.FirmwareDeterministic do
   defp publishes?(_result), do: false
 
   @doc false
-  # Public for tests: `:ok` or `{:skip, reason}` for a target that publishes.
   @spec eligible(map()) :: :ok | {:skip, String.t()}
   def eligible(result) do
     scan = result.beam_scan
@@ -228,10 +181,7 @@ defmodule NccWorker.FirmwareDeterministic do
     end
   end
 
-  # A target the optional pass tried and dropped: `Project.fetch_optional_deps/4`
-  # removed the closure's builds the new lock changed and the pass's compile
-  # rebuilt them with the optional dependencies loadable, and only the
-  # package's own build was put back. Any drop, whatever its reason, counts.
+  # Any drop counts: the optional pass rebuilt the closure with optional deps loadable.
   defp touched_closure?(%{dropped: dropped}), do: dropped != []
   defp touched_closure?(nil), do: false
   defp touched_closure?(_info), do: true
@@ -254,11 +204,6 @@ defmodule NccWorker.FirmwareDeterministic do
     end
   end
 
-  # Serial: a target whose build is not what its scan recorded is left
-  # alone (the check after the sibling would fail on it), and one whose
-  # build could not be moved aside, or whose links could not be made its own
-  # (then moved straight back), is skipped. A build that cannot be put back
-  # is the run's error.
   defp move_all(systems, ctx, eligible) do
     Enum.reduce_while(eligible, {:ok, [], systems}, fn {name, t} = target, {:ok, moved, acc} ->
       {lib, _aside, _sibling} = dirs = paths(ctx, t)
@@ -342,8 +287,6 @@ defmodule NccWorker.FirmwareDeterministic do
   defp compiled({:error, :timeout}), do: {:error, "timeout"}
   defp compiled(_error), do: {:error, "compile failed"}
 
-  # Serial, in the targets' order; the first build that cannot be put back
-  # stops the pass with the run's error.
   defp settle_all(systems, ctx, r, compiled) do
     Enum.reduce_while(compiled, {:ok, systems}, fn {{name, _} = target, outcome}, {:ok, acc} ->
       case settle(ctx, r, target, outcome, acc[name]) do
@@ -373,10 +316,7 @@ defmodule NccWorker.FirmwareDeterministic do
     end
   end
 
-  # The sibling compile's dir: renamed to its own name, its links owned, and
-  # scanned there, so what is checked is what the archiver reads. A compile
-  # that failed leaves nothing; `{:error, _}` only when its dir cannot be
-  # removed, and the published build then cannot go back.
+  # Scanned where the archiver reads it, so what is checked is what is published.
   # sobelow_skip ["Traversal.FileModule"]
   defp take(:ok, lib, sibling_dir, r) do
     with {:rm, {:ok, _}} <- {:rm, File.rm_rf(sibling_dir)},
@@ -447,8 +387,6 @@ defmodule NccWorker.FirmwareDeterministic do
   end
 
   @doc false
-  # Public for tests: the sibling is the build but for what the option
-  # changes (moduledoc, step 5).
   @spec same_build(map(), map(), String.t(), String.t()) :: :ok | {:error, String.t()}
   def same_build(build, sibling, build_dir, sibling_dir) do
     cond do
@@ -475,9 +413,7 @@ defmodule NccWorker.FirmwareDeterministic do
       |> Enum.map(&{&1["path"], &1["mode"], &1["sha256"]})
       |> Enum.sort()
 
-  # The manifest's ebin files, by their names, as the bytes on disk; one
-  # that no longer hashes to its entry reads as missing. `app_dir` is one of
-  # the run's own build dirs.
+  # `app_dir` is one of the run's own build dirs.
   # sobelow_skip ["Traversal.FileModule"]
   defp ebin(manifest, app_dir) do
     for %{"path" => "ebin/" <> name = path, "sha256" => sum} <- entries(manifest, "ebin"),
@@ -487,8 +423,7 @@ defmodule NccWorker.FirmwareDeterministic do
         do: {name, bytes}
   end
 
-  # A run whose sibling compile rewrote the lock built its siblings against
-  # another closure than the builds': the lock goes back, and none is kept.
+  # A rewritten lock means the siblings saw another closure than the builds.
   # sobelow_skip ["Traversal.FileModule"]
   defp lock_unchanged(systems, project_dir, before, names) do
     path = Path.join(project_dir, "mix.lock")
@@ -571,7 +506,7 @@ defmodule NccWorker.FirmwareDeterministic do
     kind, reason -> {:error, {kind, reason}}
   end
 
-  # The target's own log under the worker's output mount.
+  # The log is under the worker's output mount.
   # sobelow_skip ["Traversal.FileModule"]
   defp append_log(log_file, line) do
     File.mkdir_p(Path.dirname(log_file))

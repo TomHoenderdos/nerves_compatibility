@@ -1,83 +1,49 @@
 defmodule Portal.Builder.AutoPause do
   @moduledoc """
-  Takes this node off a build queue while a node-local precondition fails,
-  and puts it back once the precondition holds again.
+  Takes this node off a build queue while a node-local precondition fails
+  (disk floor, egress filter, memory limit, noexec scratch, docker down), and
+  puts it back once the check passes again.
 
-  A node under the disk floor, without its egress filter or build memory
-  limit, with a noexec scratch root or a docker daemon that does not answer
-  refuses every job of that kind, and an idle node polls fast. Snoozing each
-  refused job for 15 minutes was the whole answer once: one builder a
-  gigabyte under the floor took and snoozed 753 toolchain jobs that way
-  while the other builders sat partly idle.
-
-  So `Portal.Workers.Build`, `ToolchainBuild`, `HostNativeBuild` and
-  `WarmNerves` hand such a refusal to `defer/3`, which snoozes the job only
-  briefly, so another node takes it soon, and pauses the job's queue on this
-  node alone (`local_only`). Every `:interval_ms` (a minute) this process
-  re-tests the check of every queue it holds paused (`probe/1`, each check
-  once, in a process of its own so this one keeps answering), and resumes a
-  queue once its check passes. Both transitions are logged as warnings with
-  the reason. Without this process (Oban's testing mode, or a call that times
-  out) a refused job snoozes 15 minutes as before. An image without a digest
-  pauses its queue only while docker does not answer (`defer_image/2`): one
-  missing image is one toolchain's, not the node's.
+  Snoozing each refused job alone let one failing node take and snooze hundreds
+  of jobs while others sat idle. So the build workers hand a refusal to
+  `defer/3`: the job snoozes briefly, so another node takes it, and the queue
+  pauses on this node alone (`local_only`). Every minute this process re-tests
+  the checks of the queues it holds (`probe/1`, in a separate process) and
+  resumes those that pass. Without this process a refused job snoozes 15
+  minutes. A missing image pauses its queue only while docker does not answer
+  (`defer_image/2`): one missing image is one toolchain's, not the node's.
 
   ## Only its own pause
 
-  An operator's pause, Oban Web's and `ops/builder-deploy.sh`'s drain must
-  never be undone here.
+  An operator's pause, Oban Web's, and the builder deploy's drain must never be
+  undone here.
 
-    * It pauses only a queue that runs. A queue already paused stays its
-      pauser's, and the refused job still gets the short snooze.
-    * Every pause and resume, whoever asks, is a message on Oban's `:signal`
-      channel. This process listens to it as the producers do, through the
-      same notifier process on this node, so it sees every signal in the
-      order the producers apply them. Its own carry its tag and an id, and
-      each stays pending until it comes back. Any other pause of a queue it
-      holds, or of every queue, ends the hold for good: the queue is then
-      someone else's to resume. So does any other resume that comes after
-      its own pause.
-    * A signal of someone else's that comes back while one of its own is
-      still pending was applied before its own. Should its own then be a
-      resume and theirs a pause, the producer ends up running against their
-      wish, so it sends their pause again, and does not hold it.
-    * The builder deploy calls `let_go/2` before it pauses, which ends every
-      hold on its queues, so none is resumed afterwards. It waits for this
-      process's answer, so every resume decided on before has been sent by
-      the time the deploy pauses, and it fails rather than let the deploy
-      go on when no answer comes. From then on this process takes none of
-      those queues again, until someone else resumes one (a failed deploy's
-      cleanup) or the node restarts: a job refused between `let_go/2` and
-      the deploy's own pause would otherwise pause a queue still running, as
-      its own, and resume it after the deploy's pause. The deploy also asks
-      `held_queues/0`: a queue paused here is no operator's pause, which
-      would refuse the deploy.
-    * A crash gives back the queues it holds (`terminate/2`); a node restart
-      starts every queue running and this process holding nothing.
+    * It pauses only a running queue; one already paused stays its pauser's.
+    * It listens on Oban's `:signal` channel through the same notifier as the
+      producers, so it sees signals in the order they apply them. Its own carry
+      its tag and an id and stay pending until they come back. Any other pause
+      of a held queue (or of all queues), or another resume after its own
+      pause, ends the hold for good.
+    * Someone else's signal that comes back while one of its own is pending was
+      applied first; if its own undoes theirs, it sends theirs again.
+    * The builder deploy calls `let_go/2` before it pauses and waits for the
+      answer, so every earlier resume has been sent. The queues are then not
+      taken again until someone else resumes them or the node restarts.
+      `held_queues/0` tells the deploy which pauses are not an operator's.
+    * A crash gives back the queues it holds (`terminate/2`).
 
   ## A resume counts once the queue runs
 
-  Oban sends a pause or resume as a `pg_notify` through the repo's pool,
-  and answers `:ok` even when the pool had no connection to send it on
-  (`Oban.Notifiers.Postgres` ignores the query's error). A resume that went
-  nowhere would leave its queue paused and no longer held: nothing would
-  resume it, and the next builder deploy would refuse it as an operator's
-  pause, as it did on 2026-11-30 after the deploy's own lost resume. So a
-  queue it resumes stays its own (`held_queues/0` names it) until
-  `Oban.check_queue/1`, which asks the producer and no database, shows it
-  running: when its resume comes back, or at the next tick. A queue still
-  paused at a tick is sent the resume again, three sends in all; then it is
-  logged as an error and held again, so the same tick's re-check resumes
-  it once more. Someone else's pause or resume of it, a refusal that pauses
-  it again, or `let_go/2` ends the resend.
+  Oban answers `:ok` to a pause or resume even when the repo pool had no
+  connection to send the `pg_notify`. A lost resume would leave a queue paused
+  with no holder, and the next deploy would refuse it as an operator's pause.
+  So a resumed queue stays held until `Oban.check_queue/1` shows it running;
+  it is resent up to three times, then logged as an error and held again.
 
-  ## What the admin page sees
+  ## Admin page
 
-  Each node announces what it holds on the notifier's `:ncc_auto_pause`
-  channel whenever that changes and every interval while it holds anything,
-  and keeps what it hears from the others for `:peer_ttl_ms` (three
-  intervals). `cluster/1` answers for the whole fleet on the admin Builders
-  tab.
+  Each node gossips what it holds on `:ncc_auto_pause` and keeps peers' state
+  for `:peer_ttl_ms`; `cluster/1` answers for the fleet on the Builders tab.
   """
 
   use GenServer
@@ -101,23 +67,16 @@ defmodule Portal.Builder.AutoPause do
           since: DateTime.t() | nil
         }
 
-  # Long enough not to spin on a node that is the only one left; short
-  # enough that another node takes the job soon.
+  # Long enough not to spin on the last node left; short enough that another
+  # node takes the job soon.
   @short_snooze 60
-  # What every refusal snoozed before, and still does when nothing paused.
   @long_snooze 900
   @interval_ms :timer.minutes(1)
-  # A worker waits this long before falling back to the long snooze.
   @call_timeout_ms 5_000
-  # Probes run apart from the server; one that hangs (a `df` on a stuck
-  # mount) is killed after this, and the next interval tries again.
+  # A hung probe (a `df` on a stuck mount) is killed after this.
   @probe_timeout_ms :timer.minutes(3)
-  # A signal of its own that has not come back by then is taken as lost.
   @pending_ttl_ms 30_000
-  # A resume is sent this many times, one tick apart, before a queue still
-  # paused is logged as an error and held again.
   @resume_sends 3
-  # How long the builder deploy waits for `let_go/2` before it gives up.
   @let_go_timeout_ms :timer.minutes(1)
   @channel :ncc_auto_pause
 
@@ -259,8 +218,6 @@ defmodule Portal.Builder.AutoPause do
 
   defp gb(bytes), do: Float.round(bytes / 1024 / 1024 / 1024, 1)
 
-  # ── Server ────────────────────────────────────────────────────────────────
-
   @impl GenServer
   def init(opts) do
     oban = Keyword.get(opts, :oban, Oban)
@@ -279,14 +236,12 @@ defmodule Portal.Builder.AutoPause do
        probe: Keyword.get(opts, :probe, &probe/1),
        interval_ms: interval_ms,
        peer_ttl_ms: Keyword.get(opts, :peer_ttl_ms, 3 * interval_ms),
-       # queue => %{check, reason, since}
        held: %{},
-       # queue => [%{id, action, at}], its own signals not yet back, oldest first
+       # queue => own signals not yet back, oldest first
        pending: %{},
-       # queue => true: `let_go/2` handed it to the deploy, and it is not
-       # taken again until someone else resumes it.
+       # queues handed to the deploy by `let_go/2`
        kept: %{},
-       # queue => %{check, reason, since, sent}: resumed, not yet seen running
+       # resumed, not yet seen running
        resuming: %{},
        next_id: 1,
        probing: nil,
@@ -294,8 +249,8 @@ defmodule Portal.Builder.AutoPause do
      }}
   end
 
-  # Oban's own `pause_queue/2` cannot carry a tag, so the signal is sent as
-  # it sends it, with two more keys that the producers ignore.
+  # `Oban.pause_queue/2` cannot carry a tag, so send its signal with two extra
+  # keys the producers ignore.
   defp oban_ops(oban, tag) do
     %{
       check_queue: fn queue ->
@@ -325,7 +280,6 @@ defmodule Portal.Builder.AutoPause do
   def handle_call({:hold, queue, _check}, _from, state) when is_map_key(state.held, queue),
     do: {:reply, :paused, state}
 
-  # The deploy's to pause: whatever runs now, its pause is on its way.
   def handle_call({:hold, queue, _check}, _from, state)
       when is_map_key(state.kept, queue),
       do: {:reply, :unavailable, state}
@@ -419,9 +373,8 @@ defmodule Portal.Builder.AutoPause do
 
   def handle_info(_message, state), do: {:noreply, state}
 
-  # A crash would otherwise leave its queues paused with nobody to resume
-  # them. Only queues it still holds, so never someone else's pause; if the
-  # check still fails, the next refused job pauses the queue again.
+  # A crash would leave its queues paused with nobody to resume them. Only its
+  # own holds, never someone else's pause.
   @impl GenServer
   def terminate(reason, _state) when reason in [:normal, :shutdown], do: :ok
   def terminate({:shutdown, _}, _state), do: :ok
@@ -436,8 +389,6 @@ defmodule Portal.Builder.AutoPause do
       state.ops.signal.(:resume, queue, 0)
     end)
   end
-
-  # ── Pausing and resuming ──────────────────────────────────────────────────
 
   defp pause(queue, check, state) do
     reason = describe(check)
@@ -482,8 +433,6 @@ defmodule Portal.Builder.AutoPause do
     end
   end
 
-  # Its resume came back through the notifier: the producer has it too, so
-  # it usually runs by now. If not, the next tick decides.
   defp resume_came_back(state, queue) when is_map_key(state.resuming, queue) do
     case state.ops.check_queue.(queue) do
       %{paused: false} -> stop_resuming(state, queue)
@@ -547,7 +496,7 @@ defmodule Portal.Builder.AutoPause do
     end
   end
 
-  # One of its own came back: it is applied, and so is everything before it.
+  # One of its own came back: it and everything before it is applied.
   defp come_back(state, queue, id) do
     pending =
       case Map.get(state.pending, queue, []) |> Enum.drop_while(&(&1.id != id)) do
@@ -558,8 +507,7 @@ defmodule Portal.Builder.AutoPause do
     %{state | pending: pending}
   end
 
-  # Someone else's resume gives back what `let_go/2` kept: a deploy that
-  # failed resumes the queues it paused.
+  # A failed deploy resumes its queues, which gives back what `let_go/2` kept.
   defp free(state, "*", :resume), do: %{state | kept: %{}}
   defp free(state, queue, :resume), do: %{state | kept: Map.delete(state.kept, queue)}
   defp free(state, _queue, :pause), do: state
@@ -578,20 +526,17 @@ defmodule Portal.Builder.AutoPause do
       else: foreign_on_free(state, queue, action, List.last(pending))
   end
 
-  # Theirs from now on, whenever it came: this process will not resume what
-  # they paused.
+  # Never resume what someone else paused.
   defp foreign_on_held(state, queue, :pause, _pending),
     do: release(state, queue, "someone else paused it as well")
 
-  # After its own pause, so the queue runs again, by their hand.
   defp foreign_on_held(state, queue, :resume, []),
     do: release(state, queue, "someone else resumed it")
 
-  # Before its own pause, which wins: still its own to resume.
+  # Their resume came before its own pending pause, which wins.
   defp foreign_on_held(state, _queue, :resume, _pending), do: state
 
-  # Applied before a signal of its own that does the opposite: say it again,
-  # after that one, so their wish stands.
+  # Theirs came before an opposite signal of its own: repeat theirs so it stands.
   defp foreign_on_free(state, queue, action, %{action: own}) when own != action do
     Logger.warning(
       "Queue #{queue} on this node: someone else's #{action} came just before " <>
@@ -635,8 +580,6 @@ defmodule Portal.Builder.AutoPause do
     %{state | pending: pending}
   end
 
-  # ── Re-checking ───────────────────────────────────────────────────────────
-
   defp start_probe(%{probing: %{pid: pid, monitor: monitor, at: at}} = state) do
     if now_ms() - at > @probe_timeout_ms do
       Logger.warning("Auto-pause re-check took over #{div(@probe_timeout_ms, 1000)} s; killed")
@@ -671,8 +614,6 @@ defmodule Portal.Builder.AutoPause do
   catch
     kind, value -> {:error, {kind, value}}
   end
-
-  # ── The admin view ────────────────────────────────────────────────────────
 
   defp announce(state) do
     held =

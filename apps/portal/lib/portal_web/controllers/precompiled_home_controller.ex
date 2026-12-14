@@ -1,20 +1,15 @@
 defmodule PortalWeb.PrecompiledHomeController do
   @moduledoc """
-  `/precompiled`: the page about the `precompiled` client. It says what the
-  client does, how fast, where it works, and how to add it. One
-  self-contained document (`PortalWeb.PrecompiledHomeHTML`): no layout, no
-  script of its own, no session. It loads the site's Umami tag
-  (`PortalWeb.Layouts.umami/1`) when one is configured, and only then does
-  its policy allow that one origin.
+  `/precompiled`: the page about the `precompiled` client. One self-contained
+  document (`PortalWeb.PrecompiledHomeHTML`): no layout, no script of its own,
+  no session. Its policy allows the Umami origin only when Umami is configured.
 
-  `/api/precompiled` itself, the root of the API and so the `/` of every
-  content host in front of it (`docs/PRECOMPILED_CDN.md`), sends a browser
-  here and answers anything else 404. The client never asks for that root,
-  only for paths below it, which nothing here redirects.
+  `/api/precompiled`, the `/` of every content host in front of the API
+  (`docs/PRECOMPILED_CDN.md`), sends a browser here and answers anything else
+  404. The client only asks for paths below it.
 
-  The package count, the Nerves systems and the toolchains are live. The hit
-  rates and the timings are measurements, kept below and updated by hand
-  after a new one.
+  Package, system and toolchain counts are live; hit rates and timings are
+  measurements, updated by hand.
   """
 
   use PortalWeb, :controller
@@ -23,8 +18,6 @@ defmodule PortalWeb.PrecompiledHomeController do
   alias Portal.Precompiled.Batches
   alias PortalWeb.PrecompiledHTTP
 
-  # Dependencies installed prebuilt (hits) of all dependencies, per group of
-  # the client's test projects, measured with client 0.10.2.
   @measured %{client: "0.10.2", on: ~D[2026-11-29]}
   @hit_rates [
     %{name: "New Nerves app", detail: "rpi4", hits: 68, deps: 72},
@@ -33,8 +26,6 @@ defmodule PortalWeb.PrecompiledHomeController do
     %{name: "Library stacks", detail: "Ecto, HTTP, Livebook, Oban", hits: 96, deps: 113}
   ]
 
-  # A clean `mix compile` (no `_build`) of a new Phoenix app with 38
-  # dependencies, in seconds, the mean of two runs each.
   @timings_setup "mix compile · Apple M4 Pro · Elixir 1.20 / OTP 29"
   @timings [
     %{name: "Without precompiled", seconds: 27, slow: true},
@@ -42,7 +33,6 @@ defmodule PortalWeb.PrecompiledHomeController do
     %{name: "Next runs, cached", seconds: 3.8, slow: false}
   ]
 
-  # How long the slowest bar takes to grow; the others take their share.
   @race_ms 4000
 
   def index(conn, _params) do
@@ -87,8 +77,7 @@ defmodule PortalWeb.PrecompiledHomeController do
     end
   end
 
-  # `no-store` and `vary: accept` on both answers: a pull zone keys its cache
-  # on the path alone, so a stored redirect would reach every client.
+  # A pull zone keys on the path alone, so a stored redirect would reach every client.
   def api_root(conn, _params) do
     conn =
       conn
@@ -106,8 +95,7 @@ defmodule PortalWeb.PrecompiledHomeController do
     conn |> get_req_header("accept") |> Enum.any?(&String.contains?(&1, "text/html"))
   end
 
-  # The values read from the database, shared by every view for a minute: the
-  # newest batch's payload is over a megabyte of JSON to decode.
+  # Cached a minute: the newest batch is over a megabyte of JSON to decode.
   defp live, do: %{packages: package_count(Batches.latest()), systems: systems()}
 
   @doc "Packages `batch` names a manifest for, or nil before the first batch."

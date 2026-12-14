@@ -32,9 +32,7 @@ defmodule Portal.Builders.Upload do
       max_logs_bytes: Keyword.get(config, :max_logs_bytes, 67_108_864),
       max_log_bytes: Keyword.get(config, :max_log_bytes, 16_777_216),
       max_logs_total_bytes: Keyword.get(config, :max_logs_total_bytes, 268_435_456),
-      # The agent sends the last 1 MiB of its runner log; the portal reads
-      # back only its tail (`@log_tail_bytes`), so anything much larger is
-      # not a runner log.
+      # The agent sends the last 1 MiB; anything much larger is not a runner log.
       max_runner_log_bytes: Keyword.get(config, :max_runner_log_bytes, 2_097_152)
     })
   end
@@ -115,23 +113,15 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # One batch at a time per lease on this node: the entry budget
-  # (`max_files` minus what the dir holds) is read at the batch's start, so
-  # two batches running at once could each spend the whole remainder. The
-  # agent sends its batches one after the other anyway; a second connection
-  # simply waits.
-  # `:global`'s lock id is `{resource, requester}`: the lease is the
-  # resource and this request process the requester, so only batches of the
-  # same lease queue behind each other, and a request that dies mid-batch
-  # releases the lock.
+  # One batch at a time per lease: the `max_files` budget is read at batch
+  # start, so two concurrent batches could each spend the whole remainder.
+  # A request that dies mid-batch releases the lock.
   defp one_batch_at_a_time(lease_id, fun) do
     :global.trans({{__MODULE__, :batch, lease_id}, self()}, fun, [node()], :infinity)
   end
 
-  # The reservation is settled in `after`, from a count the reader keeps as
-  # it goes: a body read that raises or exits (a dropped connection) still
-  # hands back the bytes it never read, instead of holding them against the
-  # lease's total for good.
+  # Settle in `after`, so a read that raises (a dropped connection) still
+  # hands back the bytes it never read.
   defp reserved_batch(lease, read_chunk, length, caps) do
     key = {__MODULE__, :received, make_ref()}
     Process.put(key, 0)
@@ -159,8 +149,7 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # These two statements guard on the attempt the way `Leases.add_bytes/2`
-  # does; they could move into `Portal.Builders.Leases`.
+  # Guarded on the attempt, like `Leases.add_bytes/2`.
   @reserve_sql """
   UPDATE builder_leases
   SET bytes_uploaded = bytes_uploaded + $3::bigint, updated_at = now()
@@ -230,13 +219,10 @@ defmodule Portal.Builders.Upload do
     case File.mkdir_p(dir) do
       :ok ->
         sweep_stale_incoming(dir)
-        # The `.incoming-*` files this batch opens, so a refusal removes its
-        # own and never a concurrent batch's.
+        # Tracked so a refusal removes only this batch's `.incoming-*` files.
         own = {__MODULE__, :incoming, make_ref()}
         Process.put(own, [])
-        # Entries this batch may still add before the lease's dir holds
-        # `max_files`: `files/missing` bounds what the agent asks about, not
-        # what it sends, and every entry is an inode and a sweep step here.
+        # `files/missing` bounds what the agent asks about, not what it sends.
         budget = {__MODULE__, :budget, make_ref()}
         Process.put(budget, caps.max_files - stored_count(dir))
         state = TarStream.new(callbacks(dir, caps.max_file_bytes, own, budget))
@@ -268,9 +254,7 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # A refused batch keeps no partial file: the entry the reader had open
-  # (`TarStream.pending/1`), the one a failed write names, and any other
-  # `.incoming-*` this batch opened are removed.
+  # A refused batch keeps no partial file.
   defp refuse(own, state, open, reason) do
     case TarStream.pending(state) do
       {_name, tmp, fd, _hash} -> close_open({fd, tmp})
@@ -309,11 +293,8 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # The callbacks `throw` to refuse the batch from inside `TarStream` (an
-  # entry that is not a sha, a failed write); caught here with whatever file
-  # the failure left open.
-  # The free-space floor is measured before a batch; a 512 MiB batch can
-  # cross it on its own, so it is measured again every 64 MiB read.
+  # A 512 MiB batch can cross the free-space floor on its own, so re-check
+  # every 64 MiB.
   @disk_check_every 67_108_864
 
   defp feed(state, chunk, bytes, length) do
@@ -411,8 +392,6 @@ defmodule Portal.Builders.Upload do
     }
   end
 
-  # How many entries the lease's dir already holds, `.incoming-*` included:
-  # one `ls`, bounded by `max_files` itself once the cap holds.
   # sobelow_skip ["Traversal.FileModule"]
   defp stored_count(dir) do
     case File.ls(dir) do
@@ -421,17 +400,12 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # Every path is one `open_incoming/2` built; a published one is already
-  # renamed away and its `rm` a no-op.
+  # Every path is one `open_incoming/2` built.
   # sobelow_skip ["Traversal.FileModule"]
   defp sweep_own(own), do: own |> Process.get([]) |> Enum.each(&File.rm/1)
 
-  # A batch killed mid-entry (the request process gone with its connection)
-  # leaves its `.incoming-*` behind, which no refusal swept. Each batch
-  # starts by removing those not written to for two minutes, twice the
-  # files controller's 60 s `read_timeout`: a concurrent batch on the same
-  # lease writes its open entry as its bytes arrive and is cut off after a
-  # read timeout, so only a dead one goes that long untouched.
+  # A killed batch leaves its `.incoming-*` behind. Twice the controller's 60 s
+  # `read_timeout`, so only a dead batch's file goes that long untouched.
   @stale_incoming_seconds 120
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -449,7 +423,6 @@ defmodule Portal.Builders.Upload do
     end)
   end
 
-  # Like `Portal.Builder`'s free-space check: an unknown answer does not refuse.
   defp disk_full? do
     case Portal.Builder.free_bytes(root()) do
       nil -> false
@@ -500,12 +473,6 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # `path` is the Plug.Upload temp file Plug.Parsers wrote. `Portal.Builders.ResultJson`
-  # enforces `max_bytes` (statted and then bounded on the read itself, so the
-  # temp file growing between the two can't bypass it) and refuses JSON
-  # nested past its depth bound; either refusal, like an unreadable or
-  # non-object body, lands on the existing `:result_unparsable`/`:result_too_large`
-  # outcomes the caller already handles.
   defp read_result(path, max_bytes) do
     case ResultJson.read(path, max_bytes) do
       {:ok, bytes, %{} = decoded} -> {:ok, bytes, decoded}
@@ -532,12 +499,8 @@ defmodule Portal.Builders.Upload do
 
   defp write_logs(nil, _dir, _caps), do: :ok
 
-  # `logs.tar.gz` is never handed to `:erl_tar`: it is inflated chunk by
-  # chunk into `TarStream`, which takes plain file entries only, and each
-  # entry is written to a fresh `.incoming-*` file and renamed to its
-  # (validated, not yet present) name. Sizes are capped on the inflated
-  # bytes, per entry and in total, so a small archive cannot inflate past
-  # them. Any refusal removes everything written.
+  # Never `:erl_tar`: inflated chunk by chunk into `TarStream` (plain files
+  # only), with caps on the inflated bytes so a small archive cannot bomb.
   # sobelow_skip ["Traversal.FileModule"]
   defp write_logs(%Plug.Upload{path: path}, dir, caps) do
     with :ok <- size_ok(path, caps.max_logs_bytes, :logs_too_large) do
@@ -672,9 +635,7 @@ defmodule Portal.Builders.Upload do
     end
   end
 
-  # What a failing attempt may leave on its request as `error_log`: the
-  # heartbeat tail's size (`Portal.Builders.Leases`), not the 1 MiB
-  # `load_run/1` reads for a run's own log.
+  # Same as the heartbeat tail in `Portal.Builders.Leases`.
   @error_log_bytes 4096
 
   @doc """

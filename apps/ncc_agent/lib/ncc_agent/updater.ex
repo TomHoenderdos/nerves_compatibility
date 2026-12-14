@@ -8,15 +8,10 @@ defmodule NccAgent.Updater do
   `<releases>/<version>/ncc_agent`), and `<releases>/current` is swapped to
   it in one rename. The VM then stops and systemd starts the new release.
 
-  `maybe_update/3` is a call into this server. The download runs in a task
-  so the server keeps answering: a second caller while an update is in
-  progress, or once `current` already names the version, gets `:ok` at
-  once. A successful update sets `updating?/0` for every slot, answers
-  `{:updating, version}`, and stops the VM a few seconds later so the slot
-  that claimed can hand its lease back first.
-
-  A failed download, a hash mismatch, a bad tarball or a crash anywhere in
-  it is logged and the agent carries on with the current version.
+  The download runs in a task, so a second caller gets `:ok` at once. A
+  successful update sets `updating?/0`, answers `{:updating, version}`, and
+  stops the VM a few seconds later so the claiming slot can hand its lease
+  back first. Any failure is logged and the agent keeps its current version.
   """
   use GenServer
 
@@ -171,8 +166,7 @@ defmodule NccAgent.Updater do
     result
   end
 
-  # A release tarball is a few tens of MiB; the download stops at this
-  # many bytes rather than fill the disk from a bad URL.
+  # Releases are tens of MiB; the cap keeps a bad URL from filling the disk.
   @max_release_bytes 536_870_912
 
   # sobelow_skip ["Traversal.FileModule"]

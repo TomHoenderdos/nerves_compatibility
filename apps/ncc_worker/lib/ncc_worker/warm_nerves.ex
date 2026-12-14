@@ -1,31 +1,23 @@
 defmodule NccWorker.WarmNerves do
   @moduledoc """
-  A `mode: "warm_nerves"` run: fills the shared Nerves cache with trusted code
-  only (isolation spec, section 1).
+  A `mode: "warm_nerves"` run: fills the shared Nerves cache with trusted code only.
 
-  The container mounts `/nerves-cache` read-write and runs nothing but the
-  generated template project and the Nerves packages the host allowed
-  (`Portal.NervesCache.warm_pairs/2`). `NccWorker.NervesCache` has already
-  pointed Nerves at `/nerves-cache/staging/<run_id>`, a farm over the cache.
+  The container mounts `/nerves-cache` read-write and runs nothing but the generated
+  template project and the Nerves packages the host allowed
+  (`Portal.NervesCache.warm_pairs/2`). `NccWorker.NervesCache` has already pointed
+  Nerves at a staging farm over the cache.
 
-  `plan/2` pins each requested system exactly (`"== version"`, through
-  `NccWorker.Project`'s `systems_override`) and never a toolchain, which only
-  resolves through its system. Each target then runs `mix deps.get` and
-  `mix nerves.artifact.get`: Nerves 2.0.0-pre.3 resolves artifacts in
-  `Nerves.export_env/0`, which `nerves.artifact.get` runs before halting.
-  Running a dependency's task goes through `deps.loadpaths`, which compiles
-  the template's dependencies first, so the warm executes the generated
-  template's Hex dependencies (what `mix nerves.new` generates: nerves, the
-  runtime libraries, the systems and their toolchains, and everything they
-  depend on), not only nerves-owned packages. That is why the template is the trusted, generated
-  one and never a package's project. When every target succeeded,
-  `NervesCache.install_staged/1` renames what was extracted into the cache;
-  if any failed, nothing is installed and the run fails (exit 10, retried).
-  The staging dir goes either way.
+  `plan/2` pins each requested system exactly (`"== version"`) and never a toolchain,
+  which resolves only through its system. Each target runs `mix deps.get` and
+  `mix nerves.artifact.get`. That compiles and runs the template's Hex dependencies,
+  not only nerves-owned packages, which is why the project is always the generated
+  template and never a package's own. Only when every target succeeds does
+  `NervesCache.install_staged/1` move the extracted artifacts into the cache;
+  otherwise nothing is installed and the run fails (exit 10, retried).
 
-  The result's `warm.resolved` lists the project's locked Nerves systems and
-  toolchains as `<name>-<version>`: for a run with no pairs, the versions the
-  template currently resolves, which the host keeps out of eviction.
+  `warm.resolved` lists the project's locked Nerves systems and toolchains as
+  `<name>-<version>`; for a run with no pairs, these are what the template resolves
+  now, which the host keeps out of eviction.
   """
 
   alias NccWorker.{Argus, NervesCache, Project, Systems}
@@ -157,8 +149,7 @@ defmodule NccWorker.WarmNerves do
   end
 
   @doc false
-  # The environment every per-target `mix` of a template project runs with;
-  # `NccWorker.SystemAbiRun` resolves its releases the same way.
+  # `NccWorker.SystemAbiRun` resolves its releases with the same env.
   @spec target_env(Path.t(), Systems.t()) :: [{String.t(), String.t()}]
   def target_env(project_dir, system),
     do: [

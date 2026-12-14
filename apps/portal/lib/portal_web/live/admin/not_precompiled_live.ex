@@ -68,7 +68,6 @@ defmodule PortalWeb.Admin.NotPrecompiledLive do
   defp blank_to_nil(value) when is_binary(value) and value != "", do: value
   defp blank_to_nil(_value), do: nil
 
-  # "Native code: erlang:load_nif/2 via certifi".
   defp cause(row) do
     detail = if row.detail, do: ": #{row.detail}", else: ""
     via = if row.blocker, do: " via #{row.blocker}", else: ""

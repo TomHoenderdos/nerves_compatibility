@@ -4,27 +4,21 @@ defmodule NccWorker.StaticPriv do
   OS and architecture, so a toolchain build may publish it
   (`NccWorker.BuildSelection.portable?/4`).
 
-  Native code is not the same everywhere, and neither is anything the build
-  produced: a compile hook can write into `priv`, and a dependency's hook
-  into the package's source dir as well as its build. So the reference is the
-  package's own Hex tarball, never `deps/<package>`. The rules themselves are
-  `Compatibility.StaticPriv`, which the portal applies again on the host at
-  ingest; what is particular to the container is here: the files are read
-  under the build's `priv`, or the package's `deps` priv when Mix links it
-  there, and each is a regular file with one link by `lstat`, walked no
-  further than the file cap. Only then are the files and the tarball read,
-  each once, and judged: an execute bit is the rules' to judge with the rest
-  (the tarball's own mode, or a script the compile wrote).
+  A compile hook (the package's or a dependency's) can write into `priv` and
+  into the source dir, so the reference is the package's own Hex tarball,
+  never `deps/<package>`. The rules are `Compatibility.StaticPriv`, which the
+  portal applies again at ingest. This module does the container side: read
+  the build's `priv` (or the `deps` priv Mix links it to), accept only
+  regular files with one link by `lstat`, stop at the file cap, then read
+  each file and the tarball once and judge them.
 
   Anything that cannot be read or judged, the tarball included, is not
-  static. Every reason names what failed and differs from the bare "ships
-  priv files" a build without a tarball to compare against gets, which the
-  portal builds again.
+  static. Each reason names what failed and differs from the bare "ships priv
+  files" of a build without a tarball, which the portal builds again.
   """
 
   alias Compatibility.StaticPriv, as: Rules
 
-  # `check/3`'s walk: `Rules`' file cap.
   @static %{max_files: Rules.max_files(), max_bytes: Rules.max_bytes()}
 
   @doc """
@@ -83,10 +77,8 @@ defmodule NccWorker.StaticPriv do
   defp rules(:ok), do: :ok
   defp rules({:error, reason, _details}), do: {:skip, reason}
 
-  # The directory the build's `priv` is. Mix links `_build/<env>/lib/<app>/priv`
-  # to the dependency's own `priv` rather than copying it, so that one link is
-  # followed, and only to `source_priv` as a real directory; everything under
-  # it is judged with `lstat`. `nil` for a build without `priv`.
+  # Mix links the built `priv` to the dependency's own `priv`: only that one link is followed,
+  # and only to `source_priv` as a real directory. Everything below is judged with `lstat`.
   # sobelow_skip ["Traversal.FileModule"]
   defp priv_root(priv_dir, source_priv) do
     case File.lstat(priv_dir) do
@@ -110,13 +102,11 @@ defmodule NccWorker.StaticPriv do
     end
   end
 
-  # A real directory, not a link to one: `deps`, `deps/<package>` and its
-  # `priv` all are, so the link resolves where its path says.
+  # Not a link to a directory, so the priv link resolves where its path says.
   # sobelow_skip ["Traversal.FileModule"]
   defp dir?(path), do: match?({:ok, %File.Stat{type: :directory}}, File.lstat(path))
 
-  # `%{path, size, mode}` of every file under `root`, read with `lstat` so a
-  # link is seen as one.
+  # `lstat`, so a link is seen as one.
   defp built_files(nil, _caps), do: {:ok, []}
   defp built_files(root, caps), do: walk(root, "", [], caps)
 

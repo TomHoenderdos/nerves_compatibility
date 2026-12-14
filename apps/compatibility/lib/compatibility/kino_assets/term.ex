@@ -16,9 +16,7 @@ defmodule Compatibility.KinoAssets.Term do
   """
 
   @max_depth 10_000
-  # The digits of the largest integer read: 64 times the largest in the
-  # debug info of 6,074 real beams (1,024 bytes, an 8192-bit prime in OTP's
-  # `pubkey_ssh`).
+  # 64 times the largest integer seen in real debug info (1 KiB).
   @max_integer_bytes 64 * 1024
 
   @doc "The term in `bytes`, atoms as `{:atom, name}`, or `:error`."
@@ -137,7 +135,6 @@ defmodule Compatibility.KinoAssets.Term do
   defp improper(items, []), do: items
   defp improper(items, tail), do: List.foldr(items, tail, &[&1 | &2])
 
-  # Linear in the digits, little-endian as the format writes them.
   defp big(sign, digits) do
     n = :binary.decode_unsigned(digits, :little)
     if sign == 0, do: n, else: -n

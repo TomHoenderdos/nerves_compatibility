@@ -1,33 +1,20 @@
 defmodule PortalWeb.UserAuth do
   @moduledoc """
-  Session handling for logins, and the LiveView `on_mount` hook that assigns
-  auth-derived state.
+  Session handling for logins, and the LiveView `on_mount` hook
+  `:assign_current_user`. Controllers, LiveViews and
+  `PortalWeb.Plugs.RequireAdmin` all derive the user through
+  `Portal.Accounts.session_user/2`.
 
-  Controllers derive `current_user` from the session through
-  `current_user/1`, LiveViews through the `:assign_current_user` hook, and
-  `PortalWeb.Plugs.RequireAdmin` through the same
-  `Portal.Accounts.session_user/2`. LiveViews mounted outside a controller
-  need the assign so `<Layouts.site current_user={@current_user} ...>` shows
-  the signed-in nav state instead of always rendering Login/Register.
+  Revoking: the session store is the signed cookie, so there is no server
+  session to delete. Each login stamps `:session_started_at`, and a session
+  older than the user's `sessions_valid_after` counts as signed out
+  (`Portal.Accounts.revoke_sessions/1`). Admin reset, admin revoke, password
+  change, passkey removal and "sign out everywhere" revoke; changes users make
+  to their own account re-stamp the current session (`restamp_session/2`).
+  Plain sign-out only clears this browser's cookie and disconnects live sockets.
 
-  ## Revoking sessions
-
-  The session store is the signed cookie, so no server-side session exists to
-  delete. Each login stamps `:session_started_at` instead, and a session that
-  started before its user's `sessions_valid_after` is treated as signed out
-  everywhere `Portal.Accounts.session_user/2` is asked
-  (`Portal.Accounts.revoke_sessions/1`). An admin password reset, an admin
-  revoke, a password change, a passkey removal and "sign out everywhere" all
-  revoke; the ones a user does to their own account re-stamp the session they
-  did it from (`restamp_session/2`).
-
-  Plain sign-out is not one of them. It clears this browser's cookie and
-  disconnects the user's live sockets, and the user's other browsers stay
-  signed in. A copy of the cookie taken before sign-out stays valid until the
-  user's sessions are next revoked.
-
-  A half-finished login lives under `:pending_user_id`, never `:user_id`, so
-  it grants nothing anywhere: every plug and hook reads `:user_id` alone.
+  A half-finished login lives under `:pending_user_id`, never `:user_id`, so it
+  grants nothing: every plug and hook reads `:user_id` alone.
   """
 
   use PortalWeb, :verified_routes
@@ -49,34 +36,18 @@ defmodule PortalWeb.UserAuth do
   @spec complete_login(Plug.Conn.t(), User.t(), atom()) :: Plug.Conn.t()
   def complete_login(conn, %User{} = user, method) do
     conn
-    # `configure_session(renew: true)` rotates the session id. Under this app's
-    # `store: :cookie` (see `endpoint.ex`) that is a no-op: the session *is* the
-    # signed cookie value, `Plug.Session.COOKIE.delete/3` does nothing, and the
-    # emitted cookie is a pure function of session contents either way. A
-    # cookie fixated before login is inert here because of the store, not
-    # because of this line. No test guards this call, and none can -- removing
-    # it changes no observable behaviour. It is kept as defence in depth: it
-    # becomes load-bearing the day the store becomes server-side, precisely
-    # the day nobody will remember to add it.
+    # A no-op under the cookie store, kept for the day the store is server-side.
     |> configure_session(renew: true)
     |> put_session(:user_id, user.id)
-    # When this session started, for `Portal.Accounts.session_user/2` to hold
-    # against the user's `sessions_valid_after`. Microseconds, matching it.
+    # Microseconds, matching `sessions_valid_after`.
     |> put_session(:session_started_at, System.system_time(:microsecond))
-    # Names this session's live sockets, so sign-out and a loss of access
-    # can disconnect them (`Portal.Accounts.disconnect_live_sockets/1`).
     |> put_session(:live_socket_id, Portal.Accounts.live_socket_id(user.id))
-    # How this session was *established*, as opposed to `:reauth_method`,
-    # which records the most recent step-up and is overwritten on every one.
-    # `PortalWeb.Plugs.RequireAdmin` needs the former: a recovery-code step-up
-    # at `/settings/security` must not revoke admin access mid-session, and a
-    # password login must not gain it.
+    # How the session was established, unlike `:reauth_method`. `RequireAdmin`
+    # gates on this: a later step-up must neither grant nor revoke admin.
     |> put_session(:login_method, method)
     |> mark_reauth(method)
     |> drop_pending()
-    # A provider sign-in abandoned at choose-username leaves its identity in
-    # the session. Whatever route this login took, that identity must not
-    # outlive it and later mint an account from this session.
+    # An abandoned provider sign-in must not later mint an account from here.
     |> delete_session(:pending_identity)
   end
 
@@ -187,10 +158,8 @@ defmodule PortalWeb.UserAuth do
          elapsed = System.system_time(:second) - started,
          true <- elapsed >= 0 and elapsed <= @pending_ttl_seconds,
          {:ok, %User{} = user} <- Portal.Accounts.get_user(user_id),
-         # A revocation inside the five minutes ends the half-finished
-         # sign-in too, or its second step would mint a fresh session.
-         # The start is whole seconds, so it is floored: a sign-in begun in
-         # the same second as a revocation is refused, never let through.
+         # A revocation ends a half-finished sign-in too. Whole seconds,
+         # floored: a sign-in in the same second as a revocation is refused.
          true <- Portal.Accounts.session_current?(user, started * 1_000_000) do
       {:ok, user}
     else
@@ -198,22 +167,8 @@ defmodule PortalWeb.UserAuth do
     end
   end
 
-  # Where signing in drops you. An admin signs in to administrate -- the queue,
-  # the pending approvals -- not to request a scan of somebody else's package,
-  # so sending them to the public request form is a detour every single time.
-  #
-  # This also repairs the one place the gate sends people nowhere useful:
-  # `RequireAdmin` bounces an unauthenticated visitor to `/login`, and before
-  # this they landed on `/request-scan` having asked for `/admin`.
-  # An admin who has not enrolled a passkey is a third case, not the first
-  # one. Sending them to `/admin` means a redirect, a second redirect and an
-  # error flash on every single login, forever -- which reads as a failure
-  # rather than the prompt it is. They go straight to the page that fixes it.
-  #
-  # An enrolled admin who signed in with something other than the passkey is a
-  # fourth case, and for the same reason: `RequireAdmin` now refuses that
-  # session, so routing it to `/admin` would be the same bounce-and-flash loop.
-  # They go to `/settings/security`, where the passkey sign-in prompt is.
+  # An admin without a passkey sign-in goes to `/settings/security`, not to an
+  # `/admin` that `RequireAdmin` would bounce with an error flash.
   @spec landing_path(User.t(), atom() | nil) :: String.t()
   def landing_path(user, method) do
     cond do
@@ -225,10 +180,7 @@ defmodule PortalWeb.UserAuth do
     end
   end
 
-  # `live_session`'s session map is the cookie session as the page was
-  # rendered, string-keyed. A connected mount presents it again from the
-  # page, not from the cookie, so it is checked here as well as on the
-  # request that rendered it.
+  # A connected mount presents the session from the page, so check it again.
   defp current_user_from_session(session) do
     Portal.Accounts.session_user(session["user_id"], session["session_started_at"])
   end

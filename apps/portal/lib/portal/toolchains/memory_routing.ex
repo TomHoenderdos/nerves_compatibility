@@ -21,8 +21,8 @@ defmodule Portal.Toolchains.MemoryRouting do
   last 30 seconds (`Oban.Met.checks/0`, which every node replicates from
   every other over the Oban notifier). A paused producer counts, since a
   builder deploy pauses its queues and resumes them. While none is live,
-  every job stays on `:toolchain` and an OOM retries there at the build limit,
-  as before this queue existed; `rescue_stranded/1` moves back what waits on
+  every job stays on `:toolchain` and an OOM retries there at the build limit;
+  `rescue_stranded/1` moves back what waits on
   `:toolchain_big` once its hosts are gone.
   """
 

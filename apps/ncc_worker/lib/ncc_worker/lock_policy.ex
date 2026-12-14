@@ -28,22 +28,14 @@ defmodule NccWorker.LockPolicy do
         end
 
       {:error, _} ->
-        # No lock file yet - that's okay, deps.get hasn't run
         :ok
     end
   end
 
-  # Mix writes `mix.lock` with quoted keys (`"jason": {:hex, ...}`), and every
-  # one of them makes the evaluator print "found quoted keyword ... but the
-  # quotes are not required". That is the lock's own generated syntax -- no
-  # package author can fix it -- so on a project with 60 dependencies it is 60
-  # lines of noise in a build log we now store and show to the person who asked
-  # for the scan. `with_diagnostics/1` collects the warnings instead of printing
-  # them; the evaluated value is unchanged, and a malformed lock still raises
-  # exactly as it did before.
-  # Intentional Mix lock evaluation inside the disposable build container, after deps.get
-  # has already executed package build code. Never call this on the portal host;
-  # container isolation, not this evaluator, is the boundary for package execution.
+  # Mix's quoted lock keys each print a "quotes are not required" warning, noise in the
+  # stored build log, so `with_diagnostics/1` collects them.
+  # Evaluates the lock inside the disposable container, after deps.get already ran
+  # package code. Never call this on the portal host: the container is the boundary.
   # sobelow_skip ["RCE.CodeModule"]
   defp eval_lock(content) do
     {result, _diagnostics} = Code.with_diagnostics(fn -> Code.eval_string(content) end)

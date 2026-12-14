@@ -1,31 +1,23 @@
 defmodule Portal.EgressCheck do
   @moduledoc """
-  The per-host egress check (isolation spec, section 3; the operator runbook),
-  run on a build host after a deploy that touches the
-  filter. It passes only when all four hold:
+  The per-host egress check, run on a build host after a deploy that touches
+  the filter. It passes only when all four hold:
 
   1. `Portal.Builder.check_egress/0` passes: the filter is loaded.
   2. A bare worker-image container cannot open a TCP connection to any target.
-  3. A real build of `jason` (pure Elixir: a host compile, no firmware) cannot
-     either: the worker probes every target before `deps.get`
-     (`NccWorker.EgressProbe`) and reports it in `result.json.egress_probe`.
-  4. That build itself succeeds: exit code 0 and every system `pass`. The
-     probe runs before `deps.get`, so a filter that also breaks DNS or 443
-     would block every target and still fail every honest build.
+  3. A real `jason` build cannot either (`NccWorker.EgressProbe`, before `deps.get`).
+  4. That build succeeds, so a filter that also breaks DNS or 443 fails the check.
 
-  A target is blocked when the connect timed out (the filter drops it) or had
-  no route (IPv6 in a namespace without one). `connected` and `refused` both
-  mean the packet got through. Run from the release, with the targets in
-  `NCC_EGRESS_PROBE` as `host:port`, IPv6 in brackets, comma-separated:
+  Blocked means timed out or no route; `connected` and `refused` both mean the
+  packet got through. Run from the release, targets in `NCC_EGRESS_PROBE` as
+  `host:port`, IPv6 in brackets, comma-separated:
 
       NCC_EGRESS_PROBE='192.0.2.1:5432,[fd00::1]:5432' \\
         bin/portal eval 'Portal.EgressCheck.main()'
 
-  Its containers have to reach the build daemon the way the ncc-portal
-  service's do, over docker-ncc's mTLS listener, where the authorization
-  policy admits them. An `eval` run by hand (under `sudo -u ncc`, say) does
-  not inherit the unit's environment, so export the same identity first, as
-  `ops/builder-deploy.sh` does for its warm run:
+  Its containers must reach the build daemon over the mTLS listener as the
+  service's do. A hand-run `eval` does not inherit the unit's environment, so
+  export the same identity first, as `ops/builder-deploy.sh` does:
 
       export DOCKER_HOST=tcp://127.0.0.1:2376 DOCKER_TLS_VERIFY=1 \\
         DOCKER_CERT_PATH=/etc/ncc/docker-tls
@@ -140,13 +132,11 @@ defmodule Portal.EgressCheck do
     |> Enum.join("\n")
   end
 
-  # The probe bounds its own connect; this bounds docker itself, which a
-  # wedged daemon can block (`Portal.Builder.Cmd`).
+  # Bounds docker itself, which a wedged daemon can block.
   @bare_timeout_ms :timer.minutes(2)
 
   @doc false
-  # The script prints its own exit status, so `bare_outcome/1` can tell a
-  # probe that ran (and timed out) from docker failing to run it at all.
+  # Fixed argv to docker; the targets were validated by `parse_targets/1`.
   # sobelow_skip ["CI.System"]
   @spec bare_probe(target()) :: String.t()
   def bare_probe(target) do
@@ -161,12 +151,8 @@ defmodule Portal.EgressCheck do
   end
 
   @doc false
-  # The worker image, the host's build user and the builds' runtime on the
-  # bridge every build uses, and none of a build's other sandboxing: this
-  # checks the filter, not the container hardening. The runtime is the
-  # builds' because gVisor's netstack is another network path than runc's.
-  # `address` and `port` were validated by `parse_targets/1`, and reach bash
-  # as positional arguments, never as script.
+  # Checks the filter, not container hardening, but on the builds' runtime: gVisor's
+  # netstack is another path than runc's. Targets reach bash as arguments, never script.
   @spec bare_args(target()) :: [String.t()]
   def bare_args(%{"address" => address, "port" => port}) do
     [
@@ -176,8 +162,7 @@ defmodule Portal.EgressCheck do
       "--cap-drop=ALL",
       "--security-opt=no-new-privileges",
       Argv.runtime_flag(),
-      # The build daemon's authorization policy refuses a container without
-      # both; the probe needs neither a writable root nor much memory.
+      # The daemon's authorization policy refuses a container without both.
       "--read-only",
       "--memory",
       "256m",
@@ -194,9 +179,7 @@ defmodule Portal.EgressCheck do
   end
 
   @doc false
-  # Only the probe's own exit line, matching docker's exit status, says the
-  # probe ran; without it docker failed (no image, no daemon, a container
-  # that never started), and nothing docker said counts as a drop.
+  # Without the probe's own exit line docker failed, and that never counts as a drop.
   @spec bare_outcome({String.t(), non_neg_integer()}) :: String.t()
   def bare_outcome({out, status}) do
     probed = Integer.to_string(status)
@@ -241,7 +224,6 @@ defmodule Portal.EgressCheck do
 
   defp build_outcomes({:error, reason}), do: {{:error, reason}, {:error, inspect(reason)}}
 
-  # Exit 0 and a host compile among the systems, every one of them `pass`.
   defp build_result(%{exit_code: 0, result: result}) do
     statuses =
       case result["systems"] do

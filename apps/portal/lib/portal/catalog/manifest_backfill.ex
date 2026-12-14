@@ -1,41 +1,23 @@
 defmodule Portal.Catalog.ManifestBackfill do
   @moduledoc """
-  Strips `footprint.file_manifest` out of `catalog_system_results.dependency_scans`
-  rows that were written before ingestion stopped storing it.
+  One-off pass that strips `footprint.file_manifest` from
+  `catalog_system_results.dependency_scans` rows written before ingestion stopped
+  storing it (`Portal.Catalog.Ingestion.drop_file_manifests/1` keeps new rows clean).
 
-  `Portal.Catalog.Ingestion.drop_file_manifests/1` keeps new rows clean. This is
-  the one-off pass over the rows that predate it — on production, 9,463 of them
-  carrying roughly 1.1 GB of manifest JSON.
-
-  ## Why this is not a migration
-
-  `ops/deploy.sh` runs `Ecto.Migrator.run(:up, all: true)` on every deploy from
-  `main`. A backfill that deletes data does not belong on that path: merging it
-  would destroy the manifests automatically, with no separate decision and no
-  moment to take a dump first. It runs when someone asks it to:
+  Not a migration: deploys run every migration automatically, and a pass that
+  deletes data needs its own decision and a dump first. Run it by hand:
 
       bin/portal eval 'Portal.Catalog.ManifestBackfill.run(dry_run: true)'
       bin/portal eval 'Portal.Catalog.ManifestBackfill.run()'
 
   or locally through `mix portal.strip_manifests`.
 
-  ## Disk is not returned automatically
+  Disk is not returned: dead TOAST tuples need `VACUUM FULL` or `pg_repack`, which
+  lock the table and need a second copy of it on a shared Postgres. That is a
+  maintenance-window decision, not this function's.
 
-  Rewriting a row leaves its old TOAST tuple dead. Plain `VACUUM` marks that
-  space reusable by the same table but does not hand it back to the filesystem,
-  so `pg_database_size` will barely move. Reclaiming it needs `VACUUM FULL` or
-  `pg_repack` on `catalog_system_results`, which is a separate, deliberate
-  operation: `VACUUM FULL` takes an `ACCESS EXCLUSIVE` lock and needs room for a
-  full second copy of the table while it runs. Production Postgres is a
-  container shared with several unrelated apps, so that is a maintenance-window
-  decision, not something this function should take on its own.
-
-  ## Safety
-
-  The update is idempotent — its predicate matches only rows that still carry a
-  manifest, so a second run finds nothing and an interrupted run resumes where
-  it stopped. Batches are committed one at a time rather than held in a single
-  transaction, so a 9,000-row pass never sits on a long-lived snapshot.
+  The update is idempotent (it matches only rows that still carry a manifest) and
+  commits batch by batch, so an interrupted run resumes and no long snapshot is held.
   """
 
   require Logger
@@ -44,10 +26,7 @@ defmodule Portal.Catalog.ManifestBackfill do
 
   @default_batch_size 200
 
-  # A row still needs work if any of its dependency scans has an object
-  # `footprint` carrying a `file_manifest` key. `->` on a non-object (the
-  # `%{"__errors__" => [...]}` map the worker emits on scan failure holds an
-  # array) yields NULL rather than raising, so those rows simply do not match.
+  # `->` on a non-object (the worker's `__errors__` array) yields NULL, so those rows never match.
   @predicate """
   t.dependency_scans IS NOT NULL
     AND jsonb_typeof(t.dependency_scans) = 'object'

@@ -2,9 +2,9 @@ defmodule Portal.Catalog.ForeignPrivMark do
   @moduledoc """
   Sets `foreign_priv_run_id` in every write of a toolchain, pinned or
   deterministic build: the write's own `run_id` when it sets a non-empty
-  `foreign_priv`, else nil. The list then counts only while that run is
-  still the row's (`Portal.Precompiled.ForeignPriv.counted/1`): a release
-  that does not know these columns rewrites `run_id` and leaves them.
+  `foreign_priv`, else nil. The list counts only while that run is still the
+  row's (`Portal.Precompiled.ForeignPriv.counted/1`), so a write that leaves
+  these columns stale cannot publish them.
   """
   use Ash.Resource.Change
 

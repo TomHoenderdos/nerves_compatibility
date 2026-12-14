@@ -101,10 +101,8 @@ defmodule NccAgent.Identity do
     end
   end
 
-  # The new pair is written in full beside the current one, the current
-  # pair is kept as `.prev`, and only then are key and certificate renamed
-  # into place back to back. A crash between those two renames leaves a
-  # mismatched pair that `check_pair/1` repairs from `.prev`.
+  # The old pair is kept as `.prev`; a crash between the two renames leaves
+  # a mismatched pair that `check_pair/1` repairs from it.
   # sobelow_skip ["Traversal.FileModule"]
   defp renew(config, expires_at) do
     old = Client.new(config)
@@ -136,8 +134,7 @@ defmodule NccAgent.Identity do
     end
   end
 
-  # A failed renewal is retried on the next `ensure/0`; until the
-  # certificate actually expires the agent keeps working with it.
+  # Retried on the next `ensure/0`; the agent works on until the cert expires.
   defp renewal_failed(reason, expires_at) do
     if DateTime.compare(expires_at, DateTime.utc_now()) == :gt do
       Logger.warning("certificate renewal failed (#{inspect(reason)}); it expires #{expires_at}")
@@ -164,8 +161,7 @@ defmodule NccAgent.Identity do
     {key, X509.PrivateKey.to_pem(key), X509.CSR.to_pem(csr)}
   end
 
-  # An issued certificate is checked before any file moves: it parses,
-  # carries the key we just generated, and chains to the portal CA.
+  # Checked before any file moves.
   # sobelow_skip ["Traversal.FileModule"]
   defp validate_issued(cert_pem, key, ca_path) do
     with {:ok, cert} <- parse_cert(cert_pem),
@@ -205,10 +201,7 @@ defmodule NccAgent.Identity do
     end
   end
 
-  # The key and certificate on disk must belong together. A mismatch means
-  # a renewal stopped between its two renames: the `.prev` pair, when it
-  # matches, is put back (its certificate is still valid and the next
-  # `ensure/0` renews again). Otherwise the identity is unusable.
+  # A mismatch means a renewal stopped between its renames; `.prev` is still valid.
   # sobelow_skip ["Traversal.FileModule"]
   defp check_pair(config) do
     key_path = Config.path(config, :key)
@@ -265,9 +258,7 @@ defmodule NccAgent.Identity do
     end
   end
 
-  # The temp file gets its mode before it gets any content, so a key is
-  # never readable by others, and the rename replaces the old file whole.
-  # `path` is one of the fixed `Config.path/2` names in the data dir.
+  # The temp file gets its mode before any content, so a key is never readable by others.
   defp write_atomic(path, contents, mode) do
     with :ok <- write_tmp(path, contents, mode) do
       rename(tmp(path), path)

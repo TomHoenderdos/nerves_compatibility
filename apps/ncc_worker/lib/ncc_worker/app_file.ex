@@ -66,8 +66,6 @@ defmodule NccWorker.AppFile do
   """
   @spec find_app_file(String.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def find_app_file(project_dir, package_name) do
-    # Look for the .app file in the release directory
-    # Pattern: _build/*/rel/*/lib/#{package_name}-*/ebin/#{package_name}.app
     build_dir = Path.join(project_dir, "_build")
 
     case File.ls(build_dir) do
@@ -88,7 +86,6 @@ defmodule NccWorker.AppFile do
   end
 
   defp find_app_in_targets(build_dir, targets, package_name) do
-    # Try each target directory
     Enum.reduce_while(targets, {:error, :not_found}, fn target, _acc ->
       rel_dir = Path.join([build_dir, target, "rel"])
 
@@ -117,9 +114,6 @@ defmodule NccWorker.AppFile do
     end)
   end
 
-  # Extract applications list from parsed Erlang term
-  # Expected format: {:application, app_name, properties}
-  # where properties is a keyword list containing {:applications, [app_list]}
   defp extract_applications({:application, _app_name, properties}) when is_list(properties) do
     case List.keyfind(properties, :applications, 0) do
       {:applications, apps} when is_list(apps) ->

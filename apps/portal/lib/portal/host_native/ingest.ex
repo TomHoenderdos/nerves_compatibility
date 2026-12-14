@@ -4,44 +4,33 @@ defmodule Portal.HostNative.Ingest do
   `NccWorker.HostNative`) as a `Portal.Catalog.HostNativeBuild`, its files
   as stored blobs it owns.
 
-  The result is the container's word, so the host checks a passing build
-  again before any file of it is published, on the files the run handed over
-  and a tarball it fetched itself (`Portal.Catalog.ToolchainPriv.signed_tarball/2`):
+  The result is the container's word, so a passing build is checked again on
+  the files the run handed over and a tarball the host fetched itself
+  (`Portal.Catalog.ToolchainPriv.signed_tarball/2`), in this order:
 
-    0. the build records its compile inputs (a list, even empty): the env
-       its native tool picks the library by is only there, and a client
-       takes a build without one;
+    0. the build records its compile inputs (a list, even empty): the env that
+       picks the library is only there;
     1. every manifest entry names a plain `ebin/` or `priv/` path and a
-       SHA-256 the run's files hash to; the priv files together at most
-       128 MiB;
-    2. at least one priv file is ELF, and every ELF file is a 64-bit
-       `ET_DYN` object of the triple's machine, at most 64 MiB
-       (`Compatibility.Elf`); every other priv file is static data of the
-       tarball (`Compatibility.StaticPriv`), and no file outside priv is
-       ELF;
-    3. the tarball ships checksum files, and every ELF file is, byte for
-       byte, a member of an archive the run handed over whose bytes have
-       the sum the package's own checksum file lists for its name, and the
-       origins this finds are exactly the ones the build reports
-       (`Compatibility.NifOrigin`); a package without checksum files
-       compiled its ELF files in the run, which are refused
-       (`Compatibility.NifOrigin.compiled_refusal/1`);
-    4. the ELF facts (`Portal.Precompiled.ElfFacts`): every library the
-       files need and the symbol versions they need from it, read here;
-    5. B1, the exact-origin record (`Compatibility.NifSelection.check/1`):
-       a `selection` naming the one archive every verified origin names,
-       with the fields its name makes and a plain `https` URL ending in it,
-       and the downloader's reads of `system_architecture` and
-       `nif_version` as `system_info` compile inputs equal to the build's
-       own `system_architecture` and `nif_version`. A pass without it is
-       refused ("no exact origin: ..."): a client takes host-native builds
-       by default only by that record.
+       SHA-256 its file hashes to; priv files total at most 128 MiB;
+    2. at least one priv file is ELF; every ELF file is a 64-bit `ET_DYN` of
+       the triple's machine, at most 64 MiB (`Compatibility.Elf`); other priv
+       files are static data of the tarball (`Compatibility.StaticPriv`); no
+       file outside priv is ELF;
+    3. every ELF file is, byte for byte, a member of a handed-over archive
+       whose sum matches the package's own checksum file, and the origins
+       found are exactly the reported ones (`Compatibility.NifOrigin`); a
+       package without checksum files compiled its ELF files and is refused;
+    4. the ELF facts (`Portal.Precompiled.ElfFacts`) are readable;
+    5. the exact-origin record (`Compatibility.NifSelection.check/1`): a
+       `selection` naming the one archive every origin names, with a plain
+       `https` URL, and `system_architecture`/`nif_version` reads equal to the
+       build's own. Clients take host-native builds by default only by it.
 
-  A declared-absent probe that `Portal.Catalog.ModuleIndex.refusal/2`
-  refuses is refused too. A refusal stores the build as `fail` with no files; Hex being unreachable
-  or a blob not yet in the files dir is an error the ingest job retries. The
-  identity is the job's (`package`, `version`, `toolchain`, `triple`,
-  `builder_version`), and a result naming another is refused whole.
+  A declared-absent probe that `Portal.Catalog.ModuleIndex.refusal/2` refuses
+  is refused too. A refusal stores a `fail` row with no files; Hex being
+  unreachable or a blob not yet staged is an error the job retries. A result
+  whose identity (`package`, `version`, `toolchain`, `triple`,
+  `builder_version`) differs from the job's is refused whole.
   """
 
   require Logger
@@ -100,13 +89,8 @@ defmodule Portal.HostNative.Ingest do
     :ok
   end
 
-  # The compiler-floor guard (as `Portal.Catalog.Ingestion`'s for toolchain
-  # builds): from `Portal.HostNative.fixed_compiler_from/0` on, a build whose
-  # own `otp_full` is not known to be on the fixed side of its major's floor
-  # (`OtpFloors.side/2` `:with`, or `:none` for a major without one) gave no
-  # build of this version, whatever it reported: it is stored as an `error`
-  # with no files, and nothing of it is verified or staged. The atom key
-  # marks it for `judged/3`: no `result.json` can carry one.
+  # A build not known to be on the fixed side of the OTP compiler floor is an
+  # `error` with no files. The atom key cannot come from a `result.json`.
   defp floored(build, opts) do
     if opts.builder_version >= Portal.HostNative.fixed_compiler_from() and
          OtpFloors.side(build["otp_full"], build["otp"]) not in [:with, :none] do
@@ -125,8 +109,7 @@ defmodule Portal.HostNative.Ingest do
     end
   end
 
-  # A guarded `error` never replaces a pass or skipped row of the identity,
-  # as an `error` the worker writes never does (`Portal.Workers.HostNativeBuild`).
+  # A guarded `error` never replaces a pass or skipped row of the identity.
   defp kept(%{compiler_floor: true} = attrs) do
     require Ash.Query
 
@@ -196,16 +179,13 @@ defmodule Portal.HostNative.Ingest do
     e -> {:error, {:package, Exception.message(e)}}
   end
 
-  # `{:ok, row attributes, shas to stage}`; a refusal is a `fail` row.
   defp judged(%{compiler_floor: reason} = build, result, opts) do
     attrs = build |> attrs(result, opts, :error, reason, nil) |> without_files()
     {:ok, Map.put(attrs, :compiler_floor, true), []}
   end
 
   defp judged(%{"status" => "pass"} = build, result, opts) do
-    # S10 review U2: the probe inputs are settled exactly as a toolchain
-    # build's (`Portal.Catalog.ModuleIndex.settle_inputs/1`), stored settled,
-    # and the records they carry are theirs (`declared_absent/1`).
+    # Probe inputs are settled exactly as a toolchain build's.
     build = settled(build)
 
     case verify(build, opts) do
@@ -317,10 +297,8 @@ defmodule Portal.HostNative.Ingest do
     end
   end
 
-  # The env a native tool reads that picks the library (rustler_precompiled's
-  # TARGET_* overrides, a force-build variable) is only in the build's
-  # compile inputs, and a client takes a build without that list (builds from
-  # before 0.6.0 have none): a pass without it is not served.
+  # The env that picks the library (TARGET_* overrides, force-build) is only in
+  # the compile inputs, so a pass without them is not served.
   defp inputs_recorded(inputs) when is_list(inputs), do: :ok
   defp inputs_recorded(_inputs), do: {:refused, "records no compile inputs"}
 
@@ -331,12 +309,8 @@ defmodule Portal.HostNative.Ingest do
 
   defp settled(build), do: build
 
-  # A probe the judge passed because only a declared, absent dependency
-  # defines the module, which another popular package defines too
-  # (`Portal.Catalog.ModuleIndex`, otp-probe round 5, R3-2). A record a
-  # probe input carries is that input's (S10 round 5). A refusal for an
-  # incomplete index is queued again after the next complete run
-  # (`Portal.Catalog.ModuleIndex.requeue_not_complete/0`).
+  # A module defined only by a declared, absent dependency may resolve to
+  # another popular package's at the client.
   defp declared_absent(build) do
     items = get_in(build, ["compile_observations", "declared_absent"])
     lock = if is_map(build["deps_lock"]), do: Map.keys(build["deps_lock"]), else: []
@@ -375,9 +349,7 @@ defmodule Portal.HostNative.Ingest do
       Enum.all?(String.split(path, "/"), &(&1 not in ["", ".", ".."]))
   end
 
-  # Every native file is judged in priv (steps 2 and 3): an ELF file under
-  # `ebin`, which a beam can `load_nif` from, would escape both. Only each
-  # blob's first bytes are read; staging verifies its digest.
+  # A beam can `load_nif` from `ebin`, so an ELF there would escape steps 2-3.
   defp outside_priv(entries, files_dir) do
     entries
     |> Enum.reject(&String.starts_with?(&1["path"], "priv/"))
@@ -431,8 +403,7 @@ defmodule Portal.HostNative.Ingest do
     end)
   end
 
-  # A blob in the run's files dir, else already moved into the store by an
-  # earlier attempt; hashed again either way.
+  # An earlier attempt may have moved the blob into the store; hashed either way.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_blob(files_dir, sha, budget) do
     paths = [Path.join(files_dir, sha), ArtifactStore.blob_path(sha)]
@@ -551,9 +522,6 @@ defmodule Portal.HostNative.Ingest do
     end
   end
 
-  # Every listed blob is moved into the store first (a missing one is
-  # retried), then the row, the blobs' registry rows and the row's
-  # memberships are written together, under the identity's lock.
   defp write(attrs, shas, opts) do
     with {:ok, staged} <- stage(shas, opts.files_dir) do
       Portal.Repo.transaction(fn ->
@@ -615,7 +583,6 @@ defmodule Portal.HostNative.Ingest do
     |> plugins_recorded(attrs)
   end
 
-  # The rebar3 plugin releases the run ran (`Portal.Precompiled.PluginWatch`).
   defp plugins_recorded({:ok, row} = ok, attrs) do
     :ok =
       Portal.Precompiled.PluginWatch.record(

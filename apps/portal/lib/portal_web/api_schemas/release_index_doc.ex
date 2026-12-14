@@ -1,8 +1,8 @@
 defmodule PortalWeb.ApiSchemas.ReleaseIndexDoc do
   @moduledoc """
-  A release index document a batch names under `release_index` (S10 round
-  5, `Portal.Catalog.ReleaseIndex`): a shard of the read releases, or one
-  probed module's definer set.
+  A release index document a batch names under `release_index`
+  (`Portal.Catalog.ReleaseIndex`): a shard of the read releases, or one probed
+  module's definer set.
   """
   require OpenApiSpex
   alias OpenApiSpex.Schema

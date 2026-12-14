@@ -1,24 +1,17 @@
 defmodule Portal.Catalog.SystemGroups do
   @moduledoc """
   Firmware targets split by the `nerves_system_br` their systems' newest
-  releases want (stream S11).
+  releases want.
 
-  A run's project resolves one `mix.lock`, and a lock holds one
-  `nerves_system_br`. The worker names every target of a run in that one
-  project (`NccWorker.Project.create/3`), so when the systems' newest
-  releases want different ones, Hex keeps one system's newest release and
-  holds the others back: since 2026-11-25 `nerves_system_rpi5` 2.2.3 wants
-  br 1.35.3 and rpi4 2.2.3, trellis 0.6.4, bbb 2.31.3, rpi0_2 2.2.3 and
-  x86_64 1.35.3 want 1.35.4, and a run of all of them builds rpi4 2.2.2 and
-  trellis 0.6.3. A targets run names only its own targets, so it resolves
-  them alone; a run per group gets every target its newest release.
+  A run resolves one `mix.lock`, which holds one `nerves_system_br`. When the
+  systems' newest releases want different ones, Hex keeps one system's newest
+  release and holds the others back. A run per group gets every target its
+  newest release.
 
-  A system's newest release is its newest stable one the signed registry
-  does not list as retired and whose own `nerves` requirement accepts the
-  Nerves the worker builds on (`Compatibility.Nerves.buildable?/1`), and its
-  group is that release's `nerves_system_br` requirement (an exact version
-  for every Nerves system). A system the registry gives no such answer for
-  goes with the others it cannot place, as every target went before.
+  A system's newest release is its newest stable, unretired one whose `nerves`
+  requirement accepts the worker's Nerves (`Compatibility.Nerves.buildable?/1`);
+  its group is that release's `nerves_system_br` requirement. A system with no
+  such answer goes with the others it cannot place.
   """
 
   @doc """

@@ -16,8 +16,7 @@ defmodule Portal.Builders.RateLimit do
   def allow?(key, limit, window_ms, opts \\ []) do
     now = Keyword.get(opts, :now_ms, System.system_time(:millisecond))
     window = div(now, window_ms)
-    # The third element is when the window ends, so the sweep is right for
-    # any window length.
+    # Store the window's end so the sweep works for any window length.
     ends = (window + 1) * window_ms
     count = :ets.update_counter(@table, {key, window}, {2, 1}, {{key, window}, 0, ends})
     count <= limit
@@ -41,7 +40,6 @@ defmodule Portal.Builders.RateLimit do
   end
 
   @doc false
-  # Drop every window that ended before `now_ms`.
   def sweep(now_ms),
     do: :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:<, :"$1", now_ms}], [true]}])
 

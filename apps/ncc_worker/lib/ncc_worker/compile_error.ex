@@ -1,44 +1,31 @@
 defmodule NccWorker.CompileError do
   @moduledoc """
-  The first compiler error of a failed host compile, read from the tail of
-  its log (`NccWorker.HostTrace`'s `log_tail`), which a toolchain build
-  records as `compile_observations.compile_error`. The portal names it in
-  the build's reason (`Compatibility.Portability.with_compile_error/2`),
-  so a failed compile says why without its log, which is not kept.
+  The first compiler error of a failed host compile, read from its log tail.
+  A toolchain build records it as `compile_observations.compile_error`, and
+  the portal names it in the build's reason, since the log is not kept.
 
-  When the log holds a traced compile and the untraced one that gave the
-  status (`HostTrace`'s fallback), only the last untraced one is read. Its
-  lines are searched, in this order, for:
+  Only the last untraced compile in the log is read. Its lines are searched,
+  in this order, for:
 
-    1. a compiler's own error: an Elixir diagnostic (`error: ...`, with the
-       file and line of the `└─` under it), an Erlang compiler's
-       `file:line: message` that is not a warning, a note or a stacktrace
-       entry, a C-family one whose message is `error:` or `fatal error:`
-       (never GCC's "required from here" context), a shell's `...: not found` for a build program, a compiler
-       driver's `fatal error: Killed signal terminated program`, or rebar3's
-       `Compiling <file> failed` with the first message under it that is not
-       a warning;
+    1. a compiler's own error: an Elixir `error:` (with its `└─` location),
+       an Erlang `file:line: message` that is not a warning or stacktrace
+       entry, a C-family `error:`/`fatal error:`, a shell's `not found` for
+       a build program, a killed compiler, or rebar3's `Compiling <file>
+       failed` with its first non-warning message;
     2. an exception (`** (Error) message`), other than Mix's summary of a
-       dependency that failed;
-    3. Mix's account of a dependency it could not build (no app file, no
-       build file);
+       failed dependency;
+    3. Mix's account of a dependency it could not build;
     4. Mix's or rebar3's summary that a dependency failed.
 
-  The first line of the first kind found is the error. The project dir is
-  cut from every path, terminal colours are dropped, and the line is cut to
-  #{1000} bytes of whole code points; bytes that are not UTF-8 are U+FFFD
-  first. `nil` when nothing matches. Cleaning
-  for display (paths, one line, the 200-byte bound) is the portal's.
+  The project dir and terminal colours are cut, invalid UTF-8 is replaced,
+  and the line is capped at #{1000} bytes. `nil` when nothing matches.
+  Display cleaning is the portal's.
   """
 
   @marker "==> the traced host compile is not the build"
-  # An Erlang, leex, yecc or C-family compiler's `file:line[:col]: message`.
-  # Not an Elixir file: Elixir reports an error as `error:`, and an Elixir
-  # file's `file:line: ...` is a warning's or a stacktrace's location.
+  # Not Elixir files: their `file:line:` is a warning or stacktrace location.
   @source_error ~r/\A(\S+\.(?:erl|hrl|xrl|yrl|c|h|cc|cpp|cxx|hpp|hh|m|mm)):(\d+)(?::\d+)?: (.+)\z/u
-  # GCC and Clang label every error (`error:`, `fatal error:`); their other
-  # lines are warnings, notes and context ("required from here", "In file
-  # included from"), which are not.
+  # GCC and Clang label every error; their other lines are context.
   @c_family ~w(.c .h .cc .cpp .cxx .hpp .hh .m .mm)
   @max_bytes 1000
   # How far below an error its location or message is looked for.
@@ -80,8 +67,6 @@ defmodule NccWorker.CompileError do
   defp tl_or([_marker, rest], _default), do: rest
   defp tl_or(_parts, default), do: default
 
-  # An Elixir diagnostic, a `file:line: message`, a program the shell could
-  # not find, or rebar3's failed file.
   defp compiler(line, below) do
     trimmed = line |> String.trim() |> String.replace_prefix("===> ", "")
 
@@ -114,8 +99,7 @@ defmodule NccWorker.CompileError do
     if Regex.match?(~r/\A\S*sh: (?:line )?\d+: .+: (?:command )?not found\z/u, line), do: line
   end
 
-  # A compiler driver whose compiler a signal killed (the build's memory
-  # limit): `c++: fatal error: Killed signal terminated program cc1plus`.
+  # Usually the build's memory limit.
   defp killed_compiler(line, _below) do
     if Regex.match?(~r/\A\S+: fatal error: Killed signal terminated program \S+\z/u, line),
       do: line

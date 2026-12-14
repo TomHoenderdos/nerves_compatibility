@@ -3,7 +3,7 @@ defmodule NccWorker.ConfigOverlay do
   Writes a config variant's overlay (`Compatibility.ConfigVariants`) as the
   toolchain run's `config/config.exs`, before the traced compile. The
   project's Mix VM loads it (`loadconfig`), so the compile-time trace's config
-  snapshot (R5) records the overlay's values for every key the closure reads.
+  snapshot records the overlay's values for every key the closure reads.
 
   The plain project (`mix new`) has no `config/`; a file already there means
   something else wrote it, and it is never overwritten.
@@ -24,8 +24,7 @@ defmodule NccWorker.ConfigOverlay do
     end
   end
 
-  # `:exclusive` creates the file or fails, in one step: nothing written
-  # there between a check and the write can be overwritten.
+  # `:exclusive`: create-or-fail in one step, so nothing is ever overwritten.
   # sobelow_skip ["Traversal.FileModule"]
   defp put(path, items) do
     with :ok <- File.mkdir_p(Path.dirname(path)) do

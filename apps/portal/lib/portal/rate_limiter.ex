@@ -92,8 +92,7 @@ defmodule Portal.RateLimiter do
   def hit(bucket, key, limit, window_ms, opts \\ []) do
     now = Keyword.get_lazy(opts, :now_ms, fn -> System.system_time(:millisecond) end)
     window = div(now, window_ms)
-    # The third element is when the window ends, so the sweep is right for
-    # any window length.
+    # Storing the window's end keeps the sweep right for any window length.
     ends = (window + 1) * window_ms
     counter = {{bucket, key}, window}
     count = :ets.update_counter(@table, counter, {2, 1}, {counter, 0, ends})
@@ -128,7 +127,6 @@ defmodule Portal.RateLimiter do
   def reset, do: :ets.delete_all_objects(@table)
 
   @doc false
-  # Drop every window that ended before `now_ms`.
   def sweep(now_ms),
     do: :ets.select_delete(@table, [{{:_, :_, :"$1"}, [{:<, :"$1", now_ms}], [true]}])
 

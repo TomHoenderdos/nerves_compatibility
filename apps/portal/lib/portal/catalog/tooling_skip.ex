@@ -2,24 +2,15 @@ defmodule Portal.Catalog.ToolingSkip do
   @moduledoc """
   Nerves' own tooling is not checked for Nerves compatibility (issue #43).
 
-  The check builds a package into a generated Nerves project for every tracked
-  target. That question makes no sense for the pieces that project is made of:
-  `nerves` itself fails in a silly way, `nerves_bootstrap` passes for the wrong
-  reasons, and systems, toolchains and kiosk systems are device- or
-  architecture-specific by design, so every target but their own fails. Those
-  are expected failures, and publishing them reads as Nerves being broken.
+  Building the pieces a Nerves project is made of (`nerves`, `nerves_bootstrap`,
+  systems, toolchains, kiosk systems) into that project gives expected failures,
+  and publishing them reads as Nerves being broken.
 
-  Such a package gets a run recorded straight through
-  `Portal.Catalog.Ingestion` with a single `nerves_tooling` entry, status
-  `skipped`, the same way `Portal.Catalog.RegistryAssessment` records its
-  verdicts. Package pages, badges and the API read it like any other run, and
-  nothing reaches Docker. `native_components.compatibility_basis` marks where
-  it came from.
-
+  Such a package gets a run with a single `nerves_tooling` entry, status
+  `skipped`, recorded through `Portal.Catalog.Ingestion` as
+  `Portal.Catalog.RegistryAssessment` does; nothing reaches Docker.
   `Portal.Workers.Build` calls `record/3` in place of a build, so every path
-  that enqueues one (requests, update checks, backfills, admin requeues) is
-  covered. `record_existing/0` re-records packages whose latest run predates
-  this module.
+  that enqueues one is covered.
   """
 
   require Ash.Query
@@ -32,9 +23,7 @@ defmodule Portal.Catalog.ToolingSkip do
   @system "nerves_tooling"
   @image_digest "tooling"
 
-  # Exact names first: a bare `nerves_` prefix would sweep up nerves_runtime,
-  # nerves_pack and the rest of the libraries people put on devices, which are
-  # exactly what this site exists to check.
+  # No bare `nerves_` prefix: it would sweep up nerves_runtime and other device libraries.
   @names ~w(nerves nerves_bootstrap nerves_systems)
   @prefixes ~w(nerves_system_ nerves_toolchain kiosk_system_)
 
@@ -103,9 +92,7 @@ defmodule Portal.Catalog.ToolingSkip do
       "package" => %{
         "name" => name,
         "version" => version,
-        # The package upsert overwrites the description, and this path has
-        # none of its own to offer. Carry the stored one over rather than
-        # blank it.
+        # The upsert overwrites the description; keep the stored one.
         "description" => stored_description(name),
         "native_components" => %{"compatibility_basis" => @system}
       },
@@ -136,11 +123,8 @@ defmodule Portal.Catalog.ToolingSkip do
     end
   end
 
-  # As in `Portal.Catalog.RegistryAssessment`: this path bypasses
-  # `Portal.Workers.Ingest`, which is what normally queues the hex.pm metadata
-  # fetch. Without it a tooling package seen here first would never get its
-  # owners or GitHub link. Decoration, so a failed enqueue is only logged.
-  # Shared with `Portal.Catalog.BuildTimeout`, which bypasses it too.
+  # This path bypasses `Portal.Workers.Ingest`, which normally queues the hex.pm
+  # metadata fetch. Decoration, so a failed enqueue is only logged.
   @doc false
   @spec enqueue_package_meta(String.t()) :: :ok
   def enqueue_package_meta(name) do
@@ -153,8 +137,6 @@ defmodule Portal.Catalog.ToolingSkip do
     end
   end
 
-  # The package upsert overwrites the description; a synthesized result has
-  # none of its own. Shared with `Portal.Catalog.BuildTimeout`.
   @doc false
   @spec stored_description(String.t()) :: String.t() | nil
   def stored_description(name) do

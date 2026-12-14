@@ -1,107 +1,67 @@
 defmodule NccWorker.Portability.PatchInvariant do
   @moduledoc """
-  Judge revision 37: whether a module-body `System.version/0` read on one
-  line of a closure dependency's source keeps only the major and minor of
-  the version, so its result is the same on every patch of the built minor
-  (`NccWorker.Portability.ElixirVersion`). Syntactic and strict; anything
-  not exactly one of the shapes below is `:error`, and the read keeps
-  refusing as before.
+  Whether a module-body `System.version/0` read on one line of a closure
+  dependency's source keeps only the major and minor of the version, so its
+  result is the same on every patch of the built minor
+  (`NccWorker.Portability.ElixirVersion`). Syntactic and strict: anything not
+  exactly one of the shapes below is `:error`, and the read keeps refusing.
 
-  The source is parsed under `MixExsSlice.quoted/1`'s bounds, and every
-  pipe is rewritten first with `Macro.unpipe/1` and `Macro.pipe/3`, the
-  functions `Kernel.|>/2` expands with, so `a |> f(b)` is `f(a, b)` and
-  `a |> (&(...)).()` is `(&(...)).(a)`. `R` below is the call
-  `System.version()` with the alias exactly `System`. The forms, each the
-  whole expression that takes `R`:
+  The source is parsed under `MixExsSlice.quoted/1`'s bounds, with every pipe
+  rewritten as `Kernel.|>/2` expands it (`Macro.unpipe/1`, `Macro.pipe/3`).
+  `R` is the call `System.version()` with the alias exactly `System`. The
+  forms, each the whole expression that takes `R`:
 
-    * `float`: `elem(Float.parse(R), 0)`. `Float.parse/1` reads digits, an
-      optional `.digits` and an exponent only after `e` or `E`; after
-      `major.minor` a version has a `.`, so the float is `major.minor` on
-      every patch, pre-release and build, and `elem(_, 0)` drops the rest,
-      which holds the patch (mimic 2.5.0's `@elixir_version`);
-    * `field`: `Version.parse!(R).major` or `.minor` (the shape of wallaby
-      0.31.0's `@binread_arg`, whose line follows `use Supervisor` and so
-      stays on its reviewed entry);
-    * `capture`: `(&(B)).(Version.parse!(R))` with `B` a safe expression of
-      `&1` (dialyxir 1.4.8's and 1.4.9's `&(&1.major >= 1 and &1.minor >=
-      15)`);
-    * `case`: `case Version.parse(R) do ... end` whose clauses are each
-      `{:ok, v}`, `{:ok, _}`, `:error` or `_`, with no guard and a safe
-      expression of `v` (or of nothing) as body, one of them taking
-      `{:ok, _}`;
-    * `compare`: `R op L` or `L op R`, `op` one of `< > <= >= == != ===
-      !==` and `L` a plain string matching `\\A\\d+\\.\\d+\\z` (path_glob
-      0.2.0's `System.version() >= "1.11"`). Every version `v` of the minor
-      starts with `P = "major.minor."` and is longer: if `L` and `P` differ
-      at an index both have, that byte decides `v` against `L` for every
-      `v`; else `L` (one dot, a last digit) is a proper prefix of `P`, so
-      of every `v`. Never equal, and one order: every operator gives one
-      answer.
+    * `float`: `elem(Float.parse(R), 0)`. `Float.parse/1` reads an exponent
+      only after `e` or `E`, so the float is `major.minor` on every patch,
+      pre-release and build;
+    * `field`: `Version.parse!(R).major` or `.minor`;
+    * `capture`: `(&(B)).(Version.parse!(R))` with `B` a safe expression of `&1`;
+    * `case`: `case Version.parse(R) do ... end`, each clause `{:ok, v}`,
+      `{:ok, _}`, `:error` or `_`, unguarded, with a safe expression of `v`
+      (or of nothing) as body, one of them taking `{:ok, _}`;
+    * `compare`: `R op L` or `L op R`, `op` one of `< > <= >= == != === !==`
+      and `L` a plain string matching `\\A\\d+\\.\\d+\\z`. Every version of the
+      minor starts with `"major.minor."` and is longer, so `L` either differs
+      at a shared index or is a proper prefix: every operator gives one answer.
 
-  A safe expression of a placeholder `p` (`&1`, or a clause's `v`): `p.major`,
-  `p.minor`, integers, `true`, `false`, `nil`, the comparisons, `and`,
-  `or`, `&&`, `||`, `not`, `!`, tuples and lists of safe expressions. No
-  call, variable or macro, so nothing reads `p` but its two fields
-  (no `binding/0`, no `var!/1`) and nothing raises with it. `System.version()`
-  always parses, so `Version.parse!/1` never raises with the string.
+  A safe expression of a placeholder `p` (`&1`, or a clause's `v`) uses only
+  `p.major`, `p.minor`, integers, `true`, `false`, `nil`, the comparisons,
+  `and`, `or`, `&&`, `||`, `not`, `!`, tuples and lists: no call, variable or
+  macro, so nothing reads `p` but its two fields and nothing raises with it.
 
   `site/2` passes a line, `{:ok, %{"reads" => k, "forms" => forms}}`, only
   when all of these hold:
 
-    * every call shaped `<...System>.version()` on the line, anywhere in the
-      file (a function body, a quote, `&System.version/0`), is the `R` of a
-      form, and there is at least one; `k` is how many;
-    * each such form is module-level code reached unconditionally: a
-      statement of a `defmodule` body (a top-level module, or a statement of
-      such a body), then only an `if` or `unless` condition, an attribute's
-      value, either operand of a comparison, the left operand of `&&`, `||`,
-      `and` or `or`, and the operand of `not` or `!`. A read in a branch, a
-      right operand, a `def`'s unquote fragment, a comprehension or a `fn`
-      may run another number of times than once, so the line fails. With
-      every read run exactly once, `ElixirVersion` refuses any other read
-      the trace puts on the line (a callee's tail call to `System.version/0`,
-      code a macro later in the file emits with the line's metadata): the
-      trace's count at the site must be exactly `k`;
-    * the names a form uses are Elixir's: in the whole file, no `import
-      Kernel` (in any form), no `alias` naming `System`, `Version`, `Float`,
-      `Code`, `Mix` or `Kernel`, as target or as `as:` (so no `alias Kernel,
-      as: K` to import over it as `K`), no `require ..., as:` naming one, no
-      `defmodule` whose name has one;
-    * every module-level node on a line up to and including the read's is
-      one of: `defmodule` with a literal name (an alias or an atom); a
-      `def`, `defp`, `defmacro`, `defmacrop`, `defguard` or `defguardp` (its
-      head and body are not module-level code, but its unquote fragments
-      outside a nested quote are, and are walked as such); `defdelegate`
-      with a literal `to:` and an atom `as:` (its head walked as a def's);
-      `alias`, `import` and `require` with a literal target (an alias,
-      `__MODULE__`, an atom, `Foo.{A, B}`) and data options (`as:` an
-      alias, `warn:` a boolean, `only:`/`except:` a name-arity list or
-      `:functions`, `:macros`, `:sigils`); an attribute read, or put with a
-      value of these nodes (a typespec's value is not evaluated: only its
-      fragments are walked); `if` and `unless` with `do`/`else`; `defstruct`
-      and `defexception`; the operators above; a form; data (numbers, atoms,
-      plain strings, lists, tuples, maps, aliases, `__MODULE__`, `~S`, `~s`,
-      `~W`, `~w` without interpolation); `Code.ensure_loaded?/1` of an alias
-      and `Mix.env/0` (the dependency's own Mix env, which a build records as
-      `dep_env` and the client compares). A macro expanded before the read
-      (`use`, an imported or required macro, a macro call as a target, an
-      option or a module's name, any other call) could alias `Version` or
-      import over Kernel's operators and `elem/2`; expansion is lexical and
-      in source order, so what follows the read's line cannot.
+    * every `<...System>.version()` call on the line, anywhere in the file (a
+      function body, a quote, `&System.version/0`), is the `R` of a form, and
+      there is at least one; `k` is how many;
+    * each form runs exactly once per module body: a statement of a
+      top-level `defmodule` body, then only an `if` or `unless` condition, an
+      attribute's value, a comparison operand, the left operand of `&&`, `||`,
+      `and` or `or`, or the operand of `not` or `!`. `ElixirVersion` then
+      requires the trace's count at the site to be exactly `k`;
+    * in the whole file, no `import Kernel` in any form, and no `alias` (as
+      target or `as:`), `require ..., as:` or `defmodule` naming `System`,
+      `Version`, `Float`, `Code`, `Mix` or `Kernel`;
+    * every module-level node up to the read's line is one of: `defmodule`
+      with a literal name; a `def`-family definition (only its unquote
+      fragments outside a nested quote are module-level code); `defdelegate`
+      with a literal `to:` and an atom `as:`; `alias`, `import` and `require`
+      with a literal target and data options; an attribute read or put
+      (a typespec's value only walked for fragments); `if` and `unless` with
+      `do`/`else`; `defstruct` and `defexception`; the operators above; a
+      form; data without interpolation; `Code.ensure_loaded?/1` of an alias;
+      `Mix.env/0` (recorded as `dep_env`, which the client compares). A macro
+      expanded before the read could alias `Version` or import over Kernel;
+      expansion is lexical and in source order, so what follows cannot.
 
-  What the line does not show, `NccWorker.Portability.Events` and
-  `NccWorker.Portability.ElixirVersion` check from the trace: the file is
-  one Mix's compiler was handed in the window and its manifest names
-  (`Context.elixir_compiled`, `CompiledSources`; a module body's frame takes
-  its file from the Env it is compiled under, which a dependency can set,
-  never from quote metadata), no module was compiled there under an Env no
-  module body of its file made and package code loaded none itself
-  (`Context.module_compiles`), no other code was loaded under any module
-  the Elixir install or OTP ships, nothing was written in a build dir but
-  an ebin and no module-body beam sits in one (`Context.forms_kept`), and
-  the count.
-
-  Never raises.
+  What the line cannot show, `NccWorker.Portability.Events` and
+  `ElixirVersion` check from the trace: Mix's compiler was handed the file
+  and its manifest names it (`Context.elixir_compiled`); no module was
+  compiled there under an Env its own module bodies did not make
+  (`Context.module_compiles`); no code was loaded under a module Elixir or OTP
+  ships; nothing but an ebin was written in a build dir and no module-body
+  beam sits in one (`Context.forms_kept`); and the count. Never raises.
   """
 
   alias NccWorker.Portability.MixExsSlice

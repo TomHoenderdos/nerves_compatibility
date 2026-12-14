@@ -2,7 +2,7 @@ defmodule Portal.Workers.HostNativeBuild do
   @moduledoc """
   Oban worker (queue `host_native_<arch>`, `Portal.HostNative.queue/1`)
   that builds one NIF package version on one toolchain image for one glibc
-  Linux triple (`mode: "host_native"`, `NCC_INPUT.triple`, board #85) and
+  Linux triple (`mode: "host_native"`, `NCC_INPUT.triple`) and
   hands the result to `Portal.Workers.Ingest` with `kind: "host_native"` and
   its own `package`, `version`, `toolchain` and `triple`, which the ingest
   checks the result against (`Portal.HostNative.Ingest`).
@@ -12,10 +12,8 @@ defmodule Portal.Workers.HostNativeBuild do
   `Portal.HostNative.builder_version/0` is cancelled before anything runs
   (`Portal.HostNative.stale?/1`). Enqueued by `Portal.HostNative.enqueue/3`,
   only while the `host_native_enabled` setting is on; a job that runs once
-  it is off is
-  cancelled before anything is built, and so is one whose triple is not
-  this node's own (a node of another architecture took it from a queue it
-  should not run).
+  it is off is cancelled before anything is built, and so is one whose
+  triple is not this node's own.
 
   Exit codes as `Portal.Workers.ToolchainBuild`'s: 0 with a result is
   ingested on this node's queue; 11 (lock policy) writes a `fail` row and
@@ -145,7 +143,7 @@ defmodule Portal.Workers.HostNativeBuild do
       |> Map.take(["package", "version", "toolchain", "triple", "builder_version"])
       |> Map.merge(%{"kind" => "host_native", "run_id" => run_id, "image_digest" => digest})
 
-    # This node's own queue: the scratch dir the ingest reads is on this disk.
+    # This node's own queue: the scratch dir is on this disk.
     case ingest_args |> Ingest.new(queue: NodeQueue.name()) |> Oban.insert() do
       {:ok, _job} ->
         :ok

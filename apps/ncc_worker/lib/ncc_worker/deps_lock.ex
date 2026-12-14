@@ -2,26 +2,15 @@ defmodule NccWorker.DepsLock do
   @moduledoc """
   The exact dependency tree a package was built against, for `result.json`.
 
-  A BEAM file is not just the package's own code: every macro the package
-  calls from a dependency is expanded into it at compile time, and the
-  dependency's version decides what that expansion produced. A precompiled
-  build is therefore only safe to reuse in a project whose `mix.lock` resolves
-  the package's dependencies to the same versions with the same Hex checksums.
-  This records that tree so the precompiled manifest can publish it and a
-  client can match it.
+  Macros from dependencies are expanded into the package's beams, so a
+  precompiled build is safe to reuse only where `mix.lock` resolves the same
+  versions and Hex checksums. The precompiled manifest publishes this tree
+  and a client matches it.
 
-  The tree is the package's whole transitive closure, not its direct
-  dependencies: a macro can come from any module on the code path at compile
-  time. It excludes the package itself, whose version is already the manifest
-  key, and everything else in the generated Nerves project (nerves, systems,
-  toolchains, the template's own dependencies), which the package never sees
-  while it compiles.
-
-  The edges come from the lock itself, which names each package's
-  dependencies, rather than from `mix deps.tree`: they agree on what is
-  resolved, and reading a file cannot fail halfway through a build. An optional
-  dependency is an edge only when something resolved it, which is when it is in
-  the lock, and that is exactly when it was loadable during the compile.
+  The tree is the whole transitive closure, minus the package itself and the
+  rest of the generated Nerves project. Edges come from the lock, not
+  `mix deps.tree`: an optional dependency is an edge only when the lock
+  resolved it, which is exactly when it was loadable during the compile.
   """
 
   alias NccWorker.BuildCache
@@ -382,8 +371,7 @@ defmodule NccWorker.DepsLock do
     end
   end
 
-  # Lock keys are application names; the package arrives as its Hex name. They
-  # are almost always the same, and the Hex name in the entry covers the rest.
+  # Lock keys are app names; the package arrives as its Hex name.
   defp lock_name(lock, package) do
     if Map.has_key?(lock, package) do
       {:ok, package}
@@ -398,8 +386,6 @@ defmodule NccWorker.DepsLock do
 
   defp hex_name_match(_entry, _package), do: nil
 
-  # Edges only to dependencies the lock resolved, in the shape
-  # `BuildCache.closure/2` walks.
   defp graph(lock) do
     Map.new(lock, fn {name, entry} ->
       {name,
@@ -412,12 +398,8 @@ defmodule NccWorker.DepsLock do
     end)
   end
 
-  # Mix writes `mix.lock` with quoted keys, and evaluating it prints a
-  # "quotes are not required" warning per dependency into the build log;
-  # `with_diagnostics/1` collects them instead. Mirrors `NccWorker.LockPolicy`.
-  # Intentional Mix lock evaluation inside the disposable build container, after deps.get
-  # has already executed package build code. Never call this on the portal host;
-  # container isolation, not this evaluator, is the boundary for package execution.
+  # `with_diagnostics/1` keeps the quoted-key warnings out of the build log.
+  # Evaluated inside the disposable container only; never on the portal host.
   # sobelow_skip ["RCE.CodeModule", "Traversal.FileModule"]
   defp read_lock(project_dir) do
     with {:ok, content} <- File.read(Path.join(project_dir, "mix.lock")),

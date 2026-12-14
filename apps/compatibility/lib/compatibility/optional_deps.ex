@@ -7,26 +7,19 @@ defmodule Compatibility.OptionalDeps do
   but the portal still expects would count every build of that package as
   missing its optional dependencies.
 
-  The worker adds a package's unresolved optional dependencies so its
-  published files match an application that has them in its lock. Not every
-  optional dependency is one an application has. A client matches an entry
-  only when every dependency in its `build.deps` that the client also locks
-  agrees, and the entry carries the whole closure of what was added, so an
-  optional dependency most applications do not lock makes the entry miss for
-  all of them. These are those:
+  The worker adds unresolved optional dependencies so published files match
+  an app that locks them. A client entry matches only when the whole added
+  closure agrees with its lock, so an optional dependency most apps do not
+  lock would make the entry miss for all of them. Those are:
 
-    * dev and code-generation tooling packages declare optional so their
-      installers and tasks work in an app that has it: `igniter`,
-      `sourceror`, `rewrite` (mdns_lite declares `igniter`, which would drag
-      its whole closure into the key), `ex_doc`, `credo`, `dialyxir`,
-      `stream_data`, `excoveralls`, `mix_test_watch`, `benchee`.
-    * alternatives an application picks one of: `picosat_elixir` and
-      `simple_sat` (crux declares both), where adding both builds a tree no
-      application has.
+    * dev and code-generation tooling (`igniter`, `sourceror`, `ex_doc`,
+      `credo`, ...): declared optional so their tasks work in an app that has
+      them.
+    * alternatives an app picks one of (`picosat_elixir`, `simple_sat`):
+      adding both builds a tree no app has.
 
-  A module attribute rather than config: it describes what a real
-  application's lock looks like, not a deployment choice, and the worker's
-  `optional_deps.skipped` lists what it set aside.
+  A module attribute, not config: it describes real application locks, not
+  a deployment choice.
   """
 
   @never_added ~w(

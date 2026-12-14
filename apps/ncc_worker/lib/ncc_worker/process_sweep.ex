@@ -4,58 +4,40 @@ defmodule NccWorker.ProcessSweep do
   `result.json` is written, and keeps a result that could not do so from
   passing.
 
-  The package under test runs code in this container: its `mix.exs`, its
-  compile-time code and its build scripts. Anything that leaves a process
-  behind could still be running while the worker archives files and writes
-  `result.json`. By then every program the worker launched has returned, so
-  the only processes that belong are the worker's own BEAM and that BEAM's
-  `erl_child_setup` helper. `enforce/2` sends `SIGKILL` to every other pid it
-  finds under `/proc`, one pid at a time (never a process group or `-1`), and
-  scans again until none is left or its rounds run out. A result with
-  anything still running is turned into a non-pass one (`taint/2`).
+  Package code runs in this container (`mix.exs`, compile-time code, build
+  scripts) and may leave processes behind. Once every program the worker
+  launched has returned, only the worker's BEAM and its `erl_child_setup`
+  helper belong. `enforce/2` sends `SIGKILL` to every other pid under
+  `/proc`, one pid at a time (never a process group or `-1`), and rescans
+  until none is left or its rounds run out. Anything still running makes the
+  result non-pass (`taint/2`).
 
-  Zombies are already dead and run no code: they are neither killed nor
-  counted. They do linger, since the BEAM, which inherits orphans as the
-  container's pid 1, does not reap them. A process whose first thread
-  exited on its own (`pthread_exit/1`) also shows as a zombie while its
-  other threads run on: one with a live thread under `/proc/<pid>/task` is
-  no zombie here, and killing its pid kills those threads.
+  Rules a maintainer must keep:
 
-  `erl_child_setup` is recognised as a direct child of the BEAM whose `comm`
-  is `erl_child_setup`. A process can rename itself and an orphan is
-  reparented to the BEAM, so of several such children only the one that
-  started first is kept: the real helper is forked while the BEAM boots,
-  before any package code runs.
+  - Zombies run no code and are neither killed nor counted. A zombie leader
+    with a live thread under `/proc/<pid>/task` is no zombie here.
+  - `erl_child_setup` is a direct child of the BEAM with that `comm`. A
+    process can rename itself, so only the earliest-started such child is
+    kept: the real helper is forked at boot, before any package code runs.
+  - The sweep runs only on Linux, with `/proc`, with the BEAM as pid 1
+    (`environment/0`). A portal build (`NCC_INPUT` set, `portal_build?/1`)
+    does not fail open: it is tainted with a reason starting
+    `"process sweep could not run: "`. A run without `NCC_INPUT` is skipped
+    with a line on stderr.
+  - The worker never starts a process for name lookups: the CLI switches to
+    Erlang's resolver (`use_erlang_resolver/0`) before any lookup, since the
+    native `inet_gethost` port program would be found by every sweep.
 
-  It can only run in the container's worker: on Linux, with a `/proc`, and
-  when the BEAM is pid 1, which it is as the container's entrypoint
-  (`environment/0`). A portal build, one given its input through `NCC_INPUT`
-  (`portal_build?/1`), does not fail open when the sweep cannot run: its
-  result is made non-pass the same way, with a reason starting
-  `"process sweep could not run: "`. A run without `NCC_INPUT`, such as a
-  developer machine running the escript, is not swept and says so on stderr.
+  `enforce_and_report/2` records the outcome as the result's top-level
+  `process_sweep` (`"ok"`, `"skipped"`, `"tainted"`), for monitoring only:
+  the portal trusts the verdicts, not this field.
 
-  The worker's own name lookups never start a process: the CLI switches the
-  BEAM to Erlang's own resolver (`use_erlang_resolver/0`) before anything
-  looks a name up. The native one is a port program, `inet_gethost`, that the
-  BEAM starts through `erl_child_setup` and restarts when it dies, which a
-  sweep would find every time; it is not allowed, so it must never run.
-
-  `enforce_and_report/2`, which the CLI runs, also records how the sweep went
-  as the result's top-level `process_sweep`: `"ok"`, `"skipped"` or
-  `"tainted"`. That field is the container's own account, for monitoring: the
-  portal does not trust it, only the verdicts it reads.
-
-  The same sweep also runs around every traced compile (`clear/1`,
-  `NccWorker.Portability` before it, `NccWorker.Tracer` after it): an
-  untraced step before one (`mix deps.get`, a build, Nerves's env) runs
-  package code that can leave a process behind, and one alive while a
-  window is open could rewrite a dependency's source for the compile to
-  read and put the tarball's bytes back before the window closes, which no
-  check after it would see. Every program the worker launched has returned
-  by then, as at the end of the run. Inside the compile the trace driver
-  sweeps at each window boundary with the same rules (`:ncc_tracer_sweep`),
-  for what a native build leaves running.
+  The same sweep runs around every traced compile (`clear/1`, from
+  `NccWorker.Portability` and `NccWorker.Tracer`): a process left by an
+  untraced step could rewrite a dependency's source while a window is open
+  and restore it before the window closes. Inside the compile the trace
+  driver sweeps at each window boundary with the same rules
+  (`:ncc_tracer_sweep`).
   """
 
   @allowed_helper "erl_child_setup"
@@ -208,8 +190,6 @@ defmodule NccWorker.ProcessSweep do
     end
   end
 
-  # `:enabled?` overrides the environment check outright; `:environment`
-  # stands in for its answer.
   defp availability(opts) do
     case Keyword.fetch(opts, :enabled?) do
       {:ok, true} -> :ok
@@ -262,8 +242,7 @@ defmodule NccWorker.ProcessSweep do
 
   defp live?(_proc_root, _proc), do: true
 
-  # A zombie leader's threads, each under `task/<tid>/stat`. One that cannot
-  # be listed has gone, threads and all.
+  # A zombie leader whose task dir cannot be listed has gone, threads and all.
   # sobelow_skip ["Traversal.FileModule"]
   defp live_thread?(proc_root, pid) do
     task_root = Path.join([proc_root, Integer.to_string(pid), "task"])
@@ -313,9 +292,7 @@ defmodule NccWorker.ProcessSweep do
     |> Enum.flat_map(&read_stat(root, &1))
   end
 
-  # A process that exits between the listing and the read has no stat left,
-  # which is the outcome the sweep wants anyway. The path is the proc root and
-  # an all-digit entry name read from it.
+  # The path is the proc root and an all-digit entry name read from it.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_stat(proc_root, entry) do
     with {:ok, stat} <- File.read(Path.join([proc_root, entry, "stat"])),
@@ -429,9 +406,8 @@ defmodule NccWorker.ProcessSweep do
   @spec portal_build?((String.t() -> String.t() | nil)) :: boolean()
   def portal_build?(getenv \\ &System.get_env/1), do: getenv.("NCC_INPUT") != nil
 
-  # The shell's `kill` builtin, so the image needs no procps. One signal per
-  # listed pid; one that has exited meanwhile only makes the command fail,
-  # which the next scan sorts out.
+  # The shell's `kill` builtin, so the image needs no procps. A pid that has exited only
+  # makes the command fail; the next scan sorts it out.
   defp kill(pids) do
     System.cmd("sh", ["-c", ~s(kill -s KILL "$@"), "sh" | Enum.map(pids, &Integer.to_string/1)],
       stderr_to_stdout: true

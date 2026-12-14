@@ -3,14 +3,10 @@ defmodule Portal.Catalog.ReleaseDownloads do
   hex.pm's all-time download count for one package version, as
   `Portal.Workers.ReleaseDownloadsRefresh` last fetched it.
 
-  `Portal.Catalog.toolchain_backlog/3` orders a package's versions by it, so
-  the release projects actually lock is built before an old or pre-release
-  one. Keyed by package name and version rather than a package row: a count
-  is hex.pm's fact about a release, and the backlog joins on the names it
-  already has.
-
-  `downloads` is nil when hex.pm answered without a usable count; the version
-  was asked about, but its demand is unknown and sorts last.
+  `Portal.Catalog.toolchain_backlog/3` orders versions by it, so the release
+  projects actually lock builds first. Keyed by name and version, not a package
+  row, because the backlog joins on names. A nil `downloads` means hex.pm gave
+  no usable count; that version sorts last.
   """
 
   use Ash.Resource,
@@ -25,8 +21,6 @@ defmodule Portal.Catalog.ReleaseDownloads do
   actions do
     defaults([:read])
 
-    # The weekly refresh writes the same versions again: one row each,
-    # holding the newest count.
     create :upsert do
       accept([:package, :version, :downloads, :fetched_at])
       upsert?(true)

@@ -3,33 +3,18 @@ defmodule Portal.BuilderDrain do
   Whether this node's builder queues have drained, for a builder deploy
   (`ops/builder-deploy.sh`), which pauses them and waits.
 
-  The producer's running list alone is not the answer. A build's process
-  once hung in a `docker kill` that never returned; Lifeline rescued its
-  row and another node retried it, but the hung process kept its place in
-  this node's running list, and the deploy waited for it until it timed
-  out. A job counts as running only while its row is still `executing`
-  under this very producer (`attempted_by` is `[node, producer uuid]`).
-  Any other job the producer lists is an orphan: its row was rescued,
-  retried, discarded or deleted, so restarting this node loses nothing of
-  it. Orphans do not hold the drain, and `report/2` names each one so the
-  deploy log says what was left; nothing here kills anything.
+  The producer's running list alone is not the answer: a process hung in
+  `docker kill` stays listed after Lifeline rescued its row. A job counts as
+  running only while its row is `executing` under this very producer
+  (`attempted_by` is `[node, producer uuid]`). Any other listed job is an
+  orphan, safe to lose on restart; orphans do not hold the drain, and
+  `report/2` names them. Nothing here kills anything.
 
-  ## A pool with no connection to spare
-
-  The job read goes through the repo's pool, which a busy node can have
-  used up: on 2026-11-30 a builder's read waited ten seconds and raised
-  `DBConnection.ConnectionError`, and the deploy failed. Such an error is
-  retried with a growing backoff (250 ms, doubling up to 4 s), inside one
-  budget for the whole `status/2` call (30 s, `:retry_ms`); past it the
-  error is raised, and the deploy counts the read as failed.
-
-  The same pool carries Oban's pause and resume signals: they are a
-  `pg_notify` sent through it, and `Oban.pause_queue/1` answers `:ok` even
-  when no connection was there to send it (`Oban.Notifiers.Postgres`
-  ignores the query's error). A queue the deploy paused that still runs is
-  therefore named in `:unpaused`, and `report/2` prints it, so the deploy
-  can send the pause again; the deploy checks every resume the same way,
-  through `Oban.check_queue/1`, which asks the producer and no database.
+  The job read retries `DBConnection.ConnectionError` with backoff inside one
+  30 s budget (`:retry_ms`), because a busy node can have used up its pool.
+  `Oban.pause_queue/1` answers `:ok` even when the pool had no connection to
+  send the signal, so a paused queue that still runs is named in `:unpaused`
+  for the deploy to pause again.
   """
 
   import Ecto.Query
@@ -38,7 +23,6 @@ defmodule Portal.BuilderDrain do
 
   alias Portal.Repo
 
-  # The job read's retry budget for one `status/2` call, and its backoff.
   @retry_ms 30_000
   @first_backoff_ms 250
   @max_backoff_ms 4_000
@@ -113,7 +97,6 @@ defmodule Portal.BuilderDrain do
   end
 
   @doc false
-  # The rows of `ids` in `oban_jobs`, by id: the one database read of the drain.
   def fetch_rows(ids) do
     from(j in Oban.Job,
       where: j.id in ^ids,

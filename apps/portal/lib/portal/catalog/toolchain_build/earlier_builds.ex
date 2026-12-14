@@ -4,67 +4,32 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   dependency lock replaced, kept on the row (`earlier_builds`) so they stay
   published.
 
-  ## Why
+  A rebuild that resolved a newer dependency release (`Portal.Workers.ClosureDrift`
+  queues those) was made against a lock that only fresh projects have. A client
+  takes a build only when its lock agrees with the build's `deps`, so replacing
+  the old build would drop the hits of every locked project. An earlier build is
+  one more build per lock in the manifest, at its own `finished_at`.
 
-  A row is one identity (`Portal.Catalog.ToolchainBuild`, "The identity"),
-  and a rebuild of it replaces the row and its memberships. When the rebuild
-  resolved a newer release of a dependency (`Portal.Workers.ClosureDrift`
-  queues exactly those), the replaced build was made against the lock every
-  project created before that release still has: `certifi 2.18.0` where a
-  fresh `mix deps.get` now resolves `2.19.0`. A client takes a build only when
-  its lock agrees with the build's `deps`, so replacing it would trade the
-  hits of every locked project for those of fresh ones. Keeping it serves
-  both: the manifest already lists one build per dependency lock
-  (`Portal.Catalog.precompiled_manifest/1`), and an earlier build is one
-  more such build, at its own `finished_at`.
+  Rules:
 
-  ## Shape and cost
-
-  Each entry is the served columns of the replaced row (`entry/1`), its
-  verdict and what it ran of rebar3 plugins (`"plugins"`, review S5 S1: an
-  entry is served under its own run id, which the plugin watch keys on, and
-  keeps no observations), newest first, at most `max/0`, at most one per lock
-  and side of the OTP compiler floor (`side/1`) and never the row's own lock
-  on the row's own side. Its files stay memberships of the row
-  (`Portal.Catalog.Ingestion` keeps them). Only a passing rebuild keeps
-  them: one that does not pass is a verdict on the package's build (a
-  refusal, a skip), not on one lock, and the ingest drops them with the
-  row's own build. Nor does a passing rebuild of a row that served nothing
-  (skipped or revoked) bring that row's entries back.
-  The blobs cost nothing extra: the store never deletes one, and a rebuild
-  against a patch release of a dependency mostly compiles the same bytes.
-  What is new is the entry (a few KB of JSON) and a membership per file that
-  differs.
-
-  ## Served as a virtual row
-
-  An entry is served as a row of its own (`virtual_rows/1`): the row's id,
-  identity (package, version, toolchain, builder version, variant, config
-  variant) and served-ness (`status`, `revoked_at`), with its own lock,
-  compile inputs, `compile_env`, config reads, file manifest and
-  `finished_at`. Every reader of published toolchain builds judges it by
-  the same predicate as a row, and only beside a row that predicate
-  serves: `Portal.Catalog.precompiled_manifest/1` (plain, with inputs to
-  check and `closure_only` alike), the files route
-  (`Portal.Catalog.published_sha256?/1`, which serves a file only for a
-  build whose own manifest lists it) and the package list the batch is
-  built from. A build whose files are not all memberships of the row and
-  present is left out whole, as a row's is: what a release that does not
-  know the column leaves behind, since its ingest replaces the
-  memberships with its own build's alone.
-
-  A revocation (`Portal.Precompiled.ToolchainRevocation`) judges each
-  entry by its own recorded verdict (`portability_rule`, `rule1_reason`,
-  `judge_revision`) and revokes the row when the row or any of its entries
-  matches, which hides them all: the served-ness is the row's.
+    * Each entry holds the served columns of the replaced row (`entry/1`), its
+      verdict and its rebar3 plugin facts; newest first, at most `max/0`, one per
+      lock and side of the OTP compiler floor (`side/1`), never the row's own slot.
+    * Its files stay memberships of the row. Only a passing rebuild keeps entries;
+      a rebuild of a row that served nothing (skipped, revoked) does not revive them.
+    * An entry is served as a virtual row (`virtual_rows/1`) with the row's id,
+      identity and served-ness, and every reader judges it by the same predicate
+      as a row: the manifest, the files route and the batch package list. A build
+      whose files are not all present memberships is left out whole.
+    * A revocation (`Portal.Precompiled.ToolchainRevocation`) judges each entry by
+      its own verdict and revokes the row when any matches, hiding them all.
   """
 
   alias Portal.Catalog.ToolchainBuild
 
   @max 3
 
-  # The columns `Portal.Catalog.precompiled_manifest/1` serves a toolchain
-  # build from, and those `Portal.Precompiled.Withheld` reads it by.
+  # Served by the manifest and read by `Portal.Precompiled.Withheld`.
   @fields [
     :elixir,
     :otp,
@@ -89,7 +54,7 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
     :relocated_file_manifest
   ]
 
-  # Not served, but what a revocation judges an entry by (moduledoc).
+  # Not served; a revocation judges an entry by them.
   @verdict [:portability_rule, :rule1_reason, :judge_revision]
 
   @manifest_keys ["ebin", "priv"]
@@ -131,8 +96,7 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
     |> Map.take(@fields ++ @verdict)
     |> Map.new(fn {key, value} -> {Atom.to_string(key), value} end)
     |> Map.put("finished_at", row.finished_at && DateTime.to_iso8601(row.finished_at))
-    # What the build ran of rebar3 plugins, which its observations hold and
-    # an entry does not (`Portal.Precompiled.PluginWatch.entry_fact/1`).
+    # An entry keeps no observations, so keep the plugin facts.
     |> Map.put("plugins", Portal.Precompiled.PluginWatch.entry_fact(row.compile_observations))
   end
 
@@ -150,9 +114,7 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   def push(replaced, earlier, %ToolchainBuild{status: :pass} = new) do
     case {replaced, entry(replaced)} do
       {nil, nil} -> List.wrap(earlier)
-      # A row that served nothing hid its earlier builds with its own: a skip
-      # or a refusal (which a release that does not know the column leaves
-      # them beside) or a revocation. A passing rebuild does not revive them.
+      # A row that served nothing hid its earlier builds; a pass does not revive them.
       {_replaced, nil} -> []
       {_replaced, entry} -> [entry | List.wrap(earlier)]
     end
@@ -198,7 +160,6 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   defp side(_release, _recorded_by, _run, major),
     do: Portal.Precompiled.OtpFloors.side(nil, major)
 
-  # One build per lock and side of the floor.
   defp slot(%ToolchainBuild{} = row), do: {row.deps_lock, side(row)}
   defp slot(entry), do: {entry["deps_lock"], side(entry)}
 
@@ -227,7 +188,6 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
 
   defp foreign_shas(_entry), do: []
 
-  # A relocated earlier build's files, while its record is its own run's.
   defp relocated_shas(%{"relocation_run_id" => run, "run_id" => run} = entry)
        when is_binary(run),
        do: manifest_shas(entry["relocated_file_manifest"])

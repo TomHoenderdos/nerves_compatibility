@@ -1,34 +1,20 @@
 defmodule PortalWeb.SitemapController do
   @moduledoc """
-  `/sitemap.xml` and `/robots.txt`.
-
-  The catalog is ~2,500 package pages that are only reachable by paginating
-  `/packages`, so a crawler that never follows deep pagination never sees most
-  of them. The sitemap lists every one directly.
-
-  `robots.txt` is served from here rather than from `priv/static` so the
-  `Sitemap:` directive — which must be an absolute URL — can be built from the
-  endpoint's configured host instead of being hardcoded to production.
+  `/sitemap.xml` and `/robots.txt`. Package pages are only reachable through
+  deep pagination, so the sitemap lists each one. `robots.txt` is served here
+  so its absolute `Sitemap:` URL comes from the endpoint's host.
   """
 
   use PortalWeb, :controller
 
   alias Portal.Catalog
 
-  # Pages that exist regardless of what is in the catalog. `/` changes whenever
-  # a build finishes, the rest whenever the catalog does; `changefreq` and
-  # `priority` are advisory and every major crawler ignores them, so they are
-  # omitted rather than invented.
+  # No `changefreq`/`priority`: major crawlers ignore them.
   @static_paths ["/", "/packages", "/failure_clusters", "/stats", "/precompiled"]
 
-  # One hour. The catalog moves when a build finishes, which is minutes at
-  # best, and a crawler refetching this more often than hourly is not learning
-  # anything new.
   @max_age 3600
 
-  # Sobelow reports an XML body it cannot trace. The body is the endpoint's
-  # own URL, constant paths, `escape/1`d package names from the catalog and
-  # ISO 8601 timestamps; nothing comes from the request.
+  # The XML holds only our URL, constant paths, escaped names and timestamps.
   # sobelow_skip ["XSS.SendResp"]
   def index(conn, _params) do
     base = PortalWeb.Endpoint.url()
@@ -72,8 +58,6 @@ defmodule PortalWeb.SitemapController do
     |> send_resp(200, body)
   end
 
-  # Every page a precompiled release can have; one the current release lacks
-  # answers 404 until a release has it again.
   defp precompiled_docs_paths do
     Enum.map(Portal.PrecompiledDocs.Source.slugs(), &PortalWeb.PrecompiledDocsHTML.path/1)
   end
@@ -84,10 +68,7 @@ defmodule PortalWeb.SitemapController do
     ["<url><loc>", loc, "</loc><lastmod>", DateTime.to_iso8601(lastmod), "</lastmod></url>"]
   end
 
-  # Hex package names are `[A-Za-z0-9_]`, so nothing here should ever need
-  # escaping — but the sitemap is generated from database rows, and a row that
-  # bypassed Hex (an override, a manual insert) must not be able to emit
-  # malformed XML.
+  # A row that bypassed Hex must not emit malformed XML.
   defp escape(text) do
     text
     |> String.replace("&", "&amp;")

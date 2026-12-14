@@ -5,66 +5,38 @@ defmodule Portal.Catalog.Coverage do
   most downloaded packages have a served build of their latest stable
   version, and why each of the others does not.
 
-  A package is ranked by its hex.pm recent downloads; one without a count is
-  not ranked at all. Its latest version is what a fresh `mix deps.get`
-  resolves, read from the registry (`:registry`) by
-  `Portal.Catalog.CoverageMetrics.resolved_version/1`, the rule the coverage
-  metrics count by: the newest stable release, a retired one included, else
-  the newest prerelease. A patch release of a passing pure package earns
-  toolchain builds but no full run (`Portal.Workers.UpdateCheck`), so the
-  runs alone lag it. A package the registry does not list, or lists with no
-  version that parses, and every package of a report without a registry,
-  falls back to the highest stable version any run of it has seen, by
-  version order, or, seen only at pre-releases, the highest of those.
+  Packages are ranked by hex.pm recent downloads; one without a count is not
+  ranked. The version counted is what a fresh `mix deps.get` resolves, from the
+  registry (`CoverageMetrics.resolved_version/1`); without a registry answer it
+  falls back to the highest version any run has seen, stable first.
 
   A version is covered on a toolchain by a passing, non-revoked
-  `Portal.Catalog.ToolchainBuild`, whichever `builder_version` made it:
-  coverage counts what a client gets, and the manifest serves every such
-  build. A revoked build is not served and counts for nothing, not even as
-  a build of the version.
+  `Portal.Catalog.ToolchainBuild` of any `builder_version`: coverage counts what
+  a client gets. World builds (`closure_only`) and relocated passes (served only
+  to newer clients behind a setting) do not count.
 
-  A world build (`Compatibility.Worlds`) counts in neither column: it is a
-  `closure_only` entry, which only an exact env closure takes. Nor does a relocated pass (S4,
-  `Portal.Precompiled.Relocated`): it serves only a client of 0.9.0 or
-  later, and only while the `relocated_enabled` setting is on.
+  Columns:
 
-  A covered version also counts in the second column when a covering build
-  carries the package's optional dependencies, since a fresh lock that adds
-  one misses a build made without it. Carrying them means the build's
-  `deps_lock` holds every optional Hex dependency the version declares,
-  each at the newest stable release its requirement allows: what a fresh
-  `mix deps.get` next to the package resolves. The worker's never-added
-  tooling and alternatives (`Compatibility.OptionalDeps.never_added/0`) are
-  not expected, and a version that declares no other optional dependency
-  counts as carrying them, as does a package `repo.hex.pm` does not list,
-  which declares nothing a fresh lock could add. The declarations come from
-  `repo.hex.pm` (`Portal.HexDeps`); a version whose declarations cannot be
-  read is not counted, since nothing shows its build has them.
-
-  A third column, `covered_fixed`, counts only what a client at or past
-  the 2026-12-09 OTP compiler floor takes: a covering build whose compiler
-  (`otp_compiler`, recorded by the build's own run) is on the fixed side of
-  its major's floor (`Portal.Precompiled.OtpFloors.side/2`). Such a client
-  takes no build made before the fix, nor one whose compiler is unknown,
-  so after the fix this column restarts from the builds made since; a
-  report stored before it existed reads it as nil.
+    * `covered` - any covering build
+    * `covered_with_optional` - a covering build whose `deps_lock` holds every
+      optional Hex dependency the version declares, at the newest stable
+      release its requirement allows (never-added tooling excluded); a version
+      whose declarations cannot be read does not count
+    * `covered_fixed` - only builds whose `otp_compiler` is on the fixed side of
+      its major's floor (`Portal.Precompiled.OtpFloors.side/2`); nil in reports
+      stored before it existed
 
   Each uncovered package is a gap with the first reason that applies:
 
-    * `:no_host_build` - no build of any version on the toolchain, or only
-      skipped builds of the version: a skip is the toolchain build judging
-      the package not portable, so by design there is no host build
+    * `:no_host_build` - no build on the toolchain, or only skipped builds (the
+      judge found it not portable)
     * `:no_build_for_version` - builds of other versions only
-    * `:relocated` - the version's only passing builds are relocated, served
-      to a client of 0.9.0 or later alone
-    * `:failed` - the version was built and nothing is served for it:
-      `fail` or `error`, by any recipe
-    * `:no_optional_deps_build` - covered, but without its optional
-      dependencies; a gap only in the second column
+    * `:relocated` - the only passing builds are relocated
+    * `:failed` - built, `fail` or `error`, nothing served
+    * `:no_optional_deps_build` - covered, but not with optional dependencies
 
-  Computing it asks the registry about every ranked package, so the admin
-  page shows a stored copy (`store/1`, `latest/0`) that
-  `Portal.Workers.CoverageRefresh` recomputes hourly.
+  Computing it asks the registry about every ranked package, so the admin page
+  shows a stored copy that `Portal.Workers.CoverageRefresh` recomputes hourly.
   """
 
   require Ash.Query
@@ -199,9 +171,7 @@ defmodule Portal.Catalog.Coverage do
     end
   end
 
-  # The row holds the report as JSON: string keys, and a gap's reason as its
-  # name. Only the names `report/1` writes are read back; a row stored before
-  # `version_source` has none.
+  # Stored as JSON; only reason names `report/1` writes are read back as atoms.
   defp from_stored(stored) do
     %{
       top_n: stored["top_n"],
@@ -237,8 +207,6 @@ defmodule Portal.Catalog.Coverage do
   defp as_float(number) when is_number(number), do: number * 1.0
   defp as_float(_other), do: 0.0
 
-  # Tests that render the report without asking about optional dependencies
-  # configure a stand-in, as for `Portal.HexPackageLookup`.
   defp default_hex_releases do
     hex_deps = Application.get_env(:portal, :hex_deps, HexDeps)
     &hex_deps.releases/1
@@ -253,7 +221,6 @@ defmodule Portal.Catalog.Coverage do
     |> Ash.read!(domain: Portal.Catalog)
   end
 
-  # `package_id => latest version`: the registry's resolve, else the runs'.
   defp latest_versions(packages, registry) do
     resolved = registry_versions(packages, registry)
     unresolved = for %{id: id} <- packages, not Map.has_key?(resolved, id), do: id
@@ -272,7 +239,6 @@ defmodule Portal.Catalog.Coverage do
         do: {id, version}
   end
 
-  # `package_id => latest version`, from every run of the packages.
   defp run_versions([]), do: %{}
 
   defp run_versions(ids) do
@@ -300,9 +266,7 @@ defmodule Portal.Catalog.Coverage do
   defp highest([]), do: nil
   defp highest(versions), do: versions |> Enum.max(Version) |> to_string()
 
-  # `toolchain => package_id => [build]`, passing or not, of every builder
-  # version, of the default config variant only: a named variant's build
-  # covers nothing its default does not. Not a world build either (moduledoc).
+  # Default config variant only: a named variant covers nothing its default does not.
   defp builds([]), do: %{}
 
   defp builds(ids) do
@@ -311,8 +275,7 @@ defmodule Portal.Catalog.Coverage do
       package_id in ^ids and is_nil(revoked_at) and config_variant == "default" and
         variant in ^ToolchainBuild.optional_deps_variants()
     )
-    # Not `file_manifest`: a build's file list is the largest thing on the
-    # row and nothing here reads it.
+    # Not `file_manifest`: the largest column, and unused here.
     |> Ash.Query.select([
       :id,
       :package_id,
@@ -371,9 +334,8 @@ defmodule Portal.Catalog.Coverage do
     }
   end
 
-  # `:covered` counts in both columns, `:without` in the first only. A pass
-  # from any recipe covers, so a newer recipe's failure does not take away a
-  # build already served.
+  # A pass from any recipe covers: a newer recipe's failure does not take away
+  # a build already served.
   defp verdict([], _version, _complete?), do: :no_host_build
 
   defp verdict(builds, version, complete?) do
@@ -395,13 +357,11 @@ defmodule Portal.Catalog.Coverage do
     end
   end
 
-  # `Portal.Precompiled.Relocated.counted/1`'s mark: the record is the row's
-  # own run's. The record itself is not read: it can be large.
+  # `Portal.Precompiled.Relocated.counted/1`'s mark; the record itself can be large.
   defp relocated?(%{relocation_run_id: run_id, run_id: run_id}) when is_binary(run_id), do: true
   defp relocated?(_build), do: false
 
-  # Compiled on the fixed side of its major's floor, by the build's own run
-  # (a major without a floor has one side, which every client takes).
+  # A major without a floor has one side, which every client takes.
   defp fixed?(%{otp_compiler: v, otp_compiler_run_id: run, run_id: run, otp: otp})
        when is_binary(run),
        do: Portal.Precompiled.OtpFloors.side(v, otp) in [:with, :none]
@@ -411,11 +371,7 @@ defmodule Portal.Catalog.Coverage do
   defp served_verdict(passing, complete?),
     do: if(Enum.any?(passing, complete?), do: :covered, else: :without)
 
-  # The default `optional_deps_complete?`: per package whose latest version
-  # has a passing build on some toolchain, the optional dependencies that
-  # version's build must hold (`dep => version`), read once here so a
-  # dependency many packages declare is looked up once; `:unknown` when the
-  # registry could not say.
+  # Looks each dependency up once, however many packages declare it.
   defp optional_deps_check(packages, latest, builds, hex_releases) do
     passing =
       for {_toolchain, by_package} <- builds,
@@ -455,9 +411,7 @@ defmodule Portal.Catalog.Coverage do
 
   defp expected_optional?(dep), do: UnrecordedOptionalDeps.addable?(dep)
 
-  # A dependency with no stable release its requirement allows is one no
-  # fresh lock can add, so it is not expected. One the registry cannot answer
-  # for leaves the whole version unknown.
+  # No stable match: no fresh lock can add it, so it is not expected.
   defp newest_match(_dep, _hex_releases, releases, :unknown), do: {:unknown, releases}
 
   defp newest_match(dep, hex_releases, releases, wanted) do

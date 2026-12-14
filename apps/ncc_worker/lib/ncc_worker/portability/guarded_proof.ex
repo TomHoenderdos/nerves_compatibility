@@ -1,84 +1,52 @@
 defmodule NccWorker.Portability.GuardedProof do
   @moduledoc """
-  The build that proves a guarded-module waiver (`NccWorker.Portability.Guarded`,
-  coverage drop 2026-11-22, F4; S9 fix round 1). `Guarded`'s conditions
-  are a pre-filter only: the review found two ways a dependent sees a
-  guarded module that no static condition lists (the type checker reading
-  its signature through a value of its atom's type, and a read of the
-  prober's Mix manifest). So the waiver is granted only when the package
-  built with the guarded package present is the package built without it:
+  The build that proves a guarded-module waiver (`NccWorker.Portability.Guarded`).
+  `Guarded`'s conditions are a pre-filter only: a dependent can see a
+  guarded module in ways no static condition lists (the type checker
+  reading its signature, a read of the prober's Mix manifest). So the
+  waiver holds only when the package built with the guarded package
+  present is the package built without it:
 
     * `hold/3` turns a passing verdict with any waiver into a
-      could-not-judge that carries what the pass would have said
-      (`guarded`), so a caller that judges a trace alone never publishes
-      it. A verdict `PrivRepro` or `Differential` holds as well is
-      could-not-judge for good: they are not settled together;
-    * `settle/5` (`NccWorker.Portability.run/3`) builds one world per
-      non-empty subset of the waived entries (S9 re-review R1-1): a user's
-      world is any presence vector over them, each entry's guarded package
-      present or not, the all-absent one being the first build. That is
-      `2^n - 1` worlds, smallest first; more than three waived entries
-      refuse (at most 7 worlds). Each world is built at the first build's
-      own paths, so no path in a beam can differ: the real project dir
-      (`Context.realpath/1`, R1-3) is renamed aside whole (its `_build` and
-      `deps` with it), and a fresh copy of it without `_build` takes its
-      place for each world. Into that copy's `mix.exs` go the subset's
-      guarded packages (`present`: cowboy for
-      websock_adapter, poison for jose, decimal for ymlr), `mix deps.get`
-      fetches them, and every release of the first lock must be locked the
-      same (a version conflict refuses). Its project gets
-      `prune_code_paths: false`, as Mix.install's has. Then the traced
-      compile of the package's closure runs there (`NccWorker.Tracer`,
-      judge mode), with the guarded packages' closure compiled first: on a
-      code path no dependency's compile prunes, the prober finds the probed
-      module and builds its guarded modules, which must then be in its
-      ebin, and no guarded module of an entry outside the subset may be
-      (else the world is not the vector it stands for and refuses);
-    * the package's app of every world must be the first build's
-      (`compare_app/2`): the same ebin file names, every non-beam file the
-      same bytes, every beam the same chunk ids in the same order and every
-      chunk the same bytes, but for `Dbgi`, `ExCk` and `Docs`, which must
-      decode to the same terms (their map keys are written in an order the
-      compiling VM's atom table decides, `NccWorker.BuildIdentity`); and the
-      same `priv` tree (paths, types, permission bits, bytes, link targets);
-    * the copy is removed and the first project put back under its own
-      name, and the first build's app must hash the same as before.
+      could-not-judge that carries the pass (`guarded`), so a caller that
+      judges a trace alone never publishes it. A verdict `PrivRepro` or
+      `Differential` also holds stays could-not-judge.
+    * `settle/5` builds one world per non-empty subset of the waived
+      entries (the first build is the all-absent one): `2^n - 1` worlds,
+      smallest first, at most three entries. Each world builds at the first
+      build's own paths, so no beam path can differ: the real project dir
+      (`Context.realpath/1`) moves aside and a copy without `_build` takes
+      its place. The subset's guarded packages go into its `mix.exs`, the
+      first lock's releases must stay the same, and `prune_code_paths:
+      false` is set as Mix.install does. The traced compile (judge mode)
+      builds the guarded closure first; the subset's guarded modules must
+      then be in their prober's ebin, and no other entry's.
+    * Every world's app must equal the first build's (`compare_app/2`):
+      same ebin names, non-beam bytes, and beam chunk ids, order and bytes,
+      except `Dbgi`, `ExCk` and `Docs`, which must decode to the same terms
+      (their map key order follows the VM's atom table); and the same
+      `priv` tree (paths, types, modes, bytes, link targets).
+    * The first project is put back and its app must hash as before.
 
-  Then the verdict is the pass it held, with `trace_stats["guarded_proof"]`
-  saying so. When every waived refusal was a probe the judge records as a
-  `probe` compile input (S10, `NccWorker.Portability.Probes`), the hold
-  keeps those inputs aside (`fallback_inputs`, without them the held pass
-  needs none), and a proof that refuses while the first build is back
-  untouched passes with them instead (`"result" => "input"`): the first
-  build is the all-absent world, which every user without the guarded
-  packages compiles, and client 0.10 misses wherever one is present.
-  Anything else refuses with the taint the waiver lifted, and
-  `observations["problems"]` says why: a different app, a second compile
-  that failed or did not finish, a guarded package that could not be added,
-  guarded modules that were not built, a build or deps dir outside the
-  project dir, a first build that changed. Never raises.
+  Then the verdict is the held pass, noted in `trace_stats["guarded_proof"]`.
+  When every waived refusal was a `probe` compile input
+  (`NccWorker.Portability.Probes`), a proof that refuses with the first
+  build intact passes with those inputs instead (`"result" => "input"`):
+  the first build is the all-absent world, and the client misses wherever a
+  guarded package is present. Anything else refuses with the lifted taint,
+  and `observations["problems"]` says why. Never raises.
 
-  Each world adds the guarded package at the newest release that resolves
-  against the lock. Another release is no other world for the three
-  entries (S9 re-review Q2, R1-5), because the guarded modules' beams
-  depend only on whether the probed module is found: the prober declares
-  no dependency on its guarded package, so its type checker reads no
-  signature of it (Elixir 1.20 infers signatures only from the compiling
-  project's own dependency apps), and the guarded code uses the package
-  only at run time or for a warning (each entry's comment in `Guarded`
-  says how). A dependent sees the guarded package's own modules only
-  through traced probes, which the first build judged. A new entry's
-  review must check the same: an entry whose guarded code uses its package
-  at compile time (`use`, `require`, a struct, `@derive`), or whose prober
-  declares it, needs a world per release, which this module does not build.
+  A world adds each guarded package at its newest release that fits the
+  lock. Other releases need no world, because the guarded beams depend only
+  on whether the probed module is found: the prober does not declare the
+  package (Elixir 1.20 infers signatures only from declared dependency
+  apps), and the guarded code uses it only at run time. A new `Guarded`
+  entry whose guarded code uses its package at compile time (`use`,
+  `require`, a struct, `@derive`), or whose prober declares it, needs a
+  world per release, which this module does not build.
 
-  The worlds' traces are recorded but not judged (R1-4). A world's
-  compile-time code runs at the project's real path while the first
-  project sits beside it, and could write into it; the digest after the
-  put-back covers the package's published app (ebin and priv, the link
-  followed). Only a deliberate write reaches anything else, which the spec
-  leaves out of scope. Each world is one more traced compile of the whole
-  closure: one waived entry costs one, two cost three, three cost seven.
+  World traces are recorded, not judged. The post-put-back digest covers
+  the published app; a deliberate write elsewhere is outside the spec.
   """
 
   alias Compatibility.Portability, as: Reasons
@@ -86,12 +54,11 @@ defmodule NccWorker.Portability.GuardedProof do
   alias NccWorker.Portability.{Context, Differential, Etf, ForeignPriv, Guarded, PrivRepro}
 
   @hold_problem "guarded modules wait for a build with their package present"
-  # 2^3 - 1 = 7 proof worlds at most (S9 re-review R1-1).
+  # 2^3 - 1 = 7 proof worlds at most.
   @max_waived 3
   @together "guarded modules and own priv writes are not settled together"
   @with_varied "guarded modules and varied host reads are not settled together"
   @first_suffix ".ncc-guarded-first"
-  # The chunks compared as decoded terms (see the moduledoc).
   @decoded ~w(Dbgi ExCk Docs)
   @max_entries 20_000
   @max_file_bytes 256 * 1024 * 1024
@@ -116,8 +83,6 @@ defmodule NccWorker.Portability.GuardedProof do
     |> update_problems(&(List.delete(&1, PrivRepro.hold_problem()) ++ [@together]))
   end
 
-  # S2's differential hold neither: a pass with varied reads and a waiver
-  # is could-not-judge for good.
   def hold(%{differential: held} = verdict, _waivers, _context) when is_map(held) do
     verdict
     |> Map.delete(:differential)
@@ -146,8 +111,6 @@ defmodule NccWorker.Portability.GuardedProof do
 
   def hold(verdict, _waivers, _context), do: verdict
 
-  # The taint the first waived dependency in compile order would have
-  # given.
   defp refusal(waivers, order) do
     app =
       Enum.find(order, &Map.has_key?(waivers, &1)) || waivers |> Map.keys() |> Enum.min()
@@ -205,7 +168,6 @@ defmodule NccWorker.Portability.GuardedProof do
 
   def settle(verdict, _project_dir, _package, _opts, _digest), do: verdict
 
-  # `{entry_id, present}` of every waived entry, once each, sorted by id.
   defp waived_entries(waivers, opts) do
     overrides = Keyword.get(opts, :guarded_present, %{})
 
@@ -217,12 +179,7 @@ defmodule NccWorker.Portability.GuardedProof do
   end
 
   @doc false
-  # Public for tests (S9 re-review R1-1). A user's world is a presence
-  # vector over the waived entries: each entry's guarded package present or
-  # not. The first build is the all-absent one; every other vector is a
-  # non-empty subset, and each is one proof world, `2^n - 1` of them,
-  # smallest first. More than `max_entries/0` waived entries refuses
-  # rather than build more than 7 worlds (`max_entries/0`).
+  # Public for tests.
   @spec worlds([{String.t(), map()}]) :: {:ok, [[{String.t(), map()}]]} | {:refuse, String.t()}
   def worlds(entries) when length(entries) > @max_waived,
     do:
@@ -244,7 +201,6 @@ defmodule NccWorker.Portability.GuardedProof do
     |> Enum.sort_by(&length/1)
   end
 
-  # One world's guarded packages.
   defp present(subset) do
     specs = Enum.map(subset, &elem(&1, 1))
 
@@ -255,12 +211,8 @@ defmodule NccWorker.Portability.GuardedProof do
     }
   end
 
-  # The real project dir is what moves aside (S9 re-review R1-3): a
-  # project dir reached through a link (macOS's `/var`) moves the dir, not
-  # the link, and every path compared with it is resolved too.
-  # A refusal is `{:refuse, why, :intact}` when the first build is known to
-  # be as it was (nothing moved yet, or put back and hashed the same): the
-  # only one `settle/5` may fall back to the probe inputs on.
+  # The real dir moves, not a link to it (macOS's `/var`). Only a refusal
+  # with the first build known intact (`:intact`) may fall back to probe inputs.
   defp prove(held, project_dir, package, worlds, opts, digest) do
     case Context.realpath(project_dir) do
       real when is_binary(real) -> prove_in(held, real, package, worlds, opts, digest)
@@ -296,8 +248,6 @@ defmodule NccWorker.Portability.GuardedProof do
   defp intact(:ok), do: :ok
   defp intact({:refuse, why}), do: {:refuse, why, :intact}
 
-  # Each world in turn, the first that does not prove refusing; the copy
-  # each one built in is removed before the next.
   defp every_world(held, project_dir, first, package, worlds, opts) do
     worlds
     |> Enum.with_index(1)
@@ -317,7 +267,7 @@ defmodule NccWorker.Portability.GuardedProof do
   defp world_opts(opts, n),
     do: Keyword.update!(opts, :guarded_trace_dir, &"#{&1}-#{n}")
 
-  # The copy a world built in, so the next world copies afresh.
+  # The world's own copy of the worker's project dir.
   # sobelow_skip ["Traversal.FileModule"]
   defp clear(project_dir) do
     case File.rm_rf(project_dir) do
@@ -326,8 +276,7 @@ defmodule NccWorker.Portability.GuardedProof do
     end
   end
 
-  # One world, whatever it raises: the first project goes back under its
-  # own name in any case (`prove/6`).
+  # Never raises, so the first project is always put back.
   defp guarded_world(held, project_dir, first, package, present, opts) do
     world(held, project_dir, first, package, present, opts)
   rescue
@@ -338,10 +287,7 @@ defmodule NccWorker.Portability.GuardedProof do
        "the build with the guarded packages failed: #{kind} #{inspect(reason, limit: 5)}"}
   end
 
-  # The first build's app, its build path and its deps dir all lie in the
-  # project dir, which is what moves aside.
-  # Every path real (`Context.realpath/1`, links followed), `project_dir`
-  # already so (S9 re-review R1-3).
+  # Everything the first build owns must move aside with the project dir.
   defp inside(build, project_dir, opts) do
     env = Keyword.get(opts, :env, [])
 
@@ -420,13 +366,10 @@ defmodule NccWorker.Portability.GuardedProof do
     end
   end
 
-  # `path` in the moved-aside first project: its real path, `project_dir`
-  # (real) replaced by `first`, resolved before the move.
   defp moved(path, project_dir, first),
     do: first <> String.replace_prefix(path, project_dir, "")
 
-  # Every entry of the moved project but `_build`, so the copy compiles
-  # from nothing at the first build's own paths.
+  # Without `_build`, so the copy compiles from nothing at the same paths.
   # sobelow_skip ["Traversal.FileModule"]
   defp copy_project(first, project_dir) do
     with :ok <- File.mkdir(project_dir),
@@ -466,10 +409,7 @@ defmodule NccWorker.Portability.GuardedProof do
   end
 
   @doc false
-  # Public for tests: `content` (a generated project's `mix.exs`) with each
-  # dependency in `deps` (a `{:name, ...}` tuple's source) first in its
-  # deps list, the `defp deps do [` block's or a `deps: [` list's. A name
-  # already listed is left as it is.
+  # Public for tests. A dep already listed is left as it is.
   @spec inject(String.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
   def inject(content, deps) do
     Enum.reduce_while(deps, {:ok, content}, fn dep, {:ok, acc} ->
@@ -504,11 +444,9 @@ defmodule NccWorker.Portability.GuardedProof do
   end
 
   @doc false
-  # Public for tests: `content` with `prune_code_paths: false` first in
-  # `project/0`'s keyword list, as Mix.install's project has it. Mix hands
-  # it to every dependency's project (`Mix.Project.deps_config/1`), so no
-  # dependency's compile prunes the code path, and a module an earlier
-  # compile put there is found by a later one.
+  # Public for tests. Mix hands `prune_code_paths: false` to every
+  # dependency (`Mix.Project.deps_config/1`), so a later compile finds an
+  # earlier one's modules, as under Mix.install.
   @spec unpruned(String.t()) :: {:ok, String.t()} | {:error, term()}
   def unpruned(content) do
     case list_start(content, ~r/def\s+project\s*(?:,\s*do:\s*|do\s*)\[/) do
@@ -536,8 +474,6 @@ defmodule NccWorker.Portability.GuardedProof do
 
   defp fetched(other), do: {:refuse, "the guarded packages cannot be added: #{brief(other)}"}
 
-  # Every Hex release the first lock holds is locked the same in the
-  # second: the guarded packages fit the closure as it is.
   defp same_lock(first, project_dir) do
     with {:ok, a} <- lock(first),
          {:ok, b} <- lock(project_dir) do
@@ -562,8 +498,6 @@ defmodule NccWorker.Portability.GuardedProof do
     end
   end
 
-  # The first build's tracer options, with its own trace dir, judge mode
-  # and the guarded packages' closure first.
   defp trace_opts(opts, env, trace_dir, present) do
     log = Keyword.get(opts, :log_file)
 
@@ -585,10 +519,7 @@ defmodule NccWorker.Portability.GuardedProof do
   defp traced(other),
     do: {:refuse, "the build with the guarded packages did not finish: #{brief(other)}"}
 
-  # Every guarded module of every entry in this world (`ids`) is in its
-  # prober's ebin (an exact name's beam, or for a prefix at least one beam
-  # under it), and none of an entry outside it: the world is the presence
-  # vector it stands for.
+  # The world must be the presence vector it stands for.
   defp guarded_built(held, ids) do
     root = held.build |> Path.dirname()
 
@@ -689,8 +620,7 @@ defmodule NccWorker.Portability.GuardedProof do
   end
 
   @doc false
-  # Public for tests: two beams' chunks, the same ids in the same order and
-  # the same bytes, but `@decoded` chunks the same decoded terms.
+  # Public for tests.
   @spec compare_beam(binary(), binary()) :: :ok | {:differs, String.t()} | {:error, String.t()}
   def compare_beam(x, y) do
     with {:ok, a} <- chunks(x),
@@ -715,7 +645,6 @@ defmodule NccWorker.Portability.GuardedProof do
 
   defp chunk_difference({{id, _x}, {id, _y}}), do: {:differs, "#{id} differs"}
 
-  # A decoded term with every map's pairs in one order.
   defp normal({:map, pairs}),
     do: {:map, pairs |> Enum.map(fn {k, v} -> {normal(k), normal(v)} end) |> Enum.sort()}
 
@@ -725,8 +654,6 @@ defmodule NccWorker.Portability.GuardedProof do
   defp normal({:fun, m, free}), do: {:fun, normal(m), Enum.map(free, &normal/1)}
   defp normal(other), do: other
 
-  # The chunks of an IFF beam container, in order, a gzipped one inflated
-  # under a bound.
   defp chunks(<<31, 139, _::binary>> = gz) do
     case Etf.gunzip(gz, 64 * 1024 * 1024) do
       {:ok, <<"FOR1", _::binary>> = plain} -> chunks(plain)
@@ -753,10 +680,8 @@ defmodule NccWorker.Portability.GuardedProof do
 
   defp chunk_list(_truncated, _acc), do: {:error, "unreadable beam"}
 
-  # The two `priv` trees, the top one followed when it is a link (Mix links
-  # a build's `priv` to the dependency's source `priv`), every entry below
-  # it read without following: the same relative paths, types, permission
-  # bits, bytes and link targets. No `priv` on either side is the same.
+  # The top `priv` is followed (Mix links it to the source `priv`); entries
+  # below it are not. Paths are the build dirs of this proof.
   # sobelow_skip ["Traversal.FileModule"]
   defp compare_tree(a, b, label) do
     case {File.stat(a), File.stat(b)} do
@@ -872,7 +797,6 @@ defmodule NccWorker.Portability.GuardedProof do
     })
   end
 
-  # S10: the held pass with its waived probe inputs put back, no taint.
   defp fallback(verdict, held, why, present, ms) do
     %{
       verdict

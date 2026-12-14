@@ -1,24 +1,20 @@
 defmodule NccWorker.Portability.HexFiles do
   @moduledoc """
   The file list a Hex release declares, read from the `metadata.config`
-  inside its tarball (`NccWorker.Portability.Context`'s source of "in the
-  tarball", spec R1 "Files").
+  inside its tarball (the "in the tarball" source of
+  `NccWorker.Portability.Context`, spec R1 "Files").
 
-  Only the tarball the lock's outer checksum verified is read
-  (`NccWorker.HexCache.package_tarball/4`), never `deps/<d>/hex_metadata.config`:
-  an untraced native build step can rewrite that file, the tarball it cannot.
+  Only the tarball the lock's outer checksum verified is read, never
+  `deps/<d>/hex_metadata.config`: an untraced native build step can rewrite
+  that file, not the tarball.
 
-  `metadata.config` is anyone's text, so it is read by a parser of its own
-  rather than `:file.consult/1`: it is bounded (1 MiB, nesting 64 deep), it
-  never creates an atom (an atom comes back as `{:atom, name}`), and anything
-  it does not understand is an error, never a raise. It reads the subset Hex
-  writes: binaries (with `/utf8`), strings, lists, tuples, maps, atoms and
-  numbers, `%` comments, each term ended by a `.`. String escapes follow
-  `erl_scan`, so a rebar.config such as hackney's (`"^20\\.3"`) reads.
+  `metadata.config` is untrusted text, so it has its own parser instead of
+  `:file.consult/1`: bounded (1 MiB, nesting 64), no atoms created (they
+  come back as `{:atom, name}`), errors instead of raises. It reads the
+  subset Hex writes; string escapes follow `erl_scan`.
 
-  Each entry is returned as its path segments, `.` segments dropped. An
-  absolute or empty entry, or one with a `..` segment, is dropped, never
-  widened to its parent.
+  Entries come back as path segments, `.` dropped. An absolute or empty
+  entry, or one with `..`, is dropped, never widened to its parent.
   """
 
   @max_bytes 1024 * 1024
@@ -86,7 +82,6 @@ defmodule NccWorker.Portability.HexFiles do
 
   defp fail, do: throw(:parse_error)
 
-  # Whitespace and `%` comments.
   defp skip(<<c, rest::binary>>) when c in [?\s, ?\t, ?\n, ?\r], do: skip(rest)
   defp skip("%" <> rest), do: rest |> skip_line() |> skip()
   defp skip(text), do: text
@@ -114,7 +109,6 @@ defmodule NccWorker.Portability.HexFiles do
     if length(pairs) == length(items), do: {Map.new(pairs), rest}, else: fail()
   end
 
-  # Comma-separated terms up to `close`; inside a map each is `key => value`.
   defp seq(<<c, rest::binary>>, <<c>>, _depth, []), do: {[], rest}
 
   defp seq(text, close, depth, acc) do
@@ -182,7 +176,6 @@ defmodule NccWorker.Portability.HexFiles do
     if Enum.all?(chars, &(&1 in 0..255)), do: :erlang.list_to_binary(chars), else: fail()
   end
 
-  # The characters of a quoted string or atom up to its closing `quote`.
   defp quoted(<<q, rest::binary>>, q, acc), do: {Enum.reverse(acc), rest}
   defp quoted("\\" <> rest, q, acc), do: escape(rest, q, acc)
   defp quoted(<<c::utf8, rest::binary>>, q, acc), do: quoted(rest, q, [c | acc])
@@ -234,8 +227,7 @@ defmodule NccWorker.Portability.HexFiles do
 
   defp escape(<<"^", _::binary>>, _q, _acc), do: fail()
 
-  # Any other escaped character stands for itself (erl_scan: `"^20\.3"` is
-  # `"^20.3"`, as in hackney's rebar.config).
+  # As erl_scan: `"^20\.3"` is `"^20.3"` (hackney's rebar.config).
   defp escape(<<c::utf8, rest::binary>>, q, acc) when c not in [?\n, ?x],
     do: quoted(rest, q, [c | acc])
 

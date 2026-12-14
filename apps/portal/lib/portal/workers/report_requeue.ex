@@ -1,14 +1,12 @@
 defmodule Portal.Workers.ReportRequeue do
   @moduledoc """
-  Oban worker (queue `:reports`) that decides one new report's not-built
-  misses (`Portal.Reports.Requeue.run_report/2`). Enqueued by
-  `Portal.Reports.record/3` in the same transaction as the report, and only
-  for a new report with such a line; a duplicate enqueues nothing.
+  Oban worker (queue `:reports`) that decides one new report's not-built misses
+  (`Portal.Reports.Requeue.run_report/2`). Enqueued by `Portal.Reports.record/3`
+  in the report's transaction; a duplicate report enqueues nothing.
 
-  `:reports` is a queue only releases with this worker configure
-  (`config/runtime.exs`), so during a blue/green switch the old release never
-  claims one of these jobs. If Hex cannot be asked, the job snoozes ten
-  minutes with nothing decided.
+  Only releases with this worker configure `:reports`, so the old release in a
+  blue/green switch never claims these jobs. If Hex cannot be asked, the job
+  snoozes ten minutes.
   """
 
   use Oban.Worker,

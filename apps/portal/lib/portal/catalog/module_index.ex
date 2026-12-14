@@ -1,74 +1,34 @@
 defmodule Portal.Catalog.ModuleIndex do
   @moduledoc """
-  Which popular Hex packages define a module (otp-probe round 3, R2-1), and
-  the ingest refusal it backs.
+  Which Hex packages define a module, and the ingest refusal it backs.
 
-  The worker's judge passes a package's compile-time probe of a module that
-  only a declared, optional and absent dependency defines
-  (`NccWorker.Portability.Declared`): a user with that dependency has
-  another closure, so the client never serves them the build. It cannot
-  tell whether another package, which nothing in the build declares,
-  defines the same module: a user with that one has the build's closure and
-  finds the module, and their compile differs (bitcrowd_ecto's `Money`,
-  declared from ex_money, also defined by money). So the judge records each
-  such probe (`compile_observations.declared_absent`: the module, the
-  declared packages that define it and their applications, how it was
-  asked), and ingest refuses the build when this index shows another
-  package with at least `min_recent/0` recent downloads defining the module,
-  unless the lock or the record names that package or its application
-  (`refusal/2`).
+  The worker's judge passes a compile-time probe of a module that only a declared,
+  optional and absent dependency defines (`NccWorker.Portability.Declared`). It cannot
+  see an undeclared package that defines the same module (bitcrowd_ecto's `Money`,
+  from ex_money, is also defined by money), so a user with that package compiles
+  differently. The judge records each such probe (`compile_observations.declared_absent`)
+  and ingest refuses the build when another package with at least `min_recent/0`
+  recent downloads defines the module, unless the lock or the record names that
+  package or its application (`refusal/3`).
 
-  The index lives here, not in the worker, because:
+  The index lives in the portal: it needs Hex-wide modules and download counts, and
+  ingest is the one place every build, local or remote, passes through.
 
-    * it needs Hex-wide data the worker does not have: every popular
-      package's modules, and the download counts `catalog_packages` keeps
-      (refreshed weekly by `Portal.Workers.HexMetaRefresh`);
-    * ingest is the one place every build passes through, local and remote
-      alike, so the decision is the same whichever builder ran the build,
-      and needs no builder protocol change;
-    * the recorded probes stay on the row, so the index re-checks served
-      rows after each complete run (`recheck/1`), and client 0.9 can check
-      them itself.
-
-  **Complete or nothing (round 5, R3-1).** A run (`refresh/1`) is a
-  generation of its own. It reads the last release, as the Hex registry
-  lists it (round 6, R5-1), and the latest stable one when the last is a
-  prerelease (final round, R6-1: Mix resolves the stable one by default),
-  of every candidate
-  (every catalog package since S10 round 3; before, `hex_downloads_recent
-  >= min_recent/0`), its tarball checked against the
-  registry's outer checksum, and takes the union of the modules its sources
-  define (`Compatibility.HexModules`: literal definitions, leex and yecc
-  files) and of the module names in our own passing builds' manifests of the
-  package (R3-5b: modules a macro defines). A package already indexed at
-  that release is confirmed without a fetch. The index is usable only when
-  it holds every candidate of the last run at the release that run read
-  (`complete?/0`, judged when it is used, round 6, R5-4). Until then (no
-  run yet, a release not fetched yet, a failed fetch or checksum, a tarball
-  over the caps), every recorded declared-absent probe refuses. A newer run supersedes an older
-  one, which stops at its next package.
-
-  After a complete run the index re-checks every served row that carries a
-  record and withholds (revokes, with a tag and an undo) any that now
-  collides (`recheck/1`, R3-5a).
-
-  **Records only (S10 round 5).** This per-package index now serves the
-  declared-absent records alone: a firmware target's build, whose records
-  carry no `probe` compile input, and rows from before S10. A record that a
-  probe input carries is that input's (`refusal/3`), and a probe input is
-  no longer settled with this index's definers, refused, rechecked or
-  withheld here: `Portal.Catalog.ReleaseIndex`, the module index per
-  release, is named in every batch, and client 0.10 decides each user's
-  exact locked releases against it. The candidates are every catalog
-  package at its last and latest stable release, with our builds' lists.
-
-  **Following Hex (S10 round 4).** The hourly `Portal.Workers.UpdateCheck`
-  queues an incremental run whenever the registry lists a release the index
-  does not hold (`queue_incremental/1`): it reads only those packages and
-  moves their candidate rows with their index rows, so the window above is
-  about an hour, and the index is never incomplete because of it. The
-  daily full run stays the backstop and reads the changed packages first,
-  so it is incomplete only until those are read.
+    * **Complete or nothing.** A full run (`refresh/1`) is a generation. It reads every
+      catalog package's last release as the Hex registry lists it, plus the latest
+      stable one when the last is a prerelease (Mix resolves that by default), each
+      tarball checked against the registry's outer checksum. Modules are the union of
+      `Compatibility.HexModules` and our passing builds' manifests (modules a macro
+      defines). Until `complete?/0`, every declared-absent record refuses.
+    * **Recheck.** After a complete run, `recheck/1` withholds every served row that
+      now collides, with a tag and an undo (`undo_recheck/1`).
+    * **Records only.** A record whose module a `probe` compile input carries is that
+      input's; `Portal.Catalog.ReleaseIndex` and the client decide those. This index
+      refuses only records without such an input (firmware targets, older rows).
+    * **Following Hex.** `Portal.Workers.UpdateCheck` queues an hourly incremental run
+      (`queue_incremental/1`) that moves candidate and index rows together, so it never
+      makes the index incomplete. The daily full run is the backstop and reads changed
+      packages first.
   """
 
   alias Portal.Catalog.ToolchainBuild
@@ -79,12 +39,10 @@ defmodule Portal.Catalog.ModuleIndex do
   @min_recent 1_000
   @max_concurrency 4
   @package_timeout_ms 120_000
-  # The index's own tarball cap: a few popular packages ship more than the
-  # 8 MiB a build's tarball check allows (rocksdb, astro), and a package the
-  # index cannot read keeps it incomplete.
+  # Above a build's 8 MiB cap: some popular packages ship more (rocksdb, astro),
+  # and a package the index cannot read keeps it incomplete.
   @max_tarball_bytes 16 * 1024 * 1024
-  # A tarball over this size (compressed) is parsed while no other one over
-  # it is (`read_release/3`).
+  # Compressed tarballs over this parse one at a time (`read_release/3`).
   @big_parse_bytes 1024 * 1024
 
   @doc "The recent-download count from which another package defining a probed module refuses."
@@ -193,10 +151,8 @@ defmodule Portal.Catalog.ModuleIndex do
   """
   @spec refusal([map()] | nil, [String.t()], [map()] | nil) :: String.t() | nil
   def refusal(items, locked, inputs \\ nil) do
-    # S10 round 5: a record whose module a `probe` compile input carries is
-    # that input's to decide, by client 0.10 against each user's lock (and
-    # clients up to 0.9.1 miss every build with such an input). Only a
-    # record with no such input, a firmware target's, is refused here.
+    # A record whose module a `probe` input carries is the client's to decide
+    # against each user's lock; only records without one are refused here.
     covered = MapSet.new(module_probes(inputs), & &1["name"])
 
     records =
@@ -392,8 +348,7 @@ defmodule Portal.Catalog.ModuleIndex do
     else
       {:ok, generation} = start_run(length(listed))
       :ok = store_candidates(rows, generation)
-      # The changed packages first (S10 round 4): the index is incomplete
-      # only until they are read, not for the whole run.
+      # Changed packages first: the index is incomplete only until they are read.
       result = run(generation, todo ++ unchanged, opts)
       finish(generation, listed, result, opts)
     end
@@ -402,16 +357,9 @@ defmodule Portal.Catalog.ModuleIndex do
   @incremental_limit 2_000
 
   @doc false
-  # S10 round 4: the event-driven run `Portal.Workers.UpdateCheck` queues
-  # hourly (`queue_incremental/1`). It reads only the candidates whose last or
-  # latest stable release the registry lists newer than the index holds (new
-  # packages included), at most #{@incremental_limit}, under the latest
-  # generation, with no run row of its own. Each one's candidate row moves to
-  # the new release in the same transaction as its index row (`store/6`), so
-  # this run never makes the index incomplete: a failed fetch leaves the
-  # package at the release it had, for the next hourly run or the daily one.
-  # When it read anything and the index is complete, it re-checks the served
-  # rows; it queues the rows refused for an incomplete index either way.
+  # Reads only changed candidates, under the latest generation and with no run row.
+  # Each candidate row moves with its index row (`store/5`), so it never makes the
+  # index incomplete; a failed fetch leaves the package at its old release.
   defp incremental(latest, opts) do
     case latest_run() do
       nil ->
@@ -486,11 +434,8 @@ defmodule Portal.Catalog.ModuleIndex do
 
   def queue_incremental(_entries), do: 0
 
-  # Every package the registry lists, by name, with its last version and
-  # its latest stable one (final round, R6-1: when the last version is a
-  # prerelease, Mix resolves the stable one by default, and both are read),
-  # `nil` when it has no stable release (`Portal.HexRegistry`: `/names`
-  # joined with `/versions`, signed by hex.pm).
+  # Both last and latest stable: Mix resolves the stable one when the last is a
+  # prerelease.
   defp registry do
     case Portal.HexRegistry.snapshot(all_versions: true) do
       {:ok, entries} ->
@@ -502,7 +447,6 @@ defmodule Portal.Catalog.ModuleIndex do
   end
 
   @doc false
-  # The newest version that is no prerelease, of a list in registry order.
   @spec latest_stable([String.t()]) :: String.t() | nil
   def latest_stable(versions) when is_list(versions) do
     versions
@@ -516,13 +460,10 @@ defmodule Portal.Catalog.ModuleIndex do
   defp listed?([_name, last, _stable, _il, _is]), do: last != nil
   defp indexed?([_name, last, stable, il, is]), do: last == il and stable == is
 
-  # The releases to read for a candidate: its last version and, when it
-  # differs, its latest stable one.
   defp releases([_name, last, stable, _il, _is]),
     do: Enum.uniq(Enum.reject([last, stable], &is_nil/1))
 
-  # Every candidate with the registry's versions at this run's start (NULL
-  # last: the registry does not list it), for `complete?/0`.
+  # A NULL version means the registry does not list the package.
   defp store_candidates(rows, generation) do
     rows
     |> Enum.chunk_every(1_000)
@@ -551,9 +492,8 @@ defmodule Portal.Catalog.ModuleIndex do
   end
 
   defp run(generation, rows, opts) do
-    # Not cached: a run reads each package's registry entry once, and the
-    # 5,008 decoded entries would hold about 90 MB in `Portal.HexDeps`'s
-    # table for an hour.
+    # Not cached: each entry is read once, and the decoded entries would hold
+    # about 90 MB in `Portal.HexDeps`'s table for an hour.
     tarball =
       Keyword.get(
         opts,
@@ -596,8 +536,6 @@ defmodule Portal.Catalog.ModuleIndex do
     end)
   end
 
-  # Complete when every candidate of the run's start is confirmed in this
-  # generation at the version the run read, and no newer run started.
   defp finish(generation, rows, result, opts) do
     names = Enum.map(rows, &hd/1)
 
@@ -647,10 +585,7 @@ defmodule Portal.Catalog.ModuleIndex do
     latest != generation
   end
 
-  # Every package in the catalog (S10 round 3: not only the popular ones),
-  # most downloaded first, as `[name, registry latest version or nil, indexed
-  # version or nil]`. Never `hex_latest_version`, a nomination column
-  # (round 6, R5-1).
+  # Versions come from the registry, never `hex_latest_version` (a nomination column).
   defp candidates(limit, latest) do
     %{rows: rows} =
       Repo.query!(
@@ -670,8 +605,6 @@ defmodule Portal.Catalog.ModuleIndex do
     end
   end
 
-  # Indexed already at this release: confirmed in this generation, with the
-  # module names of builds made since added.
   defp confirm(name, version, stable, generation) do
     {:ok, :ok} =
       Repo.transaction(fn ->
@@ -691,9 +624,7 @@ defmodule Portal.Catalog.ModuleIndex do
     :unchanged
   end
 
-  # Every release of `releases` read and checked, one after another, the
-  # union of their modules stored under `{last, stable}`; any release that
-  # cannot be read leaves the package as it was (`:failed`).
+  # Any release that cannot be read leaves the package as it was.
   defp index_release(name, {last, stable}, releases, generation, reader) do
     read =
       Enum.reduce_while(releases, {:ok, [], nil}, fn version, {:ok, acc, app} ->
@@ -717,10 +648,8 @@ defmodule Portal.Catalog.ModuleIndex do
       :failed
   end
 
-  # A tarball larger than `big_parse_bytes` compressed is parsed while no
-  # other large one is (a node-local lock): aws's 4.9 MB tarball parses at
-  # about 230 MB, so four at once could near 1 GB on the web host; smaller
-  # ones go on at up to `max_concurrency/0` at once.
+  # Large tarballs parse one at a time: aws parses at about 230 MB, so four at
+  # once could near 1 GB on the web host.
   defp read_release(name, version, reader) do
     with {:ok, bytes} <- reader.tarball.(name, version),
          {:ok, sum} <- reader.checksum.(name, version),
@@ -733,11 +662,8 @@ defmodule Portal.Catalog.ModuleIndex do
     end
   end
 
-  # The module names our passing builds of the package wrote (R3-5b), any
-  # version and every config_variant (each one's modules count): a module a
-  # macro defines, or a leex/yecc file's. S10 round 3: pinned host builds'
-  # too, and both kinds' `defined_modules` (what the compile defined outside
-  # the ebin), the build lists the declared-optional-dependency rule reads.
+  # Our passing builds' modules, any version and config_variant: these catch
+  # modules a macro defines, which a source scan misses.
   defp manifest_modules(name) do
     %{rows: rows} =
       Repo.query!(
@@ -792,9 +718,8 @@ defmodule Portal.Catalog.ModuleIndex do
           [name, version, length(modules), generation, app, stable]
         )
 
-        # The candidate moves with its index row (S10 round 4): a full run
-        # wrote the same at its start; an incremental one writes it only
-        # here, so it never makes the index incomplete.
+        # The candidate moves with its index row, so an incremental run never
+        # makes the index incomplete.
         Repo.query!(
           """
           INSERT INTO catalog_module_index_candidates (package, version, stable, generation)
@@ -823,7 +748,7 @@ defmodule Portal.Catalog.ModuleIndex do
     end)
   end
 
-  # --- builds refused while the index was not complete (R5-5) -------------------
+  # --- builds refused while the index was not complete ---------------------------
 
   @not_complete "(module index not complete)"
 
@@ -935,8 +860,7 @@ defmodule Portal.Catalog.ModuleIndex do
     end)
   end
 
-  # S10 review U7: a host-native build refused for an incomplete index is a
-  # `fail` row with that reason; its job is queued again, as the others'.
+  # A host-native build refused for an incomplete index is a `fail` row with that reason.
   defp requeue_host_native do
     bv = Portal.HostNative.builder_version()
 
@@ -970,8 +894,7 @@ defmodule Portal.Catalog.ModuleIndex do
     end)
   end
 
-  # The toolchain path names its image, the firmware path its release
-  # (`Portal.Pins`); a toolchain with no image here queues nothing.
+  # A toolchain with no image here queues nothing.
   defp pinned_path(args, "pure_elixir", _system_version, image) when is_binary(image),
     do: Map.put(args, "image", image)
 
@@ -1024,15 +947,9 @@ defmodule Portal.Catalog.ModuleIndex do
     end)
   end
 
-  # --- recheck (R3-5a) ---------------------------------------------------------
+  # --- recheck -------------------------------------------------------------------
 
-  # Every served row, of every toolchain config_variant: each is served.
-  # `{kind, table, served rows with a record (id, records, lock), revoked-at
-  # column, reason column}`; a `pure_elixir` result keeps its record in a
-  # column of its own (round 6, R5-6).
-  # S10: a row whose `compile_inputs` hold a module probe is checked too.
-  # S10 round 5: only a row with a record; its records that a probe input
-  # carries are that input's (`refusal/3`), so nothing is withheld for one.
+  # `{kind, table, select of served rows with a record, revoked-at column, reason column}`.
   @record_where "jsonb_typeof(RECORDS) = 'array' AND jsonb_array_length(RECORDS) > 0"
   @recheck_kinds [
     {"toolchain_build", "catalog_toolchain_builds",
@@ -1067,9 +984,7 @@ defmodule Portal.Catalog.ModuleIndex do
      "unpublished_reason"}
   ]
 
-  # S18 re-review N1: the toolchain builds the probe revocation took
-  # (`ToolchainBuild.probe_revocation/0`, at or before its cutover) that
-  # recorded declared-absent probes. $1 the reason, $2 the cutover.
+  # Probe-revoked toolchain builds with records. $1 the reason, $2 the cutover.
   @probe_revoked_with_records "SELECT t.id, t.compile_observations->'declared_absent', t.deps_lock, t.compile_inputs " <>
                                 "FROM catalog_toolchain_builds t " <>
                                 "WHERE t.revoked_reason = $1 AND t.revoked_at <= $2 AND t.status = 'pass' AND (" <>
@@ -1117,7 +1032,7 @@ defmodule Portal.Catalog.ModuleIndex do
 
       checked = count_with_records()
 
-      # A dry run writes nothing, not even the run's count (round 6, R5-7).
+      # A dry run writes nothing, not even the run's count.
       unless dry_run do
         withhold(found, generation)
         restamp(restamps, generation)
@@ -1164,12 +1079,8 @@ defmodule Portal.Catalog.ModuleIndex do
 
   defp probe_cutover, do: DateTime.to_naive(ToolchainBuild.probe_revocation_cutover())
 
-  # The row keeps its `revoked_at` (`recheck/1`), so no undo matches it.
-  # Unlike the foreign priv and relocation levers, it does not take a row a
-  # recorded rebuild un-revoked since the read: the collision is a verdict on
-  # the old build's own records, and the rebuild's records were judged
-  # against the index at its ingest (`Portal.Catalog.Ingestion`), so that row
-  # is a new build the recheck has not read (S18 re-review 2, S1).
+  # Keeps `revoked_at`, so no undo matches it. A row a rebuild un-revoked since the
+  # read is not taken: ingest already judged the rebuild's own records.
   defp restamp([], _generation), do: :ok
 
   defp restamp(ids, generation) do
@@ -1214,11 +1125,10 @@ defmodule Portal.Catalog.ModuleIndex do
         )
   end
 
+  # Revoked-at and withheld_at share one instant, and the entry is written only
+  # when the UPDATE took the row, so the undo matches its own withholding exactly.
   # The table and column names come from @recheck_kinds, never from input.
   # sobelow_skip ["SQL.Query"]
-  # The row's revoked-at and the entry's withheld_at are the same instant,
-  # and the entry is written only when the UPDATE took the row, so the undo
-  # can match its own withholding exactly (round 6, R5-7).
   defp withhold_row({kind, id, refusal}, generation, reason) do
     {^kind, table, _select, at, reason_col} = List.keyfind(@recheck_kinds, kind, 0)
     set = if reason_col, do: "#{at} = $3, #{reason_col} = $2", else: "#{at} = $3, id = id"
@@ -1258,12 +1168,9 @@ defmodule Portal.Catalog.ModuleIndex do
     counts
   end
 
+  # Matches the exact revocation instant too: host-native rows have no reason column.
   # The table and column names come from @recheck_kinds, never from input.
   # sobelow_skip ["SQL.Query"]
-  # Only this generation's own withholding: its reason where the table has
-  # one, and always the very instant it revoked the row (a later revocation
-  # by anything else has another), which host-native rows, without a reason
-  # column, rely on.
   defp undo_kind({kind, table, _select, at, reason_col}, generation, reason) do
     match = if reason_col, do: "AND t.#{reason_col} = $2", else: "AND $2::text IS NOT NULL"
     clear = if reason_col, do: "#{at} = NULL, #{reason_col} = NULL", else: "#{at} = NULL"

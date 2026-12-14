@@ -24,18 +24,13 @@ defmodule Compatibility.Worlds do
 
   ## The firmware world
 
-  `nerves` is kept apart (`firmware_names/0`): it is the prod package set,
-  per device target, of a default `mix nerves.new` app from nerves_bootstrap
-  #{@nerves_bootstrap} (nerves_pack on, Nerves 1.x), less the target's
-  system, `nerves_system_br` and toolchain. Every device target of the
-  template has the same set. A firmware run builds it per passing target
-  beside the build with and without the optional deps
-  (`NccWorker.WorldTargets`) and publishes it as the firmware variant
-  `world_nerves` (`firmware_variant/1`), never as a toolchain build:
-  `names/0` and `variants/0` do not list it. jason and elixir_make are
-  members because nerves 1.x depends on them; when Nerves 2 becomes the
-  default, that is a reviewed bump of the generator and the list, as for
-  `@phx_new`.
+  `nerves` is kept apart (`firmware_names/0`): the prod package set of a
+  default `mix nerves.new` app from nerves_bootstrap #{@nerves_bootstrap}
+  (Nerves 1.x), less the target's system, `nerves_system_br` and toolchain.
+  A firmware run builds it per passing target (`NccWorker.WorldTargets`) and
+  publishes it as the firmware variant `world_nerves`
+  (`firmware_variant/1`), never as a toolchain build. Moving to Nerves 2 is
+  a reviewed bump of the generator and the list, as for `@phx_new`.
   """
 
   @worlds [

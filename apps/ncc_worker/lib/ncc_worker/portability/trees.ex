@@ -1,46 +1,32 @@
 defmodule NccWorker.Portability.Trees do
   @moduledoc """
-  Item 5e of the precompiled judge refinements: a closure dependency's own
-  source files are its verified Hex tarball's.
+  A closure dependency's own source files must be its verified Hex
+  tarball's.
 
-  The snapshot must be taken before any compile of the closure: Mix's own
-  compilers write into a dependency's source dir (leex and yecc put the
-  `.erl` they generate in `src/`), so a snapshot after one refuses what the
-  toolchain wrote. Callers take it right after the `deps.get` that fetched
-  the closure (`NccWorker.Portability.tree_snapshot/2`) and pass it to
+  The snapshot must be taken before any compile of the closure: Mix's leex
+  and yecc compilers write `.erl` files into `src/`, so a later snapshot
+  refuses what the toolchain wrote. Callers take it right after `deps.get`
+  (`NccWorker.Portability.tree_snapshot/2`) and pass it to
   `NccWorker.Portability.run/3` as `trees:`; `run/3` takes it itself only
-  when the build dir holds none of the closure's apps, and otherwise checks
-  nothing and cannot judge.
+  when the build dir holds none of the closure's apps, else it cannot judge.
 
-  Before the traced compile, `snapshot/5` checks every locked dependency
-  under `deps/` that has a verified tarball: the regular files on disk must
-  be exactly the members of the tarball's `contents.tar.gz` (inflated by
-  `Rebar.contents_tar/1`, under its 64 MiB cap), byte for byte (sha256).
-  Left out, at the source dir's root only: the files Hex writes there
-  (`.hex`, `hex_metadata.config`, observed on a real `mix deps.get` under
-  Hex 2.x), and a `_build` directory the tarball does not carry, which
-  rebar3 writes into a dependency's source dir when Mix builds it (its
-  `rebar_compiler_erl/source.dag`). Neither is in the Hex file list, so
-  no read of them is allowed anyway (`Context.readable?/2`). A difference
-  is a refusal of the build, "dependency tree differs from its tarball".
+  `snapshot/5` checks every locked dependency under `deps/` that has a
+  verified tarball: the regular files must be exactly the members of its
+  `contents.tar.gz`, byte for byte (sha256). Left out, at the root only:
+  Hex's own `.hex` and `hex_metadata.config`, and a `_build` the tarball
+  does not carry (rebar3 writes one there). Neither is in the Hex file
+  list, so reads of them are not allowed anyway (`Context.readable?/2`). A
+  difference refuses: "dependency tree differs from its tarball".
 
-  The judge then re-checks only what the compile read (`check_read/4`): a
-  read regular file must still be its member, a probed directory a
-  member's ancestor, and a directory listing (a wildcard, `list_dir`) one
-  level deep must be the members' names at that level.
-  A tree that matched before the compile and no longer does at judge time
-  is not a refusal (the files the compile saw were the tarball's when the
-  check ran): `NccWorker.Portability.Events` makes it could-not-judge.
+  The judge then re-checks only what the compile read (`check_read/4`). A
+  tree that matched before the compile but not at judge time is
+  could-not-judge (`NccWorker.Portability.Events`), not a refusal.
 
-  Not checked, so today's verdict stands ("unverified"): a natively built
-  dependency (its build writes into its own source dir, and its source
-  reads are restricted already) the caller does not keep (`keep:`, design
-  S24: the package under test and a dependency-scoped host-read review's
-  app, whose before-tree `NccWorker.Portability.Context` keeps apart from
-  the read re-check as `native_trees`), one without a verified tarball or source
-  dir, a tarball that is unreadable, has links or too many members, a tree
-  with more than 64 MiB of regular files, and every dependency checked once
-  the snapshot's time budget (default 60 s) is spent.
+  Not checked ("unverified", today's verdict stands): a natively built
+  dependency not named in `keep:` (its build writes into its source dir),
+  one without a verified tarball or source dir, a tarball that is
+  unreadable, has links or too many members, a tree over 64 MiB, and every
+  dependency once the time budget (default 60 s) is spent.
   """
 
   alias NccWorker.HexCache
@@ -49,8 +35,7 @@ defmodule NccWorker.Portability.Trees do
   @max_members 20_000
   @max_tree_bytes 64 * 1024 * 1024
   @budget_ms 60_000
-  # Written by `mix deps.get` at the root of `deps/<d>` (Hex 2.x, Elixir
-  # 1.19 and 1.20): nothing else.
+  # All `mix deps.get` writes at the root of `deps/<d>` (Hex 2.x, Elixir 1.19-1.20).
   @hex_extras ~w(.hex hex_metadata.config)
 
   @type members :: %{String.t() => String.t()}
@@ -111,7 +96,7 @@ defmodule NccWorker.Portability.Trees do
     end
   end
 
-  # The run's own `deps/<d>`.
+  # `dest` is the run's own `deps/<d>`.
   # sobelow_skip ["Traversal.FileModule"]
   defp dir?(dest), do: match?({:ok, %File.Stat{type: :directory}}, File.lstat(dest))
 
@@ -145,8 +130,7 @@ defmodule NccWorker.Portability.Trees do
 
   @doc "The regular-file members of a Hex tarball's `contents.tar.gz`, by sha256."
   @spec members(binary()) :: {:ok, members()} | {:unverified, String.t()}
-  # `tar` is `Rebar.contents_tar/1`'s, inflated under 64 MiB, and
-  # `plain_table/1` caps its members first.
+  # `Rebar.contents_tar/1` caps the inflate; `plain_table/1` caps members.
   # sobelow_skip ["DOS.Tar"]
   def members(tarball) when is_binary(tarball) do
     with {:ok, tar} <- Rebar.contents_tar(tarball),
@@ -195,16 +179,13 @@ defmodule NccWorker.Portability.Trees do
     end
   end
 
-  # The root names the comparison leaves out: Hex's own files, and `_build`
-  # unless the tarball carries one.
   defp extras(members) do
     if Enum.any?(Map.keys(members), &(&1 == "_build" or String.starts_with?(&1, "_build/"))),
       do: @hex_extras,
       else: ["_build" | @hex_extras]
   end
 
-  # Regular files under `dest/rel`, relative to `dest`, by sha256; `lstat`,
-  # so a link is reported, never followed.
+  # `lstat`: a link is reported, never followed.
   # sobelow_skip ["Traversal.FileModule"]
   defp walk(dest, rel, extras, acc, limits) do
     case File.ls(Path.join(dest, rel)) do
@@ -329,8 +310,7 @@ defmodule NccWorker.Portability.Trees do
 
   def absent?(_rel, _members), do: false
 
-  # NFC, then case folded: the spellings a normalising, case-insensitive
-  # file system (APFS) takes for one name. Not valid UTF-8 stays as it is.
+  # The spellings a normalising, case-insensitive file system (APFS) merges.
   defp fold(name) do
     case :unicode.characters_to_nfc_binary(name) do
       nfc when is_binary(nfc) -> String.downcase(nfc)
@@ -345,7 +325,6 @@ defmodule NccWorker.Portability.Trees do
     end
   end
 
-  # The members' names one level below `rel`, a directory as `name/`.
   defp member_children(members, rel) do
     for {path, _sha} <- members, under_rel?(path, rel), into: MapSet.new() do
       rest =
@@ -360,8 +339,6 @@ defmodule NccWorker.Portability.Trees do
     end
   end
 
-  # What `list_dir` of `dest/rel` gives now, a directory as `name/`; the
-  # empty set when it is not a directory. `:error` when it cannot be read.
   # sobelow_skip ["Traversal.FileModule"]
   defp children(dest, rel, extras) do
     dir = Path.join(dest, rel)

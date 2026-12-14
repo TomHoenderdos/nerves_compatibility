@@ -1,39 +1,27 @@
 defmodule Portal.BuildCache.L2.Remote do
   @moduledoc """
-  What a remote builder may read of the L2 build cache: for one image slug,
-  the objects it lacks, each with a short-lived presigned GET URL, its size
-  and its SHA-256. Served by the builder API
-  (`POST /builder/v1/jobs/:lease_id/build-cache`), only for a lease the
-  calling builder holds and only for that lease's image.
+  What a remote builder may read of the L2 build cache: for one image slug, the objects
+  it lacks, each with a short-lived presigned GET URL, its size and its SHA-256. Served
+  by `POST /builder/v1/jobs/:lease_id/build-cache`, only for a lease the calling
+  builder holds and only for that lease's image.
 
-  A builder never holds an S3 key and never writes the bucket. A presigned
-  URL authorizes exactly one request: a GET of that one object, until it
-  expires (`ttl_seconds/0`, 15 minutes). It carries the access key id, as
-  every SigV4 request does, and an HMAC made with the secret key; the secret
-  key itself never leaves the portal. The URLs are signed with whatever key
-  the portal's own `Portal.BuildCache.L2.Config` holds: on a host whose L2
-  config is read-only (`NCC_BUILD_CACHE_S3_READ_ONLY=1`, the operator
-  runbook's read-only key) that is the read-only key, otherwise the
-  read-write one. Either way the signature binds the method and the path,
-  so a URL cannot be turned into a PUT, a DELETE or another object's GET.
+  A builder never holds an S3 key and never writes the bucket. A presigned URL allows
+  one GET of one object until it expires (`ttl_seconds/0`, 15 minutes); the signature
+  binds method and path, so it cannot become a PUT, a DELETE or another object's GET.
+  The secret key never leaves the portal. URLs are signed with the portal's own L2 key:
+  the read-only one where `NCC_BUILD_CACHE_S3_READ_ONLY=1`, else the read-write one.
 
-  The SHA-256 comes from the object's `x-amz-meta-sha256`, read with a HEAD
-  here and handed to the builder over the mTLS builder API. The builder
-  compares the body it downloads against that value, not against a header
-  in the same response, so a body changed between the bucket and the builder
-  is caught even over plain `http`. The URLs point at the configured
-  endpoint, which today is reachable on the private network only: a builder
-  outside it needs an `https` endpoint it can reach
-  (`Portal.BuildCache.L2.Config.insecure_endpoint?/1` warns about plain
-  `http` elsewhere).
+  The SHA-256 comes from the object's `x-amz-meta-sha256`, read here with a HEAD and
+  sent over the mTLS builder API. The builder checks the body against that value, not
+  a header in the same response, so a body changed in transit is caught even over
+  plain `http`. A builder outside the private network needs an `https` endpoint
+  (`Portal.BuildCache.L2.Config.insecure_endpoint?/1`).
 
-  The offer is bounded the way `Portal.BuildCache.L2.prefetch/3` is: newest
-  first, objects the builder already has (`have`) left out, no object over
-  `Compatibility.BuildCache.Tarball.max_object_bytes/0`, at most the per-build
-  download budget in total (`Compatibility.BuildCache.prefetch_budget/0`) and
-  at most `@max_entries` objects, all within a deadline of its own. Anything
-  that goes wrong offers nothing: the cache is an optimisation, and a build
-  without it is the same build, slower. Nothing here logs a URL.
+  The offer is bounded like `Portal.BuildCache.L2.prefetch/3`: newest first, without
+  what the builder has, no object over `Tarball.max_object_bytes/0`, within the
+  per-build download budget, at most `@max_entries` objects and its own deadline. Any
+  failure offers nothing: a build without the cache is the same build, slower. Nothing
+  here logs a URL.
   """
 
   require Logger
@@ -109,9 +97,7 @@ defmodule Portal.BuildCache.L2.Remote do
     end
   end
 
-  # Newest first, what the builder lacks, each object within the size cap,
-  # then as many as fit the byte budget (one too large is skipped, not the
-  # end of the list), at most `max_entries`.
+  # An object over the byte budget is skipped, not the end of the list.
   defp candidates(objects, prefix, have, opts) do
     max_object = Keyword.get(opts, :max_object_bytes, Tarball.max_object_bytes())
     budget = Keyword.get(opts, :budget_bytes, BuildCache.prefetch_budget().bytes)
@@ -138,10 +124,8 @@ defmodule Portal.BuildCache.L2.Remote do
     |> Enum.reverse()
   end
 
-  # The SHA-256 is per-object metadata the listing does not carry. An object
-  # whose HEAD fails, has no well-formed SHA-256 or another size than listed
-  # (replaced since) is left out. HEADs not started by the deadline are not
-  # started at all.
+  # The listing has no SHA-256. An object with a failed HEAD, no valid SHA-256
+  # or another size than listed (replaced since) is left out.
   defp head_all(objects, cfg, deadline) do
     objects
     |> Task.async_stream(&head(cfg, &1, deadline),
@@ -178,7 +162,6 @@ defmodule Portal.BuildCache.L2.Remote do
   end
 
   @doc false
-  # A SigV4 query-string GET for `object`, valid `ttl_seconds/0` from `now`.
   @spec presign(Config.t(), String.t(), DateTime.t()) :: String.t()
   def presign(cfg, object, now) do
     [

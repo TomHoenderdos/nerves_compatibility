@@ -4,18 +4,12 @@ defmodule NccAgent.HexRegistry do
   `NccAgent.HexCache.promote/3`: the same source and rules as the portal's
   `Portal.HexDeps.outer_checksum/3`.
 
-  The per-package resource `repo.hex.pm/packages/<name>` is a gzipped,
-  signed protobuf; `Compatibility.HexRootKeys` verifies it with hex.pm's
-  root keys and signed key lists (fetched the same way, and kept per node),
-  and `:hex_core` decodes it. It is what Hex itself checks a tarball against, it comes
-  from the CDN rather than the rate-limited API, and one fetch answers every
-  version of a package. Answers are kept for an hour per package in a
-  node-wide table (`create_table/0`, from `NccAgent.Application`); errors
-  never are. Each answer carries the key list generation read before it was
-  fetched (`Compatibility.HexRootKeys.generation/1`), and one of an older
-  generation is a miss, so a key that hex.pm's key lists revoke drops what
-  was verified under it. A version the kept answer lacks is asked about once more, since it may be
-  newer than the hour.
+  It reads `repo.hex.pm/packages/<name>`, verified by
+  `Compatibility.HexRootKeys`: what Hex itself checks a tarball against,
+  served from the CDN rather than the rate-limited API, and one fetch covers
+  every version. Answers (never errors) are cached for an hour per package,
+  tagged with the key list generation, so a revoked key drops them. A
+  version the cached answer lacks is fetched again: it may be newer.
   """
 
   require Logger
@@ -23,7 +17,6 @@ defmodule NccAgent.HexRegistry do
   @repo_url "https://repo.hex.pm"
   @table __MODULE__
   @ttl_seconds 3600
-  # The largest package resource on the registry is a few hundred KiB.
   @max_bytes 8 * 1024 * 1024
 
   @type error :: :unknown_release | :hex_registry_unavailable
@@ -89,8 +82,7 @@ defmodule NccAgent.HexRegistry do
     ArgumentError -> :miss
   end
 
-  # Expired rows go on every store, so the table holds at most an hour of
-  # packages however long the agent runs.
+  # Expired rows go on every store, so the table stays bounded.
   defp store(name, versions, generation) do
     now = System.system_time(:second)
     :ets.select_delete(@table, [{{:_, :_, :"$1", :_}, [{:"=<", :"$1", now}], [true]}])
@@ -99,10 +91,7 @@ defmodule NccAgent.HexRegistry do
     ArgumentError -> false
   end
 
-  # Fails fast: each request stays inside
-  # `Compatibility.HexCache.lookup_timeout_ms/0`, and the key lists add at
-  # most two (`Compatibility.HexCache.max_overrun_ms/0` counts them). The
-  # slot stays busy while promotion runs.
+  # Fails fast: the slot stays busy while promotion runs.
   defp fetch(name, opts) do
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
 
@@ -125,10 +114,8 @@ defmodule NccAgent.HexRegistry do
     end
   end
 
-  # `compressed: false`, `decode_body: false`: `:hex_core` gunzips itself.
-  # No redirect: the resource is served from repo.hex.pm and nowhere else.
-  # The body is capped while it streams in, and again by the callers for a
-  # client that ignores `:into`.
+  # `:hex_core` gunzips itself. Callers cap the body again for a client that
+  # ignores `:into`.
   defp request(path, opts) do
     client = Keyword.get(opts, :client, Req)
     half = div(Compatibility.HexCache.lookup_timeout_ms(), 2)
@@ -145,8 +132,6 @@ defmodule NccAgent.HexRegistry do
     )
   end
 
-  # hex.pm's key lists, for `Compatibility.HexRootKeys`: the same request
-  # and cap as the package resource.
   defp key_list(path, opts) do
     max_bytes = Keyword.get(opts, :max_bytes, @max_bytes)
 

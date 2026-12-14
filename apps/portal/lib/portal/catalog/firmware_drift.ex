@@ -3,47 +3,29 @@ defmodule Portal.Catalog.FirmwareDrift do
   Which firmware targets of a package's latest run a targets rebuild would
   now publish a build for that a client can take, and the run's do not.
 
-  A firmware target build is matched by its lock, as a toolchain build is
-  (`Portal.Catalog.ClosureDrift`), and by its system release (client rule 1,
-  "another release of your system"). Two things leave a passing target
-  behind while nothing about the package changes:
+  A firmware target build is matched by its lock (as in
+  `Portal.Catalog.ClosureDrift`) and by its system release (client rule 1).
+  A passing target falls behind when:
 
-    * **Closure drift.** A dependency of its closure released a version
-      every requirement in the closure allows: a fresh `mix deps.get` locks
-      it and the build misses for every new project. `ClosureDrift.drift/3`
-      judges the target's lock, its own (`SystemResult.deps_lock`) or else
-      the lock of the run that built it, exactly as it judges a toolchain
-      build's.
-    * **A newer system release.** Its system released a newer version in
-      the same major (`0.x`: the same minor), which a fresh build resolves,
-      and the target's build is not used there: it has native code that is
-      not portable, or nothing recorded says what is in it, or it is
-      portable but the new release, as the systems table
-      (`Portal.Precompiled.SystemAbi.table/0`) describes it, lacks its
-      toolchain series, an OTP at least as new, or a library or symbol
-      version it needs (`served_on?/2`). A beam-only build is used on any
-      release and is never rebuilt for one. While the new release is not
-      in the table, or its libraries are not read yet, the client takes
-      only exact-release builds, but `Portal.Workers.SystemAbiObserve`
-      reads it within the hour, so the target waits rather than rebuilds.
+    * **Closure drift.** A dependency released a version every requirement in
+      the closure allows, so a fresh lock misses the build. Judged on the
+      target's own lock, else its run's.
+    * **A newer system release** in the same series (`~>`) that the build is
+      not served on (`served_on?/2`): native code that is not portable, no
+      recorded facts, or a release lacking its toolchain series, OTP, or a
+      library or symbol version. Beam-only builds serve any release. While a
+      release is not in the systems table yet the target waits, since
+      `Portal.Workers.SystemAbiObserve` reads it within the hour.
+    * **No recorded lock** (built before locks were recorded): the manifest
+      never lists such a build, so it is rebuilt once (`dep` `"*"`).
 
-  A third is a one-off: a target built before firmware runs recorded their
-  lock has none, and the manifest never lists a build without one, so it
-  serves no current client at all. Such a target is rebuilt once (a change
-  naming `"*"` as its `dep`, `"unrecorded"` -> `"recorded"`).
+  A beam-only target that a passing host build of the same Elixir minor and
+  OTP major also serves is left out: the toolchain phase keeps that one current.
 
-  A beam-only target of a version that a passing host build of the same
-  Elixir minor and OTP major also serves is left out: a client on a Nerves
-  system takes that `pure_elixir` build (rule 1), and the toolchain phase of
-  `Portal.Workers.ClosureDrift` keeps it current. On production that leaves
-  out about a third of the drifted targets.
-
-  Drift and bumps are judged against the registry, never the clock alone: a
-  dependency or system whose registry entry last changed before the target
-  was built is not drift, since that build's own resolve saw it. That is
-  what keeps a rebuild that comes back with the same lock or release from
-  being queued again. `Portal.Workers.ClosureDrift` rebuilds the targets
-  `judge/4` names with a targets scope.
+  Drift is judged against the registry, never the clock alone: an entry that
+  last changed before the target was built is not drift. That stops a rebuild
+  that returns the same lock from being queued again.
+  `Portal.Workers.ClosureDrift` rebuilds what `judge/4` names.
   """
 
   alias Compatibility.Elf
@@ -52,16 +34,11 @@ defmodule Portal.Catalog.FirmwareDrift do
   alias Portal.Catalog.ToolchainBuild
   alias Portal.Repo
 
-  # Firmware runs record their lock since a worker release of 2026-10-20,
-  # which reached the last build host late on 10-21; no passing run since
-  # lacks one. A target built before has none, and the manifest never lists
-  # a build without one. After it, a missing lock is one the worker could not
-  # read, which a rebuild would not read either.
+  # From here on every firmware run records its lock; a later missing lock is
+  # one a rebuild could not read either.
   @locks_recorded_from ~U[2026-10-22 00:00:00Z]
 
-  # Bumped whenever `judge/4` changes what it names, so a rebuild held back
-  # after it landed no run (`Portal.Catalog.FirmwareDrift.Attempts`) is
-  # tried again under the new rules.
+  # Bump when `judge/4` changes what it names, so held-back rebuilds retry.
   @revision 1
 
   @doc "This judge's revision, part of a rebuild's fingerprint (`FirmwareDrift.Attempts`)."
@@ -125,14 +102,10 @@ defmodule Portal.Catalog.FirmwareDrift do
     end
   end
 
-  # A beam-only build of a version a passing host build of the same Elixir
-  # minor and OTP major also serves (`pure_elixir`, client rule 1): that
-  # build is the one to keep current, and `Portal.Workers.ClosureDrift`
-  # rebuilds it with the toolchain builds.
   defp host_served?(target), do: target.native == false and Map.get(target, :host_served) == true
 
-  # A missing lock or a bump alone is enough to rebuild a target whose
-  # closure cannot be read: the rebuild resolves the closure afresh anyway.
+  # With another reason, an unreadable closure does not matter: the rebuild
+  # resolves it afresh.
   defp changes(run, target, index, releases, systems) do
     reasons = unrecorded(target) ++ system_bump(target, index, systems)
 
@@ -179,26 +152,15 @@ defmodule Portal.Catalog.FirmwareDrift do
   defp changed_since?(_updated_at, nil), do: true
   defp changed_since?(updated_at, built_at), do: DateTime.compare(updated_at, built_at) == :gt
 
-  # What `~>` on the release would allow: the same major, or for 0.x the
-  # same minor.
+  # What `~>` allows: same major, or for 0.x the same minor.
   defp same_series_newer?(%Version{major: 0} = candidate, %Version{major: 0} = current),
     do: candidate.minor == current.minor and Version.compare(candidate, current) == :gt
 
   defp same_series_newer?(candidate, current),
     do: candidate.major == current.major and Version.compare(candidate, current) == :gt
 
-  # The served passing firmware targets of each package's latest run
-  # (`LatestRun`, the rule `Portal.Workers.Build.latest_version_tested/1`
-  # uses), when that run
-  # is of the package's newest stable release, and only runs with a target
-  # whose lock has a dependency, or whose system, at anything but its
-  # newest release, or no lock from before locks were recorded. A carried
-  # target was built by the run it was carried from, under that run's lock,
-  # toolchain and finish. `host_served` is whether a passing, unrevoked
-  # plain toolchain build (`with` or `without`, the default config_variant:
-  # what a project with no named config takes) of the version has that
-  # toolchain's Elixir minor and OTP major (`"1.20/29"` for Elixir 1.20.3 on
-  # OTP 29).
+  # A carried target was built by the run it was carried from, so it takes
+  # that run's lock, toolchain and finish.
   @candidates_sql """
   WITH newest AS (
     SELECT * FROM unnest($1::text[], $2::text[]) AS n(name, version)
@@ -387,7 +349,7 @@ defmodule Portal.Catalog.FirmwareDrift do
 
   defp same_toolchain?(_target, _release_pkg, _series), do: false
 
-  # Part by part, as the client compares them: 29.0.6 code runs on 29.1.2.
+  # Compared part by part, as the client does.
   defp otp_runs?(built, release) when is_binary(built) do
     case {otp_parts(built), otp_parts(release)} do
       {[major | _] = b, [major | _] = r} -> b <= r

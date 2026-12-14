@@ -4,99 +4,53 @@ defmodule Portal.Workers.ClosureDrift do
   rebuilds the toolchain builds a new dependency release left behind, and
   the firmware targets a dependency or system release left behind.
 
-  ## The decay it stops
+  ## Why
 
-  A toolchain build records the dependency lock it was made with, and a
-  client takes it only when its own lock agrees. When a dependency in the
-  closure publishes a release the package's requirements allow, a fresh
-  `mix deps.get` locks the new release, and the build stops hitting for every
-  new project, though nothing about the package changed: `fledex_scheduler
-  0.4.0`, built against `certifi 2.18.0`, misses with "lock has 2.19.0" from
-  the day 2.19.0 is out. `Portal.Workers.UpdateCheck` only notices releases
-  of the packages themselves, and `Portal.Workers.ToolchainSweep` only builds
-  identities it has no row for, so nothing rebuilt such a build and hit rates
-  decayed with every dependency release.
+  A toolchain build records its dependency lock, and a client takes it only
+  when its own lock agrees. When a closure dependency publishes a release the
+  requirements allow, a fresh `mix deps.get` locks it and the build stops
+  hitting, though the package did not change. Neither
+  `Portal.Workers.UpdateCheck` nor `Portal.Workers.ToolchainSweep` rebuilds
+  such a build, so hit rates decayed with every dependency release.
 
-  ## What a run does
+  ## Toolchain builds
 
-  Like `UpdateCheck`, it is stateless: each run reads the whole Hex registry
-  (`Portal.HexRegistry.snapshot/1`, every release of every package), so a
-  dependency release is visible until the builds it left behind are rebuilt,
-  however long ago it came out. It takes the passing builds of each
-  package's newest stable release on the configured toolchains at the
-  current `builder_version` (`Portal.Catalog.ClosureDrift.candidates/2`),
-  most downloaded package first, and asks `Portal.Catalog.ClosureDrift.drift/3`
-  whether a fresh resolve would lock a dependency newer. That check is
-  conservative: a newer release counts only when every requirement on it in
-  the closure, at the locked versions, allows it.
+  Each run reads the whole Hex registry, so it is stateless: a dependency
+  release stays visible until its builds are rebuilt. It judges the passing
+  builds of each package's newest stable release at the current
+  `builder_version`, most downloaded first
+  (`Portal.Catalog.ClosureDrift.candidates/2`, `drift/3`). A newer release
+  counts only when every requirement on it in the closure allows it. Each
+  drifted build is queued as an ordinary `Portal.Workers.ToolchainBuild`
+  (priority 3, `reason: "closure_drift"`, `drift`), at most
+  `max_per_run/0` a day.
 
-  Each drifted build is queued as an ordinary `Portal.Workers.ToolchainBuild`
-  with the sweep's own args, so the worker's unique keys dedupe it against a
-  build the sweep already queued, at priority 3 (with the sweep's refreshes,
-  behind every new build), on the queue `Portal.Toolchains.MemoryRouting`
-  picks. Its args also say why: `reason: "closure_drift"` and `drift`, the
-  dependencies that moved (`%{"dep", "from", "to"}`). At most `max_per_run/0`
-  are queued per run, and the cron runs once a day, which is the daily cap;
-  at most `scan_limit` builds are judged per run.
-
-  A run asks Hex about each closure member at most once, a failed read
-  included, and never retries one: a build whose closure could not be read
-  is judged again tomorrow. So its Hex reads are bounded by the packages the
-  judged closures name (about 400 on production, about 1,800 with the
-  firmware phase), not by the builds, and a slow `repo.hex.pm` costs at most
-  the read timeout per package, and the whole run at most `budget_ms/0`,
-  after which it reads, judges and queues nothing more. It runs on
-  `:intake`, the web host's HTTP queue, as `Portal.Workers.CoverageRefresh`
-  does, rather than on the single `:maintenance` slot that signs the
-  precompiled batch and reaps builder leases.
-
-  ## The old build keeps serving
-
-  The rebuild replaces its row only when it lands, so the old build serves
-  until then. And it keeps serving after: before queueing, the run keeps the
-  build in the row's `earlier_builds` (`ToolchainBuild.EarlierBuilds`), under
+  Before queueing, the old build is kept in the row's `earlier_builds` under
   the identity's ingest lock, so a project still locked at the older
-  dependency keeps its hit. Keeping it here rather than only at the ingest
-  makes it hold whichever node ingests the rebuild, including a builder not
-  yet deployed with this release; the ingest keeps it too, for rebuilds this
-  worker did not queue.
+  dependency keeps its hit whichever node ingests the rebuild.
 
   ## Firmware targets
 
-  A firmware run's targets drift the same way, and also fall behind when
-  their system releases a version their build is not used on. After the
-  toolchain builds, a run asks `Portal.Catalog.FirmwareDrift` about each
-  package's latest run of its newest release, with the same registry and
-  Hex reads, most downloaded package first, `firmware_scan_limit` runs a
-  page, reading on past pages whose runs are all current until the cap is
-  reached or the runs run out, and queues a forced targets
-  build (`Portal.Workers.Build.scope_args/3`) of only the targets it names,
-  one per group of them whose systems' newest releases want the same
-  `nerves_system_br` (`Portal.Catalog.SystemGroups`: one lock holds one, so
-  a build of all of them would hold some at an older release), each
-  through `Portal.Builders.Routing`, at priority 8: below a new release of a
-  tracked package, above bulk sweeps. Its args carry `reason` and `drift`
-  as above, a system bump naming the system as its `dep`. A package with a
-  build or lease already on the way is not queued again (`pending`), since
-  such a build's unique window is a minute and it may wait for days. One
-  that waited past the run of a newer release is dropped rather than built
-  in full (`Portal.Workers.Build.superseded_drift?/1`).
+  `Portal.Catalog.FirmwareDrift` judges each package's latest run of its
+  newest release. A drifted run gets a forced targets build of only those
+  targets, one per group whose systems want the same `nerves_system_br`
+  (`Portal.Catalog.SystemGroups`), through `Portal.Builders.Routing` at
+  priority 8. A package with a build or lease already on the way is not
+  queued again; an attempt that landed no run is not repeated until its
+  inputs change. The cap (`firmware_max_per_run/0`) counts waiting builds
+  and those queued earlier the same day. Every run is its own row, so the
+  replaced build keeps serving older locks.
 
-  A firmware rebuild is a container run of minutes, so its cap is separate
-  and smaller (`firmware_max_per_run/0`), and counts the drift builds still
-  waiting and those queued earlier the same day, so a retry or a second run
-  does not queue past it. Nothing has to be kept for the old
-  lock: every run is its own row, the manifest lists one build per target,
-  system release and lock across all of a package's runs, and the rebuild
-  carries the targets it leaves out, so the replaced build keeps serving
-  projects still locked to the old dependency.
+  ## Bounds
 
-  ## Enablement
+  Hex is read once per closure member per run, a failure included, and a
+  run stops at `budget_ms/0`, well under Lifeline's `rescue_after`, so a
+  slow `repo.hex.pm` never makes it run twice at once. It runs on `:intake`,
+  not the single `:maintenance` slot that signs the precompiled batch.
 
-  On by default. `NCC_CLOSURE_DRIFT=0` switches the schedule off at runtime
-  and `NCC_CLOSURE_DRIFT_MAX` sets the per-run cap; `NCC_FIRMWARE_DRIFT=0`
-  switches the firmware phase off and `NCC_FIRMWARE_DRIFT_MAX` sets its cap.
-  A `"manual"` run ignores the schedule switch, not the firmware one, and a
+  `NCC_CLOSURE_DRIFT=0` switches the schedule off, `NCC_CLOSURE_DRIFT_MAX`
+  sets the cap; `NCC_FIRMWARE_DRIFT=0` and `NCC_FIRMWARE_DRIFT_MAX` do the
+  same for firmware. A `"manual"` run ignores the schedule switch; a
   `"dry_run"` one queues and writes nothing.
   """
 
@@ -125,15 +79,14 @@ defmodule Portal.Workers.ClosureDrift do
   alias Portal.Workers.ToolchainBuild
 
   @priority 3
-  # Firmware rebuilds sit below a new release of a tracked package
-  # (`:update_check`, 7) and above bulk sweeps and seeding (9).
+  # Below a new release of a tracked package (7), above bulk sweeps (9).
   @firmware_priority 8
   @reason "closure_drift"
   @build_workers ~w(Portal.Workers.Build Portal.Workers.RemoteBuild)
   @incomplete ~w(available scheduled executing retryable)
   @lease_in_flight ~w(queued leased uploading)
   @outcomes %{enqueued: 0, pending: 0, failed: 0, unknown: 0}
-  # At most this many changes ride in a job's args, which Oban Web shows.
+  # Job args are shown in Oban Web.
   @changes_shown 10
 
   @impl Oban.Worker
@@ -259,8 +212,6 @@ defmodule Portal.Workers.ClosureDrift do
     {:ok, put_out_of_time(summary, deadline)}
   end
 
-  # In candidate order, until the run's cap is queued or its time budget is
-  # spent.
   defp judge_all(candidates, index, context, dry_run?) do
     max = context.max
     summary = %{candidates: length(candidates), drifted: 0, enqueued: 0, pending: 0, unknown: 0}
@@ -276,11 +227,6 @@ defmodule Portal.Workers.ClosureDrift do
     end)
   end
 
-  # A run reads Hex once per closure member, up to 15 s a read and about two
-  # thousand members a day across both phases, so a slow `repo.hex.pm` could
-  # keep it going for hours: past `Oban.Plugins.Lifeline`'s `rescue_after`
-  # it would be rescued and run again beside itself. Past `budget_ms/0` it
-  # judges, reads and queues nothing more; tomorrow's run picks up the rest.
   defp out_of_time?(deadline), do: System.monotonic_time(:millisecond) >= deadline
 
   defp put_out_of_time(summary, deadline) do
@@ -312,9 +258,7 @@ defmodule Portal.Workers.ClosureDrift do
     end
   end
 
-  # For one dependency's release (`rebuild_dependents/2`), a build is drift
-  # only when that dependency is among what moved: one that drifted on
-  # another dependency is the daily run's to rebuild.
+  # A build that drifted on another dependency is the daily run's to rebuild.
   defp moved({:drift, changes} = drift, dep) when is_binary(dep) do
     if Enum.any?(changes, &(&1["dep"] == dep)), do: drift, else: :current
   end
@@ -332,8 +276,7 @@ defmodule Portal.Workers.ClosureDrift do
   defp describe(c),
     do: "#{c.package} #{c.version} (#{c.toolchain}, #{c.variant}, #{c.config_variant})"
 
-  # Keep the build first, then queue its rebuild: the job may run on another
-  # node at once, and its ingest must find the build already kept.
+  # Keep first: the rebuild may run on another node at once.
   defp rebuild(candidate, changes, context) do
     :ok = keep_build(candidate, context.builder_version)
 
@@ -364,9 +307,6 @@ defmodule Portal.Workers.ClosureDrift do
     end
   end
 
-  # Under the identity's ingest lock (`Ingestion.lock_toolchain_identity/1`,
-  # which every release takes), so an ingest of the same identity cannot
-  # interleave with this read and write.
   defp keep_build(candidate, builder_version) do
     {:ok, :ok} =
       Repo.transaction(fn ->
@@ -404,7 +344,6 @@ defmodule Portal.Workers.ClosureDrift do
     summary
   end
 
-  # The firmware phase (moduledoc), with the run's registry and Hex reads.
   defp put_firmware(summary, index, releases, dry_run?, deadline) do
     if firmware_enabled?() do
       firmware = firmware(index, releases, dry_run?, deadline)
@@ -423,7 +362,6 @@ defmodule Portal.Workers.ClosureDrift do
     end
   end
 
-  # A dry run judges as far as the cap would reach on an empty day.
   defp firmware(index, releases, dry_run?, deadline) do
     earlier = if dry_run?, do: 0, else: firmware_spent()
 
@@ -440,16 +378,8 @@ defmodule Portal.Workers.ClosureDrift do
     scan_firmware(nil, summary, context)
   end
 
-  # The firmware rebuilds the cap has already spent: drift builds still
-  # waiting or running, queued on any day, and those queued since midnight
-  # UTC whatever became of them. So a retry of this job, a manual run or a
-  # second run the same day queues no more than the cap in all, and drift
-  # builds that have waited since an earlier day hold back new ones rather
-  # than pile up. Oban keeps a finished job 12 hours (`Oban.Plugins.Pruner`),
-  # so a run late in the day finds fewer of the morning's. A remote build's
-  # job finishes once its lease is written, so a lease from an earlier day
-  # still waiting for a builder is counted from the attempts
-  # (`FirmwareDrift.Attempts.waiting_leases/2`).
+  # Waiting drift builds hold back new ones rather than pile up. A remote
+  # build's job finishes at its lease, so waiting leases count from attempts.
   defp firmware_spent do
     today = DateTime.new!(Date.utc_today(), ~T[00:00:00], "Etc/UTC")
 
@@ -467,10 +397,7 @@ defmodule Portal.Workers.ClosureDrift do
     jobs + Attempts.waiting_leases(DateTime.to_naive(today), @firmware_priority)
   end
 
-  # Page by page, most downloaded first, until the cap is reached, the runs
-  # run out or the time budget is spent: a page can hold only runs that are
-  # current (`FirmwareDrift.candidates/2`), and the drifted ones below it
-  # must still be reached.
+  # A page can hold only current runs; the drifted ones below must be reached.
   defp scan_firmware(cursor, acc, context) do
     if out_of_time?(context.deadline),
       do: acc,
@@ -535,13 +462,8 @@ defmodule Portal.Workers.ClosureDrift do
     end
   end
 
-  # A forced targets build of the latest tested version, which
-  # `Portal.Workers.Build.scope_args/3` honours, through the routing every
-  # build takes. Its unique window is a minute, so a build of the package
-  # already waiting (any version, local or leased) is what dedupes it: one
-  # queued yesterday at this priority may still be waiting. With nothing on
-  # the way, an attempt on this same run with the same inputs landed no run,
-  # and is not queued again until they change (`FirmwareDrift.Attempts`).
+  # The unique window is a minute, but a build may wait for days: a build of
+  # the package already on the way is what dedupes it.
   defp rebuild_firmware(run, {targets, releases}, changes, fingerprint) do
     cond do
       firmware_pending?(run.package) -> :pending
@@ -550,10 +472,7 @@ defmodule Portal.Workers.ClosureDrift do
     end
   end
 
-  # One targets build per group of systems whose newest releases want the
-  # same `nerves_system_br` (`Portal.Catalog.SystemGroups`): one lock holds
-  # one, so a build of them all would hold some of them back at an older
-  # release (stream S11). `:enqueued` when any group was queued.
+  # One lock holds one `nerves_system_br`, so one build per group.
   defp queue_firmware(run, {targets, releases}, changes, fingerprint) do
     statuses =
       for group <- SystemGroups.split(targets, releases),
@@ -609,9 +528,6 @@ defmodule Portal.Workers.ClosureDrift do
       )
   end
 
-  # `Portal.HexDeps.releases/2` once per package for the run, its answer
-  # (an error too) kept in this process until the run ends (moduledoc).
-  # Past the deadline it reads nothing more (`out_of_time?/1`).
   defp memoized_releases(deadline) do
     memo = {__MODULE__, :releases, make_ref()}
     Process.put(memo, %{})

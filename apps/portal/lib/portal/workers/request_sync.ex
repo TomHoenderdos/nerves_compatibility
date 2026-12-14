@@ -1,30 +1,17 @@
 defmodule Portal.Workers.RequestSync do
   @moduledoc """
   Oban worker (queue `:maintenance`) that keeps `portal_scan_requests` in step
-  with the jobs doing the work.
+  with the jobs doing the work. Only workers move a request along, so a job
+  cancelled or discarded in Oban leaves its request open forever, and an open
+  request blocks the next one for its package (`Portal.ScanRequests.create_once/1`).
 
-  A request and its jobs live in two tables, and only the workers move a request
-  along. Anything that stops a job without running it -- cancelling in Oban
-  Web, discarding after the last attempt -- leaves the request `queued`
-  forever. A cancelled 5k sweep left 3,417 of them in the admin queue on
-  2026-10-11, and an open request also blocks the next one for its package:
-  `Portal.ScanRequests.create_once/1` hands back the dead request instead of
-  queueing a build.
-
-  Two rules:
-
-    * **Open requests with no live Build, RemoteBuild or Ingest job and no
-      open `builder_leases` row** are closed. Ours
-      (`backfill`, `catalog_seed`, `update_check`) are deleted; nobody asked
-      for them. A person's request is kept and closed as an `error` so they
-      can see what happened. Requests younger than ten
-      minutes are skipped: `create_once/1` inserts the request before its job,
-      and a sync between the two would take it for an orphan.
-
-    * **Our own finished requests** are deleted a day after they finish. The
-      package page shows a request's outcome until then; after that the run
-      is the record. A run that pointed at one keeps its row, with the link
-      cleared.
+    * Open requests with no live Build, RemoteBuild or Ingest job and no open
+      `builder_leases` row are closed: ours (`backfill`, `catalog_seed`,
+      `update_check`) are deleted, a person's is set to `error`. Requests
+      younger than ten minutes are skipped, because `create_once/1` inserts the
+      request before its job.
+    * Our own finished requests are deleted a day after they finish; a run that
+      pointed at one keeps its row with the link cleared.
 
   A person's request is never deleted.
   """
@@ -41,12 +28,7 @@ defmodule Portal.Workers.RequestSync do
   @system_sources ~w(backfill catalog_seed update_check)
   @live_states ~w(available scheduled executing retryable)
   @job_workers ~w(Portal.Workers.Build Portal.Workers.RemoteBuild Portal.Workers.Ingest)
-  # A remote build's `RemoteBuild` job completes once it has written the
-  # lease, so from then until the builder completes the lease is the only
-  # live work. `done` does not count: the builder's `complete` commits the
-  # `done` transition and the `Ingest` insert together, so the live Ingest
-  # job covers the request from there, and a `done` lease whose Ingest died
-  # must not hold its request open for good.
+  # Not `done`: its `Ingest` is inserted in the same commit and covers the request.
   @open_lease_states ~w(queued leased uploading)
   @retain_finished_hours 24
   @grace_minutes 10
@@ -145,9 +127,6 @@ defmodule Portal.Workers.RequestSync do
     end
   end
 
-  # A sync that touched nothing has nothing to tell an open admin queue page;
-  # one that did announces it once per write, which `AdminEvents.throttle/3`
-  # collapses on the reading side when several land in the same tick.
   defp announce_if_changed(0), do: :ok
   defp announce_if_changed(_count), do: AdminEvents.broadcast(:queue)
 end

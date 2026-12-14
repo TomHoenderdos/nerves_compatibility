@@ -1,15 +1,12 @@
 defmodule PortalWeb.Plugs.ReportBody do
   @moduledoc """
-  The body parser of the miss report routes: a POST must be
-  `application/json`, with no charset or `utf-8` (415 otherwise, a missing
-  content type included), and at most 262,144 bytes, which `Plug.Parsers`
-  refuses with 413 while reading, before any JSON is decoded. Other methods
-  carry no body and pass.
+  Body parser of the miss report routes: a POST must be `application/json`
+  (no charset or `utf-8`; 415 otherwise) and at most 262,144 bytes (413 while
+  reading, before decoding). Other methods pass.
 
-  It runs after the routes' rate limits, which is why
-  `PortalWeb.Plugs.BodyParsers` leaves these routes unread in the endpoint.
-  A body something else already parsed would have skipped the cap, so it is
-  refused with 413 whatever the method, rather than trusted.
+  It runs after the routes' rate limits, so `PortalWeb.Plugs.BodyParsers`
+  leaves these routes unread. A body already parsed elsewhere skipped the cap
+  and is refused with 413.
   """
 
   @behaviour Plug

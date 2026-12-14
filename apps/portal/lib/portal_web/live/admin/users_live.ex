@@ -1,16 +1,10 @@
 defmodule PortalWeb.Admin.UsersLive do
   @moduledoc """
-  Admin Users tab: every account in a Cinder table, with grant/revoke admin
-  and password reset. Those three need a passkey confirmed within
-  `Portal.Accounts.Mfa.reauth_window_seconds/0`; the confirmation time comes
-  from the session the page was rendered with and is re-checked on every
-  click, so a page left open past the window stops working rather than
-  carrying the step-up forward.
-
-  Each click also re-runs the admin policy against a freshly loaded user, as
-  the controller actions this replaces did on every request: an admin demoted
-  or stripped of their passkey while the page is open is refused and
-  redirected on the next click, not when the socket happens to reconnect.
+  Admin Users tab: every account in a Cinder table, with grant/revoke admin and
+  password reset. Those need a passkey confirmed within
+  `Portal.Accounts.Mfa.reauth_window_seconds/0`, taken from the page's session
+  and re-checked on every click, so a page left open past the window stops
+  working. Each click also re-checks the admin (`PortalWeb.Admin.LiveAuth`).
   """
   use PortalWeb, :live_view
 
@@ -27,18 +21,12 @@ defmodule PortalWeb.Admin.UsersLive do
      assign(socket,
        page_title: "Admin",
        page_description: "Administration.",
-       # Read from the signed session, which keeps the types
-       # `PortalWeb.UserAuth` stored: atoms for the methods, integer seconds
-       # for the time. `Mfa.reauth_fresh?/3` compares against exactly those.
        user_id: session["user_id"],
        login_method: session["login_method"],
        session_started_at: session["session_started_at"],
        reauth_method: session["reauth_method"],
        reauth_at: session["reauth_at"],
        temporary_password: nil,
-       # Admins first, then by username, as the controller page listed them.
-       # Cinder takes the query's sort as the table's default and drops it
-       # once a header sort is chosen.
        users_query: Ash.Query.sort(Portal.Accounts.User, is_admin: :desc, username: :asc)
      )}
   end
@@ -67,9 +55,7 @@ defmodule PortalWeb.Admin.UsersLive do
     end)
   end
 
-  # The temporary password goes into this page's assigns and nowhere else:
-  # not the flash, whose cookie is signed but readable and survives into the
-  # next request, and not the log.
+  # Assigns only: the flash cookie is readable and outlives the request.
   def handle_event("reset_password", params, socket) do
     stepped_up(socket, fn socket, user ->
       case Portal.Admin.reset_password(string_param(params, "username"), user) do
@@ -87,13 +73,9 @@ defmodule PortalWeb.Admin.UsersLive do
     end)
   end
 
-  # Granting or revoking admin changes who can do everything on this page, so
-  # it needs the step-up the security settings use on top of the admin
-  # policy. Without it, a stolen admin session could quietly hand out admin.
+  # Step-up, so a stolen admin session cannot quietly hand out admin.
   defp stepped_up(socket, fun) do
     as_admin(socket, fn socket, user ->
-      # A temporary password is shown for the action that made it only, as
-      # it was when each action rendered its own response.
       socket = assign(socket, :temporary_password, nil)
 
       if Mfa.reauth_fresh?(user, socket.assigns.reauth_method, socket.assigns.reauth_at) do

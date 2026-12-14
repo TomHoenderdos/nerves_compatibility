@@ -138,7 +138,6 @@ defmodule NccWorker.BeamScan do
         other -> %{"errors" => ["beam scan failed for #{key}: #{inspect(other)}"]}
       end
 
-    # Footprint is now included in the scan result from BeamScanner
     scan_result
   rescue
     error -> %{"errors" => ["beam scan failed for #{key}: #{Exception.message(error)}"]}
@@ -223,7 +222,6 @@ defmodule NccWorker.BeamScan do
   defp normalize_protocol_impls(_), do: []
 
   defp normalize_footprint(footprint) when is_map(footprint) do
-    # Get the manifest and split it by ebin/priv based on path
     manifest = footprint[:manifest] || []
 
     {ebin_files, priv_files} =

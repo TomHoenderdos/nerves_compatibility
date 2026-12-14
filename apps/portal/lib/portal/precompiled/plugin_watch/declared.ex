@@ -1,44 +1,25 @@
 defmodule Portal.Precompiled.PluginWatch.Declared do
   @moduledoc """
   The Hex releases whose rebar3 config can make Mix's rebar3 run a plugin in
-  a build judged before S5, from a static scan of their Hex tarballs
-  (2026-11-21): every non-Mix release in the dependency closure of a passing
-  toolchain build, an earlier build or a host-native build on that day
-  (2,939 releases; none was built, nothing was evaluated).
-  `Portal.Precompiled.PluginWatch` reads it only for a build with no plugin
-  record (review S5 S1): what such a build's closure may have run.
+  a build that predates plugin records, from a static scan of their Hex
+  tarballs on 2026-11-21 (every non-Mix release in a closure of a passing
+  toolchain, earlier or host-native build that day). `Portal.Precompiled.PluginWatch`
+  reads it only for a build with no plugin record.
 
-  Every build since the S5 worker records its plugin releases, so a build
-  with no record was judged before S5, and that judge refused every plugin
-  but `rebar3_hex` (`hex_plugin?/1` on main, in the config from the tarball
-  and in the `mix.rebar.config` Mix wrote from a script's result). A passing
-  one ran at most `rebar3_hex` and its dependencies. So a release is listed,
-  with why:
+  The judge of those builds refused every plugin but `rebar3_hex`, so a
+  passing one ran at most `rebar3_hex` and its dependencies. A release is
+  listed, with why:
 
-    * `rebar3_hex`: `rebar3_hex` in its top-level `plugins`, or in the
-      `default` or `prod` profile's, the sections Mix's `rebar3 bare
-      compile` reads (`REBAR_PROFILE=prod`; `project_plugins` are dropped and
-      skipped, and other profiles never run). Every such entry the scan
-      found names `rebar3_hex` alone;
+    * `rebar3_hex`: in its top-level `plugins`, or the `default` or `prod`
+      profile's, the sections Mix's `rebar3 bare compile` reads;
     * `script`: a `rebar.config.script` that names `rebar3_hex`, whose
       result no scan can know;
-    * `unread`: a lock name and version the scan could not fetch from Hex
-      (a package whose Hex name is not its app's, or one gone from Hex): fail
-      closed.
+    * `unread`: a release the scan could not fetch from Hex: fail closed.
 
-  The scan also read every `overrides` entry, top level and in profiles: on
-  main a parent's `{overrides, [{override, X, [{plugins, [rebar3_hex]}]}]}`
-  passes and makes child X run rebar3_hex, so such a parent would be listed
-  for the closure that holds it. None of the 2,939 releases has one; the one
-  `overrides` entry that adds plugins names `pc` (review S5 final N2).
-
-  Not listed, since a passing build judged before S5 cannot have run what
-  they add: a script that adds only another plugin (yamerl's and director's
-  `coveralls`, lbm_kv's `rebar3_proper`) or only edits `project_plugins`
-  (locus, tls_certificate_check), an `overrides` entry that adds another
-  plugin (gen_smtp 0.11.0's `pc` for eiconv), and `project_plugins` or
-  another profile's `plugins`, which Mix never runs. A release published
-  after the scan is not listed, and needs not be: its builds record.
+  Not listed, since such a build cannot have run what they add: a script or
+  `overrides` entry that adds only another plugin, `project_plugins`, and
+  other profiles' `plugins`, which Mix never runs. A release published after
+  the scan needs no entry: its builds record their plugins.
   """
 
   @releases """

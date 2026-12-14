@@ -11,8 +11,7 @@ defmodule PortalWeb.Builder.EnrolmentController do
   alias Portal.Builders.{CA, RateLimit}
 
   @enrol_per_minute 10
-  # One fetch per agent boot; the limit only keeps an open route from
-  # being a free file server.
+  # Keeps an open route from being a free file server.
   @ca_per_minute 30
 
   def ca(conn, _params) do
@@ -60,8 +59,6 @@ defmodule PortalWeb.Builder.EnrolmentController do
     do: {401, reason}
 
   defp enrol_error(:invalid_csr), do: {422, "invalid_csr"}
-  # The token's name is checked when it is created, so this means a name the
-  # CA has since stopped accepting.
   defp enrol_error(:invalid_name), do: {422, "invalid_name"}
   defp enrol_error(:name_taken), do: {409, "name_taken"}
   defp enrol_error(:no_ca), do: {503, "no_ca"}
@@ -92,8 +89,6 @@ defmodule PortalWeb.Builder.EnrolmentController do
   def renew(conn, _params), do: error(conn, 400, "bad_request")
 
   def status(conn, params) do
-    # `host_unready`: the agent's docker lacks runsc or the nofile default
-    # (`NccAgent.HostCheck`); it claims nothing until that is fixed.
     egress =
       if params["egress"] in ["ok", "missing", "host_unready"],
         do: params["egress"],

@@ -1,33 +1,23 @@
 defmodule NccWorker.Tracer.MixBase do
   @moduledoc """
-  The modules every way a user compiles a dependency has loaded by the
-  earliest point package code runs, the evaluation of the first
-  dependency's `mix.exs`, per toolchain (otp-probe round 4, the ruling on
-  R2-6; measured at `mix.exs` and for every module, not only Mix's, since
-  round 5, R3-4 and R3-8): measured, not listed by hand, by
-  `priv/mix_base/measure.exs`, whose output (`priv/mix_base/<pair>.txt`)
-  is checked in and embedded here at compile time (the worker is an
-  escript, which carries no `priv`).
+  Per toolchain, the modules every way a user compiles a dependency has loaded by the
+  earliest point package code runs: the evaluation of the first dependency's `mix.exs`.
 
-  The paths measured: `mix compile` in a new project with one dependency,
-  `mix deps.compile`, and `Mix.install([dep])` in an `elixir -e` script,
-  each in two environments: as the measuring shell has it, and with
-  Erlang's own resolver (`ERL_INETRC` `{lookup, [file, dns]}`), since
-  `inet_gethost_native` is loaded on the builder image's default setup but
-  not on every user's machine (round 6, R5-3). The list is their
-  intersection. Livebook's runtime is not measured.
+  The lists are measured, not written by hand: `priv/mix_base/measure.exs` writes
+  `priv/mix_base/<pair>.txt`, which is checked in and embedded at compile time (the
+  worker is an escript and carries no `priv`). It measures `mix compile`,
+  `mix deps.compile` and `Mix.install([dep])`, each with the shell's resolver and with
+  Erlang's own (`ERL_INETRC` `{lookup, [file, dns]}`), because `inet_gethost_native`
+  is not loaded on every user's machine. The list is their intersection. Livebook's
+  runtime is not measured.
 
-  `Version`, `Version.Parser`, `Version.Requirement`, `Kernel.Utils`,
-  `List.Chars` and `List.Chars.BitString` are in the list because the Hex
-  archive loads them: Hex is started before any Hex dependency's `mix.exs`
-  is evaluated, so every compile of a Hex package has them loaded. A
-  project with no Hex archive would not, but it cannot compile a Hex
-  package at all.
+  `Version`, `Version.Parser`, `Version.Requirement`, `Kernel.Utils`, `List.Chars` and
+  `List.Chars.BitString` are in the list because the Hex archive loads them before any
+  Hex dependency's `mix.exs` is evaluated.
 
-  The tracer takes a module of this list as loaded for the user too, when
-  it was loaded before the tracer started (`NccWorker.Tracer`'s base list):
-  a probe of it is not traced. A toolchain with no list has none: only the
-  bare VM's modules are.
+  The tracer does not trace a probe of a listed module that was loaded before it
+  started (`NccWorker.Tracer`'s base list). A toolchain with no list has only the bare
+  VM's modules.
   """
 
   @dir Path.expand("../../../priv/mix_base", __DIR__)

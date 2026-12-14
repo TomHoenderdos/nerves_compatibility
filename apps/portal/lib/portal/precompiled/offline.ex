@@ -7,13 +7,12 @@ defmodule Portal.Precompiled.Offline do
   never on a portal host.
 
   `check_bundle/2` is the signer's check and never trusts the bundle on its
-  own: trust comes from the root the operator names. Under a legacy root
-  the batch must verify, unprefixed, under its `batch` role; under a tiered
-  root the bundle's `keys/signing.json` must verify under the root's
-  intermediate role (at least its `min_signing_keys_version`), and the batch
-  over `Envelope.prefix(:batch)` by a key that list makes usable. The batch
-  must carry no `manifests_v2` (a portal
-  before the single manifest format signed such a batch), and every
+  own: trust comes from the root the operator names. Under a legacy root the
+  batch must verify, unprefixed, under its `batch` role; under a tiered root
+  the bundle's `keys/signing.json` must verify under the root's intermediate
+  role (at least its `min_signing_keys_version`), and the batch over
+  `Envelope.prefix(:batch)` by a key that list makes usable. The batch must
+  carry no `manifests_v2`, and every
   manifest the bundle holds must hash to the batch's entry and be a document
   of the format the portal writes (`Portal.Precompiled.Manifests.format/0`,
   2 until client 1.0 is published); only those manifests are signed. The bundle's
@@ -221,10 +220,8 @@ defmodule Portal.Precompiled.Offline do
 
   defp current_batch(batch), do: {:ok, batch}
 
-  # Keeps the entries whose manifest the bundle holds (`manifests/<pkg>.json`)
-  # and whose bytes hash to the entry. A bundle need not hold every manifest
-  # the batch names, only those its install needs; a held one that does not
-  # match refuses the bundle.
+  # A bundle need not hold every manifest the batch names, only those its
+  # install needs; a held one that does not match refuses the bundle.
   defp scope(dir, batch) do
     case held(dir, entries(batch)) do
       {:ok, kept} when kept == %{} -> {:error, "the bundle holds none of the batch's manifests"}

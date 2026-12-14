@@ -1,20 +1,16 @@
 defmodule PortalWeb.BuilderEndpoint.Starter do
   @moduledoc """
-  Starts `PortalWeb.BuilderEndpoint` (or any child spec) and, when its port is
-  taken, keeps retrying instead of failing the boot.
+  Starts `PortalWeb.BuilderEndpoint` (or any child spec) and keeps retrying
+  while its port is taken, instead of failing the boot.
 
-  On the web host two releases overlap during a blue/green deploy
-  (`ops/blue-green.sh`). The new one must serve the public site while the old
-  one still holds the builder port, and must take the port over the moment the
-  old one stops. The port is never shared: `Portal.Builders.Upload`
-  serialises a lease's upload batches with a lock local to one node, which two
-  listeners would split.
+  During a blue/green deploy the new release must serve the public site while
+  the old one still holds the builder port, and take the port over once it
+  stops. The port is never shared: `Portal.Builders.Upload` serialises a
+  lease's uploads with a node-local lock.
 
   Any start error other than a nested `:eaddrinuse` stops this process, so a
-  broken endpoint still fails the boot as it did before. While waiting it
-  warns once, then once per `warn_every_ms`: a port that never frees up is a
-  condition an operator has to see. `status/1` shows the state on the admin
-  Builders tab and in `/health`.
+  broken endpoint still fails the boot. While waiting it warns periodically.
+  `status/1` feeds the admin Builders tab and `/health`.
   """
   use GenServer
   require Logger
@@ -83,8 +79,6 @@ defmodule PortalWeb.BuilderEndpoint.Starter do
     end
   end
 
-  # The endpoint's supervisor died after it was up: crash with it, so the
-  # application supervisor restarts this process as it restarted the endpoint.
   def handle_info({:EXIT, sup, reason}, %{sup: sup} = state), do: {:stop, reason, state}
   # A failed `Supervisor.start_link/2` also sends its exit here; ignore it.
   def handle_info({:EXIT, _pid, _reason}, state), do: {:noreply, state}

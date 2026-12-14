@@ -3,11 +3,8 @@ defmodule Portal.Catalog.Artifact do
   Registry of content-addressed build artifacts (precompiled BEAM, NIFs, priv
   files). Blob lives on disk at `disk_path`; the database stores metadata only.
 
-  One row per distinct sha256, and nothing more: a blob is shared by every
-  system result that produced those exact bytes, so ownership does not belong
-  here. `Portal.Catalog.ArtifactMembership` records which system results
-  reference it, and explains what went wrong while this table tried to carry
-  both.
+  One row per distinct sha256: a blob is shared by every build that produced
+  those bytes, so ownership lives in `Portal.Catalog.ArtifactMembership`.
   """
 
   use Ash.Resource,

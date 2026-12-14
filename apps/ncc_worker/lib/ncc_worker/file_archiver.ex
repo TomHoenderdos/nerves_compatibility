@@ -1,10 +1,12 @@
 defmodule NccWorker.FileArchiver do
   @moduledoc """
-  Archives files from package manifests by their SHA256 hash.
+  Archives the files every manifest in a result lists, named by SHA256, so
+  identical files are stored once.
 
-  Files are saved to an archive directory using their SHA256 hash as the filename.
-  This naturally deduplicates files - if multiple packages have the same file,
-  it will only be stored once.
+  Files are read from build output, never from a release (release BEAMs are
+  stripped). A variant or sibling file that no longer hashes to its entry is
+  not archived, and the portal then leaves that build out; the portal's own
+  digest check of every stored blob is the real guarantee.
   """
 
   alias NccWorker.{FirmwareDeterministic, OptionalDepsTargets}
@@ -35,12 +37,9 @@ defmodule NccWorker.FileArchiver do
 
     stats = %{files_archived: 0, files_skipped: 0, bytes_archived: 0}
     project_dir = Path.join(work_dir, "proj")
-    # Mix names a package's build dirs after its application: the package's
-    # `app` when a toolchain run declared it by one of another name
-    # (hpack_erl as hpack), else its Hex name.
+    # Build dirs use the app name, which may differ from the Hex name.
     package_name = get_in(result, [:package, :app]) || get_in(result, [:package, :name])
 
-    # Collect all manifests from all systems
     manifests =
       result.systems
       |> Enum.flat_map(fn
@@ -55,7 +54,6 @@ defmodule NccWorker.FileArchiver do
       |> Kernel.++(collect_foreign(result, project_dir))
       |> Kernel.++(collect_host_native(result, project_dir, package_name))
 
-    # Archive each file
     final_stats =
       manifests
       |> Enum.reduce(stats, fn {source_path, entry}, acc ->
@@ -87,8 +85,6 @@ defmodule NccWorker.FileArchiver do
   defp collect_manifests_from_system(_system_result, _project_dir, "host", _package), do: []
 
   defp collect_manifests_from_system(system_result, project_dir, system_name, package_name) do
-    # The system_name is like "nerves_system_rpi4" but the build directory is "rpi4"
-    # We need to find the actual build directory
     build_path = find_build_path(project_dir, system_name)
 
     if is_nil(build_path) do
@@ -99,11 +95,7 @@ defmodule NccWorker.FileArchiver do
 
       index = build_rel_index(build_path)
 
-      # The package's own files come from the target's compile output, which
-      # is what its beam_scan described (`NccWorker.BeamScan.analyze/2`): the
-      # release copy of a BEAM is stripped, so its bytes would not match the
-      # manifest's SHA256. The release index is the fallback for a package
-      # whose build output is not under its own name.
+      # The release index is the fallback for output not under the package name.
       package_files =
         collect_manifest_entries(
           system_result[:beam_scan],
@@ -111,7 +103,6 @@ defmodule NccWorker.FileArchiver do
           "package"
         )
 
-      # Get all dependency scans
       dependency_files =
         dependency_files(system_result, index)
 
@@ -125,16 +116,8 @@ defmodule NccWorker.FileArchiver do
     end
   end
 
-  # The other builds a target publishes beside its own
-  # (`NccWorker.OptionalDepsTargets`, `NccWorker.WorldTargets`): each from
-  # its own `.<package>.<variant>` directory under
-  # `_build/<target>/lib`, and never from the release, whose BEAMs are
-  # stripped, nor from the package's own directory, which holds the other
-  # build. A file not in that directory, or whose bytes no longer hash to what
-  # the variant records, is not archived, and the portal then leaves the
-  # variant out. The file is hashed before it is copied, not while, so this
-  # only catches a change made before archiving; the guarantee is the
-  # portal's digest check of every blob it stores (`Portal.ArtifactStore`).
+  # Variant builds (`NccWorker.OptionalDepsTargets`, `NccWorker.WorldTargets`),
+  # each from its own `.<package>.<variant>` dir.
   defp variant_files(_system_result, _build_path, nil), do: []
 
   defp variant_files(system_result, build_path, package_name) do
@@ -144,8 +127,7 @@ defmodule NccWorker.FileArchiver do
     |> Enum.flat_map(&variant_entries(&1, build_path, package_name))
   end
 
-  # Only the variants this image publishes name a dir; any other value
-  # names none, so no path is ever built from what a result says.
+  # No path is ever built from a variant name the image does not publish.
   @variants ["without" | Compatibility.Worlds.firmware_variants()]
 
   defp variant_entries(variant, build_path, package_name) do
@@ -166,11 +148,6 @@ defmodule NccWorker.FileArchiver do
     end
   end
 
-  # A target's deterministic sibling (`NccWorker.FirmwareDeterministic`): its
-  # own `.<package>.deterministic` dir under `_build/<target>/lib`, listed in
-  # `deterministic_build.file_manifest` when it passed. As for a variant, a
-  # file whose bytes no longer hash to its entry is not archived, and the
-  # portal then leaves the sibling out.
   defp sibling_files(_system_result, _build_path, nil), do: []
 
   defp sibling_files(system_result, build_path, package_name) do
@@ -187,10 +164,7 @@ defmodule NccWorker.FileArchiver do
     end
   end
 
-  # A pure Elixir package builds no firmware, so its files come from the host
-  # compile instead: the same BEAMs for every target, which is what made the
-  # package pure in the first place. Only the package's own application, keyed
-  # by its path inside that application, like a release manifest entry.
+  # A pure Elixir package builds no firmware: its files come from the host compile.
   defp collect_pure_elixir_manifest(_system_result, _project_dir, nil), do: []
 
   defp collect_pure_elixir_manifest(system_result, project_dir, package_name) do
@@ -204,9 +178,7 @@ defmodule NccWorker.FileArchiver do
     collect_manifest_entries(system_result[:beam_scan], index, "package")
   end
 
-  # A toolchain run has no systems: its files are the package's host build,
-  # listed in `toolchain_build.file_manifest` when the build passed. Only read
-  # for a "toolchain" scope, so a stray key on another run archives nothing.
+  # Only for a "toolchain" scope, so a stray key on another run archives nothing.
   defp collect_toolchain_manifest(%{scope: "toolchain"} = result, project_dir, package_name)
        when is_binary(package_name) do
     build = Map.get(result, :toolchain_build) || %{}
@@ -229,11 +201,6 @@ defmodule NccWorker.FileArchiver do
 
   defp collect_toolchain_manifest(_result, _project_dir, _package_name), do: []
 
-  # A toolchain run's deterministic sibling (`NccWorker.Deterministic`): its
-  # own build of the package under `_build/deterministic`, listed in
-  # `deterministic_build.file_manifest` when it passed. As for a firmware
-  # variant, a file whose bytes no longer hash to its entry is not archived,
-  # and the portal then leaves the sibling out.
   defp collect_deterministic(%{scope: "toolchain"} = result, project_dir, package_name)
        when is_binary(package_name) do
     case get_in(result, [:deterministic_build, :file_manifest]) do
@@ -255,10 +222,7 @@ defmodule NccWorker.FileArchiver do
 
   defp collect_deterministic(_result, _project_dir, _package_name), do: []
 
-  # A build whose manifest lists files of which none is in the dir it was
-  # read from, as listed: the portal refuses such a pass as
-  # `artifacts_unstaged`, so the run says so where it can be seen. A warning
-  # only: the run's exit code stays what it was.
+  # The portal refuses such a pass as `artifacts_unstaged`; warn where it shows.
   defp none_found([], manifest, what, app_dir) do
     case length(split_manifest(manifest)) do
       0 ->
@@ -275,9 +239,7 @@ defmodule NccWorker.FileArchiver do
 
   defp none_found(found, _manifest, _what, _app_dir), do: found
 
-  # Foreign priv files (spec 3.6): each entry a toolchain build (or its
-  # deterministic sibling) wrote into kino's build priv, only at an archive
-  # path and only while the file still hashes to its entry.
+  # Foreign priv files: only at an archive path and matching their hash.
   defp collect_foreign(%{scope: "toolchain"} = result, project_dir) do
     foreign_sources(
       get_in(result, [:toolchain_build, :foreign_priv]),
@@ -301,11 +263,8 @@ defmodule NccWorker.FileArchiver do
 
   defp foreign_sources(_entries, _build_path), do: []
 
-  # A host-native run's files: the package's host build, listed in
-  # `host_native_build.file_manifest` when the build passed, and the
-  # downloaded archives its native files were verified against
-  # (`NccWorker.HostNative`), each `{path, %{"sha256", "size"}}`, so the
-  # portal can verify them again. Only read for a "host_native" scope.
+  # Also archives the downloads the native files were verified against, so the
+  # portal can verify them again.
   defp collect_host_native(%{scope: "host_native"} = result, project_dir, package_name)
        when is_binary(package_name) do
     files =
@@ -371,11 +330,8 @@ defmodule NccWorker.FileArchiver do
   defp collect_manifest_entries(scan, index, _source) do
     entries = manifest_entries(scan)
 
-    # Map each manifest entry to {source_path, entry}
     entries
     |> Enum.map(fn entry ->
-      # The manifest entry has a relative path like "ebin/myapp.beam" or "priv/static/file.js"
-      # We need to locate this in the build directory structure
       relative_path = entry["path"] || entry[:path]
       source_path = Map.get(index, relative_path)
 
@@ -388,21 +344,10 @@ defmodule NccWorker.FileArchiver do
     |> Enum.reject(fn {source, _entry} -> is_nil(source) end)
   end
 
-  # Walk the release tree once and index every file by all of its trailing
-  # segment suffixes, so a manifest entry like "ebin/jason.beam" becomes a map
-  # lookup.
-  #
-  # This used to be one `Path.wildcard/1` call per manifest entry, with a `**`
-  # pattern that walks the whole release tree. A single system carries on the
-  # order of a thousand entries, so the archive step re-walked the same tree a
-  # thousand times: measured at roughly 0.24s per file, several minutes per
-  # target on top of a firmware build that itself takes about five.
-  #
-  # Ties keep the lexicographically smallest path, matching what the wildcard
-  # returned: it sorts its results and the caller took the head.
+  # One walk, indexed by every trailing path suffix: a wildcard per entry
+  # re-walked the tree a thousand times. Ties keep the smallest path.
   @spec build_rel_index(String.t()) :: %{String.t() => String.t()}
   defp build_rel_index(build_path) do
-    # Firmware builds land under "rel"; other builds under "dev/rel".
     [Path.join(build_path, "rel"), Path.join([build_path, "dev", "rel"])]
     |> Enum.filter(&File.dir?/1)
     |> Enum.reduce(%{}, fn rel_dir, acc ->
@@ -444,7 +389,6 @@ defmodule NccWorker.FileArchiver do
     else
       dest_path = Path.join(archive_dir, sha256)
 
-      # Skip if file already exists
       if File.exists?(dest_path) do
         {:ok, :skipped}
       else
@@ -518,17 +462,13 @@ defmodule NccWorker.FileArchiver do
     end
   end
 
-  # Called with release files indexed by build_rel_index/1 and locally computed SHA256 names.
-  # These operations run inside the worker; host ingestion validates blob names separately.
+  # Source from the worker's own index, dest a locally computed SHA256 name.
   # sobelow_skip ["Traversal.FileModule"]
   defp copy_archive_file(source_path, dest_path) do
-    # Copy the file to the archive
     case File.cp(source_path, dest_path) do
       :ok ->
-        # Normalize non-executable permissions on all files
         File.chmod!(dest_path, 0o644)
 
-        # Return the size
         %{size: size} = File.stat!(dest_path)
         {:ok, :archived, size}
 

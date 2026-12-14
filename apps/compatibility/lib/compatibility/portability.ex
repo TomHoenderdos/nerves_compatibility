@@ -33,19 +33,10 @@ defmodule Compatibility.Portability do
     "compile-time probe of whether a module is loaded: "
   ]
 
-  # R1 (the package's own compile observed the host; R4's `mix.exs` slice
-  # judges R1 events) and R2 (a baked build path): the refusals that
-  # withdraw an earlier publication. The Elixir-patch rule is R1 too (the
-  # package's own compile read the Elixir version in a way that differs
-  # between patches), and so is a write into the package's own `priv` that
-  # a second build did not reproduce. R3 taint, a call into a natively built
-  # dependency and the rebar3 rules do not: they speak of a dependency or of
-  # the trace's own coverage, not of the package's own compile. A native
-  # library load (`NccWorker.Portability.MappedLibs`) is a refusal but, until
-  # that is decided on its own, withdraws nothing either. R1 also covers a
-  # read of kino's asset archives, whose tar times are the builder's clock,
-  # and a probe of an OTP application off the code path, whose answer is
-  # the builder's pruned path's.
+  # Only refusals about the package's own compile (it observed the host or
+  # baked a build path) withdraw. Refusals about a dependency or the trace's
+  # coverage do not, and a native library load withdraws nothing until it
+  # is decided on its own.
   @withdrawing_prefixes [
     "compile-time host read: ",
     "compile-time host read in mix.exs: ",
@@ -60,26 +51,17 @@ defmodule Compatibility.Portability do
     "compile-time probe of whether a module is loaded: "
   ]
 
-  # The oldest judge revision (`NccWorker.Portability.judge_revision/1`)
-  # whose refusals withdraw: 3, the first that records compile-time env
-  # reads as inputs instead of refusing them. A row an older judge refused
-  # may be one the current judge publishes, so it waits for its rebuild.
+  # Revision 3 first records env reads as inputs instead of refusing them; an
+  # older refusal may now publish, so it waits for its rebuild.
   @withdrawal_judge_revision 3
 
-  # Judge revisions that reopen only the skipped rows they concern, not the
-  # whole skipped backlog (`Portal.Catalog`'s `@judge_reopen`): each is the
-  # four revisions one base gives with the two judge flags
-  # (`NccWorker.Portability.judge_revision/1`), first and last, and the
-  # name of the portal's predicate for the rows it reopens. 43 to 46 raised
-  # the newest reviewed release of the reviewed probe sites (LiveView
-  # 1.2.16, plug 1.20.5): only the rows those sites refused change.
+  # Revision ranges that reopen only the skipped rows a named portal predicate
+  # selects, not the whole backlog (`Portal.Catalog`'s `@judge_reopen`).
   @scoped_judge_revisions [{43, 46, :reviewed_site_releases_2026_12}]
 
   @could_not_judge "portability could not be judged"
 
-  # The texts of a compile-time probe the judge could not judge
-  # (`NccWorker.Portability.Probes`): the worker prefixes each with the
-  # window it was in, `"<app>: "` or `"outside: "` (S8 review R5).
+  # The worker prefixes each with its window, `"<app>: "` or `"outside: "`.
   @probe_texts [
     "compile-time probe",
     "compile-time call into a module the trace loaded",
@@ -89,11 +71,8 @@ defmodule Compatibility.Portability do
   @owned_probe ~r/\A[a-z][a-z0-9_]*: (?=(?:#{Enum.map_join(@probe_texts, "|", &Regex.escape/1)}))/
   @transient ~r/\A \(transient \d+ times\)\z/
 
-  # A trace that broke shows that first and every other problem because of
-  # it ("no end line", "no stats line", a window never closed, a dependency
-  # with no digest): the break is the cause. Matched anywhere in a problem,
-  # so a child VM's ("child trace of x: trace collector died: killed")
-  # counts too.
+  # A broken trace causes every other problem, so it is the reason. Matched
+  # anywhere, so a child VM's break counts too.
   @trace_breaks [
     "trace collector died",
     "trace watcher died",
@@ -102,7 +81,6 @@ defmodule Compatibility.Portability do
     "trace overflowed"
   ]
 
-  # The traced compile or the judge itself failed.
   @run_failures [
     "tracer: ",
     "traced compile exited ",
@@ -113,9 +91,7 @@ defmodule Compatibility.Portability do
     "processes left running "
   ]
 
-  # Exception, tracer and crash messages can quote a value the compile
-  # handled: only an atom or a tuple's tag is kept, or the words before the
-  # first value. A child VM's problem is its own, after its wrapper.
+  # These messages can quote a value the compile handled; only its tag is kept.
   @value_after [
     "judge failed: ",
     "tracer: ",
@@ -126,21 +102,13 @@ defmodule Compatibility.Portability do
   ]
   @child ~r/\A(child trace of [^:\s]+: )(.*)\z/su
 
-  # An absolute path, or one under `~`, from its first `/` (or `~/`) to the
-  # first quote, bracket, comma or semicolon, a colon before a digit or a
-  # space (a line number, a message), or the end: spaces included, so a
-  # directory with spaces in its name goes whole.
+  # Spaces included, so a directory with spaces in its name goes whole.
   @path ~r/(?<![\w.~-])~?\/(?:[^"'()\[\]{}<>,;:]|:(?![\d\s]|\z))*/u
-  # The same, up to the first white space as well: a compiler error goes on
-  # after the path it names ("git_hooks: /work/proj/deps/git_hooks is not
-  # inside a git working tree.").
+  # Stops at white space: a compiler error goes on after the path it names.
   @word_path ~r/(?<![\w.~-])~?\/(?:[^\s"'()\[\]{}<>,;:]|:(?![\d\s]|\z))*/u
-  # Line and paragraph separators, controls and format characters (bidi
-  # overrides included).
   @breaks ~r/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/u
 
-  # Bytes, not characters: one character can carry thousands of combining
-  # marks.
+  # Bytes, not characters: one character can carry thousands of combining marks.
   @max_cause 200
   @manager_mismatch "manager mismatch: "
   @tree_differs "dependency tree differs from its tarball: "
