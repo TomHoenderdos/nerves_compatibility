@@ -29,8 +29,10 @@ defmodule Portal.ArtifactStore.Gc do
   something names them or their mtime is fresh) and `ArtifactStore` staging
   leftovers (`.<sha>-<hex>`) older than `min_age_days`.
 
-  The store can hold millions of files, so it is listed by `find` through a
-  port, line by line, and checked against the database in batches. A run
+  The store can hold millions of files, so `find` writes their names to a
+  file on the store's own disk, which is read back line by line and checked
+  against the database in batches. A port would send every name to this
+  process at once, faster than they are checked. A run
   stops once its time budget is spent; the next night continues.
   """
 
@@ -49,6 +51,7 @@ defmodule Portal.ArtifactStore.Gc do
   @sha ~r/\A[0-9a-f]{64}\z/
   @leftover ~r/\A\.gc-([0-9a-f]{64})-[0-9a-f]+\z/
   @staging ~r/\A\.[0-9a-f]{64}-[0-9a-f]{32}\z/
+  @list ~r/\A\.gc-list-[0-9a-f]+\z/
 
   @referenced """
   SELECT s FROM unnest($1::text[]) AS t(s)
@@ -124,12 +127,8 @@ defmodule Portal.ArtifactStore.Gc do
 
     summary =
       case listing(state) do
-        {:ok, stream} ->
-          stream
-          |> Stream.map(&classify/1)
-          |> Stream.reject(&(&1 == :ignore))
-          |> Stream.chunk_every(Keyword.get(opts, :batch_size, @default_batch_size))
-          |> Enum.reduce_while(summary, &batch(&1, &2, state))
+        {:ok, list} ->
+          walk(list, summary, state, Keyword.get(opts, :batch_size, @default_batch_size))
 
         {:error, reason} ->
           Logger.warning("artifact gc: cannot list #{state.root}: #{inspect(reason)}")
@@ -138,6 +137,20 @@ defmodule Portal.ArtifactStore.Gc do
 
     Logger.info("artifact gc: " <> summary_line(summary))
     summary
+  end
+
+  # The list is the one `listing/1` wrote into the store.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp walk(list, summary, state, batch_size) do
+    list
+    |> File.stream!()
+    |> Stream.map(&(&1 |> String.trim_trailing("\n") |> Path.basename()))
+    |> Stream.map(&classify/1)
+    |> Stream.reject(&(&1 == :ignore))
+    |> Stream.chunk_every(batch_size)
+    |> Enum.reduce_while(summary, &batch(&1, &2, state))
+  after
+    File.rm(list)
   end
 
   @doc "The one log line of a run's summary."
@@ -323,82 +336,31 @@ defmodule Portal.ArtifactStore.Gc do
       Regex.match?(@sha, name) -> {:blob, name}
       match = Regex.run(@leftover, name) -> {:leftover, Enum.at(match, 1), name}
       Regex.match?(@staging, name) -> {:staging, name}
+      Regex.match?(@list, name) -> {:staging, name}
       true -> :ignore
     end
   end
 
-  # Regular files only, never following a link: every dotfile (leftovers are
-  # few) and the blobs older than the cutoff. One name per line, streamed.
+  # Every dotfile and the blobs older than the cutoff, into a file this run
+  # removes (a crashed run's goes as a staging leftover). The list path is the
+  # store joined with a random suffix.
+  # sobelow_skip ["Traversal.FileModule"]
   defp listing(state) do
     with true <- File.dir?(state.root) || {:error, :not_a_directory},
          find when is_binary(find) <- System.find_executable("find") || {:error, :no_find} do
-      args = [
-        state.root,
-        "-mindepth",
-        "1",
-        "-maxdepth",
-        "1",
-        "-type",
-        "f",
-        "(",
-        "-name",
-        ".*",
-        "-o",
-        "-mmin",
-        "+#{state.min_age_minutes}",
-        ")"
-      ]
+      list = Path.join(state.root, ".gc-list-#{suffix()}")
 
-      {:ok, Stream.resource(fn -> open(find, args) end, &next_line/1, &close/1)}
-    end
-  end
+      args =
+        ~w[. -mindepth 1 -maxdepth 1 -type f ( -name .* -o -mmin +#{state.min_age_minutes} )]
 
-  defp open(find, args) do
-    port =
-      Port.open({:spawn_executable, find}, [
-        :binary,
-        :exit_status,
-        :use_stdio,
-        :stderr_to_stdout,
-        :hide,
-        {:line, 4096},
-        args: args
-      ])
+      case System.cmd(find, args, cd: state.root, into: File.stream!(list)) do
+        {_, 0} ->
+          {:ok, list}
 
-    {port, ""}
-  end
-
-  defp next_line({port, acc}) when is_port(port) do
-    receive do
-      {^port, {:data, {:eol, line}}} ->
-        {[Path.basename(acc <> line)], {port, ""}}
-
-      {^port, {:data, {:noeol, part}}} ->
-        {[], {port, acc <> part}}
-
-      {^port, {:exit_status, 0}} ->
-        {:halt, {:done, acc}}
-
-      {^port, {:exit_status, status}} ->
-        Logger.warning("artifact gc: find exited with status #{status}")
-        {:halt, {:done, acc}}
-    end
-  end
-
-  defp next_line({:done, _acc} = state), do: {:halt, state}
-
-  defp close({:done, _acc}), do: :ok
-
-  defp close({port, _acc}) do
-    if Port.info(port) != nil, do: Port.close(port)
-    flush(port)
-  end
-
-  defp flush(port) do
-    receive do
-      {^port, _message} -> flush(port)
-    after
-      0 -> :ok
+        {_, status} ->
+          Logger.warning("artifact gc: find exited with status #{status}")
+          {:ok, list}
+      end
     end
   end
 end

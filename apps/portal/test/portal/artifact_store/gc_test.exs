@@ -73,6 +73,37 @@ defmodule Portal.ArtifactStore.GcTest do
     assert File.ls!(root) == []
   end
 
+  # The listing once came through a port, which sent every name to the job
+  # process at once: millions of messages on a large store.
+  test "the listing never floods the job's mailbox", %{root: root} do
+    for i <- 1..2_000 do
+      sha = :crypto.hash(:sha256, "flood #{i}") |> Base.encode16(case: :lower)
+      path = Path.join(root, sha)
+      File.write!(path, "x")
+      File.touch!(path, old())
+    end
+
+    probe = fn _sha ->
+      {:message_queue_len, n} = Process.info(self(), :message_queue_len)
+      Process.put(:gc_max_queue, max(n, Process.get(:gc_max_queue, 0)))
+    end
+
+    assert %{scanned: 2_000, removed: 2_000} = run(root, batch_size: 10, before_rename: probe)
+    assert Process.get(:gc_max_queue) < 50
+    assert File.ls!(root) == []
+  end
+
+  test "a crashed run's old name list goes, a young one stays", %{root: root} do
+    stale = Path.join(root, ".gc-list-0123abcd")
+    fresh = Path.join(root, ".gc-list-4567ef01")
+    File.write!(stale, "names")
+    File.touch!(stale, old())
+    File.write!(fresh, "names")
+
+    assert %{leftovers_removed: 1} = run(root)
+    assert File.ls!(root) == [".gc-list-4567ef01"]
+  end
+
   test "a blob used within the minimum age stays", %{root: root} do
     sha = blob(root, "young", young())
 
