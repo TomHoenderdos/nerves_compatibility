@@ -10,7 +10,7 @@
 # and linux/arm64 sha256:964e8f59abe64a837f66881aa7b1375cb2d0e05a42036c1939b81beee134565e.
 # To bump: `docker buildx imagetools inspect ghcr.io/nerves-project/nerves_system_br:<tag>`
 # and copy its top-level Digest.
-FROM ghcr.io/nerves-project/nerves_system_br:1.35.5@sha256:5584d539ab3f16bcbdb57d2d840c67ddd9a2404086de8f38d5a8505664eaed65
+FROM ghcr.io/nerves-project/nerves_system_br:1.36.1@sha256:88003e1332997ff9868d10673737273c01c301531c369c45c14fe905ac825724
 
 # Install Elixir from GitHub releases
 RUN wget https://repo.hex.pm/builds/elixir/v1.20.3-otp-29.zip && \
