@@ -227,6 +227,12 @@ if portal_available? do
     config :portal, Portal.Precompiled.Batches, lanes: lanes
   end
 
+  # The share of the service's cgroup memory.high below which the batch starts
+  # another lane (default 0.7; see Portal.Precompiled.Batches).
+  if fraction = System.get_env("NCC_PRECOMPILED_BATCH_MEMORY_FRACTION") do
+    config :portal, Portal.Precompiled.Batches, memory_high_fraction: fraction
+  end
+
   # CDN/mirror origins signed into each batch as `content`; see
   # docs/PRECOMPILED_CDN.md. Parsed and validated by Portal.Precompiled.Content.
   config :portal, :precompiled_content_origins, System.get_env("NCC_PRECOMPILED_CONTENT_ORIGINS")

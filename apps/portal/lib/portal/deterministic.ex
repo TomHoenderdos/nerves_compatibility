@@ -52,6 +52,26 @@ defmodule Portal.Deterministic do
 
   alias Portal.Repo
 
+  # What `Portal.Catalog`'s manifest render reads of a served sibling: never
+  # `compile_observations`, which can be tens of MB for one package.
+  @served_fields [
+    :id,
+    :package_id,
+    :version,
+    :run_id,
+    :status,
+    :toolchain_build_id,
+    :pinned_build_id,
+    :system_result_id,
+    :erl_compiler_options,
+    :file_manifest,
+    :foreign_priv,
+    :foreign_priv_rule,
+    :foreign_priv_run_id,
+    :finished_at,
+    :revoked_at
+  ]
+
   @doc "Whether siblings are asked for and published."
   @spec enabled?() :: boolean()
   def enabled?, do: Portal.Settings.get().deterministic_builds_enabled == true
@@ -70,6 +90,7 @@ defmodule Portal.Deterministic do
 
       DeterministicBuild
       |> Ash.Query.filter(toolchain_build_id in ^ids and status == :pass and is_nil(revoked_at))
+      |> Ash.Query.select(@served_fields)
       |> Ash.read!(domain: Portal.Catalog)
       |> Enum.filter(&MapSet.member?(runs, {&1.toolchain_build_id, &1.run_id}))
     else
@@ -90,6 +111,7 @@ defmodule Portal.Deterministic do
 
       DeterministicBuild
       |> Ash.Query.filter(pinned_build_id in ^ids and status == :pass and is_nil(revoked_at))
+      |> Ash.Query.select(@served_fields)
       |> Ash.read!(domain: Portal.Catalog)
       |> Enum.filter(&MapSet.member?(runs, {&1.pinned_build_id, &1.run_id}))
     else
@@ -115,6 +137,7 @@ defmodule Portal.Deterministic do
 
       DeterministicBuild
       |> Ash.Query.filter(system_result_id in ^ids and status == :pass and is_nil(revoked_at))
+      |> Ash.Query.select(@served_fields)
       |> Ash.read!(domain: Portal.Catalog)
       |> Enum.filter(&MapSet.member?(runs, {&1.system_result_id, &1.run_id}))
     else

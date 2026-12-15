@@ -15,6 +15,7 @@ defmodule Portal.FirmwareDeterministicTest do
   alias Portal.{ArtifactStore, Catalog, ManifestView, Repo}
   alias Portal.Catalog.{ArtifactMembership, DeterministicBuild, Ingestion, SystemResult}
   alias Portal.Precompiled.{DeterministicRevocation, FirmwareRefusal, Withheld}
+  alias Portal.Test.QueryLog
 
   @a String.duplicate("a", 64)
   @b String.duplicate("b", 64)
@@ -326,6 +327,25 @@ defmodule Portal.FirmwareDeterministicTest do
       assert siblings(version) == []
       refute Catalog.published_sha256?(sha(ctx.det))
       assert Catalog.published_sha256?(sha(ctx.normal))
+    end
+
+    test "the manifest load reads no sibling compile_observations", ctx do
+      on!()
+      expected = Catalog.precompiled_manifest(ctx.name)
+      assert [rpi4] = results(ctx.run.id, "nerves_system_rpi4")
+      row = sibling_of(rpi4)
+
+      {manifest, queries} = QueryLog.capture(fn -> Catalog.precompiled_manifest(ctx.name) end)
+
+      assert manifest == expected
+      assert [_ | _] = selects = QueryLog.selects(queries, "catalog_deterministic_builds")
+      for sql <- selects, do: refute(sql =~ ~s("compile_observations"), sql)
+
+      assert [served] = Portal.Deterministic.served_results([rpi4])
+      assert %Ash.NotLoaded{} = served.compile_observations
+      assert served.id == row.id and served.system_result_id == rpi4.id
+      assert served.file_manifest == row.file_manifest
+      assert served.erl_compiler_options == row.erl_compiler_options
     end
 
     # Review focus 4 and 5: the sibling is its own build's entry, at that

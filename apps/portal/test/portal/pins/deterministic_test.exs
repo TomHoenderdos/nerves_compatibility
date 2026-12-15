@@ -372,6 +372,26 @@ defmodule Portal.Pins.DeterministicTest do
       assert reasons(report)["jason"] == "judged"
     end
 
+    test "the manifest load reads no pinned sibling compile_observations" do
+      row = pinned!(set("jason"), sibling: :pass)
+
+      {listed, queries} =
+        Portal.Test.QueryLog.capture(fn -> deterministic_listed("jason", "1.4.4", :closure) end)
+
+      assert [_] = listed
+
+      assert [_ | _] =
+               selects = Portal.Test.QueryLog.selects(queries, "catalog_deterministic_builds")
+
+      for sql <- selects, do: refute(sql =~ ~s("compile_observations"), sql)
+
+      assert [served] = Portal.Deterministic.served_pinned([row])
+      assert %Ash.NotLoaded{} = served.compile_observations
+      assert served.pinned_build_id == row.id and served.run_id == row.run_id
+      assert served.erl_compiler_options == ["deterministic"]
+      assert %{"ebin" => [_]} = served.file_manifest
+    end
+
     test "a closure served by a toolchain build is queued once, then judged by its pinned row" do
       jason = set("jason")
       served!(jason)

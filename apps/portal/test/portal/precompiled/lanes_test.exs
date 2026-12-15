@@ -148,6 +148,69 @@ defmodule Portal.Precompiled.LanesTest do
              catch_exit(Lanes.map([], [:a], fun, 2, 10))
   end
 
+  describe ":admit" do
+    test "with no room, items run one at a time and every one finishes" do
+      g = gauge()
+      asked = :atomics.new(1, [])
+
+      admit = fn ->
+        :atomics.add(asked, 1, 1)
+        false
+      end
+
+      heavy = heavy(1..3, 5)
+      light = light(4..12)
+
+      result = Lanes.map(heavy, light, tracked(g, 5), 4, 10, admit: admit)
+
+      assert length(result) == 12
+      assert :atomics.get(g, @most) == 1
+      assert :atomics.get(asked, 1) > 0
+    end
+
+    test "the next item starts when nothing runs, without asking" do
+      admit = fn -> flunk("asked with nothing running") end
+
+      assert Lanes.map([], [:a], & &1, 3, 10, admit: admit) == [{:a, :a}]
+      assert Lanes.map([{:h, 50}], [], & &1, 3, 10, admit: admit) == [{:h, :h}]
+    end
+
+    test "lanes fill again once there is room" do
+      running = :atomics.new(1, [])
+      finished = :atomics.new(1, [])
+      most = :atomics.new(1, [])
+
+      # No room until three items have finished.
+      admit = fn -> :atomics.get(finished, 1) >= 3 end
+
+      fun = fn item ->
+        now = :atomics.add_get(running, 1, 1)
+        before = :atomics.get(finished, 1)
+        if before >= 3, do: :atomics.put(most, 1, max(now, :atomics.get(most, 1)))
+        Process.sleep(10)
+        :atomics.sub(running, 1, 1)
+        :atomics.add(finished, 1, 1)
+        {item, before, now}
+      end
+
+      result = Lanes.map([], Enum.to_list(1..16), fun, 4, 10, admit: admit)
+
+      assert length(result) == 16
+
+      for {_item, {_, before, now}} <- result,
+          before < 3,
+          do: assert(now == 1, "an item started beside another while there was no room")
+
+      assert :atomics.get(most, 1) > 1
+    end
+
+    test "true admits as without it" do
+      g = gauge()
+      Lanes.map([], light(1..24), tracked(g), 3, 10, admit: fn -> true end)
+      assert :atomics.get(g, @most) == 3
+    end
+  end
+
   describe "split/3" do
     test "heavy from the size up, weighing their size, and of unknown size, largest first" do
       sizes = %{a: 10, b: 500, c: 100, d: 2_000, e: nil, f: 99}

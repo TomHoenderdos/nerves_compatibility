@@ -27,7 +27,8 @@ ProtectSystem=full
 ProtectControlGroups=true
 ProtectKernelTunables=true
 ReadWritePaths=/srv/example/home
-MemoryHigh=1500M
+# A throttled web node stalls every request; keep the throttle point near the cap.
+MemoryHigh=2200M
 MemoryMax=2500M
 
 [Install]

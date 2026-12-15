@@ -52,9 +52,12 @@ defmodule Portal.Precompiled.Batches do
   at once only while they weigh 24 MB or less together
   (`heavy_budget_bytes:`); a heavier one, or one the newest batch did not
   name under the current manifest format (`ManifestRefs.current/1`), renders
-  as the only heavy one. The lanes share the node's database
-  pool, holding a connection only while a query runs, so they open no
-  connection to Postgres. Results do not depend on the lanes: each package's
+  as the only heavy one. A lane also starts beside running ones only while
+  the service uses less than 70% of its cgroup's `memory.high`
+  (`memory_high_fraction:`, `Portal.CgroupMemory`), so the batch holds back
+  before the kernel throttles the whole node. The lanes share the node's
+  database pool, holding a connection only while a query runs, so they open
+  no connection to Postgres. Results do not depend on the lanes: each package's
   manifest is its own render, and the batch maps them by name.
 
   Content origins (`Portal.Precompiled.Content`) are read for every batch and
@@ -74,7 +77,7 @@ defmodule Portal.Precompiled.Batches do
   """
   require Ash.Query
   require Logger
-  alias Portal.{ArtifactStore, Catalog}
+  alias Portal.{ArtifactStore, Catalog, CgroupMemory}
 
   alias Portal.Precompiled.{
     Batch,
@@ -100,6 +103,7 @@ defmodule Portal.Precompiled.Batches do
   @lanes 4
   @heavy_bytes 1_048_576
   @heavy_budget 24 * 1_048_576
+  @memory_high_fraction 0.7
 
   # A batch is signed every 15 minutes; clients refuse one older than 24 hours
   # anyway (freshness bound), so a longer lifetime only widens the window in
@@ -352,8 +356,12 @@ defmodule Portal.Precompiled.Batches do
     sizes = items |> Enum.map(&elem(&1, 0)) |> last_sizes()
     {heavy, light} = Lanes.split(items, &Map.get(sizes, elem(&1, 0)), heavy_bytes())
 
+    fraction = memory_high_fraction()
+
     heavy
-    |> Lanes.map(light, &render_package/1, lanes, heavy_budget())
+    |> Lanes.map(light, &render_package/1, lanes, heavy_budget(),
+      admit: fn -> CgroupMemory.room?(fraction) end
+    )
     |> Enum.map(&elem(&1, 1))
   end
 
@@ -433,6 +441,25 @@ defmodule Portal.Precompiled.Batches do
   defp lanes, do: positive(:lanes, @lanes)
   defp heavy_bytes, do: positive(:heavy_bytes, @heavy_bytes)
   defp heavy_budget, do: positive(:heavy_budget_bytes, @heavy_budget)
+
+  # The share of this service's `memory.high` below which another lane may
+  # start (`memory_high_fraction:`, `NCC_PRECOMPILED_BATCH_MEMORY_FRACTION`).
+  # Anything but a number in (0, 1], or a string of one, keeps the default.
+  defp memory_high_fraction do
+    case Application.get_env(:portal, __MODULE__, [])[:memory_high_fraction] do
+      f when is_number(f) and f > 0 and f <= 1 ->
+        f
+
+      text when is_binary(text) ->
+        case Float.parse(String.trim(text)) do
+          {f, ""} when f > 0 and f <= 1 -> f
+          _ -> @memory_high_fraction
+        end
+
+      _ ->
+        @memory_high_fraction
+    end
+  end
 
   defp positive(key, default) do
     case Application.get_env(:portal, __MODULE__, [])[key] do

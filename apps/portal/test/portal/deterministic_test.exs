@@ -20,7 +20,21 @@ defmodule Portal.DeterministicTest do
     Withheld
   }
 
-  alias Portal.Test.ForeignPrivFixtures
+  alias Portal.Test.{ForeignPrivFixtures, QueryLog}
+
+  # What `Portal.Catalog` reads of a served sibling to render it.
+  @rendered_sibling_fields [
+    :id,
+    :run_id,
+    :toolchain_build_id,
+    :pinned_build_id,
+    :system_result_id,
+    :erl_compiler_options,
+    :file_manifest,
+    :foreign_priv,
+    :foreign_priv_rule,
+    :foreign_priv_run_id
+  ]
 
   defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
   defp on!, do: {:ok, _} = Portal.Settings.save(%{deterministic_builds_enabled: true})
@@ -343,6 +357,32 @@ defmodule Portal.DeterministicTest do
 
       PortalWeb.ApiSpecAssertions.assert_api_schema(manifest, "Manifest")
       assert Catalog.published_sha256?(sha(ctx.sibling))
+    end
+
+    # A sibling's compile_observations can be tens of MB, and the batch loads
+    # every package's siblings; no manifest reads it.
+    test "the manifest load reads every rendered sibling field but compile_observations",
+         ctx do
+      on!()
+      expected = Catalog.precompiled_manifest(ctx.name)
+      row = sibling_of(ctx.tb)
+
+      Repo.query!(
+        "UPDATE catalog_deterministic_builds SET compile_observations = $2 WHERE id = $1",
+        [Ecto.UUID.dump!(row.id), %{"probe" => String.duplicate("x", 4_096)}]
+      )
+
+      {manifest, queries} = QueryLog.capture(fn -> Catalog.precompiled_manifest(ctx.name) end)
+
+      assert manifest == expected
+      assert [_ | _] = selects = QueryLog.selects(queries, "catalog_deterministic_builds")
+      for sql <- selects, do: refute(sql =~ ~s("compile_observations"), sql)
+
+      assert [served] = Portal.Deterministic.served([ctx.tb])
+      assert %Ash.NotLoaded{} = served.compile_observations
+
+      for field <- @rendered_sibling_fields,
+          do: assert(Map.fetch!(served, field) == Map.fetch!(row, field), inspect(field))
     end
 
     # Design 2.3 I2 (review F1): a sibling without a valid options list
