@@ -882,8 +882,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           </span>
           Worlds {Enum.join(@toolchains.worlds, ", ")}, for the {@toolchains.world_top_packages ||
             "all"} most downloaded packages. Served only as
-          <code class="n-inline-code">closure_only</code>
-          builds.
+          <code class="n-inline-code">closure_only</code> builds.
           Turn on only once every node, toolchain builders included, runs this release.
           Candidates count what the backlog wants, on or off.
         </.setting>
@@ -938,8 +937,7 @@ defmodule PortalWeb.Admin.MaintenanceLive do
           Each firmware build also compiles the package per passing target with the
           optional deps a default <code class="n-inline-code">mix nerves.new</code>
           app has (<code class="n-inline-code">world_nerves</code>), served only as
-          <code class="n-inline-code">closure_only</code>
-          builds.
+          <code class="n-inline-code">closure_only</code> builds.
           Turn on only once every firmware builder runs a worker image that builds it.
         </.setting>
 

@@ -5,7 +5,7 @@ defmodule Portal.ScanRequests do
 
   use Ash.Domain
   import Ash.Expr
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 2, from: 2]
   require Ash.Query
 
   resources do
@@ -109,13 +109,20 @@ defmodule Portal.ScanRequests do
   def package_progress(package_name) when is_binary(package_name) do
     failed_since = latest_run_at(package_name)
 
+    failed =
+      if failed_since,
+        do:
+          dynamic(
+            [r],
+            r.status == "error" and r.updated_at > type(^failed_since, :utc_datetime_usec)
+          ),
+        else: dynamic([r], r.status == "error")
+
+    shown = dynamic([r], r.status in ["pending", "accepted", "queued"] or ^failed)
+
     from(r in "portal_scan_requests",
       where: r.package_name == ^package_name,
-      where:
-        r.status in ["pending", "accepted", "queued"] or
-          (r.status == "error" and
-             (is_nil(type(^failed_since, :utc_datetime_usec)) or
-                r.updated_at > type(^failed_since, :utc_datetime_usec))),
+      where: ^shown,
       order_by: [desc: r.inserted_at, desc: r.id],
       limit: 1,
       select: %{
