@@ -13,6 +13,7 @@ Ecto.Adapters.SQL.Sandbox.mode(Portal.Repo, :manual)
 
 # Integration tests (real Docker container) and the remote-builder e2e test
 # (a real agent process against the fake docker) are excluded by default, and
-# the toolchain benchmark (`:benchmark`).
-# Run explicitly with: mix test --only integration (or --only e2e, --only benchmark)
-ExUnit.start(exclude: [:integration, :e2e, :benchmark])
+# the toolchain benchmark (`:benchmark`), and the staging Cloud KMS test
+# (`:kms`, the owner's run with `KMS_STAGING_*` set).
+# Run explicitly with: mix test --only integration (or --only e2e, --only benchmark, --only kms)
+ExUnit.start(exclude: [:integration, :e2e, :benchmark, :kms])

@@ -12,6 +12,17 @@ defmodule Portal.BatchHooks do
   def signing_key!(dir), do: Portal.PrecompiledTrust.signing_key!(dir)
 
   @doc """
+  `Portal.Precompiled.Batches.build_and_sign/0` on a node that has signed
+  nothing yet: the signer's node limits (one signature per 5 minutes, never
+  below a sequence it signed) are for production, and a test signs batches
+  back to back, each test from sequence 1.
+  """
+  def build_and_sign do
+    Portal.Precompiled.Signer.reset_node_state()
+    Portal.Precompiled.Batches.build_and_sign()
+  end
+
+  @doc """
   How many times a render of `name` reads the settings now, from a process
   of its own as a batch's lane is.
   """

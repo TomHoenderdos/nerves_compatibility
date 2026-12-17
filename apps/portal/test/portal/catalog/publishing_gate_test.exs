@@ -101,9 +101,9 @@ defmodule Portal.Catalog.PublishingGateTest do
     _local = ingest!(nil, "local-batch")
     _remote = ingest!(builder.id, "remote-batch")
 
-    {:ok, b1} = Batches.build_and_sign()
+    {:ok, b1} = Portal.BatchHooks.build_and_sign()
     {:ok, _} = Builders.set_publishing(builder, false)
-    {:ok, b2} = Batches.build_and_sign()
+    {:ok, b2} = Portal.BatchHooks.build_and_sign()
 
     assert Batches.manifests(b2)["jason"] != Batches.manifests(b1)["jason"]
     assert {:ok, bytes} = Manifests.read(Batches.manifests(b2)["jason"])
@@ -173,13 +173,13 @@ defmodule Portal.Catalog.PublishingGateTest do
       {:ok, start_bytes} = Manifests.render("jason")
 
       flip_after_first_fingerprint_read(fn -> Builders.set_publishing(builder, not start) end)
-      {:ok, _b1} = Batches.build_and_sign()
+      {:ok, _b1} = Portal.BatchHooks.build_and_sign()
 
       # The flip ran: the batch read its first fingerprints in this process.
       {:ok, builder} = Builders.get_builder(builder.id)
       assert builder.publishing == not start
       {:ok, _} = Builders.set_publishing(builder, start)
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
 
       assert {:ok, ^start_bytes} = Manifests.read(Batches.manifests(b2)["jason"])
     end

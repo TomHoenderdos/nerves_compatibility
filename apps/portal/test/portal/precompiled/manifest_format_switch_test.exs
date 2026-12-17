@@ -58,13 +58,13 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
     names = packages!()
 
     format!(3)
-    {:ok, b3} = Batches.build_and_sign()
+    {:ok, b3} = Portal.BatchHooks.build_and_sign()
     docs3 = documents(b3)
     assert Enum.sort(Map.keys(docs3)) == Enum.sort(names)
     assert Enum.all?(docs3, fn {_name, doc} -> doc["format"] == 3 end)
 
     format!(2)
-    {:ok, b2} = Batches.build_and_sign()
+    {:ok, b2} = Portal.BatchHooks.build_and_sign()
     docs2 = documents(b2)
     assert Enum.sort(Map.keys(docs2)) == Enum.sort(names)
 
@@ -97,7 +97,7 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
     end
 
     format!(3)
-    {:ok, b3_again} = Batches.build_and_sign()
+    {:ok, b3_again} = Portal.BatchHooks.build_and_sign()
     assert Batches.manifests(b3_again) == Batches.manifests(b3)
     assert Enum.all?(documents(b3_again), fn {_name, doc} -> doc["format"] == 3 end)
 
@@ -109,8 +109,8 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
   test "without a switch the next batch reuses every package's manifest" do
     names = packages!()
     format!(2)
-    {:ok, b1} = Batches.build_and_sign()
-    {:ok, b2} = Batches.build_and_sign()
+    {:ok, b1} = Portal.BatchHooks.build_and_sign()
+    {:ok, b2} = Portal.BatchHooks.build_and_sign()
     assert Batches.manifests(b2) == Batches.manifests(b1)
     assert Enum.sort(Map.keys(Batches.manifests(b2))) == Enum.sort(names)
   end
@@ -201,7 +201,7 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
         roles: %{"root" => {ids, 1}, "batch" => {ids, 1}}
       })
 
-    JSON.encode!(Envelope.sign(payload, Enum.map(keys, &{&1.keyid, &1.private})))
+    JSON.encode!(Envelope.sign_legacy(payload, Enum.map(keys, &{&1.keyid, &1.private})))
   end
 
   defp write_batch!(dir, key, manifests) do
@@ -216,7 +216,7 @@ defmodule Portal.Precompiled.ManifestFormatSwitchTest do
 
     File.write!(
       Path.join(dir, "batch.json"),
-      JSON.encode!(Envelope.sign(batch, [{key.keyid, key.private}]))
+      JSON.encode!(Envelope.sign_legacy(batch, [{key.keyid, key.private}]))
     )
   end
 

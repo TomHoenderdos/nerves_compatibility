@@ -1,0 +1,21 @@
+{"valid": [
+  {"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{"jason":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+  {"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"content":["https://cdn.example"],"systems":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","release_index":{"format":1,"shards":{},"modules":{}}},
+  {"version":1,"sequence":5,"issued":"2027-01-01T00:00:00.123456Z","expires":"2027-01-02T00:00:00.123456Z","manifests":{"circuits_uart":"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"},"otp_compiler_floors":{"27":"27.3.4.21","28":"28.5.0.10","29":"29.2"},"release_index":{"format":1,"shards":{"0a":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"},"modules":{"Elixir.Jason":"eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"}},"a_later_field":true}
+],
+"invalid": [
+  {"why":"version","doc":{"version":2,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{}}},
+  {"why":"sequence","doc":{"version":1,"sequence":"5","issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{}}},
+  {"why":"sequence","doc":{"version":1,"sequence":0,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{}}},
+  {"why":"manifests","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{"Jason":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}}},
+  {"why":"manifests","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{"jason":"AAAA"}}},
+  {"why":"manifests","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z"}},
+  {"why":"content","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"content":["http://cdn.example"]}},
+  {"why":"systems","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"systems":"zz"}},
+  {"why":"release_index","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"release_index":{"format":2}}},
+  {"why":"release_index","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"release_index":{"format":1,"shards":{"zz":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"},"modules":{}}}},
+  {"why":"otp_compiler_floors","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"otp_compiler_floors":["28"]}},
+  {"why":"manifests_v2","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":"2027-01-02T00:00:00Z","manifests":{},"manifests_v2":{}}},
+  {"why":"issued","doc":{"version":1,"sequence":5,"issued":"yesterday","expires":"2027-01-02T00:00:00Z","manifests":{}}},
+  {"why":"expires","doc":{"version":1,"sequence":5,"issued":"2027-01-01T00:00:00Z","expires":20270102,"manifests":{}}}
+]}

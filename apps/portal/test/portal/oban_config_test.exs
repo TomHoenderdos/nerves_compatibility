@@ -126,6 +126,27 @@ defmodule Portal.ObanConfigTest do
     assert Portal.Workers.PrecompiledBatch.__opts__()[:queue] == :maintenance
   end
 
+  # A batch job past its timeout is killed by Oban, not rescued by Lifeline
+  # while it may still be waiting on KMS.
+  test "Lifeline rescues the batch job only after its own timeout" do
+    {_mod, lifeline} = plugin(Oban.Plugins.Lifeline)
+    timeout = Portal.Workers.PrecompiledBatch.timeout(%Oban.Job{})
+    # 4 attempts x (token + sign request) x (5 + 10 + 10 s) + 1 + 4 + 16 s.
+    assert Portal.Precompiled.Signer.Kms.worst_case_ms() == 221_000
+    assert timeout > Portal.Precompiled.Signer.Kms.worst_case_ms()
+    assert lifeline[:rescue_after] > timeout + :timer.minutes(5)
+  end
+
+  test "the signing key list is fetched every 15 minutes on the maintenance queue" do
+    {_mod, opts} = plugin(Oban.Plugins.Cron)
+
+    assert {"*/15 * * * *", Portal.Workers.SigningKeysFetch} =
+             Enum.find(opts[:crontab], &match?({_e, Portal.Workers.SigningKeysFetch}, &1))
+
+    assert Portal.Workers.SigningKeysFetch.__opts__()[:queue] == :maintenance
+    assert Portal.Workers.SigningKeysFetch.__opts__()[:max_attempts] == 3
+  end
+
   test "the lease reaper is scheduled every five minutes on the maintenance queue" do
     {_mod, opts} = plugin(Oban.Plugins.Cron)
 

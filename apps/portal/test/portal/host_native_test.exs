@@ -764,10 +764,10 @@ defmodule Portal.HostNativeTest do
       off!()
 
       hook = BatchHooks.flip_during_render(&on!/0, &off!/0, reads)
-      {:ok, _b1} = Batches.build_and_sign()
+      {:ok, _b1} = Portal.BatchHooks.build_and_sign()
       assert BatchHooks.flipped?(hook)
 
-      {:ok, b2} = Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       {:ok, bytes} = Manifests.read(Batches.manifests(b2)[name])
       assert {:ok, ^bytes} = Manifests.render(name)
       refute bytes =~ ~s("host_native")

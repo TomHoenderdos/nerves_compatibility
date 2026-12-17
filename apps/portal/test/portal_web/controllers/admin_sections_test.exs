@@ -15,7 +15,10 @@ defmodule PortalWeb.AdminSectionsTest do
     {"/admin/maintenance", "Maintenance"}
   ]
 
+  # The Overview shows Health; node-wide refusals from another module must not show here.
   setup %{conn: conn} do
+    Portal.Precompiled.Signer.reset_node_state()
+    Portal.Precompiled.Signer.Kms.reset()
     {:ok, admin} = Portal.Accounts.seed_admin_user("sec_admin", @pw)
     admin = add_test_passkey(admin)
     %{conn: init_test_session(conn, user_id: admin.id, login_method: :passkey), admin: admin}

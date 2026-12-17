@@ -256,7 +256,7 @@ defmodule PortalWeb.PrecompiledRelocatedClientE2ETest do
                config_variant: "default"
              })
 
-    assert {:ok, _batch} = Batches.build_and_sign()
+    assert {:ok, _batch} = Portal.BatchHooks.build_and_sign()
 
     # The user's project, on the builder's lock, with this portal and root.
     config = """

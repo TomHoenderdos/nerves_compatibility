@@ -81,15 +81,14 @@ defmodule Portal.Precompiled.Batches do
 
   alias Portal.Precompiled.{
     Batch,
+    BatchShape,
     Content,
-    Envelope,
-    Keys,
     Lanes,
     ManifestRefs,
     Manifests,
     OtpFloors,
-    Root,
     Roots,
+    Signer,
     SystemAbi
   }
 
@@ -110,72 +109,35 @@ defmodule Portal.Precompiled.Batches do
   # which an old, validly signed batch can be replayed.
   @ttl_hours 24
 
+  @doc """
+  Renders, signs (`Portal.Precompiled.Signer.sign_batch/3`) and stores the
+  next batch. A node the signer would refuse (`Signer.ready?/0`) says so
+  before any render. Nothing is stored unless the signer accepts and checks
+  the signed batch; the last good batch keeps serving meanwhile.
+  """
   @spec build_and_sign() ::
           {:ok, Batch.t()}
           | {:error,
-             :no_signing_key
-             | :signing_key_unreadable
+             :no_signer
              | :no_served_root
-             | :batch_keys_below_threshold
+             | :kms_unavailable
+             | {:refused, String.t()}
              | term()}
   def build_and_sign do
-    with {:ok, keys} <- signing_keys(),
-         {:ok, version, root} <- served_root(),
-         {:ok, role} <- batch_role(root, version, keys) do
-      do_build(keys, role)
-    end
-  end
-
-  defp signing_keys do
-    case Keys.load_all() do
-      {:ok, keys} ->
-        {:ok, keys}
-
-      {:error, :no_key} ->
-        {:error, :no_signing_key}
-
-      {:error, {:unreadable, path}} ->
-        Logger.error(
-          "Precompiled signing key at #{Keys.shown_path(path)} is configured but unreadable"
-        )
-
-        {:error, :signing_key_unreadable}
+    with :ok <- served_root(),
+         :ok <- Signer.ready?() do
+      do_build()
     end
   end
 
   defp served_root do
     case Roots.latest() do
-      {:ok, version, _bytes, root} ->
-        {:ok, version, root}
+      {:ok, _version, _bytes, _root} ->
+        :ok
 
       {:error, why} ->
         Logger.error("Precompiled batch not signed: no served root (#{why})")
         {:error, :no_served_root}
-    end
-  end
-
-  # A batch the served root's batch role cannot verify would be refused by
-  # every client that holds that root: sign none, and the last good batch
-  # keeps serving until it is 24 hours old.
-  defp batch_role(root, version, keys) do
-    case Root.role_keys(root, "batch") do
-      {:ok, {named, t} = role} ->
-        meeting = Enum.count(keys, &(Map.get(named, &1.keyid) == &1.public))
-
-        if meeting >= t do
-          {:ok, role}
-        else
-          Logger.error(
-            "Precompiled batch not signed: the loaded keys (#{Enum.map_join(keys, ", ", & &1.keyid)}) " <>
-              "meet #{meeting} of the #{t} signatures root version #{version}'s batch role needs"
-          )
-
-          {:error, :batch_keys_below_threshold}
-        end
-
-      :error ->
-        Logger.error("Precompiled batch not signed: root version #{version} has no batch role")
-        {:error, :batch_keys_below_threshold}
     end
   end
 
@@ -190,7 +152,7 @@ defmodule Portal.Precompiled.Batches do
     :ok
   end
 
-  defp do_build(keys, {named, threshold}) do
+  defp do_build do
     started = System.monotonic_time(:millisecond)
     lanes = lanes()
 
@@ -201,7 +163,7 @@ defmodule Portal.Precompiled.Batches do
     # package list is read beside the first read, also before any manifest.
     names_task = Task.async(&Catalog.packages_with_precompiled_files/0)
     fingerprints = fingerprints()
-    names = Task.await(names_task, :infinity)
+    names = names_task |> Task.await(:infinity) |> batchable()
 
     {reused, stale} =
       names |> Enum.map(&{&1, fingerprint(fingerprints, &1)}) |> split_remembered(lanes)
@@ -230,11 +192,8 @@ defmodule Portal.Precompiled.Batches do
     # and `unique_sequence` turns any race into an error, not duplicate data.
     # `Portal.Workers.BatchRetention` never deletes the newest row, so the
     # sequence read here never goes back while old batches are deleted.
-    sequence =
-      case latest() do
-        nil -> 1
-        batch -> batch.sequence + 1
-      end
+    previous = latest()
+    sequence = if previous, do: previous.sequence + 1, else: 1
 
     payload =
       %{
@@ -250,34 +209,25 @@ defmodule Portal.Precompiled.Batches do
       |> put_release_index(release_index)
       |> JSON.encode!()
 
-    envelope = Envelope.sign(payload, Enum.map(keys, &{&1.keyid, &1.private}))
-    %{"signatures" => signatures} = envelope
-
-    changeset =
-      Ash.Changeset.for_create(Batch, :create, %{
-        sequence: sequence,
-        issued_at: issued,
-        expires_at: expires,
-        payload: payload,
-        signatures: signatures,
-        manifest_count: map_size(manifests)
-      })
-
     # One transaction: once a client can see the batch, every sha it names is
     # servable by sha, and a batch whose insert fails leaves no refs behind.
     result =
-      case Envelope.verify(envelope, named, threshold) do
-        {:ok, ^payload} ->
-          Portal.Repo.transaction(fn ->
-            store(sequence, manifests, systems, release_index, changeset)
-          end)
+      with {:ok, signed} <- Signer.sign_batch(payload, previous) do
+        changeset =
+          Ash.Changeset.for_create(Batch, :create, %{
+            sequence: sequence,
+            issued_at: issued,
+            expires_at: expires,
+            payload: payload,
+            signatures: signed.envelope["signatures"],
+            signed_digest: signed.digest,
+            signer_refs: signed.signer_refs,
+            manifest_count: map_size(manifests)
+          })
 
-        _ ->
-          Logger.error(
-            "Precompiled batch #{sequence} not stored: it does not verify under the served root"
-          )
-
-          {:error, :batch_keys_below_threshold}
+        Portal.Repo.transaction(fn ->
+          store(signed, sequence, manifests, systems, release_index, changeset)
+        end)
       end
 
     with {:ok, _batch} <- result do
@@ -290,9 +240,29 @@ defmodule Portal.Precompiled.Batches do
     result
   end
 
+  # Hex allows names the client refuses (`addressBook`); naming one would fail
+  # `BatchShape` and stop every batch, so such packages are never in one.
+  defp batchable(names) do
+    {kept, skipped} = Enum.split_with(names, &BatchShape.package_name?/1)
+
+    if skipped != [] do
+      shown = skipped |> Enum.sort() |> Enum.take(10) |> Enum.join(", ")
+      more = if length(skipped) > 10, do: ", ...", else: ""
+
+      Logger.warning(
+        "#{length(skipped)} packages left out of the batch: names not lowercase Hex names " <>
+          "(#{shown}#{more})"
+      )
+    end
+
+    kept
+  end
+
   # Inside the batch's transaction: rolls it back on the first failure.
-  defp store(sequence, manifests, systems, release_index, changeset) do
-    with :ok <- ManifestRefs.record(sequence, manifests),
+  # The signer's confirm comes first: it takes the signing key list's lock.
+  defp store(signed, sequence, manifests, systems, release_index, changeset) do
+    with :ok <- Signer.confirm(signed),
+         :ok <- ManifestRefs.record(sequence, manifests),
          :ok <- store_systems(systems),
          :ok <- store_release_index(release_index),
          {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do

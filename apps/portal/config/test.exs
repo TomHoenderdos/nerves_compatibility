@@ -48,6 +48,16 @@ config :portal, Portal.Builder,
 config :portal, :artifact_store, path: Path.join(test_tmp, "artifacts")
 
 config :portal, :precompiled_signing, key_paths: []
+# Loopback fakes serve the list over plain http; production fetches https only.
+config :portal, Portal.Precompiled.SigningKeys, url: nil, allow_http: true
+
+# No KMS key or local key unless a test configures one; retries without waiting.
+config :portal, Portal.Precompiled.Signer,
+  env: :test,
+  kms_keys: nil,
+  local_key_path: nil,
+  backoff_ms: [0, 0, 0],
+  timeout_ms: 1_000
 
 # The suite describes format 3, the format client 1.0 reads; production
 # writes 2 until that client is published (`config.exs`). The format-2

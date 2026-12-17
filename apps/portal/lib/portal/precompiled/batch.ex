@@ -17,7 +17,16 @@ defmodule Portal.Precompiled.Batch do
     defaults([:read])
 
     create :create do
-      accept([:sequence, :issued_at, :expires_at, :payload, :signatures, :manifest_count])
+      accept([
+        :sequence,
+        :issued_at,
+        :expires_at,
+        :payload,
+        :signatures,
+        :manifest_count,
+        :signed_digest,
+        :signer_refs
+      ])
     end
   end
 
@@ -33,6 +42,9 @@ defmodule Portal.Precompiled.Batch do
     attribute(:payload, :string, allow_nil?: false, public?: true)
     attribute(:signatures, {:array, :map}, allow_nil?: false, public?: true)
     attribute(:manifest_count, :integer, allow_nil?: false, public?: true)
+    # Audit: the SHA-256 of the prefixed message, and the signer names (KMS key versions).
+    attribute(:signed_digest, :string, allow_nil?: true, public?: true)
+    attribute(:signer_refs, {:array, :string}, allow_nil?: true, public?: true)
     create_timestamp(:inserted_at)
   end
 end

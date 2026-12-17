@@ -104,6 +104,10 @@ config :portal, Oban,
        # Every 15 minutes: render and sign a precompiled batch. Only the web
        # host has the signing key and rsynced artifact files. Carries `:maintenance`.
        {"*/15 * * * *", Portal.Workers.PrecompiledBatch},
+       # Every 15 minutes: fetch, check and store the signing key list from
+       # its public URL (`Portal.Workers.SigningKeysFetch`; cancels without
+       # one). Rows only; carries `:maintenance`, beside the batch it feeds.
+       {"*/15 * * * *", Portal.Workers.SigningKeysFetch},
        # Daily at 04:08 UTC, a minute no other entry here uses: delete the
        # signed batches older than seven days, never the newest
        # (`Portal.Workers.BatchRetention`). Rows only; carries `:maintenance`,

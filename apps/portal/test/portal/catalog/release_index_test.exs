@@ -401,7 +401,7 @@ defmodule Portal.Catalog.ReleaseIndexTest do
 
     Portal.PrecompiledTrust.signing_key!(dir)
 
-    {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+    {:ok, batch} = Portal.BatchHooks.build_and_sign()
     payload = JSON.decode!(batch.payload)
     sha = payload["release_index"]["modules"]["Elixir.Jason.Encoder"]
     assert {:ok, _body} = ReleaseIndex.stored(sha)

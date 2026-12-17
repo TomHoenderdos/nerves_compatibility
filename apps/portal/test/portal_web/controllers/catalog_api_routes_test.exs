@@ -13,6 +13,7 @@ defmodule PortalWeb.CatalogApiRoutesTest do
         "/api/precompiled/release-index/by-sha/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.json",
         "/api/precompiled/root.json",
         "/api/precompiled/roots/1.json",
+        "/api/precompiled/keys/signing.json",
         "/api/precompiled/batch.json",
         "/api/precompiled/batches/1.json",
         "/badge/no_such_package.svg"
@@ -33,6 +34,42 @@ defmodule PortalWeb.CatalogApiRoutesTest do
       conn = get(conn, unquote(path))
       assert conn.status == 404
       refute conn.private[:phoenix_controller] == PortalWeb.CatalogApiController
+    end
+  end
+
+  describe "GET /api/precompiled/keys/signing.json" do
+    import Portal.PrecompiledTrust
+
+    test "503 no-store before any list", %{conn: conn} do
+      conn = get(conn, "/api/precompiled/keys/signing.json")
+      assert conn.status == 503
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+    end
+
+    test "the newest list's bytes, its sha256 ETag, and 304", %{conn: conn} do
+      body =
+        list_envelope(
+          %{
+            version: 7,
+            issued: DateTime.utc_now(),
+            expires: DateTime.add(DateTime.utc_now(), 30, :day),
+            keys: [{p256_key(), "active"}]
+          },
+          [p256_key()]
+        )
+
+      store_list!(body)
+      conn1 = get(conn, "/api/precompiled/keys/signing.json")
+      assert conn1.status == 200 and conn1.resp_body == body
+      [etag] = get_resp_header(conn1, "etag")
+      assert get_resp_header(conn1, "cache-control") == ["public, max-age=60, must-revalidate"]
+
+      conn2 =
+        build_conn()
+        |> put_req_header("if-none-match", etag)
+        |> get("/api/precompiled/keys/signing.json")
+
+      assert conn2.status == 304
     end
   end
 end

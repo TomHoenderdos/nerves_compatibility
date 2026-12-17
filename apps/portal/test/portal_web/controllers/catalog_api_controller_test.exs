@@ -930,7 +930,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       assert get_resp_header(resp, "etag") == [~s("#{expected_sha}")]
 
       assert {:ok, payload} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  JSON.decode!(raw),
                  %{key.keyid => key.public},
                  1
@@ -1002,16 +1002,16 @@ defmodule PortalWeb.CatalogApiControllerTest do
       assert get_resp_header(empty, "cache-control") == ["no-store"]
       assert_documented_response(empty, "getLatestBatch")
       ingest_with_artifact()
-      {:ok, b1} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
 
       old = Application.get_env(:portal, :precompiled_content_origins)
       on_exit(fn -> Application.put_env(:portal, :precompiled_content_origins, old) end)
       Application.put_env(:portal, :precompiled_content_origins, "https://cdn.example")
-      {:ok, b2} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       resp = conn |> get("/api/precompiled/batch.json")
 
       assert {:ok, payload} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  json_response(resp, 200),
                  %{key.keyid => key.public},
                  1
@@ -1026,7 +1026,10 @@ defmodule PortalWeb.CatalogApiControllerTest do
       hist_resp = get(conn, "/api/precompiled/batches/#{b1.sequence}.json")
       hist = json_response(hist_resp, 200)
       assert_documented_response(hist_resp, "getBatch")
-      assert {:ok, p1} = Portal.Precompiled.Envelope.verify(hist, %{key.keyid => key.public}, 1)
+
+      assert {:ok, p1} =
+               Portal.Precompiled.Envelope.verify_legacy(hist, %{key.keyid => key.public}, 1)
+
       assert JSON.decode!(p1)["sequence"] == b1.sequence
       missing = get(conn, "/api/precompiled/batches/999.json")
       assert response(missing, 404)
@@ -1039,12 +1042,12 @@ defmodule PortalWeb.CatalogApiControllerTest do
       on_exit(fn -> Application.put_env(:portal, :precompiled_content_origins, old) end)
       Application.put_env(:portal, :precompiled_content_origins, "https://cdn.example")
       ingest_with_artifact()
-      {:ok, _} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
 
       resp = build_conn() |> get("/api/precompiled/batch.json")
 
       {:ok, payload} =
-        Portal.Precompiled.Envelope.verify(
+        Portal.Precompiled.Envelope.verify_legacy(
           json_response(resp, 200),
           %{key.keyid => key.public},
           1
@@ -1070,7 +1073,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     test "batch.json etag is stable, answers 304, and moves with a new batch" do
       ingest_with_artifact()
-      {:ok, _} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
 
       a = build_conn() |> get("/api/precompiled/batch.json")
       b = build_conn() |> get("/api/precompiled/batch.json")
@@ -1096,7 +1099,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       assert response(old_style, 200) != ""
 
-      {:ok, _} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
 
       newer =
         build_conn()
@@ -1110,7 +1113,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     test "batches/<n>.json answers 304 to its own etag" do
       ingest_with_artifact()
-      {:ok, b1} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       path = "/api/precompiled/batches/#{b1.sequence}.json"
       [etag] = build_conn() |> get(path) |> get_resp_header("etag")
 
@@ -1123,7 +1126,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     test "manifest endpoint serves the batch's bytes after a new ingest", %{conn: conn} do
       first = ingest_with_artifact()
       name = first["package"]["name"]
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = Portal.Precompiled.Batches.manifests(batch)[name]
 
       ingest_with_artifact(
@@ -1141,7 +1144,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     test "a toolchain build's manifest is served as the batch signed it", %{conn: conn} do
       name = "tc_api_#{System.unique_integer([:positive])}"
       ingest_toolchain_build(name, "0.3.0")
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = Portal.Precompiled.Batches.manifests(batch)[name]
       assert is_binary(sha)
 
@@ -1158,7 +1161,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     test "a per-name manifest is private to the client and answers 304 by its sha" do
       first = ingest_with_artifact()
       name = first["package"]["name"]
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = Portal.Precompiled.Batches.manifests(batch)[name]
       path = "/api/precompiled/manifests/#{name}.json"
 
@@ -1175,7 +1178,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     test "a manifest by sha: the batch's bytes, immutable, 304 on its etag" do
       name = ingest_with_artifact()["package"]["name"]
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = Portal.Precompiled.Batches.manifests(batch)[name]
       path = "/api/precompiled/manifests/by-sha/#{sha}.json"
 
@@ -1219,7 +1222,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     test "a manifest an older batch named stays servable by sha" do
       first = ingest_with_artifact()
       name = first["package"]["name"]
-      {:ok, b1} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       old = Portal.Precompiled.Batches.manifests(b1)[name]
 
       ingest_with_artifact(
@@ -1228,7 +1231,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
         |> Map.put("finished_at", "2026-10-21T12:00:00Z")
       )
 
-      {:ok, b2} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       refute Portal.Precompiled.Batches.manifests(b2)[name] == old
       resp = build_conn() |> get("/api/precompiled/manifests/by-sha/#{old}.json")
       assert sha_of(response(resp, 200)) == old
@@ -1244,7 +1247,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       name = first["package"]["name"]
       tc_name = "tc_retention_#{System.unique_integer([:positive])}"
       ingest_toolchain_build(tc_name, "0.3.0")
-      {:ok, b1} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
       old = Portal.Precompiled.Batches.manifests(b1)[name]
       old_tc = Portal.Precompiled.Batches.manifests(b1)[tc_name]
       assert is_binary(old) and is_binary(old_tc)
@@ -1259,7 +1262,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
       ingest_toolchain_build(tc_name, "0.3.0", finished_at: "2026-10-25T10:00:00Z")
 
-      {:ok, b2} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
       new = Portal.Precompiled.Batches.manifests(b2)[name]
       new_tc = Portal.Precompiled.Batches.manifests(b2)[tc_name]
       refute new == old
@@ -1285,7 +1288,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       kept = build_conn() |> get("/api/precompiled/batches/#{b2.sequence}.json")
 
       assert {:ok, p2} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  json_response(kept, 200),
                  %{key.keyid => key.public},
                  1
@@ -1296,7 +1299,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
       latest = build_conn() |> get("/api/precompiled/batch.json")
 
       assert {:ok, pl} =
-               Portal.Precompiled.Envelope.verify(
+               Portal.Precompiled.Envelope.verify_legacy(
                  json_response(latest, 200),
                  %{key.keyid => key.public},
                  1
@@ -1327,7 +1330,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
           libs: %{"libc.so.6" => ["GLIBC_2.17"]}
         })
 
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = JSON.decode!(batch.payload)["systems"]
       path = "/api/precompiled/systems/by-sha/#{sha}.json"
 
@@ -1359,7 +1362,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
     # files route's publication gate.
     test "a file blob is not a manifest" do
       ingest_with_artifact()
-      {:ok, _} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, _} = Portal.BatchHooks.build_and_sign()
       file_sha = "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
       assert Portal.ArtifactStore.present?(file_sha)
 
@@ -1371,7 +1374,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     test "bytes that no longer hash to the name are never served" do
       name = ingest_with_artifact()["package"]["name"]
-      {:ok, batch} = Portal.Precompiled.Batches.build_and_sign()
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
       sha = Portal.Precompiled.Batches.manifests(batch)[name]
       File.write!(Portal.ArtifactStore.blob_path(sha), ~s({"versions":{}}))
 
@@ -1407,6 +1410,65 @@ defmodule PortalWeb.CatalogApiControllerTest do
       resp = build_conn() |> get("/api/precompiled/manifests/by-sha.json")
       assert resp.private[:phoenix_action] == :precompiled_manifest
       assert response(resp, 404)
+    end
+  end
+
+  describe "signing key list endpoint" do
+    @describetag :tmp_dir
+    import Portal.PrecompiledTrust
+
+    setup %{tmp_dir: dir} do
+      [ra, i1, s1] = [key(), p256_key(), p256_key()]
+      now = DateTime.utc_now()
+
+      v1 =
+        tiered_root_envelope(
+          %{version: 1, expires: DateTime.add(now, 300, :day), root: [ra], intermediate: [i1]},
+          [ra]
+        )
+
+      write_roots!(Path.join(dir, "roots"), [v1])
+
+      list = fn signer ->
+        list_envelope(
+          %{
+            version: 1,
+            issued: now,
+            expires: DateTime.add(now, 30, :day),
+            keys: [{s1, "active"}]
+          },
+          [signer]
+        )
+      end
+
+      %{i1: i1, list: list}
+    end
+
+    test "503 before any list, as documented", %{conn: conn} do
+      resp = get(conn, "/api/precompiled/keys/signing.json")
+      assert response(resp, 503)
+      assert_documented_response(resp, "getSigningKeys")
+    end
+
+    test "the stored bytes, as documented, when the served root's intermediate key signed them",
+         %{conn: conn, i1: i1, list: list} do
+      body = list.(i1)
+      store_list!(body)
+      resp = get(conn, "/api/precompiled/keys/signing.json")
+      assert response(resp, 200) == body
+      assert_documented_response(resp, "getSigningKeys")
+      [etag] = get_resp_header(resp, "etag")
+      again = build_conn() |> put_req_header("if-none-match", etag) |> get(resp.request_path)
+      assert response(again, 304) == ""
+      assert_documented_response(again, "getSigningKeys")
+    end
+
+    test "503, not a list clients refuse, when the served root's intermediate key did not sign it",
+         %{conn: conn, list: list} do
+      store_list!(list.(p256_key()))
+      resp = get(conn, "/api/precompiled/keys/signing.json")
+      assert response(resp, 503)
+      assert get_resp_header(resp, "cache-control") == ["no-store"]
     end
   end
 

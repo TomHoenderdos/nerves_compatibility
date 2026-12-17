@@ -27,7 +27,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
 
     env2 = dir |> Path.join("root2.json") |> File.read!() |> JSON.decode!()
     # Chains from root 1: signed by the key root 1's root role names.
-    assert {:ok, payload2} = Envelope.verify(env2, %{online.keyid => online.public}, 1)
+    assert {:ok, payload2} = Envelope.verify_legacy(env2, %{online.keyid => online.public}, 1)
     root2 = JSON.decode!(payload2)
     assert root2["version"] == 2
     assert [offline_id] = root2["roles"]["offline"]["keyids"]
@@ -48,12 +48,12 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     assert_received {:mix_shell, :info, ["offline.json sequence " <> _]}
     {:ok, off_public} = Base.url_decode64(public, padding: false)
     off_env = bundle |> Path.join("offline.json") |> File.read!() |> JSON.decode!()
-    assert {:ok, off_payload} = Envelope.verify(off_env, %{offline_id => off_public}, 1)
+    assert {:ok, off_payload} = Envelope.verify_legacy(off_env, %{offline_id => off_public}, 1)
     assert %{"kind" => "offline"} = JSON.decode!(off_payload)
     assert {:ok, _} = Offline.verify(off_env, root2)
     # The online key alone does not make an offline document.
     assert {:error, :below_threshold} =
-             Envelope.verify(off_env, %{online.keyid => online.public}, 1)
+             Envelope.verify_legacy(off_env, %{online.keyid => online.public}, 1)
   end
 
   test "--root must be the current root: an older one is refused as stale",
@@ -428,6 +428,121 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
     end
   end
 
+  describe "a tiered --root" do
+    import Portal.PrecompiledTrust, only: [tiered_bundle!: 1, tiered_bundle!: 2]
+
+    test "offline.json is signed over the offline prefix, never unprefixed", c do
+      b = tiered_bundle!(c)
+      sign_tiered!(c, b)
+
+      assert_received {:mix_shell, :info, ["offline.json sequence " <> _]}
+      env = b.dir |> Path.join("offline.json") |> File.read!() |> JSON.decode!()
+      keys = %{b.o.keyid => {:ed25519, b.o.public}}
+
+      assert {:ok, payload, [_]} = Envelope.verify(env, Envelope.prefix(:offline), keys, 1)
+      assert %{"kind" => "offline", "manifests" => %{"recon" => _}} = JSON.decode!(payload)
+
+      assert {:error, :below_threshold} =
+               Envelope.verify_legacy(env, %{b.o.keyid => b.o.public}, 1)
+
+      {:ok, root, _} = Root.verify_self(b.trusted)
+      assert {:ok, %{"kind" => "offline"}} = Offline.verify(env, root)
+    end
+
+    test "the offline key from stdin signs under a tiered root", c do
+      b = tiered_bundle!(c)
+      root = Path.join(c.tmp_dir, "trusted.json")
+      File.write!(root, b.trusted)
+      key = Path.join(c.tmp_dir, "stdin.key")
+      Keys.write!(key, b.o)
+
+      ExUnit.CaptureIO.capture_io(File.read!(key), fn ->
+        SignOffline.run(["--bundle", b.dir, "--key", "-", "--root", root])
+      end)
+
+      env = b.dir |> Path.join("offline.json") |> File.read!() |> JSON.decode!()
+      keys = %{b.o.keyid => {:ed25519, b.o.public}}
+      assert {:ok, _, _} = Envelope.verify(env, Envelope.prefix(:offline), keys, 1)
+    end
+
+    test "a bundle without keys/signing.json is refused, nothing written", c do
+      b = tiered_bundle!(c)
+      File.rm!(Path.join(b.dir, "keys/signing.json"))
+
+      assert_raise Mix.Error, "bundle keys/signing.json is missing", fn -> sign_tiered!(c, b) end
+      refute File.exists?(Path.join(b.dir, "offline.json"))
+    end
+
+    test "a signing key list expired by the signer's clock is refused, nothing written", c do
+      past = DateTime.add(DateTime.utc_now(), -31, :day)
+      b = tiered_bundle!(c, list_issued: past, list_expires: DateTime.add(past, 30, :day))
+
+      assert_raise Mix.Error, ~r/^bundle keys\/signing.json \(version 1\) expired at /, fn ->
+        sign_tiered!(c, b)
+      end
+
+      refute File.exists?(Path.join(b.dir, "offline.json"))
+    end
+
+    test "a signing key list issued more than five minutes ahead is refused", c do
+      ahead = DateTime.add(DateTime.utc_now(), 10, :minute)
+      b = tiered_bundle!(c, list_issued: ahead)
+
+      assert_raise Mix.Error, ~r/keys\/signing.json \(version 1\) was issued in the future/, fn ->
+        sign_tiered!(c, b)
+      end
+
+      refute File.exists?(Path.join(b.dir, "offline.json"))
+
+      b2 = tiered_bundle!(c, list_issued: DateTime.add(DateTime.utc_now(), 2, :minute))
+      sign_tiered!(c, b2)
+      assert File.exists?(Path.join(b2.dir, "offline.json"))
+    end
+
+    test "a signing key list that expires more than 35 days ahead is refused", c do
+      now = DateTime.utc_now()
+
+      for {issued, expires} <- [
+            {DateTime.add(now, -60), DateTime.add(now, 40, :day)},
+            {DateTime.add(now, -10, :day), DateTime.add(now, 26, :day)},
+            # issued a little ahead: within 35 days of issued, beyond 35 days of now
+            {DateTime.add(now, 120), DateTime.add(now, 35 * 86_400 + 120)}
+          ] do
+        b = tiered_bundle!(c, list_issued: issued, list_expires: expires)
+
+        assert_raise Mix.Error, ~r/keys\/signing.json \(version 1\) expires too far ahead/, fn ->
+          sign_tiered!(c, b)
+        end
+
+        refute File.exists?(Path.join(b.dir, "offline.json"))
+      end
+
+      b =
+        tiered_bundle!(c,
+          list_issued: DateTime.add(now, -5, :day),
+          list_expires: DateTime.add(now, 29, :day)
+        )
+
+      sign_tiered!(c, b)
+      assert File.exists?(Path.join(b.dir, "offline.json"))
+    end
+
+    test "the batch's own checks still apply: a day-old batch is refused", c do
+      b = tiered_bundle!(c, issued: DateTime.add(DateTime.utc_now(), -25, :hour))
+
+      assert_raise Mix.Error, ~r/issued more than a day ago/, fn -> sign_tiered!(c, b) end
+      refute File.exists?(Path.join(b.dir, "offline.json"))
+    end
+  end
+
+  defp sign_tiered!(c, b, args \\ []) do
+    key = Path.join(c.tmp_dir, "o-#{System.unique_integer([:positive])}.key")
+    Keys.write!(key, b.o)
+    root = Path.join(c.tmp_dir, "trusted-#{System.unique_integer([:positive])}.json")
+    File.write!(root, b.trusted)
+    SignOffline.run(["--bundle", b.dir, "--key", key, "--root", root | args])
+  end
+
   defp keygen!(dir) do
     OfflineKeygen.run(["--out", Path.join(dir, "off")])
     assert_received {:mix_shell, :info, ["public: " <> public]}
@@ -473,7 +588,7 @@ defmodule Mix.Tasks.Portal.PrecompiledOfflineTest do
   defp write_env!(path, payload, signers) do
     File.write!(
       path,
-      JSON.encode!(Envelope.sign(payload, Enum.map(signers, &{&1.keyid, &1.private})))
+      JSON.encode!(Envelope.sign_legacy(payload, Enum.map(signers, &{&1.keyid, &1.private})))
     )
   end
 
