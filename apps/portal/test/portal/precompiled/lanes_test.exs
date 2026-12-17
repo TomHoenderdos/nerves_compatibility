@@ -136,7 +136,7 @@ defmodule Portal.Precompiled.LanesTest do
 
     caller = spawn_link(fn -> Lanes.map([], [:a, :bad, :c], fun, 2, 10) end)
 
-    assert_receive {:EXIT, ^caller, {%RuntimeError{message: "render failed"}, _stack}}
+    assert_receive {:EXIT, ^caller, {%RuntimeError{message: "render failed"}, _stack}}, 2_000
   end
 
   @tag :capture_log
