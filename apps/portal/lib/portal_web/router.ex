@@ -108,7 +108,6 @@ defmodule PortalWeb.Router do
       live "/packages/:name/log/:system", LogLive, :show
       live "/failure_clusters", FailureClustersLive, :index
       live "/failing", TopFailingLive, :index
-      # /warnings stays unrouted until WarningsLive has real warnings to show.
       live "/stats", StatsLive, :index
     end
 
