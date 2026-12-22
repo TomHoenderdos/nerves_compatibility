@@ -19,9 +19,8 @@ defmodule NccWorker.Portability.CompileInputs do
     * A `mix.exs` read R4 marked `slice_allowed` is no input, unless that file
       also writes the environment.
     * The value is `"unrecordable"` (matches nothing) when not captured, under a
-      private-looking name (`NCC_*`, TOKEN, SECRET, PASSW, API_KEY, PRIVATE,
-      CREDENTIAL, `_PASS`, `_PWD`, `_KEY`, `_AUTH`, `_PROXY`, `AUTH`), or a URL
-      with userinfo. The builder holds no secret; this keeps public manifests
+      private-looking name (the `@private` pattern below), or a URL with
+      userinfo. The builder holds no secret; this keeps public manifests
       that way. An unset variable is recorded whatever its name: it reveals
       nothing, and a client without it matches.
     * Reading the whole environment, more than 128 variables, or an invalid

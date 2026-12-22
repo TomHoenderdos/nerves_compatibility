@@ -1724,10 +1724,7 @@ defmodule Portal.Catalog do
   # rows its `@scoped_reopens` predicate names; the full rule reads the newest revision
   # outside every scoped range (`@full_revision`).
   #
-  # Every node on the `:toolchain` queue must run the same worker image and the same
-  # `NCC_JUDGE_MAKEFILE_RULE2` and `NCC_JUDGE_NATIVE_SIDE` (both feed the revision): a node at
-  # a lower revision rebuilds a reopened row the next sweep reopens again, every week. A
-  # reopen ranks after every new build.
+  # A reopen ranks after every new build.
   scoped_revisions = Compatibility.Portability.scoped_judge_revisions()
 
   # The SQL boolean for a revision `column` outside every scoped range.

@@ -178,7 +178,7 @@ defmodule Portal.Accounts.Totp do
     end
   end
 
-  # Known gap: only the current step is accepted (RFC 6238 §5.2 allows one back).
+  # Only the current step is accepted, by decision (RFC 6238 §5.2 would allow one back).
   # Accepting more needs a wider `claim_window/3` guard, or replay reopens.
   defp valid_code?(%TotpSecret{} = secret, code, now) when is_binary(code) do
     NimbleTOTP.valid?(secret.secret, String.trim(code),

@@ -194,7 +194,7 @@ defmodule NccWorker.Worker do
           declared: [map()] | nil,
           compile_env: [map()] | nil,
           # 1 when `compile_env` also lists the compile-time config reads the
-          # trace observed across the package's closure (`ConfigReads`);
+          # trace observed across the package's closure (`ConfigReads`, R5);
           # nil when it is the `.app`'s own list alone.
           compile_env_rule: 1 | nil,
           # The compile-time inputs a client checks itself
@@ -207,7 +207,7 @@ defmodule NccWorker.Worker do
           # itself produces.
           config_variant: String.t(),
           # The verdict's rule: 2 is the static rules
-          # (`BuildSelection.static_rules/4`)
+          # (`BuildSelection.static_rules/4`, rule R0)
           # AND the compile-time trace; nil for an "error" build.
           portability_rule: 2 | nil,
           # What `portable?/4` (rule 1, the verdict before rule 2) alone said:
@@ -574,7 +574,7 @@ defmodule NccWorker.Worker do
                 reason: String.t() | nil
               },
               # 1 on a `pure_elixir` result published with the trace's
-              # config reads in `compile_env`, nil on one that is not;
+              # config reads in `compile_env` (R5), nil on one that is not;
               # absent on firmware results and from `result.json` when nil.
               optional(:compile_env_rule) => 1 | nil,
               # On a published pure_elixir result, and on a passing firmware

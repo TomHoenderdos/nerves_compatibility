@@ -38,10 +38,18 @@ defmodule NccWorker.FirmwareAppOnly do
 
   Anything else, or a file that does not parse, keeps the class.
 
-  This assumes closure dependencies are not malicious. A malicious one can
-  rewrite any file under the user's `_build` anyway when the user compiles
-  it from source, so precompiled files add no surface. The zero-false-hit
-  limit is about honest packages whose builds differ.
+  The exemption does not scope a dependency's taint by reachability: a
+  package that compiles no module and runs no dependency code reaches nothing.
+
+  It assumes closure dependencies are not malicious. Mix compiles them in the
+  VM that then compiles the package, so a malicious one could change the
+  `.app` the user's Mix writes, for example by redefining a core protocol
+  implementation (`List.Chars.BitString`) behind a branch the builder does not
+  take. That is out of model: such a dependency is tainted itself, so the user
+  compiles it from source, and its compile-time code can then rewrite any file
+  under `_build`, an installed precompiled `.app` too. Precompiled files add
+  no surface. The zero-false-hit limit is about honest packages whose builds
+  differ.
   """
 
   # Keys Mix or Nerves read as something to run, compile or call. No atom is

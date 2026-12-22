@@ -69,11 +69,9 @@ defmodule NccWorker.Portability.Probes do
   its own `Mix.Compilers.Erlang.compile_entries/6`
   (`Context.erlang_compiled/2`), which loads Task through
   `Task.async_stream/3` before `lib/` compiles in every fresh compile. The
-  client takes a build only where Mix compiles the dependency fresh (README,
-  "Revision 33"). Residual: a user on a newer Elixir patch than the
-  builder's. Release watch: diff Mix's `compilers/erlang.ex` on every Elixir
-  patch release; when `compile_entries/6`'s use of `Task.async_stream/3`
-  changes, bump the judge revision or refuse.
+  client takes a build only where Mix compiles the dependency fresh. The
+  residual cases and the Elixir patch-release watch are in the README,
+  "Revision 33".
 
   **Recorded, not refused.** For a closure dependency's probe (never from a
   `mix.exs`) the builder answered "absent", the refusal becomes

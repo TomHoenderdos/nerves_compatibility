@@ -13,7 +13,8 @@ defmodule Portal.OrphanRescue do
   node's Oban has not started. It goes back to `available` while attempts
   remain, else `discarded` (an `available` row past `max_attempts` would block
   the cron forever). The `state = 'executing'` guard makes a concurrent
-  Lifeline a no-op. Assumes unique node names (distribution on, `portal@<host>`).
+  Lifeline a no-op. Assumes unique node names (distribution on, `portal@<host>`):
+  two non-distributed nodes on one host would rescue each other's jobs.
   A direct `Oban.Job` update, because Oban has no public API for it.
 
   Only `workers/0`, on a node that runs their queue: short cron jobs that are

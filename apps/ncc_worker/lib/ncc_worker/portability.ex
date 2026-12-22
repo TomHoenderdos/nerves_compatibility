@@ -1286,12 +1286,33 @@ defmodule NccWorker.Portability do
      %{reviewed: Enum.sort(dropped), window_paths?: window_paths?}}
   end
 
-  # Times at which package code in the Mix VM could change what a reviewed release runs: Mix
-  # state writes, nested compiles, a second version of any module, a `Module.create/3` of a
-  # reserved name, loads from outside the closure's ebins, deferred code, compiler hooks, and
-  # window facts showing a hook, a package process or a telemetry handler. `nil` is an unknown
-  # time; trace-wide facts (`foreign_loads`, a changed Mix state table) count as `nil`. A
-  # reviewed release's code is what ran only when none came before its window closed.
+  # The times at which package code in the Mix VM (not our wrapper) could change what a
+  # reviewed release runs; `nil` is a time unknown. A reviewed release's code is what ran
+  # only when none came before its window closed (`tampered?/3`). The conditions:
+  #
+  #   1. a write to Mix's state: its project cache (where Mix finds a project module
+  #      before it compiles a mix.exs), its table, or a read of the table's id;
+  #   2. a module with a second version (the end line's `reloaded`: defined again, a
+  #      nested compile, a load, or another package's compile of the same name), at the
+  #      second version's time; `reloaded_over` or no list counts for the whole trace;
+  #   3. a `Module.create/3` of a module another closure app's build holds, or of a
+  #      `*.MixProject` or `*.Mixfile`;
+  #   4. a package load that is not a `code:load_abs` of a closure app's ebin;
+  #   5. a `Mix.ProjectStack.prepend_after_compiler/2` call;
+  #   6. code the package left to run later (`deferred`: a timer, a handler, a replaced
+  #      process state);
+  #   7. a write to the compiler options, Mix's own included, that installs a hook
+  #      (`compiler_option` with `hook`: a global tracer, which Mix merges into every
+  #      later compile, or a fun in the parser options);
+  #   8. a window open or close that saw a compiler hook in force, a package process
+  #      alive or telemetry handlers attached, or said neither (`Report`), at that time;
+  #   9. for the whole trace (`nil`): code loaded under a module the Elixir install or
+  #      OTP ships (`foreign_loads`), or Mix's state table at the end not the one the
+  #      tracer saw at the start (`mix_state_table`), or either fact missing.
+  #
+  # A nested compile or a package load alone is not a condition: it can change a reviewed
+  # read only through a module it gives a second version. Counted alone, postgrex's own
+  # `Module.create/3` would refuse oban in every Postgres closure.
   defp tamper_times(report, ctx) do
     times =
       for event <- report.events,
@@ -2897,10 +2918,21 @@ defmodule NccWorker.Portability do
 
   defp side_file_read(entry, _sided), do: entry
 
-  # With `native_side: true`, the dependency's beams must be its sources' alone. The first
-  # failing check is its taint: on the native list, Mix-built, no closure NIF mapped by its
-  # window's close (OTP's own libraries may be), tree still its tarball's, every beam compiled
-  # from that tree, and every checksum file elixir_make evaluates a literal map.
+  # With `native_side: true` the tool's activity in this dependency's window was set apart
+  # (`sided/5`), so its beams, which a dependent compiles against, must come from its own
+  # sources alone. The first check that fails is its taint:
+  #
+  #   1. it is on the native list (its build dir unreadable to a dependent);
+  #   2. Mix built it (the tool is a Mix compiler);
+  #   3. no NIF of a closure dependency was mapped by its window's close (its module
+  #      bodies ran no native code; an OTP library, such as the download's `crypto`, may
+  #      be mapped);
+  #   4. its source tree is exactly its verified tarball's after the compile
+  #      (`tree_clean?/2`: no source the native build generated was compiled);
+  #   5. every beam in its ebin was compiled from a file of that tree (`compiled_in?/2`:
+  #      no module the native build put there);
+  #   6. every checksum file elixir_make evaluates from it is a literal map
+  #      (`Compatibility.NifOrigin.parse/1`: evaluating it runs nothing).
   defp side_problem(ctx, libs, app) do
     Enum.find_value(
       [
