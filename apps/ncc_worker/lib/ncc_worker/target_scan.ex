@@ -55,8 +55,8 @@ defmodule NccWorker.TargetScan do
   @doc """
   Whether `scanned/3` skips `path` whatever its contents (`nil`): a doc file,
   or with `erlang: :runtime` an `.erl` or `.hrl` file. The path alone
-  decides, so a caller asks it before reading or sizing the file (design
-  S24 A5: a 4.9 MB `dictionary.txt` is skipped, never over a cap).
+  decides, so a caller asks it before reading or sizing the file: a large
+  doc file is skipped, never refused as over a cap.
   """
   @spec skipped?(String.t(), keyword()) :: boolean()
   def skipped?(path, opts \\ []) when is_binary(path),

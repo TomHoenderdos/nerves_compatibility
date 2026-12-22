@@ -209,8 +209,8 @@ defmodule NccWorker.Portability.Rebar do
   the `base_dir` the compile's `REBAR_BASE_DIR` (`env_base`, rebar3 lets it
   win) or else the `mix.rebar.config` rebar3 read (`mix_config`, a path; it
   holds the dependency's rebar.config as Mix loaded it, its parents'
-  overrides applied) sets in an active section (coverage drop 2026-11-22,
-  F9: jhn_stdlib's `{base_dir, ".build"}`). `_build` is always one of them,
+  overrides applied) sets in an active section (for example
+  jhn_stdlib's `{base_dir, ".build"}`). `_build` is always one of them,
   so a plugin planted there is still judged. A `base_dir` that is not one
   relative path inside the app's dir (absolute, empty, with a `..` that
   leaves it, not a string), two that differ, or a config that cannot be
@@ -423,7 +423,7 @@ defmodule NccWorker.Portability.Rebar do
 
   @doc """
   The plugins a rebar3 config may name (`@reviewed_plugins`); every other
-  `plugins` entry refuses. None compiles ports (design S24 1.5).
+  `plugins` entry refuses. None compiles ports.
   """
   @spec reviewed_plugins() :: [String.t()]
   def reviewed_plugins, do: @reviewed_plugins
@@ -456,10 +456,10 @@ defmodule NccWorker.Portability.Rebar do
 
   @doc """
   The `.app.src.script`s of a rebar3 app that are let through
-  (`@reviewed_app_src_scripts`, coverage drop 2026-11-22, F8): those of the
-  release whose Hex outer checksum `tarball` (its verified bytes) has, when
-  the app's tree on disk before the compile (`tree`, `NccWorker.Portability.Trees`)
-  was that tarball's and holds the reviewed copy. `[]` otherwise.
+  (`@reviewed_app_src_scripts`): those of the release whose Hex outer
+  checksum `tarball` (its verified bytes) has, when the app's tree on disk
+  before the compile (`tree`, `NccWorker.Portability.Trees`) was that
+  tarball's and holds the reviewed copy. `[]` otherwise.
   """
   @spec allowed_app_src_scripts(binary() | nil, term()) :: [String.t()]
   def allowed_app_src_scripts(tarball, {:ok, members}) when is_binary(tarball) do

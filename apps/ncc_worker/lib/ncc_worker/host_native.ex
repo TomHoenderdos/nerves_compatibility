@@ -62,7 +62,7 @@ defmodule NccWorker.HostNative do
   @doc """
   What this VM's build is for besides its triple: the full OTP version
   (`releases/<major>/OTP_VERSION`), the NIF version, the raw system
-  architecture (B1) and the builder's glibc (`getconf GNU_LIBC_VERSION`,
+  architecture and the builder's glibc (`getconf GNU_LIBC_VERSION`,
   informational; nil when unknown).
   """
   @spec facts() :: %{

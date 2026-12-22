@@ -128,8 +128,8 @@ defmodule PortalWeb.Plugs.RequireAdmin do
   `login_method` is the second half of the policy and not a refinement of the
   first. Enrolment is a database fact: it says a passkey exists, never that
   one was used. Without this argument a phished password opens `/admin` on any
-  admin who has enrolled, which is the single attack the spec's Problem
-  section names. `:login_method` is written once by
+  admin who has enrolled, which is the attack this policy exists to stop.
+  `:login_method` is written once by
   `PortalWeb.UserAuth.complete_login/3` and never rewritten; `:reauth_method`
   deliberately is not reused here, because `mark_reauth/2` fires on every
   step-up and a recovery-code re-auth would silently revoke admin mid-session.

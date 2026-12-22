@@ -145,9 +145,9 @@ defmodule Portal.Catalog.ToolchainBuild do
   def withheld_revocation, do: @withheld_revocation
 
   @doc """
-  The `revoked_reason` of a pass revoked on 2026-11-21 (F330) for a
-  compile-time probe a worker before probe inputs judged without recording
-  it: the build's own probe of an OTP application, of a module or
+  The `revoked_reason` of a pass revoked in one act for a compile-time
+  probe that a worker without probe inputs judged without recording it:
+  the build's own probe of an OTP application, of a module or
   application outside its closure, or of whether a module is loaded, or a
   closure dependency's probe of an OTP application. A rebuild by a worker
   that records probe inputs (`probe_inputs` in its observations) judges each
@@ -184,8 +184,8 @@ defmodule Portal.Catalog.ToolchainBuild do
   def probe_revocation, do: @probe_revocation
 
   @doc """
-  When the probe revocation (`probe_revocation/0`) ran, 2026-11-21
-  13:01:33.162146 UTC, its `revoked_at` on every row it took. A rebuild by a
+  When the probe revocation (`probe_revocation/0`) ran: its `revoked_at`
+  on every row it took. A rebuild by a
   worker that records probe inputs is proof against a judgment made before
   probe inputs existed, so only a row revoked with the reason at or before
   this time is un-revoked by it (`Portal.Catalog.Ingestion`). A row revoked

@@ -43,7 +43,7 @@ defmodule NccWorker.Portability.ReviewedScripts do
 
   @doc """
   Every reviewed release: `{hex_name, version} => outer checksum`, the
-  sha256 of the Hex tarball the lock and the registry carry (review R5), so
+  sha256 of the Hex tarball the lock and the registry carry, so
   every byte is pinned: the scripts and the `rebar.config` they read. Each
   was taken from the release's tarball and checked against the registry.
   """
@@ -76,7 +76,7 @@ defmodule NccWorker.Portability.ReviewedScripts do
   @doc """
   Whether `name` `version` with this outer checksum (the lock's, which the
   verified tarball matched, in either case as `HexCache.package_tarball/4`
-  takes it; review R11) is a reviewed release.
+  takes it) is a reviewed release.
   """
   @spec reviewed?(String.t(), String.t(), String.t() | nil) :: boolean()
   def reviewed?(name, version, checksum) when is_binary(checksum),
@@ -86,7 +86,7 @@ defmodule NccWorker.Portability.ReviewedScripts do
 
   @doc """
   What a Hex tarball's contents hold of scripts, from the member table (an
-  in-memory extract drops a link member, review N5): `{:ok, :none}` without
+  in-memory extract drops a link member): `{:ok, :none}` without
   a `rebar.config.script`, `{:ok, :scripted}` with one when every script
   member (`rebar.config.script` and every `*.script`, a leading `./`
   dropped) is a regular file, and `{:unverified, why}` when one is not (a

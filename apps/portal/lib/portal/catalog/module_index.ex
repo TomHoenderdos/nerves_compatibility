@@ -55,10 +55,9 @@ defmodule Portal.Catalog.ModuleIndex do
 
   @doc """
   Whether the index holds, now, a successful entry for every candidate the
-  last run started with (S10 round 3: every catalog package then) at the
-  releases the Hex registry listed at that run's start: its last version
-  and, when that is a prerelease, its latest stable one too (round 6, R5-4;
-  final round, R6-1): the only state in which `refusal/3` and
+  last run started with, at the releases the Hex registry listed at that
+  run's start: its last version and, when that is a prerelease, its latest
+  stable one too. That is the only state in which `refusal/3` and
   `settle_inputs/1` decide by the index. A release it did not index (a
   failed fetch, a run still going or stopped before it) or no run at all
   makes it incomplete. A candidate the registry did not list has no release
@@ -142,11 +141,11 @@ defmodule Portal.Catalog.ModuleIndex do
   indexed package with at least `min_recent/0` recent downloads defines the
   module and neither the item's `declared` packages, its `declared_apps`,
   `locked` nor the `definers` of a module `probe` compile input of the same
-  module (`inputs`, S10) name the package or its application; any item
+  module (`inputs`) name the package or its application; any item
   while the index is not complete; a `truncated` item always. Each module
   `probe` input is checked the same way against its own `definers` and
-  every indexed definer, whatever its downloads (S10 round 3: client 0.10
-  trusts the input's definers), so a served one recorded before the index
+  every indexed definer, whatever its downloads (the client trusts the
+  input's definers), so a served one recorded before the index
   showed a definer collides (`recheck/1`).
   """
   @spec refusal([map()] | nil, [String.t()], [map()] | nil) :: String.t() | nil
@@ -169,8 +168,8 @@ defmodule Portal.Catalog.ModuleIndex do
   end
 
   @doc """
-  S10: `inputs` (a build's `compile_inputs`) as ingest stores them. Round 5:
-  a module `probe` item's `declared` packages (the declared-optional-
+  `inputs` (a build's `compile_inputs`) as ingest stores them. A module
+  `probe` item's `declared` packages (the declared-optional-
   dependency rule, which the worker's review gate set:
   `NccWorker.Portability.Declared.gate?/3`) stay only where the module
   index per release (`Portal.Catalog.ReleaseIndex.gate?/2`) confirms the
@@ -178,7 +177,7 @@ defmodule Portal.Catalog.ModuleIndex do
   module, and the module is in its namespace. Otherwise the key is dropped
   and the item is decided as any module probe, by every other dependency's
   module list. A kept module is recorded as probed, so each batch renders
-  its definer set. Nothing is refused here any more: the client decides
+  its definer set. Nothing is refused here: the client decides
   each user's lock against the batch's release index, whatever the number
   of definers, and an unread release is a miss there. Anything that is not
   a list, or holds no module probe, comes back as it is.
@@ -286,7 +285,7 @@ defmodule Portal.Catalog.ModuleIndex do
   every candidate is confirmed in it. A complete run then re-checks the
   served rows (`recheck/1`, unless `recheck: false`).
 
-  Safe to start by hand on a host short on memory (round 4):
+  Safe to start by hand on a host short on memory:
 
     * `dry_run: true` reads only the registry and writes nothing: it
       returns `%{to_fetch, releases_to_fetch, unchanged, not_in_registry}`;
@@ -294,8 +293,7 @@ defmodule Portal.Catalog.ModuleIndex do
       once (`:concurrency` may lower it, never raise it), each with its
       tarball in memory only while it is read (at most 16 MiB), and killed
       after 2 minutes; a tarball over 1 MiB compressed is parsed while no
-      other one over it is, so a run stays well under 1 GB (aws parses at
-      about 230 MB);
+      other one over it is, so a run stays well under 1 GB;
     * each package is stored in a transaction of its own as soon as it is
       read, most downloaded first, so a run that is stopped keeps what it
       stored and the next run fetches only the rest (and confirms the rest
@@ -310,8 +308,8 @@ defmodule Portal.Catalog.ModuleIndex do
   why} end`), `:tarball` and `:outer_checksum` (`fn name, version -> {:ok,
   value} | {:error, why} end`, default `Portal.HexDeps`), `:read` (default
   `Compatibility.HexModules.read/2`), `:big_parse_bytes`, `:limit`,
-  `:concurrency`, `:dry_run`, `:recheck`, and `:incremental` (S10 round 4:
-  only the changed candidates, under the latest generation, never making
+  `:concurrency`, `:dry_run`, `:recheck`, and `:incremental` (only the
+  changed candidates, under the latest generation, never making
   the index incomplete; see `queue_incremental/1`).
   """
   @spec refresh(keyword()) :: %{atom() => term()}
@@ -399,7 +397,7 @@ defmodule Portal.Catalog.ModuleIndex do
   end
 
   @doc """
-  S10 round 4: queues the incremental run (`refresh(incremental: true)`)
+  Queues the incremental run (`refresh(incremental: true)`)
   when the registry `entries` (`Portal.HexRegistry.snapshot/1`'s, as
   `Portal.Workers.UpdateCheck` reads them hourly) list a release of a
   candidate that the index does not hold, or a candidate it never read.
@@ -754,10 +752,10 @@ defmodule Portal.Catalog.ModuleIndex do
 
   @doc """
   Queues again, once, every row that ingest refused only because the index
-  was not complete (its reason ends in `#{@not_complete}`; round 6, R5-5),
+  was not complete (its reason ends in `#{@not_complete}`),
   so such a refusal is no final verdict: `refresh/1` calls it after each
   complete run, the incremental one too. Each kind a module probe input or
-  a declared-absent record reaches at ingest (S10 round 4):
+  a declared-absent record reaches at ingest:
 
     * a toolchain build at the current builder version: its job again;
     * a pinned build (host or firmware target) at the current builder

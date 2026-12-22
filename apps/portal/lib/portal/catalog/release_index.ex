@@ -397,8 +397,8 @@ defmodule Portal.Catalog.ReleaseIndex do
   end
 
   @doc """
-  The review gate's index-visible parts for a declared package (S10 round
-  3, now per release): some read release of `package` defines `module`,
+  The review gate's index-visible parts for a declared package, per
+  release: some read release of `package` defines `module`,
   and the module is in its namespace (it defines the module's first
   segment; an Erlang module is its application or starts with it and `_`).
   """
@@ -550,7 +550,7 @@ defmodule Portal.Catalog.ReleaseIndex do
   @doc """
   Stores the documents of `render_docs/0`; one already there is kept, and
   marked as named (`named_at`, at most hourly). A document no batch named
-  for three days (a batch expires after 24 h) is deleted (re-review R5-5).
+  for three days (a batch expires after 24 h) is deleted.
   `Portal.Precompiled.Batches` calls it in the transaction that inserts the
   batch naming them. A few statements, not one per document.
   """

@@ -291,9 +291,9 @@ defmodule NccWorker.DepsLock do
   every dependency that depends on one a `deps.get` fetched. It does
   nothing for one whose optional dependency was already in the deps dir,
   or was taken out again: that dependency keeps the beams it was built
-  with, compiled against whatever was loadable then (measured on Elixir
-  1.19 and 1.20). A package compiled against it expands its macros as that
-  build saw them. These are the builds to remove before the next compile.
+  with, compiled against whatever was loadable then. A package compiled
+  against it expands its macros as that build saw them. These are the
+  builds to remove before the next compile.
   """
   @spec changed_closures(%{String.t() => tuple()}, %{String.t() => tuple()}) :: [String.t()]
   def changed_closures(before, after_lock) do

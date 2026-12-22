@@ -68,7 +68,7 @@ defmodule NccWorker.BuildCache do
   Works out which dependency build directories are cacheable and under what key.
 
   Returns `:disabled` when no cache is mounted, which is the default and leaves
-  the build byte-for-byte as it was before this module existed.
+  the build byte-for-byte as it is without a cache.
 
   Must run after `mix deps.get` (the lock has to be final) and while nothing
   else is using the project directory: `mix deps.tree --format dot` writes

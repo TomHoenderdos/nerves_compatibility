@@ -37,9 +37,8 @@ defmodule NccAgent.Docker do
   `kill`/`rm` clears a finished one, so in steady state this is only other
   slots' active builds). Called once `image_ref` is confirmed present or
   freshly pulled, it is what keeps a builder from filling its disk with
-  `images.json`'s past digests the way an un-pruned builder once did
-  (`ops/builder-deploy.sh`'s `builder_prune_old_images`, the same pattern
-  host-side).
+  `images.json`'s past digests (`ops/builder-deploy.sh`'s
+  `builder_prune_old_images`, the same pattern host-side).
 
   Only runs for a registry image: `image_ref` must be `repo@sha256:...`, as
   `NccAgent.Job.image_ref/1` builds it for a name with a `/`. A bare local

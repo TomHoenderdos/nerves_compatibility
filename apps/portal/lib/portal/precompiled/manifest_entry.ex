@@ -43,7 +43,7 @@ defmodule Portal.Precompiled.ManifestEntry do
         }
 
   @doc """
-  The kind of `entry`, from its own fields (design 2.3). Each of
+  The kind of `entry`, from its own fields. Each of
   `target: "host_native"`, a foreign marker (a non-empty `foreign_priv`
   list, or a string `build.foreign_priv_target`) and a `relocation` map is
   one marker; none is regular, one is its kind, two or more are malformed.
@@ -138,7 +138,7 @@ defmodule Portal.Precompiled.ManifestEntry do
 
   @doc """
   `:ok` when `entry` keeps every invariant at `place`, else the first it
-  breaks (design 2.3): its kind is malformed, or another than its place
+  breaks: its kind is malformed, or another than its place
   says (I1, I3, I5); a sibling without a valid `erl_compiler_options` list
   (I2) or of a kind that has none (I4); any other entry with the key at all
   (I1, I4, I5); `closure_only` other than `true` on a closure build, or

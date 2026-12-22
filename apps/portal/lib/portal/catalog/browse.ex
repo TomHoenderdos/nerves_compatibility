@@ -70,10 +70,9 @@ defmodule Portal.Catalog.Browse do
 
   Derived from `verdict_buckets/0` on every call, the same cached value the
   filter itself reads, so a count and its filter never come from two
-  different moments. `Portal.Catalog.package_status_counts/0`, which the
-  chips read before, has no notion of "assumed" and counted an assumed
-  package with a passing host row under `pass`, a package the `:compatible`
-  filter excludes.
+  different moments. Not `Portal.Catalog.package_status_counts/0`: it has
+  no notion of "assumed" and counts an assumed package with a passing host
+  row under `pass`, a package the `:compatible` filter excludes.
   """
   @spec verdict_counts() :: %{
           all: non_neg_integer(),

@@ -168,7 +168,7 @@ defmodule Portal.Precompiled.PluginWatch do
   Records the plugin releases run `run_id` ran, a build of the catalog
   package `package_id`, from its build's
   `compile_observations` (`"rebar3_plugins"`: `%{"name", "version",
-  "sha256"}` each). Deduplicated first and never cut (review S5 R3): a
+  "sha256"}` each). Deduplicated first and never cut: a
   record of more than `max_releases/0` releases, or one with any malformed
   entry, records the withholding mark instead, `*`, which no watch state
   serves. Observations without the key record nothing (a build from before
@@ -192,12 +192,12 @@ defmodule Portal.Precompiled.PluginWatch do
 
   @doc """
   Records the plugin releases a firmware target of run `run_id` ran (its
-  `rebar3_plugins` as the worker wrote it, `NccWorker.FirmwarePlugins`;
-  stream S8), as `record/3` does. `mix firmware` ran them without the
+  `rebar3_plugins` as the worker wrote it, `NccWorker.FirmwarePlugins`),
+  as `record/3` does. `mix firmware` ran them without the
   worker's pin check, so a record any release of which is not a reviewed
   one with the reviewed checksum (`Compatibility.RebarPlugins.pins/0`), that
   cannot be read, that is not a list, or that holds more than
-  `max_releases/0` releases records the withholding mark (review R3): every
+  `max_releases/0` releases records the withholding mark: every
   firmware result of the run is withheld whatever the watch holds. A target
   with no record (`nil`: an older worker, or no key) records nothing and is
   served as before.
@@ -241,7 +241,7 @@ defmodule Portal.Precompiled.PluginWatch do
 
   @doc """
   What an earlier build keeps of the plugins the build it was ran, from that
-  build's `compile_observations` (review S5 S1): `"recorded"` (it has a
+  build's `compile_observations`: `"recorded"` (it has a
   record, which the watch serves it by), `"none"` (its compile fetched no
   plugin: `os_type_reads` recorded, under the cap, without the
   `pubkey_os_cacerts` mark), `"mark"` (it fetched one and has no record) or
@@ -326,7 +326,7 @@ defmodule Portal.Precompiled.PluginWatch do
   `all_versions: true`): for each reviewed package the registry lists, the
   releases outside the review, or no row when there are none. A package it
   does not list keeps its row. Only a read that lists every reviewed package
-  marks the watch fresh (review S5 N2): an empty or partial one says nothing
+  marks the watch fresh: an empty or partial one says nothing
   about the packages it leaves out. Returns the watch as it is then:
   `%{package => [version]}`.
   """
@@ -401,7 +401,7 @@ defmodule Portal.Precompiled.PluginWatch do
   runs ran, as text, and whether the watch is stale, for the manifest
   fingerprints (`Portal.Catalog.precompiled_fingerprints/0`). A package
   without a record has no row, so its fingerprint is the same bytes
-  whatever the watch holds (review S5 N8). Literal SQL only.
+  whatever the watch holds. Literal SQL only.
   """
   @spec fingerprint_sql() :: String.t()
   def fingerprint_sql do

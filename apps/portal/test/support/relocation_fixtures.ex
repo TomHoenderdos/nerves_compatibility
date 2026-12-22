@@ -29,7 +29,7 @@ defmodule Portal.Test.RelocationFixtures do
 
   @doc """
   The record of a dependent that passed because a dependency was held: the
-  three roots and no file to rewrite (the umbrella re-review's Q1).
+  three roots and no file to rewrite.
   """
   @spec dependent_record() :: map()
   def dependent_record, do: Map.put(Compatibility.Relocation.pinned_record(1), "files", [])

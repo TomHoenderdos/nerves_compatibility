@@ -115,11 +115,11 @@ defmodule NccWorker.Portability.ForeignPriv do
   @type decision :: :pass | {:accept, map()} | :refuse_read | :refuse_write
 
   @doc """
-  What the open gate makes of one file event (spec 3.2 and 3.5):
+  What the open gate makes of one file event:
   `{:accept, item}` for a reviewed Kino.JS call, `:refuse_read` for any
   other read, listing or stat under kino's `priv/assets`, `:refuse_write`
   for any other write there, and `:pass` for everything else, which
-  `NccWorker.Portability.Events` decides as before. Always `:pass` while
+  `NccWorker.Portability.Events` decides as with no gate. Always `:pass` while
   the gate is closed.
   """
   @spec decide(map(), Context.t(), term()) :: decision()
@@ -302,24 +302,24 @@ defmodule NccWorker.Portability.ForeignPriv do
   end
 
   @doc """
-  Settles the accepted events once every event is decided (spec 3.3), in
-  every window but kino's own, all or nothing per window:
+  Settles the accepted events once every event is decided, in every window
+  but kino's own, all or nothing per window:
 
-    * F4: each `stream` follows an `archive` of the same path in the same
+    * each `stream` follows an `archive` of the same path in the same
       window, at most one per archive; each `stat` follows an `rm_rf` or
       `mkdir_p` of its path there (kino's window too);
-    * S6: at most 64 archives, 10 MiB in all (each inflating to at most
+    * at most 64 archives, 10 MiB in all (each inflating to at most
       64 MiB, `Compatibility.KinoAssets`);
-    * S4: every beam in the window's ebin that exports `__assets_info__/0`
+    * every beam in the window's ebin that exports `__assets_info__/0`
       has its directory among the archives, in every closure app but kino,
       calls or no calls;
     * per directory `d`: one `archive` for it in this window and no
-      accepted event naming it in another (S1); `A/<d>` is a directory of
-      its own holding exactly that archive, a regular file without an
-      execute bit (S2); `d` is not kino's own (S3); exactly one module of
-      the window's `.app` has `d` as its directory, and its beam exports
-      `__assets_info__/0` (S4); `KinoAssets.verify/1` passes on the
-      archive, that beam and the window's verified Hex tarball (S5).
+      accepted event naming it in another; `A/<d>` is a directory of its
+      own holding exactly that archive, a regular file without an execute
+      bit; `d` is not kino's own; exactly one module of the window's
+      `.app` has `d` as its directory, and its beam exports
+      `__assets_info__/0`; `KinoAssets.verify/1` passes on the archive,
+      that beam and the window's verified Hex tarball.
 
   `decided` comes back with one refusal added in each window that does not
   settle; `entries` are the settled windows' `foreign_priv` entries and
@@ -622,7 +622,7 @@ defmodule NccWorker.Portability.ForeignPriv do
   end
 
   @doc """
-  The verdict's `foreign_priv` and `foreign_priv_rule` (spec 3.6), only
+  The verdict's `foreign_priv` and `foreign_priv_rule`, only
   when the job sent the flag: the package's settled entries on a pass
   (`[]` for none) and the rule when there are any; both nil otherwise.
   """

@@ -22,10 +22,10 @@ defmodule Portal.Accounts.Passkeys do
   How many passkeys `user` holds.
 
   Counted in Postgres rather than by `length(list_for_user(user))`, which
-  loaded every column -- including the COSE `public_key` binaries -- only to
+  loads every column -- including the COSE `public_key` binaries -- only to
   throw them away. This runs on every `/admin` request through
   `PortalWeb.Plugs.RequireAdmin.check/2` and twice per `/settings/security`
-  render, and the spec budgeted one indexed count for it.
+  render, so it is one indexed count.
   """
   @spec count_for_user(User.t()) :: non_neg_integer()
   def count_for_user(%User{id: user_id}) do

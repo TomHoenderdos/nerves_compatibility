@@ -180,11 +180,12 @@ defmodule NccWorker.Portability do
       the compile by what is left of the run (`NccWorker.Tracer`);
     * `mode:`, `:judge` (default) or `:host`, passed to `NccWorker.Tracer.run/3`;
       any other value runs nothing and the verdict is could-not-judge;
-    * `trees:`, item 5e: the `tree_snapshot/2` taken before the closure's
-      first compile, or `:off` for no tree check (today's verdict). Without
-      it (or with `nil`, `first_tree_snapshot/3`'s "too late") `run/3` takes the snapshot itself, which is right only before any
-      compile: when the build dir already holds one of the closure's apps it
-      checks nothing and the verdict is could-not-judge;
+    * `trees:`, the `tree_snapshot/2` taken before the closure's first
+      compile, or `:off` for no tree check. Without it (or with `nil`,
+      `first_tree_snapshot/3`'s "too late") `run/3` takes the snapshot
+      itself, which is right only before any compile: when the build dir
+      already holds one of the closure's apps it checks nothing and the
+      verdict is could-not-judge;
     * `makefile_rule2:`, item 1 of the judge refinements (see
       `NccWorker.NativeBuild`): `true` takes off the native list the
       dependencies whose native build file Mix never runs, and the judge
@@ -587,7 +588,7 @@ defmodule NccWorker.Portability do
   end
 
   @doc """
-  Item 5e's tree snapshot (`NccWorker.Portability.Trees.snapshot/5`) of
+  The tree snapshot (`NccWorker.Portability.Trees.snapshot/5`) of
   `project_dir` for `run/3`'s `trees:`, with the native list `run/3` would
   use for the same `opts` (`releases:`, `hex_home:` (default `HEX_HOME`),
   `makefile_rule2:`, `deps_path:`, the dependencies' dir, default
@@ -595,7 +596,7 @@ defmodule NccWorker.Portability do
   without it the package's tree may be left unchecked). The package under
   test and every app of a dependency-scoped host-read review
   (`ReviewedHostReads.dependency_apps/0`) are checked even when natively
-  built (`Trees.snapshot/5`'s `keep:`, design S24): `Context` keeps those
+  built (`Trees.snapshot/5`'s `keep:`): `Context` keeps those
   trees apart as `native_trees`. Take it before the first compile of the closure,
   right after the `deps.get` that fetched it: a compile writes into a
   dependency's own source dir (Mix's leex and yecc compilers put the `.erl`
@@ -858,8 +859,8 @@ defmodule NccWorker.Portability do
   `NativeBuild.split/2` declassified (`%{app => manager}`, item 1, default
   none): each such dependency in the package's closure must have been built
   by that manager, as the trace's closure line records. `trees:` is the
-  `NccWorker.Portability.Trees.snapshot/5` taken before the compile (item
-  5e, default none, so no tree is checked): a closure dependency whose tree
+  `NccWorker.Portability.Trees.snapshot/5` taken before the compile
+  (default none, so no tree is checked): a closure dependency whose tree
   differed from its tarball refuses, and the files and listings the compile
   read are re-checked. The verdict's
   `manager` is the package's own manager from that line (nil when unknown).

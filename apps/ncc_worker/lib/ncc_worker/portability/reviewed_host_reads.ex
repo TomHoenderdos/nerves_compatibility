@@ -287,7 +287,7 @@ defmodule NccWorker.Portability.ReviewedHostReads do
       members now, or nil) gives the same members after it.
 
   A review of a `mix.exs` read (`file: :mix_exs`) also needs the module
-  that ran to be the one Mix compiled from that file (fix round 1, I2):
+  that ran to be the one Mix compiled from that file:
   `project_modules:` (the tracer's end line, `%{module => versions}`) holds
   exactly one version of the release's module, first prepared before every
   window (`first_window:`, the first window's open time) or inside the
@@ -295,16 +295,16 @@ defmodule NccWorker.Portability.ReviewedHostReads do
   compiles a path dependency's `mix.exs` while it loads the dependencies,
   before any window, and a Hex dependency's only when it compiles that
   dependency, inside its window (Elixir 1.20's `Mix.Dep.Loader.mix_dep/3`
-  leaves a remote converger's dependency unloaded; fix round 2, R1-2). Any
-  other code loaded under that name (`:code.load_binary/3`, a `defmodule`
-  in a module body) is a second version, and a single forged version is
-  prepared in the forger's window, not the app's, unless Mix's project
-  cache was written. Every review (round 4): `tampered?:` (a fun from the
-  app to whether package code changed Mix or the compiler, compiled,
-  loaded or left code to run before its window closed, or the trace as a
-  whole failed `foreign_loads` or `mix_state_table`; fix round 2, R1-I1,
-  rounds 3 and 4) must say exactly `false`; without it, none. A history past its cap, a list
-  the tracer cut or no version at all is not one version.
+  leaves a remote converger's dependency unloaded). Any other code loaded
+  under that name (`:code.load_binary/3`, a `defmodule` in a module body)
+  is a second version, and a single forged version is prepared in the
+  forger's window, not the app's, unless Mix's project cache was written.
+  Every review: `tampered?:` (a fun from the app to whether package code
+  changed Mix or the compiler, compiled, loaded or left code to run before
+  its window closed, or the trace as a whole failed `foreign_loads` or
+  `mix_state_table`) must say exactly `false`; without it, none. A history
+  past its cap, a list the tracer cut or no version at all is not one
+  version.
 
   `table:` replaces the reviews (tests). Anything else, none.
   """

@@ -277,8 +277,8 @@ defmodule PortalWeb.SiteComponents do
   The pattern `log_hit?/2` matches with: the three literals of
   `~r/\\*\\* \\(|error:|fwup:/` (an exception, an `error:` and a `fwup:`
   line), compiled once. Build it once per log and pass it to every line's
-  `log_hit?/2`: rebuilt per line from the list, 16,000 lines took 31 ms
-  against 1.6 ms. A runtime value, so it cannot be a module attribute.
+  `log_hit?/2`: rebuilding it per line from the list is many times slower.
+  A runtime value, so it cannot be a module attribute.
   """
   @spec log_hit_pattern() :: :binary.cp()
   def log_hit_pattern, do: :binary.compile_pattern(["** (", "error:", "fwup:"])

@@ -35,9 +35,9 @@ defmodule NccWorker.FirmwareJudge do
   @doc """
   The classes `texts` (a verdict's `texts/1`) hit, sorted and unique: any of
   `"plugins_hooks"`, `"probe"`, `"taint"`. A text another app of the closure
-  owns (`"<app>: <text>"`, the worker's owner prefix, S8 review R5) is that
+  owns (`"<app>: <text>"`, the worker's owner prefix) is that
   dependency's taint when its own text is a probe or a rebar3 rule: it holds
-  the target's system only, not every system of the version (N9). A text of
+  the target's system only, not every system of the version. A text of
   `package`'s own, of the `outside` window, or with no owner is the
   package's. With no `package`, every text counts as the package's.
   """
@@ -59,7 +59,7 @@ defmodule NccWorker.FirmwareJudge do
 
   @doc """
   The closure dependencies whose taint gives `texts` the `"taint"` class
-  (`classes/2`), by application name, sorted and unique (stream S12). The
+  (`classes/2`), by application name, sorted and unique. The
   portal scopes a taint refusal to the closures that hold one of them at the
   same release (`Portal.Precompiled.FirmwareRefusal`).
   """
@@ -86,7 +86,7 @@ defmodule NccWorker.FirmwareJudge do
 
   @doc """
   The releases whose source trees alone refused a firmware target's
-  `verdict` (stream S17), `[%{app, version}]` sorted by app, or nil. Only
+  `verdict`, `[%{app, version}]` sorted by app, or nil. Only
   when all of these hold:
 
     * its reason is the native output check's for a natively built
@@ -98,8 +98,8 @@ defmodule NccWorker.FirmwareJudge do
     * its classes (`classes/2` of `texts/1`, `package`'s) are exactly
       `["probe"]`;
     * without its `probe_refusals` its texts hit no class: the class comes
-      only from the probes its trace kept for compile inputs (S12 fix round
-      1, review W3), which the same judge records as items on a pass, and
+      only from the probes its trace kept for compile inputs, which the
+      same judge records as items on a pass, and
       no probe refused on its merits.
 
   Such a refusal is wide, as every `"probe"` one is, and the portal holds
@@ -165,7 +165,7 @@ defmodule NccWorker.FirmwareJudge do
   package's and each dependency's rebar3 rule, which an earlier reason
   hides) and each `observations["taint"]` entry, as the R3 refusal names
   it. A refusal or rebar3 record keeps its owner as a prefix, `"<app>: "`.
-  So does each of its `probe_refusals` (S12 fix round 1, review W3): a probe
+  So does each of its `probe_refusals`: a probe
   the trace kept as an observation for a compile input
   (`NccWorker.Portability`, `probe_inputs`) is no item on a refused verdict,
   so it is the refusal it replaced, whatever the verdict's own reason.

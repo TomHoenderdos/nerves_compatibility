@@ -582,7 +582,7 @@ defmodule Portal.Admin do
   end
 
   @doc """
-  Turns host-native builds (`Portal.HostNative`, board #85) on or off: the
+  Turns host-native builds (`Portal.HostNative`) on or off: the
   `host_native_enabled` setting under which they are queued, listed in the
   manifests (`target: "host_native"`) and their files served. Off stops all
   three at once; the rows already stored stay, unserved.
@@ -619,7 +619,7 @@ defmodule Portal.Admin do
   end
 
   @doc """
-  Turns foreign priv builds (Kino.JS writers, foreign priv spec 4) on or
+  Turns foreign priv builds (Kino.JS writers) on or
   off: the `foreign_priv_enabled` setting under which toolchain jobs ask
   the judge for its foreign priv rule (`Portal.Builder.judge_input/1`), and
   foreign builds and kino's own are listed in the manifests as foreign

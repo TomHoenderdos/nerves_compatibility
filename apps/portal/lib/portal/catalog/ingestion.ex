@@ -135,12 +135,10 @@ defmodule Portal.Catalog.Ingestion do
   with no database connection held; the rows they produce are then written in
   one transaction.
 
-  Both phases used to share the transaction. Moving the blobs costs a `mkdir` +
-  `stat` + `rename` + `chmod` per file, on the order of a thousand files per
-  system and four systems per run, on a box already saturated by buildroot. That
-  ran past DBConnection's 15s checkout limit, so DBConnection killed the
-  connection out from under the ingest and every large package failed with
-  `tcp recv: closed`. Filesystem work does not belong in a transaction.
+  Moving the blobs costs a `mkdir` + `stat` + `rename` + `chmod` per file. Inside
+  the transaction that can run past DBConnection's checkout limit, which kills
+  the connection out from under the ingest. Filesystem work does not belong in
+  a transaction.
 
   `opts` must carry the job's `:package` and `:version`, and the result must
   name the same package and version (see "The job's identity" above), both
@@ -456,8 +454,8 @@ defmodule Portal.Catalog.Ingestion do
   attempt (`attempted_at`). Every write takes the identity's transaction
   lock first.
 
-  A firmware target (`:target` a `nerves_system_*`, with `:system_version`,
-  phase 2) is frozen at an older `builder_version` the same way, but takes
+  A firmware target (`:target` a `nerves_system_*`, with `:system_version`)
+  is frozen at an older `builder_version` the same way, but takes
   no compiler-floor guard: the firmware image keeps its Nerves base's OTP.
   It is a full run's result.json of that one target
   (`Portal.Pins.FirmwareBuild`), and only `systems[target]` is read: no Run

@@ -250,7 +250,7 @@ defmodule NccWorker.Portability.Trees do
       a change, though `File.dir?/1` only probed it).
 
   A path that is not there, and anything under the root names `snapshot/5`
-  leaves out, is today's verdict, `:ok`.
+  leaves out, is `:ok`.
   """
   @spec check_read(String.t(), String.t(), members(), boolean()) :: :ok | {:differs, String.t()}
   def check_read(dest, rel, members, true) do

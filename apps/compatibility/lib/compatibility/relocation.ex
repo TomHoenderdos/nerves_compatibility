@@ -296,11 +296,11 @@ defmodule Compatibility.Relocation do
   each with at least one occurrence of a known chunk, a non-negative index,
   a term path of non-negative integers, a known kind and a template of text
   and slot names with at least one slot, every `build` slot in it followed
-  by Mix's own layout under a build path (the client re-review's R5 and
-  R9): nothing, `/consolidated/...`, or `/lib/<app>/` and then `ebin`,
-  `priv`, `include` or `.mix`, `<app>` one of `apps` (the build's closure
-  apps) when given. Reads the record alone, never a beam: the portal
-  checks it at ingest on its own node, which makes no atom.
+  by Mix's own layout under a build path: nothing, `/consolidated/...`,
+  or `/lib/<app>/` and then `ebin`, `priv`, `include` or `.mix`, `<app>`
+  one of `apps` (the build's closure apps) when given. Reads the record
+  alone, never a beam: the portal checks it at ingest on its own node,
+  which makes no atom.
   """
   @spec record_problem(term(), [String.t()], [String.t()] | nil) :: String.t() | nil
   def record_problem(record, ebin_paths, apps \\ nil)
@@ -448,9 +448,9 @@ defmodule Compatibility.Relocation do
   Why the beams of `ebin` (`%{file name => bytes}`, any other file left
   alone) do not show they were compiled from their package's own dir,
   `<deps>/<app>/`, or nil: each beam's `CInf` `source`, the file its
-  compile read made absolute, must be a normalised path in that dir (the
-  client re-review's R7). A beam with no source (a `deterministic` or
-  `slim` compile) or compiled elsewhere does not show the record's deps
+  compile read made absolute, must be a normalised path in that dir. A
+  beam with no source (a `deterministic` or `slim` compile) or compiled
+  elsewhere does not show the record's deps
   path is its own, and every client 0.9.0 refuses it at install. Reads
   `CInf` without making an atom (`safe_term/1`), so the portal checks it
   at ingest.

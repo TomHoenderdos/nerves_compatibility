@@ -55,7 +55,7 @@ defmodule Portal.Pins.Locks do
   def all, do: select("ORDER BY fed_at, sha256", [])
 
   @doc """
-  Every stored lock that names a system, without its content (review N3):
+  Every stored lock that names a system, without its content:
   `%{sha256, system, release, refed}`, oldest feed first.
   """
   @spec heads() :: [map()]

@@ -373,9 +373,9 @@ defmodule Compatibility.Portability do
 
   @doc """
   The prefix of a refusal of a closure dependency whose source tree, before
-  the traced compile, was not its verified Hex tarball's (precompiled judge
-  refinements, item 5e). A refusal that withdraws nothing: it speaks of the
-  build's inputs, not of the package's own compile.
+  the traced compile, was not its verified Hex tarball's. A refusal that
+  withdraws nothing: it speaks of the build's inputs, not of the package's
+  own compile.
   """
   @spec tree_differs() :: String.t()
   def tree_differs, do: @tree_differs

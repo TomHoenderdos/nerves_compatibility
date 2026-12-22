@@ -58,8 +58,8 @@ defmodule NccWorker.Portability.RebarPlugins do
   reason}` or `{:unjudged, why}` otherwise. `cache` is rebar3's cache dir of
   the compile (`nil` when unknown), `pins` the table (`pins/0`), `moved` the
   deps dirs the compile's deps dir was moved from, `{from, to}` each: a
-  link into `from` is read at `to` (a firmware target's trace, S8 pilot
-  F382), and judged there as any.
+  link into `from` is read at `to` (a firmware target's trace), and judged
+  there as any.
   """
   @spec check(String.t(), String.t() | nil, [String.t()], map(), list(), [String.t()]) ::
           :ok | {:refuse, String.t()} | {:unjudged, String.t()}
@@ -77,7 +77,7 @@ defmodule NccWorker.Portability.RebarPlugins do
   def max_releases, do: @max_releases
 
   @doc """
-  A closure's record (review S5 R3): `releases/2`'s entries of every rebar3
+  A closure's record: `releases/2`'s entries of every rebar3
   app, `[{owner, [release]}]`, as one entry per distinct release with the
   apps that ran it (`"owners"`, sorted), sorted by name and version. Never
   cut: `{:over, record}` when it holds more than `max_releases/0`, which

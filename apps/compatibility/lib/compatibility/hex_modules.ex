@@ -33,7 +33,7 @@ defmodule Compatibility.HexModules do
   @doc """
   The modules the Hex tarball `bytes` defines and the application its
   `metadata.config` names, with the ones a `defprotocol` names
-  (`protocols`) and the ones a `defimpl` makes (`impls`, S10 round 3), or
+  (`protocols`) and the ones a `defimpl` makes (`impls`), or
   why they cannot be known in full: a tarball
   or its contents over the caps, more files or more source than the caps
   allow, or a `.ex` file read that does not parse (an EEx template outside

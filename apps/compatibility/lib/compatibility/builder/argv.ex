@@ -238,7 +238,7 @@ defmodule Compatibility.Builder.Argv do
   Whether an image whose `relocate_label/0` reads `label` (`nil` when absent)
   may run a build that relocates: only `"1"`. An older image has neither
   mount point on its read-only root, so a job on it is sent no `relocate`
-  and gets no relocation binds (the umbrella re-review's T1).
+  and gets no relocation binds.
   """
   @spec relocate_ready?(String.t() | nil) :: boolean()
   def relocate_ready?("1"), do: true

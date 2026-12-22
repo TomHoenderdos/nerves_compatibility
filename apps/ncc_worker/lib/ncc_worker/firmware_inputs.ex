@@ -397,8 +397,8 @@ defmodule NccWorker.FirmwareInputs do
   `{:skip, reason, texts}` when the trace's verdict refused (its texts,
   `NccWorker.FirmwareJudge.texts/1`, whether or not the beams bind),
   `{:skip, reason, texts, causes}` when the source trees of the releases
-  `causes` alone refused it (`NccWorker.FirmwareJudge.causes/2`, stream
-  S17), or `{:error, why}` when any other step does not hold. `result` is the target's
+  `causes` alone refused it (`NccWorker.FirmwareJudge.causes/2`), or
+  `{:error, why}` when any other step does not hold. `result` is the target's
   system result. Raises only `LayoutNotRestored` (`in_build_layout/4`, or a
   trace that left processes running), which `put/3` returns as the run's
   error. `nerves_env:` and `target_inputs:` (tests) replace step 1 and

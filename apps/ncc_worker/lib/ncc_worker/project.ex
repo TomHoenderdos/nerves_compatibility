@@ -85,10 +85,9 @@ defmodule NccWorker.Project do
   for `nil`.
 
   sqfstar starts one thread per visible core, and a container's `--cpus` quota
-  hides none of them. In a 2-CPU container with 14 visible cores the rpi4
-  rootfs took 7.0 s and 13.8 CPU-seconds; with `-processors 2`, 3.9 s and 7.9,
-  for a byte-identical image. On a busy build host the surplus threads are also
-  the scheduler churn behind a third of its time going to the kernel.
+  hides none of them. Capping the threads at the quota gives a byte-identical
+  image in less time, and spares a busy build host the scheduler churn of the
+  surplus threads.
   """
   @spec cap_squashfs(String.t(), pos_integer() | nil) :: String.t()
   def cap_squashfs(config_content, nil), do: config_content
@@ -137,20 +136,18 @@ defmodule NccWorker.Project do
   `env` is not optional on purpose. Under Nerves 2 (the pinned template)
   `deps.get` compiles nothing: nerves_bootstrap's aliases only hook
   `deps.loadpaths` and `compile`, so the closure's first compile is the host
-  stage's, and the worker takes its item-5e tree snapshot right after this
+  stage's, and the worker takes its tree snapshot right after this
   (`NccWorker.Portability.first_tree_snapshot/3`, `nil` if anything was
-  compiled already). Under Nerves 1 nerves_bootstrap compiled the whole tree
-  inside `deps.get`; with no env that compile ran in `MIX_ENV=dev` into
-  `_build/dev`, which nothing downstream reads (measured on `ash`: 393 seconds
-  and 2106 beam files thrown away per run). The host build's env keeps any
-  such compile where the host stage picks it up.
+  compiled already). Under Nerves 1 nerves_bootstrap compiles the whole tree
+  inside `deps.get`; with no env that compile runs in `MIX_ENV=dev` into
+  `_build/dev`, which nothing downstream reads. The host build's env keeps
+  any such compile where the host stage picks it up.
 
   Note: we deliberately avoid `mix igniter.install`. That command temporarily
   injects igniter into mix.exs with `only: [:dev, :test]`, which fails with
   "Dependencies have diverged" whenever the target package depends on igniter
   as a regular (non-:only) dep — a very common pattern in modern Phoenix/Ash
-  packages. Of 22 worker crashes in an overnight run, every single one was
-  this conflict. For compat testing we only need the package to be in mix.exs
+  packages. For compat testing we only need the package to be in mix.exs
   and fetchable; igniter's install-time code generators aren't required to
   answer "does this package compile on Nerves?".
 

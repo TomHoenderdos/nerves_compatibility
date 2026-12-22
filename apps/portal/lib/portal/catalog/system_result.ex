@@ -68,8 +68,7 @@ defmodule Portal.Catalog.SystemResult do
   @doc """
   The `revoked_reason` of a refusing firmware build whose refusal an
   operator released, because the judge was wrong for it and a fixed worker
-  judges every new build again (stream S12: nerves_pack's `.app`-only
-  taint, `s12-nerves-pack-release.exs`). A revoked refusal holds nothing,
+  judges every new build again. A revoked refusal holds nothing,
   and this reason does not either (`rejudged_reasons/0`): any other
   revocation reason would hold every new build of the target.
 
@@ -88,7 +87,7 @@ defmodule Portal.Catalog.SystemResult do
 
   @doc """
   The pattern (`~*` in SQL) of a hold reason that holds every firmware
-  system of its package version, not only its own (review S10).
+  system of its package version, not only its own.
   """
   @spec version_wide_pattern() :: String.t()
   def version_wide_pattern, do: Regex.source(@version_wide)
@@ -99,7 +98,7 @@ defmodule Portal.Catalog.SystemResult do
 
   @doc """
   The most rebar3 plugin releases a firmware result's `rebar3_plugins`
-  holds; a longer record is not stored, never cut (stream S5's bound on a
+  holds; a longer record is not stored, never cut (the same bound as a
   toolchain build's record).
   """
   @spec max_plugin_releases() :: pos_integer()

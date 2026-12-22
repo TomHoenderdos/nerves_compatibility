@@ -109,7 +109,7 @@ defmodule PortalWeb.PrecompiledHomeHTML do
   @doc "Seconds as the race labels them: `27` is `\"27 s\"`, `3.8` is `\"3.8 s\"`."
   def seconds(value), do: "#{value} s"
 
-  @doc "A measurement date: `~D[2026-11-29]` is `\"29 Nov 2026\"`."
+  @doc "A measurement date: `~D[2026-01-05]` is `\"5 Jan 2026\"`."
   def measured_on(date), do: Calendar.strftime(date, "%-d %b %Y")
 
   @doc """

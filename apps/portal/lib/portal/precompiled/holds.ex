@@ -116,7 +116,7 @@ defmodule Portal.Precompiled.Holds do
   holds, newest first (`[]` for none). `locks` is each target's closures
   (`%{system_pkg => [deps_lock]}`): its own build's, then each published
   variant's, nil for one not on record. A taint refusal's
-  scope reads them (`Portal.Precompiled.RefusalScope`, stream S12): it takes
+  scope reads them (`Portal.Precompiled.RefusalScope`): it takes
   the target when any of them holds a tainting release or is not on record.
   A target missing from `locks` has none on record and takes every hold of
   its target. `host` and `pure_elixir` are never held here.

@@ -107,9 +107,9 @@ defmodule Portal.Builder do
   Host path for the shared dependency build cache, or nil when it is off.
 
   Unset is the default and means the worker compiles every dependency from
-  scratch, which is what it did before the cache existed. That makes turning it
-  off a config change rather than a deploy, which is what you want for something
-  whose failure mode is subtly wrong artifacts rather than a crash.
+  scratch. That makes turning it off a config change rather than a deploy,
+  which is what you want for something whose failure mode is subtly wrong
+  artifacts rather than a crash.
   """
   @spec build_cache() :: Path.t() | nil
   def build_cache, do: config(:build_cache, nil)
@@ -135,13 +135,11 @@ defmodule Portal.Builder do
   A toolchain build (`"toolchain"`) has its own floor,
   `:min_free_disk_gb_toolchain` (`NCC_MIN_FREE_GB_TOOLCHAIN`, default 5),
   never above `min_free_bytes/0`. Its scratch tree is a `mix new` project
-  with its deps: 32 MB at the median and 242 MB at the most over 47 live
-  runs sampled on three builders (2026-11-17), against ~3.5 GB for a
-  firmware tree. Six at that maximum, the widest toolchain queue any
-  builder runs, is 1.5 GB; 5 GB leaves three times that for what 20 s
-  samples miss. Under the firmware floor a node keeps building toolchain
-  jobs instead of refusing every one. Every other mode, a host-native NIF
-  build and a Nerves cache warm included, keeps `min_free_bytes/0`.
+  with its deps, a small fraction of a firmware tree, so 5 GB leaves ample
+  room for the widest toolchain queue any builder runs. Under the firmware
+  floor a node keeps building toolchain jobs instead of refusing every one.
+  Every other mode, a host-native NIF build and a Nerves cache warm
+  included, keeps `min_free_bytes/0`.
   """
   @spec min_free_bytes(String.t() | nil) :: non_neg_integer()
   def min_free_bytes("toolchain"),
@@ -192,7 +190,7 @@ defmodule Portal.Builder do
   build (pinned toolchain builds included), `"makefile_rule2" => true`
   while `NCC_JUDGE_MAKEFILE_RULE2=1` (`:judge_makefile_rule2`, precompiled
   judge refinements, item 1), `"foreign_priv" => true` while the
-  `foreign_priv_enabled` setting is on (foreign priv spec 3.1, gate 1),
+  `foreign_priv_enabled` setting is on,
   `"native_side" => true` while `NCC_JUDGE_NATIVE_SIDE=1`
   (`:judge_native_side`: a natively built dependency's native side set
   apart from its beams, and rule 2's finer target and native-tool
@@ -206,7 +204,7 @@ defmodule Portal.Builder do
   own scratch, `build_docker_args/4`, when its image carries the relocate
   label, `gate_relocation/1`), but never for a pinned build (`args.pins`):
   ingest stores a pinned build that held as a skip, so its two extra
-  compiles would be thrown away (the umbrella re-review's T2); nil when
+  compiles would be thrown away; nil when
   none, which the worker reads as off. Remote builds never run toolchain
   builds, so the builder API sends none.
   """
@@ -232,7 +230,7 @@ defmodule Portal.Builder do
   defp none_as_nil(options), do: options
 
   @doc """
-  `job` as it may run on its image (the umbrella re-review's T1): a job
+  `job` as it may run on its image: a job
   sent `relocate` keeps it, and with it the two relocation binds
   (`build_docker_args/4`), only when the image it runs carries
   `ncc.relocate=1` (`Compatibility.Builder.Argv.relocate_ready?/1`), read

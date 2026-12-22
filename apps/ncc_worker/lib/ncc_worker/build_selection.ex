@@ -48,9 +48,8 @@ defmodule NccWorker.BuildSelection do
   Priv files are portable when they are static data the package's own Hex
   tarball carries byte for byte (`NccWorker.StaticPriv`), so a package that
   ships them needs `tarball:`, the path of that tarball or `{:binary, bytes}`
-  for one already read (`nil` for one the caller could not find or trust). Without the option at all the package is
-  skipped as "ships priv files", the verdict from before the files were
-  judged one by one.
+  for one already read (`nil` for one the caller could not find or trust).
+  Without the option at all the package is skipped as "ships priv files".
 
   Rule 1: kept to record what it would have said (`rule1_reason`); the
   precompiled verdict is `static_rules/4` and the trace.
@@ -86,7 +85,7 @@ defmodule NccWorker.BuildSelection do
   them, static priv data only (`portable?/4`'s priv rule), and no native
   sources, native build dependencies, target reads or `nerves*` name
   (`BuildCache.dep_target_agnostic?/2`). A mention of Nerves in the sources
-  no longer refuses (judge round 2): it reaches no beam on its own, and
+  does not refuse: it reaches no beam on its own, and
   every way the target can reach one is guarded by the target check here,
   the trace, the client's source scan and closure matching. Rule 1
   (`portable?/4`) keeps its plain grep.
@@ -112,7 +111,7 @@ defmodule NccWorker.BuildSelection do
   `build_tools` in `tarball:`, never by `mix.lock`; with them,
   `native_side: true` reads the target and native-tool grep finer
   (`BuildCache.dep_target_agnostic_rule2?/4`), and `native_clean: true`
-  (design S24 A2, exactly `true`: the passing trace's word that no native
+  (exactly `true`: the passing trace's word that no native
   step ran for the package, `NccWorker.Portability`), for a reviewed native
   release only (`NccWorker.Portability.ReviewedNative`, by the tarball's
   outer checksum), leaves out the package's native heuristics: native

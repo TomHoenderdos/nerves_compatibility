@@ -192,7 +192,7 @@ defmodule Compatibility.HexCache do
   @doc """
   Sets the access and modification times of the cached tarballs a run used
   (`hex_cache.hits`) to now, and returns how many it touched. The cache is
-  read-only in a build, so reading a tarball there no longer moves its atime,
+  read-only in a build, so reading a tarball there does not move its atime,
   and `Portal.Workers.Sweep` evicts by last use. Only a regular file in real
   directories is touched, and only for a pair in `locked`
   (`locked_pairs/1`): a hit is the container's word, and a run could

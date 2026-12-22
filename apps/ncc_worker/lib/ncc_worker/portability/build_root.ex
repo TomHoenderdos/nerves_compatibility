@@ -77,7 +77,7 @@ defmodule NccWorker.Portability.BuildRoot do
   end
 
   @doc """
-  S4 (`NccWorker.Portability.Relocate`): the beams of `ebin` (by file name,
+  For `NccWorker.Portability.Relocate`: the beams of `ebin` (by file name,
   `"Elixir.Foo"`) that `check/4` refuses on their own, sorted: the modules
   whose beams hold a root outside every allowed shape. A template root is
   judged across the `ebin` (`build_root_recompile_dir`): a module whose only

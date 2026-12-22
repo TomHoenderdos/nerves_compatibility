@@ -68,8 +68,8 @@ defmodule Portal.Catalog.ToolchainBuild.EarlierBuilds do
   with `finished_at` in ISO 8601. nil for a row that serves nothing: one that
   does not pass, is revoked, or has no lock or no files. A relocated build's
   files are in `relocated_file_manifest` (`Portal.Precompiled.Relocated`);
-  a release before S4 takes only a row with a `file_manifest`, so it keeps
-  no relocated build as an earlier one.
+  a portal release without relocation takes only a row with a `file_manifest`,
+  so it keeps no relocated build as an earlier one.
   """
   @spec entry(ToolchainBuild.t() | nil) :: map() | nil
   def entry(

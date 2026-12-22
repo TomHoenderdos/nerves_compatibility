@@ -121,7 +121,7 @@ defmodule NccWorker.NativeBuild do
   option list in the `deps` place raises rather than reading no `deps/`
   at all (every dependency non-native).
 
-  `native_side: true` (S3) passes the same to the rule-2 predicate, which
+  `native_side: true` passes the same to the rule-2 predicate, which
   then reads a bare `alias Mix` and a `function_exported('Elixir.Mix', ...)`
   check as no target read (`BuildCache.dep_target_agnostic_rule2?/4`).
   """

@@ -31,7 +31,7 @@ defmodule NccWorker.StaticPriv do
   below `priv` the package's own compile wrote, which the trace vouched for
   and the tarball must then not carry at all
   (`Compatibility.StaticPriv.check/3`); every other file is judged against
-  the tarball as before.
+  the tarball.
   """
   @spec check(Path.t(), Path.t(), Path.t() | {:binary, binary()} | nil, [String.t()]) ::
           :ok | {:skip, String.t()}

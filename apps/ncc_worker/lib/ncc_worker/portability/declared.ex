@@ -56,17 +56,17 @@ defmodule NccWorker.Portability.Declared do
   The declared-absent dependencies' modules and applications, each with the
   members that declare it (`modules`, `apps`), each module with the
   declared packages that define it (`owners`), and each declared package's
-  application (`packages`). `gated` (S10 round 3, the declared-optional-
-  dependency rule's review gate) holds each module with the declared
-  packages whose own tarball defines it in their own namespace, not as a
-  protocol's implementation (`gate?/3`). Declared-absent: an
-  `optional: true` requirement (round 3, R2-3: a non-optional one the build
-  lacks is a `targets:` dependency, which Mix still makes a child of its
-  declarer) whose application the lock does not hold.
+  application (`packages`). `gated` (the declared-optional-dependency
+  rule's review gate) holds each module with the declared packages whose
+  own tarball defines it in their own namespace, not as a protocol's
+  implementation (`gate?/3`). Declared-absent: an `optional: true`
+  requirement (a non-optional one the build lacks is a `targets:`
+  dependency, which Mix still makes a child of its declarer) whose
+  application the lock does not hold.
 
-  `required_gated`, `required_declarers` and `required_apps` (stream S15)
-  are the same for the packages a declared-absent dependency requires that
-  the build lacks too (`required_index/3`).
+  `required_gated`, `required_declarers` and `required_apps` are the same
+  for the packages a declared-absent dependency requires that the build
+  lacks too (`required_index/3`).
   """
   @spec index(Context.t()) :: t()
   def index(%Context{deps: deps, hex: {home, releases}} = ctx) do
@@ -217,7 +217,7 @@ defmodule NccWorker.Portability.Declared do
 
   @doc """
   The dependencies a Hex tarball's `mix.exs` (parsed, never evaluated)
-  declares only for envs without `:prod` (stream S12): a literal
+  declares only for envs without `:prod`: a literal
   `{:name, requirement, opts}` or `{:name, opts}` whose literal `only:` is an
   atom or a list of atoms without `:prod`, and with no `hex:`, `path:`,
   `git:` or `github:` option (its package is then its name). A name also
@@ -315,7 +315,7 @@ defmodule NccWorker.Portability.Declared do
   def env_only_names(_home, _releases), do: []
 
   @doc """
-  The review gate of the declared-optional-dependency rule (S10 round 3):
+  The review gate of the declared-optional-dependency rule:
   whether a declared package D (`facts`: the modules, protocols and
   implementations its own tarball defines, `app` its application) may
   decide a probe of `module` by D's presence alone. D's tarball defines the
@@ -360,14 +360,13 @@ defmodule NccWorker.Portability.Declared do
   Downloads into `home` (the run's `HEX_HOME`) the declared-absent
   dependencies of the locked `releases` (`%{app => %{name, version,
   checksum}}`, each read from its verified tarball) that `home` holds no
-  tarball of, then (stream S15) the packages those require that the lock
-  lacks and `home` holds no tarball of, as their tarballs in `home` name
-  them after the first round: two downloads at most. Returns `{:ok,
+  tarball of, then the packages those require that the lock lacks and
+  `home` holds no tarball of, as their tarballs in `home` name them after
+  the first download: two downloads at most. Returns `{:ok,
   %{fetched: ["name-version"], failed: [name]}}` or the first download's
   error (a second one's leaves its packages failed). `relevant: false` (no
-  probe `index/1` decides was
-  traced, round 3, R2-5) fetches nothing. `fetch:` replaces the download
-  (tests).
+  probe `index/1` decides was traced) fetches nothing. `fetch:` replaces
+  the download (tests).
 
   The download (`hex_fetch/2`) runs `mix hex.package fetch` per package
   with a `HEX_HOME` of its own, so nothing it writes reaches the run's cache

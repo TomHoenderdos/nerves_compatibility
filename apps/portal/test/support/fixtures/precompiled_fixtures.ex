@@ -255,7 +255,7 @@ defmodule Portal.PrecompiledFixtures do
   end
 
   @doc """
-  Revokes the toolchain build `id` as the 2026-11-21 probe revocation left
+  Revokes the toolchain build `id` as the probe revocation left
   its rows: `ToolchainBuild.probe_revocation/0` at
   `ToolchainBuild.probe_revocation_cutover/0`.
   """
@@ -322,7 +322,7 @@ defmodule Portal.PrecompiledFixtures do
   @doc """
   Drops the toolchain build identity's legacy five-column index inside the
   test's sandbox transaction (rolled back with it), so a test can store a
-  second config variant of one identity. A migration has dropped it since, so
+  second config variant of one identity. The migrations drop it, so
   this is a no-op unless the test recreated it with
   `recreate_legacy_identity_index!/0`. Callers are `async: false`.
   """

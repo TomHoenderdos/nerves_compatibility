@@ -124,9 +124,9 @@ defmodule NccWorker.Portability.Context do
       map, the locked Hex releases that verify them (default: the project's
       `mix.lock`, `NccWorker.DepsLock.hex_releases/1`);
     * `:trees`, the `NccWorker.Portability.Trees.snapshot/5` taken before
-      the compile (item 5e); without it no tree is checked. A natively
-      built app's tree (in `native`) is kept apart as `native_trees` (the
-      snapshot's `keep:`, design S24), and `trees` holds it as
+      the compile; without it no tree is checked. A natively built app's
+      tree (in `native`) is kept apart as `native_trees` (the snapshot's
+      `keep:`), and `trees` holds it as
       `{:unverified, "native build"}`: the read re-check (`tree_check/3`)
       and the tree refusal never take a native app's tree;
     * `:hook_scripts`, `%{app => sha256}` of each reviewed rebar3 hook
@@ -233,7 +233,7 @@ defmodule NccWorker.Portability.Context do
   defp holders(_holders), do: %{}
 
   @doc """
-  S4: the closure dependency whose holder module's beam `real` is, in a
+  The closure dependency whose holder module's beam `real` is, in a
   relocation's second build (`holders:` of `build/5`,
   `NccWorker.Portability.Relocate`), else `nil`. Reading it hands over the
   path its literals hold, as a call into it does
@@ -410,7 +410,7 @@ defmodule NccWorker.Portability.Context do
   defp own_module_compile?(_ctx, _event, _owner), do: false
 
   @doc """
-  S19: the times of the Mix VM's `erlang_compile` lines (`Report`) by the
+  The times of the Mix VM's `erlang_compile` lines (`Report`) by the
   closure dependency whose window both the call and its return fall in,
   each in trace order: only a return of `{:ok, _}` from a call with at
   least one stale mapping. Mix's `compile_entries/6` reaches that return
@@ -670,7 +670,7 @@ defmodule NccWorker.Portability.Context do
   def absent_from_tree?(_ctx, _app, _real), do: false
 
   @doc """
-  Item 5e: the re-check of a read of `real` under the source dir of a
+  The re-check of a read of `real` under the source dir of a
   closure dependency whose tree matched its tarball before the compile
   (`Trees.check_read/4`), `listing?` for a directory listing. `:ok` for any
   other path or dependency. Remembered per call of `with_link_cache/1`.
@@ -740,8 +740,9 @@ defmodule NccWorker.Portability.Context do
   when it is a directory of its own: `nil` when the build's `priv` is a link
   (Mix links it to `deps/<d>/priv` when the app ships one, so a write
   through it lands in a source tree) or lies under a dependency's source
-  dir. A `priv` that is not there resolves to its own path. Foreign priv
-  spec 3.1, gate 3, for kino; `own_priv/2` for the package.
+  dir. A `priv` that is not there resolves to its own path. The foreign
+  priv gate (`NccWorker.Portability.ForeignPriv`) uses it for kino;
+  `own_priv/2` for the package.
   """
   @spec target_priv(t(), term()) :: String.t() | nil
   def target_priv(%__MODULE__{} = ctx, app) when is_binary(app) do
@@ -915,7 +916,7 @@ defmodule NccWorker.Portability.Context do
   the owner is not the window. A rule that lets something through, or calls
   something the package's own, on the owner must also ask the window
   (`window_of/2`): `ReviewedHostReads.reviewed?/4` and `native_clean`'s
-  build-path read do (design S24, fix round 1).
+  build-path read do.
   """
   @spec owner(t(), map()) :: String.t() | :outside | :quiet | :wrapper
   def owner(ctx, event) do

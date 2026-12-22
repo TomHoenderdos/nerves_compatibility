@@ -72,9 +72,9 @@ defmodule Portal.NativeClosure do
   For a remote console on production (`bin/portal remote`), to size a sweep
   before switching the filter on. Not `bin/portal eval`: `eval` starts no
   applications, so the `Portal.HexDeps` table and the HTTP client this needs
-  are not running and the call crashes. A full run over ~18.5k names takes
-  roughly 20-40 minutes, longer than a `bin/portal rpc` call is comfortable
-  holding open, so prefer the remote console. Progress is logged every 500
+  are not running and the call crashes. A full run takes tens of minutes,
+  longer than a `bin/portal rpc` call is comfortable holding open, so prefer
+  the remote console. Progress is logged every 500
   names.
 
   `reasons` counts native verdicts by the reason's first element. "Latest"

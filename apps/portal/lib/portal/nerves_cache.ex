@@ -308,9 +308,8 @@ defmodule Portal.NervesCache do
   @doc """
   Where `ensure_trusted/1` records that `root` holds only what warm runs
   wrote: a sibling of the cache root (`<root>.trusted-v1`), never inside it.
-  Every build before this release, and every build under
-  `NCC_NERVES_CACHE_RW=1`, mounted the root itself read-write, so a marker
-  inside it could have been planted by one.
+  A build under an older release, or under `NCC_NERVES_CACHE_RW=1`, mounts
+  the root itself read-write, so a marker inside it could be planted by one.
   """
   @spec trusted_marker(Path.t()) :: Path.t()
   def trusted_marker(root) do

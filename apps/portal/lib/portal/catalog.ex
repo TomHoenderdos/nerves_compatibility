@@ -182,14 +182,12 @@ defmodule Portal.Catalog do
   @doc """
   Returns the schema-v2 `stats.json` shape from Catalog rows.
 
-  Counted in Postgres. This used to read every system result through Ash --
-  47,455 rows on production on 2026-10-06 -- and fold them in Elixir, and a
-  cold `GET /api/stats` took 15.1s. Grouped, the same answer is a few dozen
-  rows.
+  Counted in Postgres, grouped, so the answer is a few dozen rows rather
+  than every system result folded in Elixir.
 
   Still cached. The grouping touches every row of `catalog_system_results`,
-  the widest table in the database: a plain scan of it takes ~70ms on
-  production, and every `StatsLive` mount and `/api/stats` hit asks.
+  the widest table in the database, and every `StatsLive` mount and
+  `/api/stats` hit asks.
   `catalog_system_results_stats_index` covers the three grouped columns
   so the count can be an index-only scan, and the cache keeps even that off
   the request path.
@@ -231,12 +229,8 @@ defmodule Portal.Catalog do
 
   Each part is an aggregate Postgres computes over the latest run of every
   package (`latest_results/0`) or over the runs table, and only the answer
-  crosses into the node. They used to be folded in Elixir from every package,
-  its latest run and that run's system results, and `/` took ~1s on
-  production while each rebuild held one of the pool's five connections.
-  With 22,000 packages, 23,295 runs and 46,590 system results seeded
-  locally, a cold `dashboard(3, 10)` went from ~1,380ms to ~170ms; most of
-  what is left is the cluster entries and sample logs.
+  crosses into the node, rather than every package, its latest run and that
+  run's system results being folded in Elixir.
 
   Still cached: the page is mounted twice per visit and the numbers only move
   when a build lands.
@@ -1662,9 +1656,8 @@ defmodule Portal.Catalog do
   (`Portal.Precompiled.Withheld.config_variant_served?/2`). A toolchain
   build's earlier builds count as virtual rows of it, by the same predicate
   (`@served_toolchain_builds`). One query over the catalog, for
-  `Portal.Precompiled.Batches`, with the fingerprints' bound: on production
-  it takes 15 s on a quiet host, and has outrun the pool's 60 s timeout under
-  load.
+  `Portal.Precompiled.Batches`, with the fingerprints' bound, because it can
+  outrun the pool's query timeout under load.
   """
   @spec packages_with_precompiled_files() :: [String.t()]
   def packages_with_precompiled_files do
@@ -2450,8 +2443,8 @@ defmodule Portal.Catalog do
 
   @doc """
   The toolchain builds a `builder_version` bump froze on `toolchain`, to
-  build again at `builder_version` (OTP slow-rebuild design, T5;
-  `Portal.Workers.ToolchainSweep`'s rebuild step), at most `limit`: every
+  build again at `builder_version` (`Portal.Workers.ToolchainSweep`'s
+  rebuild step), at most `limit`: every
   identity whose newest row below `builder_version` that is not an `error`
   (its older verdict) is not revoked, or revoked only for its withheld
   closure (`ToolchainBuild.withheld_revocation/0`), and that has no verdict
@@ -3189,7 +3182,7 @@ defmodule Portal.Catalog do
 
   Resolves the same run the package page renders. Returns `:error` when the
   package, the system, or the log is missing — logs exist for failures only,
-  and only for builds that ran after this feature shipped.
+  and not for builds older than log storage.
   """
   @spec system_log(String.t(), String.t()) :: {:ok, map()} | :error
   def system_log(package_name, system_pkg) do
@@ -3266,7 +3259,7 @@ defmodule Portal.Catalog do
   Most recently finished passing (:pass) or failing (:fail/:error) runs.
 
   One row per package, at its newest qualifying run. A package that gets
-  re-checked often (jason, while the build pipeline was being tuned) would
+  re-checked often would
   otherwise fill the whole list with its own history and hide every other
   package. Every run counts here, not only each package's latest.
   """
@@ -4189,8 +4182,9 @@ defmodule Portal.Catalog do
 
   defp put_foreign(build, _row, [], sources), do: put_foreign_target(build, sources)
 
-  # A build of kino itself is listed only under `foreign_priv`, which only clients from 0.8.0
-  # read: 0.7.x replaces an installed kino whole and loses every writer's archives.
+  # A build of kino itself, the app foreign builds write into, is listed only with the
+  # foreign builds, naming kino as its `foreign_priv_target`, so the client takes it under
+  # the same rules as its writers.
   defp put_foreign_target({version, at, entry}, sources) do
     if ForeignPriv.target?(sources.package_name) do
       entry =

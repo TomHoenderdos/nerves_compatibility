@@ -53,8 +53,8 @@ defmodule Portal.Workers.PinnedBuild do
   alias Portal.Workers.ToolchainBuild
 
   @doc """
-  The targets this release builds pinned: `pure_elixir` (phase 1) and every
-  firmware target (`firmware_targets/0`, phase 2).
+  The targets this release builds pinned: `pure_elixir` and every
+  firmware target (`firmware_targets/0`).
   """
   @spec targets() :: [String.t()]
   def targets, do: ["pure_elixir" | firmware_targets()]

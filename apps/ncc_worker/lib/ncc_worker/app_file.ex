@@ -130,7 +130,7 @@ defmodule NccWorker.AppFile do
   The `compile_env` triples of an `.app` file as JSON-safe maps. Values are
   arbitrary terms, so each is the deterministic external term format of
   `{:ok, value}` or `:error`, base64url. `[]` when the key is absent, `nil`
-  when the file is missing or does not parse, and `nil` too (Task I) when
+  when the file is missing or does not parse, and `nil` too when
   any entry's encoded value is not plain, small ETF
   (`Compatibility.RecordedValue.acceptable?/1`): the compiled code set a
   term at compile time that a client could never safely decode, so the

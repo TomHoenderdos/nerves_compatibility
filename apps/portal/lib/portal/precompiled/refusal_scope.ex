@@ -91,7 +91,7 @@ defmodule Portal.Precompiled.RefusalScope do
   @doc """
   The `cause_lock` of a refusal whose verdict is the SQL expression `judge`
   and whose closure is `lock`: a `jsonb` object of the cause releases'
-  entries, or NULL (stream S17).
+  entries, or NULL.
   """
   @spec cause_lock(String.t(), String.t()) :: String.t()
   def cause_lock(judge, lock),
@@ -99,11 +99,11 @@ defmodule Portal.Precompiled.RefusalScope do
 
   @doc """
   Whether a judge pass built before the refusal `refusal` (an alias with
-  `cause_lock` and `image`) is outside that refusal's scope (stream S17):
+  `cause_lock` and `image`) is outside that refusal's scope:
   the refusal has a `cause_lock`, the build's worker image (the SQL
   expression `image`) is the refusal's, that image is a digest
   (`sha256:<64 hex>`) and not `Portal.Builder.zero_digest/0`, which a failed
-  `docker inspect` gives any image (review T1), and none of the closures it
+  `docker inspect` gives any image, and none of the closures it
   serves (`lock`, `variants` as for `in_scope/3`) holds a cause release or
   is not on record. Never NULL: a NULL image is no match.
   """
@@ -127,7 +127,7 @@ defmodule Portal.Precompiled.RefusalScope do
   Whether the pinned build `alias` (SQL) stands as a refusal by its
   revocation: not revoked, revoked as `builder_revoked/0`, or built after it
   was (`finished_at`), or at a time not on record. A builder's revocation
-  releases no refusal it made (S12 fix round 3, K1): it holds the build's
+  releases no refusal it made: it holds the build's
   own target, and the refusal holds as it did before it, a wide one every
   firmware target of the version. A rebuild of a key never writes
   `revoked_at`, so a key revoked as
@@ -149,7 +149,7 @@ defmodule Portal.Precompiled.RefusalScope do
   records no reason, so the builder's own `revoked_at` tells a builder's
   revocation (`Portal.Builders.revoke/1`) from the operator's release
   (`Portal.Catalog.revoke_run/1`). A builder's revocation releases no
-  refusal it made (S12 fix round 4): the rows such a refusal withdrew carry
+  refusal it made: the rows such a refusal withdrew carry
   no hold of their own, so without it the catalog would hold less. A run
   with no builder, or whose builder is not revoked, holds nothing once
   revoked.
