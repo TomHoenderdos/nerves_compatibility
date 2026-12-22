@@ -94,9 +94,7 @@ defmodule Portal.Workers.Ingest do
   The queues a builder deploy pauses and drains on `node` before restarting it
   (`ops/builder-deploy.sh`): the builds, the node's own queue
   (`Portal.NodeQueue`), where a build that finishes while draining puts its
-  ingest, the ingest queue the previous release ran for the node (drained for
-  one release, `Portal.NodeQueue.legacy_ingest/1`), and the
-  node's Nerves cache warm queue (`Portal.Workers.WarmNerves`), the
+  ingest, and the node's Nerves cache warm queue (`Portal.Workers.WarmNerves`), the
   `system_abi` queue (`Portal.Workers.SystemAbiRun`) when the node runs
   builds, and the
   `toolchain` and `toolchain_big` queues (`Portal.Workers.ToolchainBuild`)
@@ -111,7 +109,6 @@ defmodule Portal.Workers.Ingest do
     [
       "builds",
       NodeQueue.name(node),
-      NodeQueue.legacy_ingest(node),
       Portal.Workers.WarmNerves.local_queue(node)
     ] ++
       if(NodeQueue.build_node?(queues), do: ["system_abi"], else: []) ++

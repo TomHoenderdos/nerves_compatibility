@@ -26,21 +26,8 @@ defmodule Portal.NodeQueue do
   could run side by side, each a container writing the one read-write Nerves
   cache, and each, minutes long, would hold an ingest's slot.
 
-  ## From the previous release (one release only)
-
-  This queue replaced each node's `ingest_<slug>` and the shared `:ingest`
-  queue. So that nothing the previous release queued is stranded across the
-  deploy:
-
-    * `with_queue/2` still runs `legacy_ingest/1`, as wide as the node queue:
-      the ingests the previous release put there (a build that finished
-      while the deploy drained, a retry) run on the node whose disk has their
-      scratch dir. Its name is the node's own, so no other node takes them.
-    * An `ingest:N` entry in `OBAN_QUEUES` is read as `node:N` and logged:
-      no node runs the shared queue any more, and the hosts need no config
-      change in the same deploy. The follow-up renames it to `node:N`.
-    * `Portal.Oban.NodeSweep` cancels a sweep the previous release's cron
-      left on the shared queue once no node has claimed it for two hours.
+  An `ingest:N` entry in `OBAN_QUEUES`, from before the node queue, is read
+  as `node:N` and logged at boot: no node runs a shared ingest queue.
   """
 
   require Logger
@@ -50,13 +37,6 @@ defmodule Portal.NodeQueue do
   @doc "This node's own queue."
   @spec name(node()) :: String.t()
   def name(node \\ node()), do: "node_" <> slug(node)
-
-  @doc """
-  The queue the previous release ran for this node's ingests, drained by
-  this release only.
-  """
-  @spec legacy_ingest(node()) :: String.t()
-  def legacy_ingest(node \\ node()), do: "ingest_" <> slug(node)
 
   @doc "`node`'s name as it appears in its per-node queue names."
   @spec slug(node()) :: String.t()
@@ -82,9 +62,9 @@ defmodule Portal.NodeQueue do
 
   @doc """
   `oban_config` with its `node` and legacy `ingest` entries replaced by
-  `node`'s own queue and, for one release, its legacy ingest queue, both
-  `limit/1` wide, when the node runs builds. Oban wants queue names as
-  keyword keys, so this makes two atoms per node, from the node's own name.
+  `node`'s own queue, `limit/1` wide, when the node runs builds. Oban wants
+  queue names as keyword keys, so this makes one atom per node, from the
+  node's own name.
   """
   @spec with_queue(keyword(), node()) :: keyword()
   def with_queue(oban_config, node \\ node()) do
@@ -103,15 +83,13 @@ defmodule Portal.NodeQueue do
   defp node_queues(_queues, nil, _node), do: []
 
   # The atoms come from the node name the release was started with, not from
-  # any request: two per build host, created once at boot.
+  # any request: one per build host, created once at boot.
   # sobelow_skip ["DOS.StringToAtom"]
   defp node_queues(queues, limit, node) do
     warn_if_unnamed(node)
 
-    for name <- [name(node), legacy_ingest(node)],
-        queue = String.to_atom(name),
-        not Keyword.has_key?(queues, queue),
-        do: {queue, limit}
+    queue = String.to_atom(name(node))
+    if Keyword.has_key?(queues, queue), do: [], else: [{queue, limit}]
   end
 
   defp log_legacy_ingest(queues, limit, node) do

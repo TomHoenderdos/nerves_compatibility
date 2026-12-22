@@ -29,20 +29,11 @@ defmodule Portal.Oban.NodeSweep do
   `Portal.Workers.ArtifactGc` on the same queue, unique there the same way.
   Builders collect their artifact stores here, before the web host's run
   (an `Oban.Plugins.Cron` entry on `:remote`), whose mirror they feed.
-
-  For one release, each tick also cancels a sweep left on the shared
-  `:ingest` queue (`Portal.NodeQueue`, "From the previous release"): a node
-  still on the previous release can be the leader, and its cron puts its
-  sweep there, which no node of this release runs. A node still on the
-  previous release runs `:ingest` and claims such a row in seconds, so only
-  one unclaimed for two hours goes.
   """
 
   @behaviour Oban.Plugin
 
   use GenServer
-
-  import Ecto.Query, only: [from: 2]
 
   require Logger
 
@@ -52,8 +43,6 @@ defmodule Portal.Oban.NodeSweep do
 
   @default_minute 23
   @default_gc_hour 2
-  @legacy_queue "ingest"
-  @legacy_after_s 2 * 3600
 
   @impl Oban.Plugin
   def start_link(opts) do
@@ -100,8 +89,7 @@ defmodule Portal.Oban.NodeSweep do
   @doc """
   Queues this hour's sweep on `queue` through the Oban instance `oban`, and
   the nightly artifact GC when the tick is aimed at (`:at`, default now) the
-  hour `:gc_hour`, and cancels the previous release's sweeps left on the
-  shared queue. Always `:ok`: what went wrong is logged, and the next tick
+  hour `:gc_hour`. Always `:ok`: what went wrong is logged, and the next tick
   tries again.
   """
   @spec tick(Oban.name(), String.t(), keyword()) :: :ok
@@ -109,7 +97,7 @@ defmodule Portal.Oban.NodeSweep do
     at = Keyword.get_lazy(opts, :at, &DateTime.utc_now/0)
     queue_sweep(oban, queue)
     if at.hour == Keyword.get(opts, :gc_hour, @default_gc_hour), do: queue_gc(oban, queue)
-    cancel_legacy(oban)
+    :ok
   end
 
   @doc """
@@ -176,32 +164,6 @@ defmodule Portal.Oban.NodeSweep do
     exception ->
       Logger.error(
         "#{queue}: could not queue tonight's artifact gc: #{Exception.message(exception)}"
-      )
-  end
-
-  defp cancel_legacy(oban) do
-    cutoff = DateTime.add(DateTime.utc_now(), -@legacy_after_s, :second)
-
-    query =
-      from(j in Job,
-        where: j.queue == @legacy_queue,
-        where: j.worker == "Portal.Workers.Sweep",
-        where: j.state in ["available", "scheduled"],
-        where: j.scheduled_at < ^cutoff
-      )
-
-    case Oban.cancel_all_jobs(oban, query) do
-      {:ok, 0} ->
-        :ok
-
-      {:ok, count} ->
-        Logger.info("cancelled #{count} sweep(s) left unclaimed on the shared ingest queue")
-    end
-  rescue
-    exception ->
-      Logger.error(
-        "could not cancel the sweeps left on the shared ingest queue: " <>
-          Exception.message(exception)
       )
   end
 end

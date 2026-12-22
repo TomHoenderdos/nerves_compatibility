@@ -21,12 +21,11 @@ defmodule Portal.Workers.IngestQueueTest do
     # its ingest on the node queue; leaving that queue out would restart the
     # node in the middle of that ingest. There is no shared ingest queue to
     # drain: none runs, and the deploy refuses a listed queue with no producer.
-    test "a build node drains builds, its node queue, its old ingest queue, its warm and system ABI queues" do
+    test "a build node drains builds, its node queue, its warm and system ABI queues" do
       assert Ingest.builder_queues(:"portal@host-c", builds: 3, ingest: 2) ==
                [
                  "builds",
                  "node_portal_host_c",
-                 "ingest_portal_host_c",
                  "warm_nerves_portal_host_c",
                  "system_abi"
                ]
@@ -39,7 +38,6 @@ defmodule Portal.Workers.IngestQueueTest do
                [
                  "builds",
                  "node_portal_host_c",
-                 "ingest_portal_host_c",
                  "warm_nerves_portal_host_c",
                  "system_abi",
                  "toolchain"
@@ -49,7 +47,6 @@ defmodule Portal.Workers.IngestQueueTest do
                [
                  "builds",
                  "node_portal_host_c",
-                 "ingest_portal_host_c",
                  "warm_nerves_portal_host_c",
                  "system_abi"
                ]
@@ -65,7 +62,6 @@ defmodule Portal.Workers.IngestQueueTest do
              ) == [
                "builds",
                "node_portal_host_c",
-               "ingest_portal_host_c",
                "warm_nerves_portal_host_c",
                "system_abi",
                "toolchain",

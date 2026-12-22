@@ -20,11 +20,6 @@ defmodule Portal.NodeQueueTest do
     end
   end
 
-  test "the previous release's ingest queue is named after the node too" do
-    assert NodeQueue.legacy_ingest(:"portal@host-c") == "ingest_portal_host_c"
-    assert NodeQueue.legacy_ingest() == NodeQueue.legacy_ingest(node())
-  end
-
   describe "limit/1" do
     test "a node that runs builds runs its queue as wide as its node entry" do
       assert NodeQueue.limit(builds: 3, node: 3) == 3
@@ -53,11 +48,11 @@ defmodule Portal.NodeQueueTest do
   end
 
   describe "with_queue/2" do
-    test "a build node gains its node queue, and for one release its old ingest queue" do
+    test "a build node gains its node queue" do
       config = [repo: Portal.Repo, queues: [builds: 3, node: 3]]
 
       assert NodeQueue.with_queue(config, :"portal@host-c")[:queues] ==
-               [builds: 3, node_portal_host_c: 3, ingest_portal_host_c: 3]
+               [builds: 3, node_portal_host_c: 3]
     end
 
     # No shared ingest queue runs anywhere any more: that is what put each
@@ -68,7 +63,7 @@ defmodule Portal.NodeQueueTest do
       log =
         capture_log(fn ->
           assert NodeQueue.with_queue(config, :"portal@host-c")[:queues] ==
-                   [builds: 3, toolchain: 1, node_portal_host_c: 2, ingest_portal_host_c: 2]
+                   [builds: 3, toolchain: 1, node_portal_host_c: 2]
         end)
 
       assert log =~ "ingest:2"
@@ -100,7 +95,7 @@ defmodule Portal.NodeQueueTest do
       config = [queues: [builds: 1, node_portal_host_c: 4]]
 
       assert NodeQueue.with_queue(config, :"portal@host-c")[:queues] ==
-               [builds: 1, node_portal_host_c: 4, ingest_portal_host_c: 2]
+               [builds: 1, node_portal_host_c: 4]
     end
 
     # Without distribution every build host is `nonode@nohost` and they would
@@ -110,7 +105,7 @@ defmodule Portal.NodeQueueTest do
       log =
         capture_log(fn ->
           assert NodeQueue.with_queue([queues: [builds: 1]], :nonode@nohost)[:queues] ==
-                   [builds: 1, node_nonode_nohost: 2, ingest_nonode_nohost: 2]
+                   [builds: 1, node_nonode_nohost: 2]
         end)
 
       assert log =~ "without a node name"

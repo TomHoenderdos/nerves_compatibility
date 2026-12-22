@@ -135,21 +135,5 @@ defmodule Portal.Oban.NodeSweepTest do
       assert log =~ "#{last.id}"
       assert log =~ "executing"
     end
-
-    # The previous release's leader puts its cron sweep on the shared ingest
-    # queue, which no node of this release runs: left there, it would sit
-    # available forever.
-    test "cancels a sweep left unclaimed on the shared ingest queue" do
-      {:ok, stale} = Oban.insert(Sweep.new(%{}, queue: "ingest"))
-      set!(stale, scheduled_at: DateTime.add(DateTime.utc_now(), -3, :hour))
-      {:ok, fresh} = Oban.insert(Sweep.new(%{"fresh" => true}, queue: "ingest"))
-
-      assert :ok = NodeSweep.tick(Oban, "node_a")
-
-      assert Repo.get!(Oban.Job, stale.id).state == "cancelled"
-      # A node still on the previous release runs `ingest`, and claims one in
-      # seconds: one that waited less than two hours may still be its.
-      assert Repo.get!(Oban.Job, fresh.id).state == "available"
-    end
   end
 end
