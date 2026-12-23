@@ -989,8 +989,8 @@ defmodule PortalWeb.Admin.MaintenanceLive do
               do: "on",
               else: "off"}.
           </span>
-          Writers that pack Kino.JS assets into kino's priv, and kino's own builds, for
-          clients 0.8.0 and later. Off withdraws every one at the next batch, and no build
+          Writers that pack Kino.JS assets into kino's priv, and kino's own builds.
+          Off withdraws every one at the next batch, and no build
           job asks for the judge's foreign priv rule.
         </.setting>
 

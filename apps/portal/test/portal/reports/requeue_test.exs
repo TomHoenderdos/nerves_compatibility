@@ -118,50 +118,21 @@ defmodule Portal.Reports.RequeueTest do
         {"nerves_system_rpi4", "1.31.0", :pass}
       ])
 
-  # Foreign priv spec 4.4, item 5: a client before 0.8.0 never took a
-  # foreign build, nor kino at all (phase 0b).
-  test "a not_built miss from a client before 0.8.0 for a foreign version triggers nothing" do
-    {:ok, _writer} = Portal.Test.ForeignPrivFixtures.ingest!()
-    old = miss!("kino_vega_lite", "0.1.13", body: %{"client" => "0.7.3"})
-    assert :ok = requeue(old)
-    assert decision(old) == "skipped:foreign_priv_client"
+  # Only the newest client is served, so a report's client version never decides a requeue.
+  test "a not_built miss from an old client is queued like any other" do
+    image_builds_rpi4!()
+    hex(%{"kino" => ["0.19.0", "0.19.1"]})
+    # kino is always a foreign priv target: an old client's miss of it was skipped before.
+    package!("kino") |> run!("0.19.0", [])
 
-    kino = miss!("kino", "0.19.1", body: %{"client" => "0.7.3"})
-    assert :ok = requeue(kino)
-    assert decision(kino) == "skipped:foreign_priv_client"
+    for client <- ["0.7.3", nil] do
+      body = if client, do: %{"client" => client}, else: %{}
+      id = miss!("kino", "0.19.1", body: body)
+      assert :ok = requeue(id)
+      assert decision(id) in ["queued", "skipped:queued"]
+    end
 
-    new = miss!("kino_vega_lite", "0.1.13", body: %{"client" => "0.8.0"})
-    assert :ok = requeue(new)
-    refute decision(new) == "skipped:foreign_priv_client"
-
-    other = miss!("jason", "1.4.5", body: %{"client" => "0.7.3"})
-    assert :ok = requeue(other)
-    refute decision(other) == "skipped:foreign_priv_client"
-  end
-
-  # S4: a client before 0.9.0 never took a relocated build.
-  test "a not_built miss from a client before 0.9.0 for a relocated version triggers nothing" do
-    record = Portal.Test.RelocationFixtures.record("fine")
-
-    Portal.PrecompiledFixtures.ingest_toolchain_build("fine", "0.2.0", relocation: record)
-
-    old = miss!("fine", "0.2.0", body: %{"client" => "0.8.0"})
-    assert :ok = requeue(old)
-    assert decision(old) == "skipped:relocated_client"
-
-    new = miss!("fine", "0.2.0", body: %{"client" => "0.9.0"})
-    assert :ok = requeue(new)
-    refute decision(new) == "skipped:relocated_client"
-
-    # A relocated earlier build (another lock) counts too.
-    Portal.PrecompiledFixtures.ingest_toolchain_build("fine", "0.2.0",
-      deps_lock: %{"decimal" => %{"version" => "2.1.2", "checksum" => "def"}},
-      finished_at: "2026-10-25T10:00:00Z"
-    )
-
-    again = miss!("fine", "0.2.0", body: %{"client" => "0.8.0"})
-    assert :ok = requeue(again)
-    assert decision(again) == "skipped:relocated_client"
+    assert_enqueued(worker: Build, args: %{"package" => "kino", "version" => "0.19.1"})
   end
 
   test "an unknown package is skipped and nothing is asked of Hex" do

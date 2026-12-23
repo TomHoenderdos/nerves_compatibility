@@ -1596,13 +1596,10 @@ stored, nor logged at the production log level.
 A `miss` line whose code is `not_built_version` or `not_built_target` may
 queue a build of what was missed. Each such line gets one decision, the
 first rule in this order that applies (a device report without a public
-system is `skipped:unbuildable` before anything else but
-`skipped:foreign_priv_client` is checked):
+system is `skipped:unbuildable` before anything else is checked):
 
 | Decision | When |
 | --- | --- |
-| `skipped:foreign_priv_client` | A `not_built_*` miss from a client before 0.8.0 (or one that names no version) for a version with a foreign priv build, or of kino. That client never takes a foreign build, so no build changes what it is served. |
-| `skipped:relocated_client` | A `not_built_*` miss from a client before 0.9.0 (or one that names no version) for a version with a relocated build. That client never takes a relocated build. |
 | `skipped:unknown_package` | The catalog has no run of the package. |
 | `skipped:unbuildable` | No build here produces the missed tuple: a device report without a public system (`custom` included), a system version no run of the last 30 days recorded, or a toolchain no worker image builds. |
 | `skipped:superseded` | A run of the last 30 days recorded a newer version of that system. A build now produces the newer one, so the older tuple would never be judged. |
