@@ -15,11 +15,22 @@ defmodule Portal.Precompiled.Roots do
   @name ~r/\A([1-9][0-9]{0,5})\.json\z/
   @max_bytes 65_536
 
+  @type stream :: Portal.Precompiled.Stream.t()
+
   @spec dir() :: Path.t()
   def dir do
     case Application.get_env(:portal, __MODULE__, [])[:dir] do
       dir when is_binary(dir) -> dir
       _ -> Application.app_dir(:portal, "priv/precompiled/roots")
+    end
+  end
+
+  @doc "Where the next root waits: only the beta stream reads it, never the official chain."
+  @spec next_dir() :: Path.t()
+  def next_dir do
+    case Application.get_env(:portal, __MODULE__, [])[:next_dir] do
+      dir when is_binary(dir) -> dir
+      _ -> Application.app_dir(:portal, "priv/precompiled/roots_next")
     end
   end
 
@@ -30,35 +41,58 @@ defmodule Portal.Precompiled.Roots do
   the directory ships with the release, and CI folds it
   (`ops/precompiled-root.exs verify`).
   """
-  @spec all() :: {:ok, [{pos_integer(), binary(), map()}]} | {:error, String.t()}
-  def all do
-    with {:ok, versions} <- versions(),
-         :ok <- contiguous(versions),
-         {:ok, list} <- Enum.reduce_while(versions, {:ok, []}, &read_into/2) do
+  @spec all(stream()) :: {:ok, [{pos_integer(), binary(), map()}]} | {:error, String.t()}
+  def all(stream \\ :official)
+
+  def all(:official) do
+    with {:ok, versions} <- versions(dir()) do
+      read_all(Enum.map(versions, &{&1, dir()}))
+    end
+  end
+
+  # The beta chain is the official one plus roots_next/, which may be empty or missing.
+  def all(:beta) do
+    with {:ok, official} <- versions(dir()),
+         {:ok, next} <- next_versions(),
+         [] <- Enum.filter(next, &(&1 in official)) do
+      read_all(Enum.map(official, &{&1, dir()}) ++ Enum.map(next, &{&1, next_dir()}))
+    else
+      [dup | _] -> {:error, "root #{dup} is in both #{dir()} and #{next_dir()}"}
+      {:error, _} = error -> error
+    end
+  end
+
+  defp read_all(entries) do
+    entries = Enum.sort(entries)
+
+    with :ok <- contiguous(Enum.map(entries, &elem(&1, 0))),
+         {:ok, list} <- Enum.reduce_while(entries, {:ok, []}, &read_into/2) do
       {:ok, Enum.reverse(list)}
     end
   end
 
-  defp read_into(v, {:ok, acc}) do
-    case read(v) do
+  defp read_into({v, from}, {:ok, acc}) do
+    case read(v, from) do
       {:ok, bytes, root} -> {:cont, {:ok, [{v, bytes, root} | acc]}}
       {:error, why} -> {:halt, {:error, why}}
     end
   end
 
   @doc "The served root: the highest version, its envelope bytes and decoded payload."
-  @spec latest() :: {:ok, pos_integer(), binary(), map()} | {:error, String.t()}
-  def latest do
-    with {:ok, all} <- all() do
+  @spec latest(stream()) :: {:ok, pos_integer(), binary(), map()} | {:error, String.t()}
+  def latest(stream \\ :official) do
+    with {:ok, all} <- all(stream) do
       {v, bytes, root} = List.last(all)
       {:ok, v, bytes, root}
     end
   end
 
   @doc "The envelope bytes of root `version`; `:error` when there is none or the chain is broken."
-  @spec get(term()) :: {:ok, binary()} | :error
-  def get(version) when is_integer(version) and version > 0 do
-    with {:ok, all} <- all(),
+  @spec get(term(), stream()) :: {:ok, binary()} | :error
+  def get(version, stream \\ :official)
+
+  def get(version, stream) when is_integer(version) and version > 0 do
+    with {:ok, all} <- all(stream),
          {^version, bytes, _root} <- List.keyfind(all, version, 0) do
       {:ok, bytes}
     else
@@ -66,21 +100,36 @@ defmodule Portal.Precompiled.Roots do
     end
   end
 
-  def get(_version), do: :error
+  def get(_version, _stream), do: :error
 
   # sobelow_skip ["Traversal.FileModule"]
   # The directory is this application's priv dir, or test and dev config; never a request.
-  defp versions do
-    case File.ls(dir()) do
-      {:ok, names} -> numbered(names)
-      {:error, reason} -> {:error, "cannot list #{dir()}: #{:file.format_error(reason)}"}
+  defp versions(from) do
+    case File.ls(from) do
+      {:ok, names} -> numbered(names, from)
+      {:error, reason} -> {:error, "cannot list #{from}: #{:file.format_error(reason)}"}
     end
   end
 
-  defp numbered(names) do
-    case for(name <- names, [_, n] <- [Regex.run(@name, name)], do: String.to_integer(n)) do
-      [] -> {:error, "no root in #{dir()}"}
-      vs -> {:ok, Enum.sort(vs)}
+  defp numbered(names, from) do
+    case numbers(names) do
+      [] -> {:error, "no root in #{from}"}
+      vs -> {:ok, vs}
+    end
+  end
+
+  defp numbers(names),
+    do:
+      for(name <- names, [_, n] <- [Regex.run(@name, name)], do: String.to_integer(n))
+      |> Enum.sort()
+
+  # sobelow_skip ["Traversal.FileModule"]
+  # The directory is this application's priv dir, or test and dev config; never a request.
+  defp next_versions do
+    case File.ls(next_dir()) do
+      {:ok, names} -> {:ok, numbers(names)}
+      {:error, :enoent} -> {:ok, []}
+      {:error, reason} -> {:error, "cannot list #{next_dir()}: #{:file.format_error(reason)}"}
     end
   end
 
@@ -91,9 +140,9 @@ defmodule Portal.Precompiled.Roots do
   end
 
   # sobelow_skip ["Traversal.FileModule"]
-  # `version` is an integer from the listing above, joined to the configured dir.
-  defp read(version) do
-    path = Path.join(dir(), "#{version}.json")
+  # `version` is an integer from the listing above, joined to a configured dir.
+  defp read(version, from) do
+    path = Path.join(from, "#{version}.json")
 
     with {:ok, %File.Stat{type: :regular, size: size}} when size <= @max_bytes <- File.lstat(path),
          {:ok, bytes} <- File.read(path),

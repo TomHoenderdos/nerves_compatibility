@@ -438,6 +438,23 @@ defmodule Portal.PrecompiledTrust do
     roots_dir!(dir)
   end
 
+  @doc "Points the portal's next-root directory (read by the beta stream only) at `dir`."
+  def roots_next_dir!(dir), do: merge_env!(Portal.Precompiled.Roots, next_dir: dir)
+
+  @doc """
+  A legacy root v1 served officially (`legacy_with_kms!/1`) and a tiered
+  root v2 in a fresh next-root dir. Returns the keys plus `next`, the v2 bytes.
+  """
+  def beta_chain!(c) do
+    keys = legacy_with_kms!(c)
+    next = dual_candidate!(Map.merge(c, keys), version: 2)
+    next_dir = Path.join(c.dir, "roots-next-#{System.unique_integer([:positive])}")
+    File.mkdir_p!(next_dir)
+    File.write!(Path.join(next_dir, "2.json"), next)
+    roots_next_dir!(next_dir)
+    Map.put(keys, :next, next)
+  end
+
   @doc "Points the portal's served roots at `dir` for this test."
   def roots_dir!(dir), do: put_env!(Portal.Precompiled.Roots, dir: dir)
 

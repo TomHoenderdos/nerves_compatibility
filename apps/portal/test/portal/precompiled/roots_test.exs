@@ -1,5 +1,5 @@
 defmodule Portal.Precompiled.RootsTest do
-  use ExUnit.Case, async: false
+  use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledTrust
   alias Portal.Precompiled.{Root, Roots}
@@ -101,6 +101,44 @@ defmodule Portal.Precompiled.RootsTest do
       File.mkdir_p!(dir)
       roots_dir!(dir)
       assert {:error, "no root in " <> _} = Roots.latest()
+    end
+  end
+
+  describe "the beta chain" do
+    setup %{tmp_dir: dir} do
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      %{c: %{now: now, dir: dir, s1: p256_key()}}
+    end
+
+    test "official latest ignores roots_next", %{c: c} do
+      %{next: v2} = beta_chain!(c)
+      assert {:ok, 1, _, _} = Roots.latest()
+      assert :error = Roots.get(2)
+      assert {:ok, 2, ^v2, _} = Roots.latest(:beta)
+      assert {:ok, ^v2} = Roots.get(2, :beta)
+      assert {:ok, _} = Roots.get(1, :beta)
+    end
+
+    test "beta chain must continue the official one", %{c: c} do
+      beta_chain!(c)
+      File.rename!(Path.join(Roots.next_dir(), "2.json"), Path.join(Roots.next_dir(), "3.json"))
+      assert {:error, msg} = Roots.all(:beta)
+      assert msg =~ "without a gap"
+    end
+
+    test "a version in both dirs is an error", %{c: c} do
+      %{next: v2} = beta_chain!(c)
+      File.write!(Path.join(Roots.dir(), "2.json"), v2)
+      assert {:error, msg} = Roots.all(:beta)
+      assert msg =~ "both"
+    end
+
+    test "an empty or missing roots_next makes the beta latest the official latest", %{c: c} do
+      beta_chain!(c)
+      File.rm!(Path.join(Roots.next_dir(), "2.json"))
+      assert Roots.latest(:beta) == Roots.latest()
+      merge_env!(Roots, next_dir: Path.join(c.dir, "missing"))
+      assert Roots.latest(:beta) == Roots.latest()
     end
   end
 end
