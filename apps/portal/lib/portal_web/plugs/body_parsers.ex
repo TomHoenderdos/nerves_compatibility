@@ -1,6 +1,6 @@
 defmodule PortalWeb.Plugs.BodyParsers do
   @moduledoc """
-  The endpoint's `Plug.Parsers`, except on `/api/precompiled/reports`: those
+  The endpoint's `Plug.Parsers`, except on `/api/precompiled/reports` and its beta twin: those
   routes parse their own body after their rate limits, with a 256 KiB cap
   (`PortalWeb.Plugs.ReportBody`). Parsing it here first would read up to the
   default 8 MB of any client's body before a limit was checked. Segments are
@@ -20,7 +20,11 @@ defmodule PortalWeb.Plugs.BodyParsers do
   # `path_info` is still percent-encoded, and the router decodes it before
   # matching: `/api/precompiled/%72eports` reaches the report routes too.
   defp report_route?(path_info) do
-    match?(["api", "precompiled", "reports" | _], Enum.map(path_info, &decode/1))
+    case Enum.map(path_info, &decode/1) do
+      ["api", "precompiled", "reports" | _] -> true
+      ["api", "precompiled", "beta", "reports" | _] -> true
+      _ -> false
+    end
   end
 
   defp decode(segment) do

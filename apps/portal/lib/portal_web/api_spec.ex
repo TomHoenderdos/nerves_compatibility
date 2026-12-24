@@ -117,6 +117,7 @@ defmodule PortalWeb.ApiSpec do
     Map.get(@json_suffixed, path, path)
   end
 
+  defp documented_route?(%{path: "/api/precompiled/beta/" <> _}), do: false
   defp documented_route?(%{path: "/api/" <> _ = path}), do: path not in @self_paths
   defp documented_route?(_route), do: false
 

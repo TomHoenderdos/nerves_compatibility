@@ -53,6 +53,11 @@ defmodule PortalWeb.Router do
     plug PortalWeb.Plugs.ReportBody
   end
 
+  # The beta stream's routes; the plug answers 404 while it is off.
+  pipeline :precompiled_beta do
+    plug PortalWeb.Plugs.PrecompiledStream, stream: :beta
+  end
+
   pipeline :precompiled_report_retract do
     plug :accepts, ["json"]
     plug PortalWeb.Plugs.RateLimit, bucket: :precompiled_report
@@ -300,6 +305,33 @@ defmodule PortalWeb.Router do
     pipe_through :precompiled_report_retract
 
     delete "/precompiled/reports/:id", PrecompiledReportController, :delete, log: false
+  end
+
+  scope "/api/precompiled/beta", PortalWeb do
+    pipe_through [:precompiled_beta, :precompiled_reports]
+
+    post "/reports", PrecompiledReportController, :create, log: false
+  end
+
+  scope "/api/precompiled/beta", PortalWeb do
+    pipe_through [:precompiled_beta, :precompiled_report_retract]
+
+    delete "/reports/:id", PrecompiledReportController, :delete, log: false
+  end
+
+  scope "/api/precompiled/beta", PortalWeb do
+    pipe_through [:precompiled_beta, :api]
+
+    get "/manifests/by-sha/:sha", CatalogApiController, :precompiled_manifest_by_sha
+    get "/systems/by-sha/:sha", CatalogApiController, :precompiled_systems_by_sha
+    get "/release-index/by-sha/:sha", CatalogApiController, :precompiled_release_doc_by_sha
+    get "/manifests/:package", CatalogApiController, :precompiled_manifest
+    get "/files/:sha256", CatalogApiController, :precompiled_file
+    get "/root.json", CatalogApiController, :precompiled_root
+    get "/roots/:version", CatalogApiController, :precompiled_root_version
+    get "/keys/signing.json", CatalogApiController, :precompiled_signing_keys
+    get "/batch.json", CatalogApiController, :precompiled_batch
+    get "/batches/:sequence", CatalogApiController, :precompiled_batch_history
   end
 
   scope "/", PortalWeb do

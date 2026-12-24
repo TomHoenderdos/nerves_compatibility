@@ -30,6 +30,7 @@ defmodule PortalWeb.ApiSpecTest do
         PortalWeb.Router.__routes__()
         |> Enum.map(& &1.path)
         |> Enum.filter(&String.starts_with?(&1, "/api/"))
+        |> Enum.reject(&String.starts_with?(&1, "/api/precompiled/beta/"))
         |> MapSet.new()
 
       documented = ApiSpec.documented_routes() |> MapSet.new(& &1.path)
@@ -38,6 +39,12 @@ defmodule PortalWeb.ApiSpecTest do
 
       assert left_out == MapSet.new(["/api/docs", "/api/openapi.json", "/api/precompiled"]),
              "left out of the spec: #{inspect(MapSet.to_list(left_out))}"
+    end
+
+    test "leaves the beta stream's paths out" do
+      for path <- Map.keys(api_spec().paths) do
+        refute String.starts_with?(path, "/api/precompiled/beta")
+      end
     end
 
     test "leaves out everything outside /api" do

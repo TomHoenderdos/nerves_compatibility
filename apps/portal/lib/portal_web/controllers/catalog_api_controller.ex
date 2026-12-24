@@ -5,7 +5,17 @@ defmodule PortalWeb.CatalogApiController do
   alias OpenApiSpex.Schema
   alias Portal.Catalog
   alias Portal.Catalog.TopFailing
-  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests, Roots, SigningKeys, SystemAbi}
+
+  alias Portal.Precompiled.{
+    Batches,
+    ManifestRefs,
+    Manifests,
+    Roots,
+    SigningKeys,
+    Stream,
+    SystemAbi
+  }
+
   alias PortalWeb.PrecompiledHTTP
 
   alias PortalWeb.ApiSchemas.{
@@ -156,12 +166,12 @@ defmodule PortalWeb.CatalogApiController do
   def precompiled_manifest(conn, %{"package" => raw_package}) do
     package = String.replace_suffix(raw_package, ".json", "")
 
-    case stored_manifest(package) do
+    case stored_manifest(package, stream(conn)) do
       {:ok, sha, bytes} ->
         PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.quote_sha(sha), :private_short)
 
       :none ->
-        case Catalog.precompiled_manifest(package) do
+        case Catalog.precompiled_manifest(package, Stream.format(stream(conn))) do
           nil ->
             conn
             |> PrecompiledHTTP.no_store()
@@ -181,8 +191,8 @@ defmodule PortalWeb.CatalogApiController do
   # newest batch does not name, the live render stands in, without an etag; a
   # client that verifies batches (elixir_precompiled) cannot use it, one that
   # does not still can.
-  defp stored_manifest(package) do
-    with %{} = batch <- Batches.latest(),
+  defp stored_manifest(package, stream) do
+    with %{} = batch <- Batches.latest(stream),
          sha when is_binary(sha) <- Batches.manifests(batch)[package],
          {:ok, bytes} <- Manifests.read(sha) do
       {:ok, sha, bytes}
@@ -212,15 +222,16 @@ defmodule PortalWeb.CatalogApiController do
       not_found: {"No batch named a manifest with this digest", "application/json", Error}
     ]
 
-  def precompiled_manifest_by_sha(conn, %{"sha" => raw}), do: serve_by_sha(conn, raw)
+  def precompiled_manifest_by_sha(conn, %{"sha" => raw}),
+    do: serve_by_sha(conn, raw, stream(conn))
 
   # Only a sha some signed batch named (`ManifestRefs`), and only bytes that
   # still hash to it: a CDN pins whatever this returns for a
   # year, and the store also holds file blobs that only `files/` may serve.
   # Every miss looks the same, so the route is no oracle for what the store holds.
-  defp serve_by_sha(conn, raw) do
+  defp serve_by_sha(conn, raw, stream) do
     with sha when is_binary(sha) <- by_sha_name(raw),
-         true <- ManifestRefs.named?(sha),
+         true <- ManifestRefs.named?(sha, Stream.format(stream)),
          {:ok, bytes} <- Manifests.read_intact(sha) do
       PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.quote_sha(sha), :immutable)
     else
@@ -307,6 +318,8 @@ defmodule PortalWeb.CatalogApiController do
   end
 
   # The digest is checked as 64 lowercase hex before anything looks it up.
+  defp stream(conn), do: conn.assigns[:precompiled_stream] || :official
+
   defp by_sha_name(raw) do
     sha = String.replace_suffix(raw, ".json", "")
     if sha != raw and Portal.ArtifactStore.valid_sha256?(sha), do: sha
@@ -327,7 +340,7 @@ defmodule PortalWeb.CatalogApiController do
     ]
 
   def precompiled_root(conn, _params) do
-    case Roots.latest() do
+    case Roots.latest(stream(conn)) do
       {:ok, _version, bytes, _root} ->
         PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.etag(bytes), :revalidate)
 
@@ -363,7 +376,7 @@ defmodule PortalWeb.CatalogApiController do
 
   def precompiled_root_version(conn, %{"version" => raw}) do
     with [_, digits] <- Regex.run(~r/\A([1-9][0-9]{0,5})(?:\.json)?\z/, raw),
-         {:ok, bytes} <- Roots.get(String.to_integer(digits)) do
+         {:ok, bytes} <- Roots.get(String.to_integer(digits), stream(conn)) do
       PrecompiledHTTP.send_bytes(conn, bytes, PrecompiledHTTP.etag(bytes), :revalidate)
     else
       _ ->
@@ -391,7 +404,7 @@ defmodule PortalWeb.CatalogApiController do
     ]
 
   def precompiled_signing_keys(conn, _params) do
-    with {:ok, _version, _bytes, root} <- Roots.latest(),
+    with {:ok, _version, _bytes, root} <- Roots.latest(stream(conn)),
          {:ok, row} <- SigningKeys.served(root, DateTime.utc_now()) do
       PrecompiledHTTP.send_bytes(conn, row.body, PrecompiledHTTP.etag(row.body), :revalidate)
     else
@@ -418,7 +431,7 @@ defmodule PortalWeb.CatalogApiController do
     ]
 
   def precompiled_batch(conn, _params) do
-    case Batches.latest() do
+    case Batches.latest(stream(conn)) do
       nil ->
         conn
         |> PrecompiledHTTP.no_store()
@@ -456,7 +469,7 @@ defmodule PortalWeb.CatalogApiController do
 
   def precompiled_batch_history(conn, %{"sequence" => raw}) do
     with {sequence, ""} <- raw |> String.replace_suffix(".json", "") |> Integer.parse(),
-         %{} = batch <- Batches.get(sequence) do
+         %{} = batch <- Batches.get(sequence, stream(conn)) do
       serve_batch(conn, batch)
     else
       _ ->
