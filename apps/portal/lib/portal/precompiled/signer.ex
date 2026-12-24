@@ -6,14 +6,17 @@ defmodule Portal.Precompiled.Signer do
   `Signer.Local` (a key file: tests, development, break-glass). A backend
   signs the whole message it is given.
 
-  `sign_batch/3` refuses (logged at `:error`) at the first check that fails,
+  `sign_batch/3` signs for one stream (`opts[:stream]`, `:official` by
+  default; `Portal.Precompiled.Stream`). Each stream has its own served root,
+  batch table and node state below; a beta refusal's text starts with
+  `"beta: "`. It refuses (logged at `:error`) at the first check that fails,
   in this order:
 
-    1. a served root (`Portal.Precompiled.Roots.latest/0`);
+    1. a served root (`Portal.Precompiled.Roots.latest/1`);
     2. the payload is at most 8 MiB and of the batch shape
        (`Portal.Precompiled.BatchShape`);
     3. its sequence is the newest stored batch's + 1 (read here from
-       `Batches.latest/0`; a `previous` that is not that batch refuses), and
+       `Batches.latest/1`; a `previous` that is not that batch refuses), and
        not below the last sequence this node signed;
     4. `issued` is within 120 s of this node's clock, and `expires` is
        `issued` + 24 h exactly;
@@ -39,7 +42,8 @@ defmodule Portal.Precompiled.Signer do
   advisory lock, held to commit, the list the batch was checked against must
   still be the one that counts, with every signer active, or nothing is
   stored. One `sign_batch/3` runs at a time per node (a `:global` lock that
-  dies with its process); a second call meanwhile is refused.
+  dies with its process, shared by both streams); a second call meanwhile
+  is refused.
 
   Config (`config :portal, Portal.Precompiled.Signer`): `kms_keys`
   (`PRECOMPILED_KMS_KEYS`), `credential_path`, `local_key_path`,
@@ -61,6 +65,7 @@ defmodule Portal.Precompiled.Signer do
           digest: String.t(),
           signer_refs: [String.t()],
           recheck: %{
+            stream: Portal.Precompiled.Stream.t(),
             mode: :tiered | :migration,
             list_version: non_neg_integer() | nil,
             keyids: [String.t()]
@@ -131,31 +136,36 @@ defmodule Portal.Precompiled.Signer do
   end
 
   @doc "Checks, signs and checks again one batch payload; see the moduledoc."
-  @spec sign_batch(term(), Portal.Precompiled.Batch.t() | nil, keyword()) ::
+  @spec sign_batch(
+          term(),
+          Portal.Precompiled.Batch.t() | Portal.Precompiled.BetaBatch.t() | nil,
+          keyword()
+        ) ::
           {:ok, signed()} | {:error, refusal()}
   def sign_batch(payload, previous, opts \\ []) do
     now = Keyword.get(opts, :now, DateTime.utc_now())
+    stream = Keyword.get(opts, :stream, :official)
     # One call at a time per node; the lock dies with its process (a killed job).
     lock = {{__MODULE__, :sign_batch}, self()}
 
-    case :global.trans(lock, fn -> checked_sign(payload, previous, now) end, [node()], 0) do
+    case :global.trans(lock, fn -> checked_sign(payload, previous, now, stream) end, [node()], 0) do
       :aborted -> benign("another batch is being signed on this node")
       result -> result
     end
-    |> logged()
+    |> logged(stream)
   end
 
-  defp checked_sign(payload, previous, now) do
-    with {:ok, root} <- served_root(),
+  defp checked_sign(payload, previous, now, stream) do
+    with {:ok, root} <- served_root(stream),
          {:ok, doc} <- refuse_error(BatchShape.check(payload)),
-         :ok <- sequence(doc, previous),
+         :ok <- sequence(doc, previous, stream),
          :ok <- times(doc, now),
-         :ok <- rate(doc, now),
+         :ok <- rate(doc, now, stream),
          {:ok, plan} <- plan(root, doc, now),
          message = Envelope.prefix(:batch) <> payload,
          {:ok, legacy, entries} <- sign_all(plan, payload, message),
          # Counted once signed, kept or not: a refused signature still spends the rate.
-         true <- :ets.insert(@node_table, {:last, doc["sequence"], now}),
+         true <- :ets.insert(@node_table, {{:last, stream}, doc["sequence"], now}),
          env = Envelope.wrap(payload, legacy ++ entries),
          :ok <- each_verifies(plan, entries, message),
          :ok <- as_client(plan, env, payload) do
@@ -167,6 +177,7 @@ defmodule Portal.Precompiled.Signer do
          digest: digest,
          signer_refs: Enum.map(plan.signers, & &1.name),
          recheck: %{
+           stream: stream,
            mode: plan.mode,
            list_version: plan.list && plan.list.version,
            keyids: Enum.map(plan.signers, & &1.keyid)
@@ -180,14 +191,16 @@ defmodule Portal.Precompiled.Signer do
   # (held to commit) and refuses unless the list the batch was checked against
   # still counts and still has every signer active. A list stored while KMS
   # signed would otherwise let a batch by a just-revoked key be stored.
+  # The root is the one the batch's stream serves.
   @spec confirm(signed()) :: :ok | {:error, {:refused, String.t()}}
   def confirm(%{recheck: %{keyids: []}}), do: :ok
 
-  def confirm(%{recheck: %{mode: mode, list_version: v, keyids: ids}}) do
+  def confirm(%{recheck: %{mode: mode, list_version: v, keyids: ids} = recheck}) do
+    stream = Map.get(recheck, :stream, :official)
     :ok = SigningKeys.lock()
 
     result =
-      with {:ok, root} <- served_root(),
+      with {:ok, root} <- served_root(stream),
            true <- mode(root) == mode || refused("the served root changed while signing"),
            {:ok, list, keys} <- current_list(mode, root),
            true <-
@@ -198,11 +211,11 @@ defmodule Portal.Precompiled.Signer do
            do: all_active(Enum.map(ids, &%{keyid: &1}), keys, list)
 
     with {:error, {:refused, why}} <- result do
+      why = tagged(stream, why)
       Logger.error("Precompiled batch not stored: #{why}")
       record_refusal(why)
+      refused(why)
     end
-
-    result
   end
 
   defp current_list(:tiered, root) do
@@ -221,16 +234,16 @@ defmodule Portal.Precompiled.Signer do
   @doc false
   # Before a render: whether a batch signed now would pass the key checks.
   # `:ok`, or the refusal `sign_batch/3` would give.
-  @spec ready?() :: :ok | {:error, refusal()}
-  def ready? do
+  @spec ready?(Portal.Precompiled.Stream.t()) :: :ok | {:error, refusal()}
+  def ready?(stream \\ :official) do
     now = DateTime.utc_now()
     probe = %{"expires" => DateTime.to_iso8601(DateTime.add(now, @ttl_seconds))}
 
-    with {:ok, root} <- served_root(),
+    with {:ok, root} <- served_root(stream),
          {:ok, _plan} <- plan(root, probe, now) do
       :ok
     end
-    |> logged()
+    |> logged(stream)
   end
 
   @doc false
@@ -267,46 +280,53 @@ defmodule Portal.Precompiled.Signer do
         {DateTime.utc_now(), String.slice(why, 0, 300), level}
       )
 
-  defp logged({:error, {:refused, why, :benign}}) do
+  defp logged({:error, {:refused, why, :benign}}, stream) do
+    why = tagged(stream, why)
     Logger.warning("Precompiled batch not signed: #{why}")
     record_refusal(why, :warning)
     {:error, {:refused, why}}
   end
 
-  defp logged({:error, {:refused, why}} = refused) do
+  defp logged({:error, {:refused, why}}, stream) do
+    why = tagged(stream, why)
     Logger.error("Precompiled batch not signed: #{why}")
     record_refusal(why)
-    refused
+    refused(why)
   end
 
-  defp logged({:error, :kms_unavailable} = error) do
-    Logger.error("Precompiled batch not signed: KMS unavailable")
-    record_refusal("KMS unavailable")
+  defp logged({:error, :kms_unavailable} = error, stream) do
+    why = tagged(stream, "KMS unavailable")
+    Logger.error("Precompiled batch not signed: #{why}")
+    record_refusal(why)
     error
   end
 
-  defp logged(result), do: result
+  defp logged(result, _stream), do: result
+
+  # So `last_refusal/0` says which stream refused.
+  defp tagged(:official, why), do: why
+  defp tagged(:beta, why), do: "beta: " <> why
 
   defp refused(why), do: {:error, {:refused, why}}
-  # Classified where made; `logged/1` returns it as a plain refusal.
+  # Classified where made; `logged/2` returns it as a plain refusal.
   defp benign(why), do: {:error, {:refused, why, :benign}}
   defp refuse_error({:error, why}) when is_binary(why), do: refused(why)
   defp refuse_error(ok), do: ok
 
-  defp served_root do
-    case Roots.latest() do
+  defp served_root(stream) do
+    case Roots.latest(stream) do
       {:ok, _version, _bytes, root} -> {:ok, root}
       {:error, why} -> refused("no served root (#{why})")
     end
   end
 
   # The newest stored batch is read here, whatever the caller passed.
-  defp sequence(%{"sequence" => seq}, previous) do
-    newest = sequence_of(Portal.Precompiled.Batches.latest())
+  defp sequence(%{"sequence" => seq}, previous, stream) do
+    newest = sequence_of(Portal.Precompiled.Batches.latest(stream))
     given = sequence_of(previous)
     next = (newest || 0) + 1
 
-    case last_signed() do
+    case last_signed(stream) do
       _ when given != newest ->
         benign(
           "the previous batch given (#{inspect(given)}) is not the newest stored (#{inspect(newest)})"
@@ -342,8 +362,8 @@ defmodule Portal.Precompiled.Signer do
     end
   end
 
-  defp rate(%{"sequence" => seq}, now) do
-    case last_signed() do
+  defp rate(%{"sequence" => seq}, now, stream) do
+    case last_signed(stream) do
       {^seq, _at} ->
         :ok
 
@@ -357,9 +377,9 @@ defmodule Portal.Precompiled.Signer do
     end
   end
 
-  defp last_signed do
-    case :ets.lookup(@node_table, :last) do
-      [{:last, seq, at}] -> {seq, at}
+  defp last_signed(stream) do
+    case :ets.lookup(@node_table, {:last, stream}) do
+      [{_key, seq, at}] -> {seq, at}
       [] -> nil
     end
   end

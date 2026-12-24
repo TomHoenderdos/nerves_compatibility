@@ -24,8 +24,8 @@ defmodule Portal.Precompiled.Batches do
   A deploy is such a restart: blue/green starts the new release on the other
   colour with an empty memo.
 
-  The fingerprint covers every database input of a manifest, the manifest
-  format (`Portal.Precompiled.Manifests.format/0`, so a switch renders every
+  The fingerprint covers every database input of a manifest, the stream's
+  manifest format (`Portal.Precompiled.Stream.format/1`, so a switch renders every
   package again at the next batch, even without a restart), the four
   settings that decide one included (`host_native_enabled`,
   `deterministic_builds_enabled`, `foreign_priv_enabled` and
@@ -38,6 +38,12 @@ defmodule Portal.Precompiled.Batches do
   node (`Application.put_env/3` over rpc) and back within one batch could
   leave a manifest rendered under the other list remembered, so change it
   through the release's config and restart instead.
+
+  ## Two streams
+
+  The official stream and the beta stream (`Portal.Precompiled.Stream`) are
+  built the same way, each into its own table, with its own memo and its own
+  manifest format. The beta payload carries no `content`.
 
   ## Renders run in lanes
 
@@ -82,6 +88,8 @@ defmodule Portal.Precompiled.Batches do
   alias Portal.Precompiled.{
     Batch,
     BatchShape,
+    Beta,
+    BetaBatch,
     Content,
     Lanes,
     ManifestRefs,
@@ -89,11 +97,12 @@ defmodule Portal.Precompiled.Batches do
     OtpFloors,
     Roots,
     Signer,
+    Stream,
     SystemAbi
   }
 
+  # Each stream's memo (`Stream.memo/1`) holds
   # `{name, fingerprint, sha | nil, absent_shas}` per package.
-  @memo Module.concat(__MODULE__, Memo)
 
   # Packages rendered at once; the manifest bytes (as the newest batch named
   # them) from which a package renders as heavy; and the most
@@ -111,48 +120,60 @@ defmodule Portal.Precompiled.Batches do
 
   @doc """
   Renders, signs (`Portal.Precompiled.Signer.sign_batch/3`) and stores the
-  next batch. A node the signer would refuse (`Signer.ready?/0`) says so
-  before any render. Nothing is stored unless the signer accepts and checks
-  the signed batch; the last good batch keeps serving meanwhile.
+  next batch of `stream`. A node the signer would refuse (`Signer.ready?/1`)
+  says so before any render. Nothing is stored unless the signer accepts and
+  checks the signed batch; the last good batch keeps serving meanwhile. The
+  beta stream signs nothing while it is off (`Portal.Precompiled.Beta`).
   """
-  @spec build_and_sign() ::
-          {:ok, Batch.t()}
+  @spec build_and_sign(Stream.t()) ::
+          {:ok, Batch.t() | BetaBatch.t()}
           | {:error,
              :no_signer
              | :no_served_root
              | :kms_unavailable
+             | :beta_off
              | {:refused, String.t()}
              | term()}
-  def build_and_sign do
-    with :ok <- served_root(),
-         :ok <- Signer.ready?() do
-      do_build()
+  def build_and_sign(stream \\ :official) do
+    with :ok <- on(stream),
+         :ok <- served_root(stream),
+         :ok <- Signer.ready?(stream) do
+      do_build(stream)
     end
   end
 
-  defp served_root do
-    case Roots.latest() do
+  defp on(:official), do: :ok
+  defp on(:beta), do: if(Beta.enabled?(), do: :ok, else: {:error, :beta_off})
+
+  defp served_root(stream) do
+    case Roots.latest(stream) do
       {:ok, _version, _bytes, _root} ->
         :ok
 
       {:error, why} ->
-        Logger.error("Precompiled batch not signed: no served root (#{why})")
+        Logger.error("Precompiled #{label(stream)}batch not signed: no served root (#{why})")
         {:error, :no_served_root}
     end
   end
 
+  defp label(:official), do: ""
+  defp label(:beta), do: "beta "
+
   @doc """
-  Creates the ETS table that remembers each package's manifest between
-  batches (see the moduledoc). Called once from `Portal.Application.start/2`,
-  whose process owns it for the life of the application.
+  Creates the ETS tables, one per stream, that remember each package's
+  manifest between batches (see the moduledoc). Called once from
+  `Portal.Application.start/2`, whose process owns them for the life of the
+  application.
   """
   @spec create_memo_table() :: :ok
   def create_memo_table do
-    _ = :ets.new(@memo, [:named_table, :public, :set])
+    for stream <- [:official, :beta],
+        do: _ = :ets.new(Stream.memo(stream), [:named_table, :public, :set])
+
     :ok
   end
 
-  defp do_build do
+  defp do_build(stream) do
     started = System.monotonic_time(:millisecond)
     lanes = lanes()
 
@@ -162,19 +183,21 @@ defmodule Portal.Precompiled.Batches do
     # memo entry vouching for bytes its fingerprint does not describe. The
     # package list is read beside the first read, also before any manifest.
     names_task = Task.async(&Catalog.packages_with_precompiled_files/0)
-    fingerprints = fingerprints()
+    fingerprints = fingerprints(stream)
     names = names_task |> Task.await(:infinity) |> batchable()
 
     {reused, stale} =
-      names |> Enum.map(&{&1, fingerprint(fingerprints, &1)}) |> split_remembered(lanes)
+      names
+      |> Enum.map(&{&1, fingerprint(fingerprints, &1)})
+      |> split_remembered(lanes, stream)
 
-    rendered = render_packages(stale, lanes)
+    rendered = render_packages(stale, lanes, stream)
 
     manifests = Enum.reduce(reused ++ rendered, %{}, &put_package/2)
 
     # Nothing rendered, nothing to remember: skip the second full read.
-    if rendered != [], do: remember(rendered, fingerprints())
-    forget_all_but(names)
+    if rendered != [], do: remember(rendered, fingerprints(stream), stream)
+    forget_all_but(names, stream)
 
     # Rendered once per batch; no manifest depends on it, so a new system
     # release changes this sha and the batch's, and no manifest's.
@@ -192,7 +215,7 @@ defmodule Portal.Precompiled.Batches do
     # and `unique_sequence` turns any race into an error, not duplicate data.
     # `Portal.Workers.BatchRetention` never deletes the newest row, so the
     # sequence read here never goes back while old batches are deleted.
-    previous = latest()
+    previous = latest(stream)
     sequence = if previous, do: previous.sequence + 1, else: 1
 
     payload =
@@ -204,7 +227,7 @@ defmodule Portal.Precompiled.Batches do
         "manifests" => manifests,
         "otp_compiler_floors" => OtpFloors.floors()
       }
-      |> put_content(Content.origins())
+      |> put_content(stream)
       |> put_systems(systems)
       |> put_release_index(release_index)
       |> JSON.encode!()
@@ -212,9 +235,9 @@ defmodule Portal.Precompiled.Batches do
     # One transaction: once a client can see the batch, every sha it names is
     # servable by sha, and a batch whose insert fails leaves no refs behind.
     result =
-      with {:ok, signed} <- Signer.sign_batch(payload, previous) do
+      with {:ok, signed} <- Signer.sign_batch(payload, previous, stream: stream) do
         changeset =
-          Ash.Changeset.for_create(Batch, :create, %{
+          Ash.Changeset.for_create(Stream.resource(stream), :create, %{
             sequence: sequence,
             issued_at: issued,
             expires_at: expires,
@@ -226,13 +249,21 @@ defmodule Portal.Precompiled.Batches do
           })
 
         Portal.Repo.transaction(fn ->
-          store(signed, sequence, manifests, systems, release_index, changeset)
+          store(
+            signed,
+            sequence,
+            manifests,
+            Stream.format(stream),
+            systems,
+            release_index,
+            changeset
+          )
         end)
       end
 
     with {:ok, _batch} <- result do
       Logger.info(
-        "Precompiled batch #{sequence}: rendered #{length(stale)} of #{length(names)} " <>
+        "Precompiled #{label(stream)}batch #{sequence}: rendered #{length(stale)} of #{length(names)} " <>
           "packages in #{lanes} lanes, #{System.monotonic_time(:millisecond) - started} ms"
       )
     end
@@ -260,9 +291,9 @@ defmodule Portal.Precompiled.Batches do
 
   # Inside the batch's transaction: rolls it back on the first failure.
   # The signer's confirm comes first: it takes the signing key list's lock.
-  defp store(signed, sequence, manifests, systems, release_index, changeset) do
+  defp store(signed, sequence, manifests, format, systems, release_index, changeset) do
     with :ok <- Signer.confirm(signed),
-         :ok <- ManifestRefs.record(sequence, manifests),
+         :ok <- ManifestRefs.record(sequence, manifests, format),
          :ok <- store_systems(systems),
          :ok <- store_release_index(release_index),
          {:ok, batch} <- Ash.create(changeset, domain: Portal.Precompiled) do
@@ -279,30 +310,32 @@ defmodule Portal.Precompiled.Batches do
   # function closes over, made one after another by the process that starts
   # it, so no function here closes over the fingerprint map (~2 MB on
   # production), and no process is started per package.
-  defp split_remembered([], _lanes), do: {[], []}
+  defp split_remembered([], _lanes, _stream), do: {[], []}
 
-  defp split_remembered(items, lanes) do
+  defp split_remembered(items, lanes, stream) do
+    memo = Stream.memo(stream)
+
     items
     |> Enum.chunk_every(ceil(length(items) / lanes))
-    |> Task.async_stream(&check_remembered/1, ordered: false, timeout: :infinity)
+    |> Task.async_stream(&check_remembered(&1, memo), ordered: false, timeout: :infinity)
     |> Enum.reduce({[], []}, fn {:ok, {reused, stale}}, {all_reused, all_stale} ->
       {reused ++ all_reused, stale ++ all_stale}
     end)
   end
 
-  defp check_remembered(items) do
+  defp check_remembered(items, memo) do
     Enum.reduce(items, {[], []}, fn {name, fingerprint} = item, {reused, stale} ->
-      case remembered(name, fingerprint) do
+      case remembered(name, fingerprint, memo) do
         {:ok, sha} -> {[{name, sha} | reused], stale}
         :render -> {reused, [item | stale]}
       end
     end)
   end
 
-  defp remembered(_name, nil), do: :render
+  defp remembered(_name, nil, _memo), do: :render
 
-  defp remembered(name, fingerprint) do
-    with [{^name, ^fingerprint, sha, absent}] <- :ets.lookup(@memo, name),
+  defp remembered(name, fingerprint, memo) do
+    with [{^name, ^fingerprint, sha, absent}] <- :ets.lookup(memo, name),
          false <- Enum.any?(absent, &ArtifactStore.present?/1),
          true <- sha == nil or reusable?(sha) do
       {:ok, sha}
@@ -319,17 +352,17 @@ defmodule Portal.Precompiled.Batches do
   # with its manifest, so the heavy ones running at once are bounded by the
   # sum of those sizes.
   # Each item is `{name, fingerprint}`, so a lane is handed its own package's
-  # fingerprint only (see `split_remembered/2`).
-  defp render_packages([], _lanes), do: []
+  # fingerprint only (see `split_remembered/3`).
+  defp render_packages([], _lanes, _stream), do: []
 
-  defp render_packages(items, lanes) do
-    sizes = items |> Enum.map(&elem(&1, 0)) |> last_sizes()
+  defp render_packages(items, lanes, stream) do
+    sizes = items |> Enum.map(&elem(&1, 0)) |> last_sizes(stream)
     {heavy, light} = Lanes.split(items, &Map.get(sizes, elem(&1, 0)), heavy_bytes())
 
     fraction = memory_high_fraction()
 
     heavy
-    |> Lanes.map(light, &render_package/1, lanes, heavy_budget(),
+    |> Lanes.map(light, &render_package(&1, stream), lanes, heavy_budget(),
       admit: fn -> CgroupMemory.room?(fraction) end
     )
     |> Enum.map(&elem(&1, 1))
@@ -338,8 +371,9 @@ defmodule Portal.Precompiled.Batches do
   # One package's manifest from one catalog load. A manifest that fails to
   # store is worth a warning (`store/2`); a failed store is not remembered,
   # so the next batch renders and stores the package again.
-  defp render_package({name, fingerprint}) do
-    %{manifest: manifest, absent: absent} = Manifests.render_with_absent(name)
+  defp render_package({name, fingerprint}, stream) do
+    %{manifest: manifest, absent: absent} =
+      Manifests.render_with_absent(name, Stream.format(stream))
 
     %{name: name, fingerprint: fingerprint, sha: store(name, manifest), absent: absent}
   end
@@ -376,17 +410,17 @@ defmodule Portal.Precompiled.Batches do
   # signed, whose `manifests` named documents of a retired shape, far smaller
   # than what the render builds now. Weighed by those, the biggest renders
   # would start together; unknown, each renders as the only heavy one.
-  defp last_sizes(names) do
-    case latest() do
+  defp last_sizes(names, stream) do
+    case latest(stream) do
       nil -> %{}
-      %Batch{payload: payload} -> sizes_named(JSON.decode!(payload), names)
+      %{payload: payload} -> sizes_named(JSON.decode!(payload), names, Stream.format(stream))
     end
   end
 
-  defp sizes_named(doc, names) do
+  defp sizes_named(doc, names, format) do
     manifests = doc["manifests"] || %{}
     named = for name <- names, sha = manifests[name], is_binary(sha), do: {name, sha}
-    current = named |> Enum.map(&elem(&1, 1)) |> ManifestRefs.current()
+    current = named |> Enum.map(&elem(&1, 1)) |> ManifestRefs.current(format)
 
     for {name, sha} <- named,
         MapSet.member?(current, sha),
@@ -449,8 +483,10 @@ defmodule Portal.Precompiled.Batches do
 
   # Additive: a client that does not know `content` ignores it, and without
   # origins the payload is byte-for-byte what it was before the field existed.
-  defp put_content(doc, []), do: doc
-  defp put_content(doc, origins), do: Map.put(doc, "content", origins)
+  defp put_content(doc, stream) do
+    origins = if Stream.content?(stream), do: Content.origins(), else: []
+    if origins == [], do: doc, else: Map.put(doc, "content", origins)
+  end
 
   # The systems table (`Portal.Precompiled.SystemAbi`) as `{sha, body}`, or
   # nil while it has no rows. Additive like `content`: a client that does not
@@ -475,10 +511,10 @@ defmodule Portal.Precompiled.Batches do
   defp store_release_index({_object, docs}), do: Portal.Catalog.ReleaseIndex.store_docs(docs)
 
   # The package fingerprints (`Catalog.precompiled_fingerprints/0`) with the
-  # manifest format (`Manifests.format/0`): a manifest is rendered in the
+  # stream's manifest format (`Stream.format/1`): a manifest is rendered in the
   # format of its batch, so a remembered one is reused only in that format,
   # and a switch renders every package again at the next batch.
-  defp fingerprints, do: {Manifests.format(), Catalog.precompiled_fingerprints()}
+  defp fingerprints(stream), do: {Stream.format(stream), Catalog.precompiled_fingerprints()}
 
   defp fingerprint({format, fingerprints}, name) do
     case Map.get(fingerprints, name) do
@@ -489,43 +525,51 @@ defmodule Portal.Precompiled.Batches do
 
   # Packages whose fingerprint changed during the batch are left for the next
   # one to render again, and so is a package whose manifest failed to store.
-  defp remember(rendered, fingerprints_after) do
+  defp remember(rendered, fingerprints_after, stream) do
+    memo = Stream.memo(stream)
+
     for %{name: name, fingerprint: fingerprint, sha: sha, absent: absent} <- rendered,
         fingerprint != nil,
         sha != :error,
         fingerprint(fingerprints_after, name) == fingerprint do
-      true = :ets.insert(@memo, {name, fingerprint, sha, absent})
+      true = :ets.insert(memo, {name, fingerprint, sha, absent})
     end
 
     :ok
   end
 
   # A package that has nothing to publish any more leaves the memo.
-  defp forget_all_but(names) do
+  defp forget_all_but(names, stream) do
     keep = MapSet.new(names)
+    memo = Stream.memo(stream)
 
-    @memo
+    memo
     |> :ets.select([{{:"$1", :_, :_, :_}, [], [:"$1"]}])
     |> Enum.reject(&MapSet.member?(keep, &1))
-    |> Enum.each(&:ets.delete(@memo, &1))
+    |> Enum.each(&:ets.delete(memo, &1))
   end
 
-  @spec latest() :: Batch.t() | nil
-  def latest do
-    Batch
+  @spec latest(Stream.t()) :: Batch.t() | BetaBatch.t() | nil
+  def latest(stream \\ :official) do
+    stream
+    |> Stream.resource()
     |> Ash.Query.sort(sequence: :desc)
     |> Ash.Query.limit(1)
     |> Ash.read!(domain: Portal.Precompiled)
     |> List.first()
   end
 
-  @spec get(integer()) :: Batch.t() | nil
-  def get(sequence) do
-    Batch |> Ash.Query.filter(sequence == ^sequence) |> Ash.read_one!(domain: Portal.Precompiled)
+  @spec get(integer(), Stream.t()) :: Batch.t() | BetaBatch.t() | nil
+  def get(sequence, stream \\ :official) do
+    stream
+    |> Stream.resource()
+    |> Ash.Query.filter(sequence == ^sequence)
+    |> Ash.read_one!(domain: Portal.Precompiled)
   end
 
-  @spec envelope(Batch.t()) :: binary()
-  def envelope(%Batch{payload: payload, signatures: signatures}) do
+  @spec envelope(Batch.t() | BetaBatch.t()) :: binary()
+  def envelope(%struct{payload: payload, signatures: signatures})
+      when struct in [Batch, BetaBatch] do
     JSON.encode!(%{
       "payload" => Base.url_encode64(payload, padding: false),
       "signatures" => signatures
@@ -533,6 +577,7 @@ defmodule Portal.Precompiled.Batches do
   end
 
   @doc "The manifest sha of each package a batch names."
-  @spec manifests(Batch.t()) :: %{String.t() => String.t()}
-  def manifests(%Batch{payload: payload}), do: JSON.decode!(payload)["manifests"]
+  @spec manifests(Batch.t() | BetaBatch.t()) :: %{String.t() => String.t()}
+  def manifests(%struct{payload: payload}) when struct in [Batch, BetaBatch],
+    do: JSON.decode!(payload)["manifests"]
 end
