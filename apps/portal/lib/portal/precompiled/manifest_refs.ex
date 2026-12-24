@@ -31,8 +31,8 @@ defmodule Portal.Precompiled.ManifestRefs do
   batch, so no batch exists without its refs: an `{:error, _}` here must roll
   that transaction back, never raise out of it.
   """
-  @spec record(pos_integer(), %{String.t() => String.t()}) :: :ok | {:error, term()}
-  def record(sequence, manifests) when is_integer(sequence) do
+  @spec record(pos_integer(), %{String.t() => String.t()}, 2 | 3) :: :ok | {:error, term()}
+  def record(sequence, manifests, format \\ Manifests.format()) when is_integer(sequence) do
     case manifests |> Map.values() |> Enum.uniq() do
       [] ->
         :ok
@@ -40,7 +40,7 @@ defmodule Portal.Precompiled.ManifestRefs do
       shas ->
         # sobelow_skip ["SQL.Query"]
         # The statement is a module constant; shas, format and sequence are bound parameters.
-        case Portal.Repo.query(@insert, [shas, Manifests.format(), sequence]) do
+        case Portal.Repo.query(@insert, [shas, format, sequence]) do
           {:ok, _result} -> :ok
           {:error, reason} -> {:error, reason}
         end
@@ -51,13 +51,15 @@ defmodule Portal.Precompiled.ManifestRefs do
   Which of `shas` a signed batch named as manifests of the current `format`
   (`Portal.Precompiled.Manifests.format/0`), in one query.
   """
-  @spec current([String.t()]) :: MapSet.t(String.t())
-  def current([]), do: MapSet.new()
+  @spec current([String.t()], 2 | 3) :: MapSet.t(String.t())
+  def current(shas, format \\ Manifests.format())
 
-  def current(shas) when is_list(shas) do
+  def current([], _format), do: MapSet.new()
+
+  def current(shas, format) when is_list(shas) do
     # sobelow_skip ["SQL.Query"]
     # The statement is a module constant; format and shas are bound parameters.
-    %{rows: rows} = Portal.Repo.query!(@current, [Manifests.format(), shas])
+    %{rows: rows} = Portal.Repo.query!(@current, [format, shas])
     MapSet.new(rows, fn [sha] -> sha end)
   end
 
@@ -66,10 +68,8 @@ defmodule Portal.Precompiled.ManifestRefs do
   (`Portal.Precompiled.Manifests.format/0`). A row of any other format names a
   document of a shape the portal does not write now, so it is not served.
   """
-  @spec named?(String.t()) :: boolean()
-  def named?(sha) do
-    format = Manifests.format()
-
+  @spec named?(String.t(), 2 | 3) :: boolean()
+  def named?(sha, format \\ Manifests.format()) do
     ArtifactStore.valid_sha256?(sha) and
       ManifestRef
       |> Ash.Query.filter(sha256 == ^sha and format == ^format)

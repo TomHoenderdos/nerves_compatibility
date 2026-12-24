@@ -38,20 +38,23 @@ defmodule Portal.Precompiled.Manifests do
   end
 
   @doc "The manifest (`Portal.Catalog.precompiled_manifest/1`) as bytes."
-  @spec render(String.t()) :: {:ok, binary()} | :none
-  def render(package_name), do: package_name |> Catalog.precompiled_manifest() |> encode()
+  @spec render(String.t(), 2 | 3) :: {:ok, binary()} | :none
+  def render(package_name, format \\ format()),
+    do: package_name |> Catalog.precompiled_manifest(format) |> encode()
 
   @doc """
   The manifest from one load of the package's catalog data, the same bytes
   `render/1` gives, and the package's stored shas this host lacked
   (`Portal.Catalog.precompiled_manifest_with_absent/1`).
   """
-  @spec render_with_absent(String.t()) :: %{
+  @spec render_with_absent(String.t(), 2 | 3) :: %{
           manifest: {:ok, binary()} | :none,
           absent: [String.t()]
         }
-  def render_with_absent(package_name) do
-    %{manifest: manifest, absent: absent} = Catalog.precompiled_manifest_with_absent(package_name)
+  def render_with_absent(package_name, format \\ format()) do
+    %{manifest: manifest, absent: absent} =
+      Catalog.precompiled_manifest_with_absent(package_name, format)
+
     %{manifest: encode(manifest), absent: absent}
   end
 

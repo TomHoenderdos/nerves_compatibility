@@ -66,6 +66,15 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     assert ManifestRefs.current([]) == MapSet.new()
   end
 
+  test "named?/2 and current/2 are per format" do
+    sha = String.duplicate("4", 64)
+    :ok = ManifestRefs.record(7, %{"a" => sha}, 3)
+    assert ManifestRefs.named?(sha, 3)
+    refute ManifestRefs.named?(sha, 2)
+    assert ManifestRefs.current([sha], 3) == MapSet.new([sha])
+    assert ManifestRefs.current([sha], 2) == MapSet.new()
+  end
+
   test "a file blob is never a named manifest" do
     ingest_with_artifact()
     {:ok, _} = Portal.BatchHooks.build_and_sign()

@@ -73,11 +73,12 @@ defmodule Portal.Precompiled.ManifestDocument do
             for(kind <- [:foreign, :relocated], tag <- @lists, do: {:deterministic, {kind, tag}})
 
   @doc "The manifest of `plan`, nil when it lists nothing."
-  @spec render(plan()) :: map() | nil
-  def render(%{builds: [], host_native: [], deterministic: []}), do: nil
+  @spec render(plan(), 2 | 3) :: map() | nil
+  def render(plan, format \\ Manifests.format())
 
-  def render(plan) do
-    format = Manifests.format()
+  def render(%{builds: [], host_native: [], deterministic: []}, _format), do: nil
+
+  def render(plan, format) do
     items = items(plan)
     known = MapSet.new(@places)
 

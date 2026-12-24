@@ -13,6 +13,23 @@ defmodule Portal.Precompiled.ManifestsTest do
     assert Manifests.render("no_such_package") == :none
   end
 
+  test "render/2 writes the format it is given" do
+    previous = Application.get_env(:portal, Manifests)
+    Application.put_env(:portal, Manifests, format: 2)
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:portal, Manifests, previous),
+        else: Application.delete_env(:portal, Manifests)
+    end)
+
+    name = ingest_with_artifact()["package"]["name"]
+    assert {:ok, b} = Manifests.render(name, 3)
+    assert JSON.decode!(b)["format"] == 3
+    assert {:ok, default} = Manifests.render(name)
+    assert JSON.decode!(default)["format"] == 2
+  end
+
   test "render_with_absent gives render's bytes and the shas this host lacks" do
     name = "tc_render_#{System.unique_integer([:positive])}"
     build = ingest_toolchain_build(name, "0.3.0")

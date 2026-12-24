@@ -1181,11 +1181,11 @@ defmodule Portal.Catalog do
   carries `build["config_variant"]` and is listed only beside its served
   default build (`Portal.Precompiled.Withheld.config_variant_served?/2`).
   """
-  @spec precompiled_manifest(String.t()) :: map() | nil
-  def precompiled_manifest(package_name) do
+  @spec precompiled_manifest(String.t(), 2 | 3) :: map() | nil
+  def precompiled_manifest(package_name, format \\ Portal.Precompiled.Manifests.format()) do
     case precompiled_sources(package_name) do
       nil -> nil
-      sources -> manifest(sources)
+      sources -> manifest(sources, format)
     end
   end
 
@@ -1197,14 +1197,17 @@ defmodule Portal.Catalog do
   when it rendered: the only filesystem input of the manifest, since a blob
   that is present stays present (the store only adds blobs).
   """
-  @spec precompiled_manifest_with_absent(String.t()) :: %{
+  @spec precompiled_manifest_with_absent(String.t(), 2 | 3) :: %{
           manifest: map() | nil,
           absent: [String.t()]
         }
-  def precompiled_manifest_with_absent(package_name) do
+  def precompiled_manifest_with_absent(
+        package_name,
+        format \\ Portal.Precompiled.Manifests.format()
+      ) do
     case precompiled_sources(package_name) do
       nil -> %{manifest: nil, absent: []}
-      sources -> %{manifest: manifest(sources), absent: sources.absent_shas}
+      sources -> %{manifest: manifest(sources, format), absent: sources.absent_shas}
     end
   end
 
@@ -4247,7 +4250,7 @@ defmodule Portal.Catalog do
     |> Enum.reject(&(&1.carried_from_run_id in hidden))
   end
 
-  defp manifest(sources), do: sources |> manifest_plan() |> render_manifest()
+  defp manifest(sources, format), do: sources |> manifest_plan() |> render_manifest(format)
 
   # What a manifest lists, before it is rendered: the tagged builds
   # (`listed/1`), the host-native builds and the tagged deterministic
@@ -4275,7 +4278,8 @@ defmodule Portal.Catalog do
     }
   end
 
-  defp render_manifest(plan), do: Portal.Precompiled.ManifestDocument.render(plan)
+  defp render_manifest(plan, format),
+    do: Portal.Precompiled.ManifestDocument.render(plan, format)
 
   # The builds a client can match, each tagged with its place (`:plain`,
   # `:checked` with inputs to check, `:closure`), the newest per key within
