@@ -104,6 +104,9 @@ config :portal, Oban,
        # Every 15 minutes: render and sign a precompiled batch. Only the web
        # host has the signing key and rsynced artifact files. Carries `:maintenance`.
        {"*/15 * * * *", Portal.Workers.PrecompiledBatch},
+       # Hourly, off the 15-minute marks: sign a beta-stream batch; does nothing
+       # while the beta is off (`Portal.Workers.PrecompiledBetaBatch`).
+       {"37 * * * *", Portal.Workers.PrecompiledBetaBatch},
        # Every 15 minutes: fetch, check and store the signing key list from
        # its public URL (`Portal.Workers.SigningKeysFetch`; cancels without
        # one). Rows only; carries `:maintenance`, beside the batch it feeds.

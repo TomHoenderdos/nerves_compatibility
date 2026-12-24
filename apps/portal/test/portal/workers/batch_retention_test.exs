@@ -258,4 +258,58 @@ defmodule Portal.Workers.BatchRetentionTest do
       assert sequences() == [2]
     end
   end
+
+  describe "beta stream" do
+    alias Portal.Precompiled.BetaBatch
+
+    defp beta_batch!(sequence, age_seconds) do
+      now = DateTime.utc_now()
+
+      Ash.create!(
+        BetaBatch,
+        %{
+          sequence: sequence,
+          issued_at: now,
+          expires_at: DateTime.add(now, 24, :hour),
+          payload: ~s({"sequence":#{sequence}}),
+          signatures: [],
+          manifest_count: 0
+        },
+        action: :create,
+        domain: Portal.Precompiled
+      )
+
+      Repo.query!("UPDATE precompiled_beta_batches SET inserted_at = $1 WHERE sequence = $2", [
+        NaiveDateTime.add(NaiveDateTime.utc_now(), -age_seconds, :second),
+        sequence
+      ])
+    end
+
+    defp beta_sequences do
+      Repo.query!("SELECT sequence FROM precompiled_beta_batches ORDER BY sequence").rows
+      |> List.flatten()
+    end
+
+    test "deletes old beta rows but never the newest" do
+      beta_batch!(1, 9 * @day)
+      beta_batch!(2, 9 * @day)
+      beta_batch!(3, 8 * @day)
+      batch!(1, 9 * @day)
+      batch!(2, 8 * @day)
+
+      run()
+
+      assert beta_sequences() == [3]
+      assert sequences() == [2]
+    end
+
+    test "keeps recent beta rows" do
+      beta_batch!(1, 8 * @day)
+      beta_batch!(2, 1 * @day)
+
+      run()
+
+      assert beta_sequences() == [2]
+    end
+  end
 end

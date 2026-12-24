@@ -63,6 +63,26 @@ defmodule Portal.Precompiled.SignerConfigTest do
     assert calls == []
   end
 
+  test "NCC_PRECOMPILED_BETA=0 turns the beta stream off; unset leaves no key" do
+    assert beta_config("0") == [enabled: false]
+    assert beta_config(nil) == nil
+    assert beta_config("1") == nil
+  end
+
+  defp beta_config(value) do
+    previous = {System.get_env("NCC_PRECOMPILED_BETA"), System.get_env("SECRET_KEY_BASE")}
+
+    try do
+      set("NCC_PRECOMPILED_BETA", value)
+      set("SECRET_KEY_BASE", String.duplicate("s", 64))
+      @runtime |> Config.Reader.read!(env: :prod) |> get_in([:portal, Portal.Precompiled.Beta])
+    after
+      {beta, secret} = previous
+      set("NCC_PRECOMPILED_BETA", beta)
+      set("SECRET_KEY_BASE", secret)
+    end
+  end
+
   defp runtime(env, key, date) do
     previous = Map.new(@vars, &{&1, System.get_env(&1)})
 

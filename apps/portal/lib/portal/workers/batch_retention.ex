@@ -40,6 +40,10 @@ defmodule Portal.Workers.BatchRetention do
   short pause between chunks: each row is ~1.4 MB of TOAST, so a chunk is
   ~140 MB of dead tuples and WAL, and no statement holds locks for long.
 
+  The beta stream's table, `precompiled_beta_batches`, gets the same rule and
+  chunking in the same job and time budget; its rows are not named by
+  `precompiled_manifest_refs.first_sequence` for retention purposes.
+
   A run stops after `@max_chunks` (10) statements, 1,000 rows, or once
   `@budget_ms` (5 minutes) has passed, and leaves the rest for the next
   night. Steady state is about 96 rows a day, one statement, so 1,000 is ten
@@ -82,6 +86,7 @@ defmodule Portal.Workers.BatchRetention do
 
   require Logger
 
+  alias Portal.Precompiled.BetaBatch
   alias Portal.Repo
 
   @keep_days 7
@@ -106,6 +111,8 @@ defmodule Portal.Workers.BatchRetention do
     LIMIT $2
   )
   """
+
+  @delete_beta String.replace(@delete, "precompiled_batches", "precompiled_beta_batches")
 
   @type report :: %{
           deleted: non_neg_integer(),
@@ -142,13 +149,24 @@ defmodule Portal.Workers.BatchRetention do
     cutoff = NaiveDateTime.add(NaiveDateTime.utc_now(), -@keep_days * 86_400, :second)
     deadline = System.monotonic_time(:millisecond) + budget_ms
 
+    spec = %{cutoff: cutoff, chunk_rows: chunk_rows, pause_ms: pause_ms}
+    empty = %{deleted: 0, statements: 0, more?: false}
+
+    # Both tables share one budget; each gets its own chunk allowance.
     report =
-      delete_chunks(
-        %{cutoff: cutoff, chunk_rows: chunk_rows, pause_ms: pause_ms},
-        %{deleted: 0, statements: 0, more?: false},
-        max_chunks,
-        deadline
-      )
+      Enum.reduce([@delete, @delete_beta], empty, fn sql, acc ->
+        # The beta table is empty while the stream is off: no statement then.
+        r =
+          if sql == @delete_beta and not Repo.exists?(BetaBatch),
+            do: empty,
+            else: delete_chunks(Map.put(spec, :sql, sql), empty, max_chunks, deadline)
+
+        %{
+          deleted: acc.deleted + r.deleted,
+          statements: acc.statements + r.statements,
+          more?: acc.more? or r.more?
+        }
+      end)
 
     Logger.info(
       "BatchRetention: deleted #{report.deleted} precompiled " <>
@@ -183,9 +201,9 @@ defmodule Portal.Workers.BatchRetention do
   # The statement is a module constant; the cutoff and the chunk size are
   # bound parameters.
   # sobelow_skip ["SQL.Query"]
-  defp delete_chunk(%{cutoff: cutoff, chunk_rows: chunk_rows}) do
+  defp delete_chunk(%{sql: sql, cutoff: cutoff, chunk_rows: chunk_rows}) do
     %Postgrex.Result{num_rows: rows} =
-      Repo.query!(@delete, [cutoff, chunk_rows], timeout: @statement_timeout_ms)
+      Repo.query!(sql, [cutoff, chunk_rows], timeout: @statement_timeout_ms)
 
     rows
   end

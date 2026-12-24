@@ -258,6 +258,10 @@ if portal_available? do
     config :portal, Portal.Precompiled.Batches, memory_high_fraction: fraction
   end
 
+  # `0` switches the beta precompiled stream off even with a next root present.
+  if System.get_env("NCC_PRECOMPILED_BETA") == "0",
+    do: config(:portal, Portal.Precompiled.Beta, enabled: false)
+
   # CDN/mirror origins signed into each batch as `content`; see
   # docs/PRECOMPILED_CDN.md. Parsed and validated by Portal.Precompiled.Content.
   config :portal, :precompiled_content_origins, System.get_env("NCC_PRECOMPILED_CONTENT_ORIGINS")

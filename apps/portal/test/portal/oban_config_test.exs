@@ -137,6 +137,20 @@ defmodule Portal.ObanConfigTest do
     assert lifeline[:rescue_after] > timeout + :timer.minutes(5)
   end
 
+  test "the beta batch is scheduled hourly on the maintenance queue, and rescued at boot" do
+    {_mod, opts} = plugin(Oban.Plugins.Cron)
+
+    assert {"37 * * * *", Portal.Workers.PrecompiledBetaBatch} =
+             Enum.find(opts[:crontab], &match?({_e, Portal.Workers.PrecompiledBetaBatch}, &1))
+
+    assert Portal.Workers.PrecompiledBetaBatch.__opts__()[:queue] == :maintenance
+    assert Portal.Workers.PrecompiledBetaBatch in Portal.OrphanRescue.workers()
+
+    {_mod, lifeline} = plugin(Oban.Plugins.Lifeline)
+    timeout = Portal.Workers.PrecompiledBetaBatch.timeout(%Oban.Job{})
+    assert lifeline[:rescue_after] > timeout + :timer.minutes(5)
+  end
+
   test "the signing key list is fetched every 15 minutes on the maintenance queue" do
     {_mod, opts} = plugin(Oban.Plugins.Cron)
 

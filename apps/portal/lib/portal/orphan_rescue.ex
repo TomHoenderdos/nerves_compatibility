@@ -63,6 +63,7 @@ defmodule Portal.OrphanRescue do
 
   @workers [
     Portal.Workers.PrecompiledBatch,
+    Portal.Workers.PrecompiledBetaBatch,
     Portal.Workers.LeaseReaper,
     Portal.Workers.LogRetention,
     Portal.Workers.BatchRetention,
