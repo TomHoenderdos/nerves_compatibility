@@ -38,7 +38,7 @@ defmodule NccWorker.Portability.Guarded do
       of A ensure-loads it through `Kernel.ErrorHandler`);
     * no traced application probe of P's application: its `.app` lists A;
     * no traced file event of P's ebin or a file in it: in the other world
-      it holds A's beams. P's `include` and `priv` are the same either way.
+      it holds A's beams. P's `include` is the same either way.
 
   A rebar3 child VM traces only probes of modules its own tracer loaded, so
   a parse transform's probe of A there is no event; the proof build catches

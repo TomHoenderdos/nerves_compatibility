@@ -54,7 +54,7 @@ defmodule Portal.Application do
       PortalWeb.Telemetry,
       {DNSCluster, query: Application.get_env(:portal, :dns_cluster_query) || :ignore},
       Portal.Repo,
-      # ETS owners below precede the endpoint and Oban, which read them.
+      # ETS owners below precede Oban and the endpoint, which read them.
       Portal.Catalog.Cache,
       Portal.HexDeps,
       PortalWeb.WebAuthnSession,
@@ -70,6 +70,7 @@ defmodule Portal.Application do
        |> Portal.Workers.SystemAbiRun.with_queue()
        |> Portal.Toolchains.MemoryRouting.with_checked_queue()},
       {Phoenix.PubSub, name: Portal.PubSub},
+      # Rate-limit tables precede both endpoints, whose requests count against them.
       Portal.Builders.RateLimit,
       Portal.RateLimiter,
       Portal.HexSearchCache,

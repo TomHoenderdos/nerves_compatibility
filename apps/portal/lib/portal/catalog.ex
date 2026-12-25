@@ -2282,10 +2282,8 @@ defmodule Portal.Catalog do
   a new identity, and not reopened by any other rule. Those rank after every
   other candidate that is not a refresh, named or default, so a revision bump
   never pushes a new build past `limit`; `Portal.Workers.ToolchainSweep`
-  gives them only the slots the new builds leave free.
-  This assumes every node running the `:toolchain` queue runs the same worker
-  image and the same `NCC_JUDGE_MAKEFILE_RULE2`; a fleet at mixed judge
-  revisions rebuilds the same reopened rows every week.
+  gives them only the slots the new builds leave free. Nodes at mixed judge
+  revisions rebuild the same reopened rows every week.
 
   World builds (`Compatibility.Worlds`, variant `:world_<name>`) are wanted
   only while the `world_variants_enabled` setting is on

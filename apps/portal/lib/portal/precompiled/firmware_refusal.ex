@@ -32,9 +32,9 @@ defmodule Portal.Precompiled.FirmwareRefusal do
       `checksum`) or is not on record. A refusal without `taints` keeps its
       whole target;
     * classes exactly `["probe"]` with `causes` in its closure
-      (`RefusalScope.cause_exempt/4`): every build that is no judge pass, but
-      a judge pass of the same worker image only when one of its closures
-      holds a cause release or is not on record. A refusal without `causes`
+      (`RefusalScope.cause_exempt/4`): every build that is no judge pass; a
+      judge pass built before it only when it comes from another worker image,
+      or one of its closures holds a cause release or is not on record. A refusal without `causes`
       keeps the whole scope.
 
   Reason: `SystemResult.judge_refusal/0`, timestamped with the newest
