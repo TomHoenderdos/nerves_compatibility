@@ -4,12 +4,17 @@ defmodule PortalWeb.Plugs.PrecompiledStream do
   beta route answers 404 while the beta stream is off.
   """
 
+  @behaviour Plug
+
   import Plug.Conn
 
   alias Portal.Precompiled.Beta
+  alias PortalWeb.PrecompiledHTTP
 
+  @impl true
   def init(opts), do: Keyword.fetch!(opts, :stream)
 
+  @impl true
   def call(conn, :official), do: assign(conn, :precompiled_stream, :official)
 
   def call(conn, :beta) do
@@ -18,7 +23,7 @@ defmodule PortalWeb.Plugs.PrecompiledStream do
     else
       conn
       |> put_resp_content_type("application/json")
-      |> put_resp_header("cache-control", "no-store")
+      |> PrecompiledHTTP.no_store()
       |> send_resp(404, ~s({"error":"not found"}))
       |> halt()
     end

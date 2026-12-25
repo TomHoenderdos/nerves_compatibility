@@ -29,6 +29,7 @@ defmodule PortalWeb.PrecompiledBetaRoutesTest do
   defp both_batches(c) do
     chain = beta_chain!(c)
     ingest_with_artifact()
+    {:ok, _first} = Portal.BatchHooks.build_and_sign()
     {:ok, official} = Portal.BatchHooks.build_and_sign()
     {:ok, beta} = Batches.build_and_sign(:beta)
     {chain, official, beta}
@@ -55,6 +56,34 @@ defmodule PortalWeb.PrecompiledBetaRoutesTest do
              Batches.latest(:beta).sequence
 
     assert sequence(get(build_conn(), "/api/precompiled/batch.json")) == official.sequence
+    refute official.sequence == Batches.latest(:beta).sequence
+  end
+
+  test "beta batches/:sequence serves the beta table only", c do
+    {_, official, beta} = both_batches(c)
+    assert official.sequence > beta.sequence
+
+    conn = get(build_conn(), "/api/precompiled/beta/batches/#{beta.sequence}.json")
+    assert sequence(conn) == beta.sequence
+
+    assert get(build_conn(), "/api/precompiled/beta/batches/#{official.sequence}.json").status ==
+             404
+
+    assert get(build_conn(), "/api/precompiled/batches/#{official.sequence}.json").status == 200
+  end
+
+  test "beta renders live a package no beta batch names", c do
+    beta_chain!(c)
+    {:ok, beta} = Batches.build_and_sign(:beta)
+    ingest_with_artifact()
+    {:ok, official} = Portal.BatchHooks.build_and_sign()
+    [name] = official |> Batches.manifests() |> Map.keys()
+    refute Map.has_key?(Batches.manifests(beta), name)
+
+    assert %{"format" => 3} =
+             build_conn()
+             |> get("/api/precompiled/beta/manifests/#{name}.json")
+             |> json_response(200)
   end
 
   test "beta manifests are format 3; official are format 2", c do

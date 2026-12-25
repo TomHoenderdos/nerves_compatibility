@@ -317,9 +317,9 @@ defmodule PortalWeb.CatalogApiController do
     end
   end
 
-  # The digest is checked as 64 lowercase hex before anything looks it up.
   defp stream(conn), do: conn.assigns[:precompiled_stream] || :official
 
+  # The digest is checked as 64 lowercase hex before anything looks it up.
   defp by_sha_name(raw) do
     sha = String.replace_suffix(raw, ".json", "")
     if sha != raw and Portal.ArtifactStore.valid_sha256?(sha), do: sha
