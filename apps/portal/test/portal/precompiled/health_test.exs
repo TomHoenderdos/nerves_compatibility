@@ -620,4 +620,78 @@ defmodule Portal.Precompiled.HealthTest do
       assert [{:error, "last batch refusal at " <> _}] = refusal_rows(ps)
     end
   end
+
+  describe "beta rows" do
+    setup %{tmp_dir: dir} do
+      Signer.reset_node_state()
+      Signer.Kms.reset()
+      on_exit(&Signer.Kms.reset/0)
+      fake = FakeGcp.start()
+      s1 = FakeGcp.add_kms_key(fake, @s1, :p256)
+
+      put_env!(Signer,
+        kms_url: fake.base_url,
+        credential_path: FakeGcp.credential!(dir, fake),
+        backoff_ms: [0, 0, 0],
+        kms_keys: "#{@s1}=#{s1.keyid}",
+        local_key_path: nil,
+        env: :test
+      )
+
+      now = DateTime.utc_now() |> DateTime.truncate(:second)
+      c = %{now: now, dir: dir, s1: s1}
+      beta_chain!(c)
+      old = Application.get_env(:portal, Portal.Precompiled.Beta)
+      on_exit(fn -> Application.put_env(:portal, Portal.Precompiled.Beta, old || []) end)
+      %{c: c}
+    end
+
+    defp insert_beta_batch!(sequence, issued) do
+      Portal.Precompiled.BetaBatch
+      |> Ash.Changeset.for_create(:create, %{
+        sequence: sequence,
+        issued_at: issued,
+        expires_at: DateTime.add(issued, 24, :hour),
+        payload: "{}",
+        signatures: [],
+        manifest_count: 0
+      })
+      |> Ash.create!(domain: Portal.Precompiled)
+    end
+
+    defp beta_problems(problems), do: Enum.filter(problems, fn {_, t} -> t =~ "beta" end)
+
+    test "beta off: no beta rows" do
+      Application.put_env(:portal, Portal.Precompiled.Beta, enabled: false)
+      assert beta_problems(Health.status().problems) == []
+    end
+
+    test "beta on, no beta batch yet" do
+      assert {:warning, "beta: no batch yet"} in Health.status().problems
+    end
+
+    test "beta batch age: warning over 2 hours, error over 6" do
+      insert_beta_batch!(1, DateTime.add(DateTime.utc_now(), -180, :minute))
+      assert {:warning, "beta: newest batch is 180 minutes old"} in Health.status().problems
+      insert_beta_batch!(2, DateTime.add(DateTime.utc_now(), -90, :minute))
+      assert beta_problems(Health.status().problems) == []
+      insert_beta_batch!(3, DateTime.add(DateTime.utc_now(), -7, :hour))
+      insert_beta_batch!(4, DateTime.add(DateTime.utc_now(), -7, :hour))
+      assert {:error, "beta: newest batch is 7 hours old"} in Health.status().problems
+    end
+
+    test "beta root near expiry", %{c: c} do
+      insert_beta_batch!(1, DateTime.utc_now())
+      later = DateTime.add(c.now, 345, :day)
+      assert Enum.any?(Health.status(later).problems, &match?({:error, "beta: " <> _}, &1))
+    end
+
+    test "official rows are unchanged by a healthy beta" do
+      insert_beta_batch!(1, DateTime.utc_now())
+      on = Health.status()
+      assert beta_problems(on.problems) == []
+      Application.put_env(:portal, Portal.Precompiled.Beta, enabled: false)
+      assert Health.status() == on
+    end
+  end
 end

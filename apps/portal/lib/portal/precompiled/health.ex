@@ -32,7 +32,7 @@ defmodule Portal.Precompiled.Health do
   its intermediate role and make every configured key active. Run it over
   rpc on the web host before a new root is published.
   """
-  alias Portal.Precompiled.{Batch, Keys, Root, Roots, Signer, SigningKeys}
+  alias Portal.Precompiled.{Batch, Batches, Beta, Keys, Root, Roots, Signer, SigningKeys}
 
   @warn_days 90
   @error_days 30
@@ -61,7 +61,7 @@ defmodule Portal.Precompiled.Health do
           expiry(version, root, now) ++
             signing(version, root, now) ++
             SigningKeys.health(root, version) ++
-            node_rows(now) ++ break_glass()
+            node_rows(now) ++ break_glass() ++ beta_rows(now)
         )
 
       {:error, why} ->
@@ -420,7 +420,7 @@ defmodule Portal.Precompiled.Health do
   defp node_rows(now) do
     newest = newest_batch()
 
-    batch_age(newest, now) ++
+    batch_age(newest, now, {3600, 6 * 3600}, "newest batch is") ++
       recent("last batch refusal", Signer.last_refusal(), newest, now) ++
       recent("last KMS error", Signer.Kms.last_error(), newest, now)
   end
@@ -434,16 +434,38 @@ defmodule Portal.Precompiled.Health do
     |> List.first()
   end
 
-  defp batch_age(newest, now) do
+  defp batch_age(newest, now, {warn, error}, label) do
     age = newest && DateTime.diff(now, newest.issued_at)
 
     cond do
       age == nil -> []
-      age > 6 * 3600 -> [{:error, "newest batch is #{div(age, 3600)} hours old"}]
-      age > 3600 -> [{:warning, "newest batch is #{div(age, 60)} minutes old"}]
+      age > error -> [{:error, "#{label} #{div(age, 3600)} hours old"}]
+      age > warn -> [{:warning, "#{label} #{div(age, 60)} minutes old"}]
       true -> []
     end
   end
+
+  # The beta stream's own root and hourly batches; no rows while it is off.
+  defp beta_rows(now) do
+    with true <- Beta.enabled?(),
+         {:ok, version, _bytes, root} <- Roots.latest(:beta) do
+      newest = Batches.latest(:beta)
+
+      age =
+        if newest,
+          do: batch_age(newest, now, {2 * 3600, 6 * 3600}, "newest batch is"),
+          else: [{:warning, "no batch yet"}]
+
+      Enum.map(
+        expiry(version, root, now) ++ SigningKeys.health(root, version) ++ age,
+        &beta_row/1
+      )
+    else
+      _ -> []
+    end
+  end
+
+  defp beta_row({level, text}), do: {level, "beta: " <> text}
 
   defp recent(_what, nil, _newest, _now), do: []
 
