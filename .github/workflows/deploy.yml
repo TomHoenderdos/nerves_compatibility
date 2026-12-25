@@ -79,6 +79,12 @@ jobs:
           if [ "$ROOT_EXPIRY_GATE" = "off" ]; then gate="--fail-days 0 --allow-expired"; fi
           # shellcheck disable=SC2086 # $gate is two or three words on purpose
           elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --warn-days 90 $gate
+          # The next root (served only on the second source) must chain from the official one.
+          for next in apps/portal/priv/precompiled/roots_next/*.json; do
+            [ -e "$next" ] || continue
+            # shellcheck disable=SC2086
+            elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --candidate "$next" --warn-days 90 $gate
+          done
       - name: Validate deployment scripts
         run: |
           # `bash -n a b` parses only `a` (the rest are its arguments): one file per call.

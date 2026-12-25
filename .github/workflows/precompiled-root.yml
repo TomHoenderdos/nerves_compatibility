@@ -26,4 +26,9 @@ jobs:
           elixir-version: "1.20"
           otp-version: "28"
       - name: The newest root expires in more than 30 days
-        run: elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --warn-days 90 --fail-days 30
+        run: |
+          elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --warn-days 90 --fail-days 30
+          for next in apps/portal/priv/precompiled/roots_next/*.json; do
+            [ -e "$next" ] || continue
+            elixir ops/precompiled-root.exs verify --dir apps/portal/priv/precompiled/roots --candidate "$next" --warn-days 90 --fail-days 30
+          done
