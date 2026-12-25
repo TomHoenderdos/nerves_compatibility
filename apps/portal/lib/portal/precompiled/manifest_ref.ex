@@ -5,9 +5,10 @@ defmodule Portal.Precompiled.ManifestRef do
   route serves a stored blob only when it is here under the current format:
   the artifact store holds file blobs too, which only the files route serves,
   behind its publication gate, and rows of another format name documents of a
-  shape the portal does not write now (the format is config). Written by
+  shape the portal does not write now (the format is config). Both streams
+  write here; a row names no stream. Written by
   `Portal.Precompiled.ManifestRefs.record/2` in the transaction that inserts
-  the batch naming it; never updated or deleted.
+  the batch (of either stream) naming it; never updated or deleted.
   """
   use Ash.Resource, domain: Portal.Precompiled, data_layer: AshPostgres.DataLayer
 

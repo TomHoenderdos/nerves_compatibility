@@ -14,8 +14,8 @@ defmodule Portal.Application do
     :ok = Portal.HexPm.create_package_owners_table()
     # And the memo of pairs already warmed `Portal.NervesCache.recently_warmed/2` checks.
     :ok = Portal.NervesCache.create_warmed_table()
-
-    # And the memos of unchanged precompiled manifests `Portal.Precompiled.Batches` reuses, one per stream.
+    # And the memos of unchanged precompiled manifests `Portal.Precompiled.Batches`
+    # reuses, one per stream.
     :ok = Portal.Precompiled.Batches.create_memo_table()
     # And the last batch sequence this node signed per stream (`Portal.Precompiled.Signer`).
     :ok = Portal.Precompiled.Signer.create_node_table()

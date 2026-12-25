@@ -48,8 +48,8 @@ defmodule Portal.Precompiled.ManifestRefs do
   end
 
   @doc """
-  Which of `shas` a signed batch named as manifests of the current `format`
-  (`Portal.Precompiled.Manifests.format/0`), in one query.
+  Which of `shas` a signed batch of either stream named as manifests of the
+  current `format` (`Portal.Precompiled.Manifests.format/0`), in one query.
   """
   @spec current([String.t()], 2 | 3) :: MapSet.t(String.t())
   def current(shas, format \\ Manifests.format())
@@ -64,7 +64,7 @@ defmodule Portal.Precompiled.ManifestRefs do
   end
 
   @doc """
-  Whether a signed batch named `sha` as a manifest of the current `format`
+  Whether a signed batch of either stream named `sha` as a manifest of the current `format`
   (`Portal.Precompiled.Manifests.format/0`). A row of any other format names a
   document of a shape the portal does not write now, so it is not served.
   """

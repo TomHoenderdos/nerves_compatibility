@@ -64,6 +64,10 @@ config :portal, Portal.Precompiled.Signer,
 # tests set it themselves (`Portal.Precompiled.ManifestDocumentFormat2Test`).
 config :portal, Portal.Precompiled.Manifests, format: 3
 
+# Never the real priv/precompiled/roots_next; beta tests set their own.
+config :portal, Portal.Precompiled.Roots,
+  next_dir: Path.join(System.tmp_dir!(), "portal-test-no-roots-next")
+
 # Controller tests drive the whole sign-in flow without hex.pm or github.com.
 config :portal, :identity_providers, %{
   hex: Portal.Test.FakeProvider,

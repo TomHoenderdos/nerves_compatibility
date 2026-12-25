@@ -456,7 +456,7 @@ defmodule Portal.PrecompiledTrust do
   end
 
   @doc "Points the portal's served roots at `dir` for this test."
-  def roots_dir!(dir), do: put_env!(Portal.Precompiled.Roots, dir: dir)
+  def roots_dir!(dir), do: merge_env!(Portal.Precompiled.Roots, dir: dir)
 
   @doc """
   A fresh batch key at `dir/signing.key`, configured as the only signing

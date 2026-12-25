@@ -26,7 +26,8 @@ defmodule Portal.Workers.BatchRetention do
   Nothing else in the portal reads an old row. `/api/precompiled/batches/<n>.json`
   answers a deleted sequence with the same `404` as one never signed. The
   by-sha manifest routes read `precompiled_manifest_refs`, whose
-  `first_sequence` is a plain number with no foreign key, and the stored
+  `first_sequence` is a plain number with no foreign key (of either stream's
+  sequence), and the stored
   manifest bytes, so every sha a deleted batch named stays servable. A
   client's `batch_sequence` provenance is an audit note only. The client's
   chain conformance harness fetches batches by sequence from the last day or
@@ -41,8 +42,8 @@ defmodule Portal.Workers.BatchRetention do
   ~140 MB of dead tuples and WAL, and no statement holds locks for long.
 
   The beta stream's table, `precompiled_beta_batches`, gets the same rule and
-  chunking in the same job and time budget; its rows are not named by
-  `precompiled_manifest_refs.first_sequence` for retention purposes.
+  chunking in the same job and time budget. Its manifest refs live in the
+  shared `precompiled_manifest_refs` and also survive the delete.
 
   A run stops after `@max_chunks` (10) statements, 1,000 rows, or once
   `@budget_ms` (5 minutes) has passed, and leaves the rest for the next

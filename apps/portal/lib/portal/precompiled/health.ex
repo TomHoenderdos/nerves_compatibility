@@ -31,8 +31,11 @@ defmodule Portal.Precompiled.Health do
   loaded file keys; if tiered, verify the stored list that counts now with
   its intermediate role and make every configured key active. Run it over
   rpc on the web host before a new root is published.
+
+  While the beta stream is on, the same checks run over its own root and
+  newest batch, as rows prefixed `beta:`.
   """
-  alias Portal.Precompiled.{Batch, Batches, Beta, Keys, Root, Roots, Signer, SigningKeys}
+  alias Portal.Precompiled.{Batch, Beta, BetaBatch, Keys, Root, Roots, Signer, SigningKeys}
 
   @warn_days 90
   @error_days 30
@@ -418,15 +421,15 @@ defmodule Portal.Precompiled.Health do
 
   # Node-local records; a batch stored after one shows the signer recovered.
   defp node_rows(now) do
-    newest = newest_batch()
+    newest = newest_batch(Batch)
 
     batch_age(newest, now, {3600, 6 * 3600}, "newest batch is") ++
       recent("last batch refusal", Signer.last_refusal(), newest, now) ++
       recent("last KMS error", Signer.Kms.last_error(), newest, now)
   end
 
-  defp newest_batch do
-    Batch
+  defp newest_batch(resource) do
+    resource
     |> Ash.Query.select([:sequence, :issued_at])
     |> Ash.Query.sort(sequence: :desc)
     |> Ash.Query.limit(1)
@@ -449,7 +452,7 @@ defmodule Portal.Precompiled.Health do
   defp beta_rows(now) do
     with true <- Beta.enabled?(),
          {:ok, version, _bytes, root} <- Roots.latest(:beta) do
-      newest = Batches.latest(:beta)
+      newest = newest_batch(BetaBatch)
 
       age =
         if newest,

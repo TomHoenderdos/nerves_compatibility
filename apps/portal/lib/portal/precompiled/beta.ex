@@ -13,13 +13,17 @@ defmodule Portal.Precompiled.Beta do
   @spec enabled?() :: boolean()
   def enabled? do
     with true <- config_on?(),
-         {:ok, official, _bytes, _root} <- Roots.latest(),
-         {:ok, all} <- Roots.all(:beta) do
+         {:official, {:ok, official, _bytes, _root}} <- {:official, Roots.latest()},
+         {:next, {:ok, all}} <- {:next, Roots.all(:beta)} do
       {beta, _bytes, _root} = List.last(all)
       beta > official
     else
-      {:error, why} ->
-        warn_once(why)
+      {:official, {:error, why}} ->
+        warn_once("official root chain unreadable: #{inspect(why)}")
+        false
+
+      {:next, {:error, why}} ->
+        warn_once("next root directory unusable: #{inspect(why)}")
         false
 
       _ ->
@@ -35,7 +39,7 @@ defmodule Portal.Precompiled.Beta do
 
     if :persistent_term.get(key, nil) == nil do
       :persistent_term.put(key, true)
-      Logger.warning("precompiled beta stream off: #{inspect(why)}")
+      Logger.warning("precompiled beta stream off: #{why}")
     end
   end
 end
