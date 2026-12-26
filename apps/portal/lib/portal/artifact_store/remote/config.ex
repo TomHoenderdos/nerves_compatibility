@@ -8,9 +8,20 @@ defmodule Portal.ArtifactStore.Remote.Config do
   previous. No endpoint means no bucket operation on this node; `evict` alone
   needs none, so a node without keys can evict. An endpoint with a required
   value missing is an error, logged at boot and then treated as no endpoint.
+
+  Once the web host has evicted, it lists and serves an evicted file only while
+  `serving?/0` holds. Anything that makes it false (a lower level, no valid
+  content origin, a missing endpoint or key) leaves every build with an evicted
+  file out of the next batch. Before stepping down, set level `serve` and run
+  `Portal.ArtifactStore.Remote.restore_missing/1` until it reports `failed: 0`
+  and `stopped_by_budget: false`. `log_unserved_evictions/0` checks for this at
+  boot.
   """
 
   import Portal.BuildCache.L2.Config, only: [parse_endpoint: 1, present: 1]
+
+  alias Portal.ArtifactStore
+  alias Portal.Repo
 
   require Logger
 
@@ -39,6 +50,7 @@ defmodule Portal.ArtifactStore.Remote.Config do
         }
 
   @levels [:off, :upload, :serve, :evict]
+  @evicted_sample 50
   @type level :: :off | :upload | :serve | :evict
 
   @spec config(keyword()) :: {:ok, t()} | :off | {:error, String.t()}
@@ -124,6 +136,59 @@ defmodule Portal.ArtifactStore.Remote.Config do
     end
 
     :ok
+  end
+
+  @doc """
+  Logs an error when this node renders batches (`renders_batches?/0`), does
+  not serve from the object store, and some of a sample of #{@evicted_sample}
+  verified blobs have no local copy: the files of an earlier eviction, which
+  every batch now leaves out. Run once at boot, off the boot path.
+
+  The sample is the first verified rows the scan finds, under a 5 s statement
+  timeout: with no verified row the scan reads the whole table, and the
+  timeout bounds that. A failed check logs a warning.
+  """
+  @spec log_unserved_evictions() :: :ok
+  def log_unserved_evictions do
+    if renders_batches?() and not serving?() do
+      case verified_sample() do
+        {:ok, shas} ->
+          report_unserved(Enum.reject(shas, &ArtifactStore.local?/1), length(shas))
+
+        :error ->
+          Logger.warning("artifact remote: could not check verified blobs for local copies")
+      end
+    end
+
+    :ok
+  end
+
+  defp report_unserved([], _sampled), do: :ok
+
+  defp report_unserved(missing, sampled) do
+    Logger.error(
+      "artifact remote: #{length(missing)} of #{sampled} sampled verified blobs have no local " <>
+        "copy and this node does not serve from the object store: every batch leaves out the " <>
+        "builds that name them. Serve again (level serve or evict with a content origin), or run " <>
+        "Portal.ArtifactStore.Remote.restore_missing/1 until it reports failed: 0 and " <>
+        "stopped_by_budget: false"
+    )
+  end
+
+  defp verified_sample do
+    Repo.transaction(fn ->
+      Repo.query!("SET LOCAL statement_timeout = 5000", [])
+
+      %{rows: rows} =
+        Repo.query!(
+          "SELECT sha256 FROM catalog_artifacts WHERE remote_verified_at IS NOT NULL LIMIT $1",
+          [@evicted_sample]
+        )
+
+      List.flatten(rows)
+    end)
+  rescue
+    _ -> :error
   end
 
   defp app_env, do: Application.get_env(:portal, Portal.ArtifactStore.Remote, [])

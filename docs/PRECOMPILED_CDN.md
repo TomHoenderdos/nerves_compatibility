@@ -5,7 +5,10 @@ The CDN carries the content-addressed bytes (files and manifests by
 SHA256); the portal keeps signing and serving the small trust documents.
 Clients learn about the CDN only from the signed batch, and check every
 byte they get from it against hashes the portal signed, so a CDN that
-misbehaves causes a fallback to the portal, never a wrong install.
+misbehaves causes a fallback to the portal, never a wrong install. The one
+exception is a file whose local copy the portal evicted (object store level
+`evict`, section 7): the portal answers it with a redirect back to the content
+origin, so the CDN and the object store are then its only source.
 
 The CDN never needs the signing key, a portal credential, or any other
 secret: everything it serves is either public, content-addressed bytes a
@@ -135,13 +138,15 @@ purge or evict a manifest or file blob:
   it has ever served: an older, still-fresh client's batch may still name it.
 - **Local copies of files the object store holds.** At level `evict`
   (`NCC_ARTIFACT_S3=evict`, section 7) the same nightly run also removes the
-  local copy of a file the object store holds a verified copy of, once nothing
-  has used it for 14 days. The file stays servable: `/files/<sha256>` redirects
-  to the content origin for it, and its ledger row stays. A builder evicts with
+  local copy of a file the object store holds a verified copy of, once no
+  ingest or reuse has relied on it for 14 days (downloads do not count). The
+  file stays servable: `/files/<sha256>` redirects to the content origin for
+  it, and its ledger row stays. A builder evicts with
   no endpoint or key; the web host, which renders the batches, evicts only
   while it serves from the object store, and otherwise logs a warning and
   keeps every copy. Manifests are never in the object store, so they are never
-  evicted.
+  evicted. After eviction the web host must keep serving from the object
+  store until the copies are back (section 7, "Leaving `serve` or `evict`").
 - **Old batches and old manifests.** The portal keeps signed batches for 7 days
   (`Portal.Workers.BatchRetention`, the newest always kept). The by-sha routes
   do not read the batches: they serve a sha a batch named
@@ -171,6 +176,11 @@ purge or evict a manifest or file blob:
   may still hold a copy of such a file, which the origin already refuses.
 
 ## 6. Turn it off
+
+If the web host ever ran at object store level `evict` (section 7), first
+bring its files back: follow "Leaving `serve` or `evict`" in section 7 before
+anything below. Without content origins the portal stops serving from the
+object store, and every build with an evicted file drops out of the next batch.
 
 Unset `NCC_PRECOMPILED_CONTENT_ORIGINS` and restart. The next batch has no
 `content`, and each client stops using the CDN at its next run, when it
@@ -215,5 +225,32 @@ fallback). That request bounces between the CDN and the portal until the
 client's redirect limit stops it. The client gets an error, never wrong bytes,
 because it checks the SHA256. The verify report
 (`Portal.Workers.ArtifactRemoteVerify`) checks a sample of the verified files
-and clears the ledger mark of one whose object is missing or wrong. The
-operator then restores that file on the portal.
+and clears the ledger mark of one whose object is missing or wrong. The next
+batch then renders every package again and leaves out each build with a file
+that has neither a local copy nor a mark. Neither the object store nor the
+portal can give such a file back: copy it into the web host's store from a
+node that still holds it (the uploader then sends it to the object store
+again), or rebuild the package.
+
+### Leaving `serve` or `evict`
+
+Once the web host has evicted, it lists and serves an evicted file only
+while it serves from the object store
+(`Portal.ArtifactStore.Remote.Config.serving?/0`). Each of these stops that at
+the next restart: a level below `serve`, unset or invalid
+`NCC_PRECOMPILED_CONTENT_ORIGINS`, or a missing endpoint, bucket or key. The
+next batch then leaves out every build with an evicted file, and the portal
+answers `404` for those files to the clients of older, still-fresh batches
+that fall back to it. Step down in this order:
+
+1. Set `NCC_ARTIFACT_S3=serve` on the web host and restart, so nothing more
+   is evicted.
+2. Run `Portal.ArtifactStore.Remote.restore_missing/1` on the web host.
+   Repeat it until it reports `failed: 0`, `stopped_by_budget: false` and
+   `stopped_by_store: false`: every verified file then has its local copy
+   again.
+3. Only then lower the level, unset the content origins, or change the keys.
+
+At boot, a node that renders batches but does not serve from the object store
+samples the verified files and logs an error when some of them have no local
+copy.

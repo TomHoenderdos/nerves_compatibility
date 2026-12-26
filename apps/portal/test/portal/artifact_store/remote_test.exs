@@ -69,6 +69,22 @@ defmodule Portal.ArtifactStore.RemoteTest do
     assert %NaiveDateTime{} = verified_at(sha)
   end
 
+  test "clear_verified counts each clear that cleared a mark, in the ledger" do
+    verified = blob!("cleared-once")
+    ArtifactRemoteEnv.mark_verified(verified)
+    pending = blob!("never-verified")
+    before = Remote.ledger_clears()
+
+    assert Remote.clear_verified([pending]) == []
+    assert Remote.ledger_clears() == before
+
+    assert Remote.clear_verified([verified, pending]) == [verified]
+    assert Remote.ledger_clears() == before + 1
+
+    assert Remote.clear_verified([verified]) == []
+    assert Remote.ledger_clears() == before + 1
+  end
+
   test "a store that drops the meta header leaves the row unverified", %{s: s, cfg: cfg} do
     sha = blob!("dropped-meta")
     FakeS3.set_fault(s, {:put, :drop_meta})
@@ -249,6 +265,61 @@ defmodule Portal.ArtifactStore.RemoteTest do
     # A run already past its budget does not sleep.
     assert :ok = Remote.pace(System.monotonic_time(:millisecond) - 5_000, 2, 100, sleep)
     refute_received {:slept, _}
+  end
+
+  describe "log_unserved_evictions" do
+    setup do
+      previous = Application.get_env(:portal, Oban)
+      on_exit(fn -> Application.put_env(:portal, Oban, previous) end)
+    end
+
+    defp queues(queues),
+      do:
+        Application.put_env(
+          :portal,
+          Oban,
+          Keyword.put(Application.get_env(:portal, Oban, []), :queues, queues)
+        )
+
+    # A verified blob whose local copy is gone, as eviction leaves it.
+    defp evicted!(bytes) do
+      sha = blob!(bytes)
+      ArtifactRemoteEnv.mark_verified(sha)
+      File.rm!(ArtifactStore.blob_path(sha))
+      sha
+    end
+
+    test "errors on a batch-rendering node that does not serve while verified blobs are evicted" do
+      queues(maintenance: 1)
+      evicted!("evicted-unserved")
+
+      log = capture_log(fn -> assert Config.log_unserved_evictions() == :ok end)
+      assert log =~ "[error]"
+      assert log =~ "no local copy"
+      assert log =~ "restore_missing"
+    end
+
+    test "is quiet while the node serves from the object store" do
+      queues(maintenance: 1)
+      ArtifactRemoteEnv.put(:serve)
+      evicted!("evicted-served")
+
+      assert capture_log(fn -> Config.log_unserved_evictions() end) == ""
+    end
+
+    test "is quiet on a node that renders no batches" do
+      queues(builds: 1, node: 2)
+      evicted!("evicted-builder")
+
+      assert capture_log(fn -> Config.log_unserved_evictions() end) == ""
+    end
+
+    test "is quiet when every verified blob is local" do
+      queues(maintenance: 1)
+      ArtifactRemoteEnv.mark_verified(blob!("verified-local"))
+
+      assert capture_log(fn -> Config.log_unserved_evictions() end) == ""
+    end
   end
 
   # A second database session, outside the test's sandbox.

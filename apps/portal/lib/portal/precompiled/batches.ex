@@ -19,7 +19,10 @@ defmodule Portal.Precompiled.Batches do
   The fingerprint covers every database input, the stream's manifest format
   (`Portal.Precompiled.Stream.format/1`), whether this node serves from the
   object store (`Portal.ArtifactStore.Remote.Config.serving?/0`, which decides
-  whether a bucket-only blob is listed), a change count of the four settings
+  whether a bucket-only blob is listed), while serving the count of cleared
+  object store marks (`Portal.ArtifactStore.Remote.ledger_clears/0`: a clear can
+  make a listed bucket-only blob unservable, and the memo re-checks only absent
+  ones), a change count of the four settings
   that decide inclusion, and the withheld list by value. Other inputs (store path,
   code) change only with a restart. Change the withheld list through config and a
   restart, not `Application.put_env/3` over rpc: toggling it within a batch could
@@ -56,6 +59,7 @@ defmodule Portal.Precompiled.Batches do
   require Ash.Query
   require Logger
   alias Portal.{ArtifactStore, Catalog, CgroupMemory}
+  alias Portal.ArtifactStore.Remote
   alias Portal.ArtifactStore.Remote.Config
 
   alias Portal.Precompiled.{
@@ -425,9 +429,13 @@ defmodule Portal.Precompiled.Batches do
   defp store_release_index({_object, docs}), do: Portal.Catalog.ReleaseIndex.store_docs(docs)
 
   # The stream's format and serving mode are part of the fingerprint, so a format switch, or
-  # serving from the object store turning on or off, renders everything again.
-  defp fingerprints(stream),
-    do: {{Stream.format(stream), Config.serving?()}, Catalog.precompiled_fingerprints()}
+  # serving from the object store turning on or off, renders everything again. While
+  # serving, so is the ledger's clear count: a cleared mark can unlist a listed file.
+  defp fingerprints(stream) do
+    serving = Config.serving?()
+    clears = if serving, do: Remote.ledger_clears()
+    {{Stream.format(stream), serving, clears}, Catalog.precompiled_fingerprints()}
+  end
 
   defp fingerprint({format, fingerprints}, name) do
     case Map.get(fingerprints, name) do

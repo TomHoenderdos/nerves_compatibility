@@ -448,6 +448,24 @@ defmodule Portal.Precompiled.BatchesTest do
       refute Map.has_key?(Batches.manifests(b2), name)
     end
 
+    # A verify that finds the object bad clears the mark: the evicted file can
+    # no longer be served, so a remembered manifest must not list it.
+    test "a cleared mark of a file with no local copy is not listed through the memo" do
+      name = "tc_memo_clear_#{System.unique_integer([:positive])}"
+      build = ingest_toolchain_build(name, "0.1.0")
+      [%{"sha256" => sha}] = build.file_manifest["ebin"]
+      File.rm!(ArtifactStore.blob_path(sha))
+      Portal.Test.ArtifactRemoteEnv.mark_verified(sha)
+
+      Portal.Test.ArtifactRemoteEnv.put(:serve)
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
+      assert Map.has_key?(Batches.manifests(b1), name)
+
+      assert Portal.ArtifactStore.Remote.clear_verified([sha]) == [sha]
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
+      refute Map.has_key?(Batches.manifests(b2), name)
+    end
+
     test "a revoked run drops out of the next batch" do
       run = ingest_with_artifact()
       name = run["package"]["name"]

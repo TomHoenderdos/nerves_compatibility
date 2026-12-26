@@ -44,6 +44,7 @@ defmodule Portal.Application do
       :ok = start_boot_egress_check()
       :ok = Portal.BuildCache.L2.log_state()
       :ok = Portal.ArtifactStore.Remote.Config.log_state()
+      :ok = start_boot_eviction_check()
       {:ok, pid}
     end
   end
@@ -94,6 +95,16 @@ defmodule Portal.Application do
     if Keyword.get(oban, :testing, :disabled) == :disabled and
          Portal.NodeQueue.build_node?(Keyword.get(oban, :queues)) do
       {:ok, _pid} = Task.start(&Portal.Builder.boot_egress_check/0)
+    end
+
+    :ok
+  end
+
+  # Says once at boot that evicted files are left out of the batches. Off the
+  # boot path: it reads the artifact table.
+  defp start_boot_eviction_check do
+    if Keyword.get(Application.fetch_env!(:portal, Oban), :testing, :disabled) == :disabled do
+      {:ok, _pid} = Task.start(&Portal.ArtifactStore.Remote.Config.log_unserved_evictions/0)
     end
 
     :ok

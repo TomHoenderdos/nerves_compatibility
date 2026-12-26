@@ -20,6 +20,10 @@ defmodule Portal.ArtifactStore.Remote do
   `restore/1` brings a blob back from the object store into the local store,
   and `restore_missing/1` does so for every verified blob this host lacks: the
   way back from eviction. Neither PUTs nor DELETEs, so neither needs the lock.
+  Once the web host has evicted, run `restore_missing/1` at level `serve` until
+  it reports `failed: 0` and `stopped_by_budget: false` before anything makes
+  `Config.serving?/0` false: until then the batches list an evicted file only
+  while the node serves from the object store.
   """
 
   alias Portal.ArtifactStore
@@ -138,17 +142,45 @@ defmodule Portal.ArtifactStore.Remote do
     n > 0
   end
 
-  @doc "Clears the ledger of `shas`; returns those that were verified."
+  # The count moves in the clear's own statement, so no reader sees one without the other.
+  @clear_sql """
+  WITH cleared AS (
+    UPDATE catalog_artifacts SET remote_verified_at = NULL
+    WHERE sha256 = ANY($1) AND remote_verified_at IS NOT NULL
+    RETURNING sha256
+  ), counted AS (
+    INSERT INTO catalog_artifact_ledger_clears AS c (id, clears)
+    SELECT 1, 1 WHERE EXISTS (SELECT 1 FROM cleared)
+    ON CONFLICT (id) DO UPDATE SET clears = c.clears + 1
+  )
+  SELECT sha256 FROM cleared
+  """
+
+  @doc """
+  Clears the ledger of `shas`; returns those that were verified. A call that
+  cleared any adds one to `ledger_clears/0`, in the same statement.
+  """
   @spec clear_verified([String.t()]) :: [String.t()]
   def clear_verified(shas) do
-    %{rows: rows} =
+    %{rows: rows} = Repo.query!(@clear_sql, [shas])
+    List.flatten(rows)
+  end
+
+  @doc """
+  How many `clear_verified/1` calls have cleared a mark. The batch memo
+  (`Portal.Precompiled.Batches`) has it in its fingerprint while serving: a
+  cleared mark can make a listed file unservable, and the memo re-checks only
+  the files it left out.
+  """
+  @spec ledger_clears() :: non_neg_integer()
+  def ledger_clears do
+    %{rows: [[n]]} =
       Repo.query!(
-        "UPDATE catalog_artifacts SET remote_verified_at = NULL " <>
-          "WHERE sha256 = ANY($1) AND remote_verified_at IS NOT NULL RETURNING sha256",
-        [shas]
+        "SELECT coalesce((SELECT clears FROM catalog_artifact_ledger_clears WHERE id = 1), 0)",
+        []
       )
 
-    List.flatten(rows)
+    n
   end
 
   @doc """
