@@ -8,6 +8,9 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawalTest do
   alias Portal.Catalog.SystemResult
   alias Portal.Precompiled.FirmwareBuildPathWithdrawal, as: Withdrawal
 
+  alias Portal.ArtifactStore
+  alias Portal.Test.{ArtifactRemoteEnv, FakeS3}
+
   require Ash.Query
 
   @fixture Path.join([__DIR__, "..", "..", "support", "fixtures", "result.json"])
@@ -312,6 +315,43 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawalTest do
 
     assert {:withdrawn, 1, %{confirmed: [_]}} = Withdrawal.withdraw(dry_run: false, limit: 2)
     assert {:withdrawn, 0, _} = Withdrawal.withdraw(dry_run: false)
+  end
+
+  # Leaves the blob of `bytes` in the object store alone.
+  defp evict!(s, bytes) do
+    FakeS3.put_object(s, "files/" <> sha(bytes), bytes)
+    ArtifactRemoteEnv.mark_verified(sha(bytes))
+    File.rm!(ArtifactStore.blob_path(sha(bytes)))
+  end
+
+  test "the withdrawal scan reads an evicted blob through the store and sizes it from the row" do
+    blobs =
+      for v <- ["1.4.1", "1.4.2"] do
+        bytes =
+          beam(
+            :"Elixir.FxFwEvicted#{String.replace(v, ".", "")}",
+            "/work/proj/deps_rpi4/#{v}"
+          )
+
+        firmware_run!(v, bytes)
+        toolchain_build!(v, @baked)
+        bytes
+      end
+
+    s = ArtifactRemoteEnv.put(:upload)
+    Enum.each(blobs, &evict!(s, &1))
+    sizes = Enum.map(blobs, &byte_size/1)
+
+    assert {:dry_run, %{confirmed: [_, _], unreadable: [], bytes_read: read}} =
+             Withdrawal.withdraw()
+
+    assert read == Enum.sum(sizes)
+
+    # The second result's size is known before its blob is fetched.
+    assert {:dry_run, %{confirmed: [first], next: next}} =
+             Withdrawal.withdraw(max_bytes: Enum.max(sizes))
+
+    assert next == first.id
   end
 
   test "bad options raise" do

@@ -14,15 +14,20 @@ defmodule Portal.ArtifactStore do
   is the file on this host; `present?/1` and `present_set/1` decide what a
   signed manifest may list, and count the remote copy only while
   `Portal.ArtifactStore.Remote.Config.serving?/0`, when the files route can
-  send a client there. Reads of bytes go through `local?/1`.
+  send a client there. Readers of bytes go through `with_local/3`, which
+  fetches a blob this host does not hold into a staging file.
   """
 
   import Ecto.Query, only: [from: 2]
 
+  alias Portal.ArtifactStore.Remote
   alias Portal.ArtifactStore.Remote.Config
   alias Portal.ArtifactStore.Zstd
 
   @verified_chunk 10_000
+  @fetch_max_bytes 1024 * 1024 * 1024
+  # The object client reports an empty body as an error.
+  @empty_sha "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
   @max_frame Zstd.cap() + div(Zstd.cap(), 64)
 
@@ -62,6 +67,97 @@ defmodule Portal.ArtifactStore do
   """
   @spec present?(String.t()) :: boolean()
   def present?(sha256), do: local?(sha256) or (Config.serving?() and verified?(sha256))
+
+  @doc """
+  Calls `fun` with the path of the blob's bytes and returns its result: the
+  store path of a `local?/1` blob, else, on a node that holds the object store
+  keys (`Remote.Config.uploading?/0`), a staging file fetched and checked
+  against the sha, removed when `fun` returns. The blob is never written under
+  its own name.
+
+  `{:error, :enoent}` when neither has it, `{:error, {:remote, reason}}` when
+  the store cannot give it. `opts[:max_bytes]` bounds the download, by default
+  the row's `byte_size`, else 1 GiB.
+  """
+  @spec with_local(String.t(), (Path.t() -> result), keyword()) ::
+          result | {:error, :enoent} | {:error, {:remote, term()}}
+        when result: term()
+  def with_local(sha256, fun, opts \\ []) do
+    cond do
+      local?(sha256) -> fun.(blob_path(sha256))
+      valid_sha256?(sha256) and Config.uploading?() -> with_fetched(sha256, fun, opts)
+      true -> {:error, :enoent}
+    end
+  end
+
+  # The staging path is the store joined with a validated digest and a random suffix.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp with_fetched(sha256, fun, opts) do
+    max_bytes = opts[:max_bytes] || row_size(sha256) || @fetch_max_bytes
+    staged = staging_path(sha256)
+    File.mkdir_p!(path())
+
+    try do
+      case fetch(sha256, staged, max_bytes) do
+        :ok -> fun.(staged)
+        error -> error
+      end
+    after
+      File.rm(staged)
+    end
+  end
+
+  # `staged` is the staging path `with_fetched/3` made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp fetch(sha256, staged, max_bytes) do
+    timeout_ms = 120_000 + div(max_bytes, 1_048_576) * 1_000
+
+    case Remote.fetch(sha256, staged, max_bytes: max_bytes, timeout_ms: timeout_ms) do
+      {:ok, _bytes} -> :ok
+      {:error, :empty} when sha256 == @empty_sha -> File.write!(staged, "")
+      {:error, :not_found} -> {:error, :enoent}
+      {:error, reason} -> {:error, {:remote, reason}}
+    end
+  end
+
+  @doc """
+  The size of the blob as stored: the local file's, else the row's
+  `byte_size` when the object store copy is verified, else nil.
+  """
+  @spec size(String.t()) :: non_neg_integer() | nil
+  # sobelow_skip ["Traversal.FileModule"]
+  def size(sha256) do
+    with true <- valid_sha256?(sha256),
+         {:ok, %File.Stat{type: :regular, size: size}} <- File.lstat(blob_path(sha256)) do
+      size
+    else
+      false -> nil
+      _ -> verified_size(sha256)
+    end
+  end
+
+  defp row_size(sha256) do
+    Portal.Repo.one(
+      from(a in "catalog_artifacts", where: a.sha256 == ^sha256, select: a.byte_size)
+    )
+  end
+
+  defp verified_size(sha256) do
+    Portal.Repo.one(
+      from(a in "catalog_artifacts",
+        where: a.sha256 == ^sha256 and not is_nil(a.remote_verified_at),
+        select: a.byte_size
+      )
+    )
+  end
+
+  @doc false
+  # A fresh private name in the store; `Gc` removes one a crash left behind.
+  @spec staging_path(String.t()) :: Path.t()
+  def staging_path(sha256) do
+    suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+    Path.join(path(), ".#{sha256}-#{suffix}")
+  end
 
   @doc "Whether the ledger records a verified object store copy of the blob."
   @spec verified?(String.t()) :: boolean()
@@ -204,8 +300,7 @@ defmodule Portal.ArtifactStore do
   # digest; put_blob/3 checked source_path.
   # sobelow_skip ["Traversal.FileModule"]
   defp publish(sha256, source_path, dest, encoding) do
-    suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
-    staged = Path.join(path(), ".#{sha256}-#{suffix}")
+    staged = staging_path(sha256)
 
     try do
       with :ok <- File.cp(source_path, staged),

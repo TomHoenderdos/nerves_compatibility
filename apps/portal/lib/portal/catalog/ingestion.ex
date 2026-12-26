@@ -960,7 +960,7 @@ defmodule Portal.Catalog.Ingestion do
   # sobelow_skip ["Traversal.FileModule"]
   defp read_beam(%{"sha256" => sha}, files_dir) when is_binary(sha) do
     with true <- sha =~ ~r/\A[0-9a-f]{64}\z/,
-         {:ok, bytes} <- read_first([Path.join(files_dir, sha), ArtifactStore.blob_path(sha)]) do
+         {:ok, bytes} <- read_beam_blob(sha, files_dir) do
       if Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) == sha,
         do: {:ok, bytes},
         else: {:refused, "a beam that does not hash to its sha"}
@@ -972,13 +972,12 @@ defmodule Portal.Catalog.Ingestion do
 
   defp read_beam(_entry, _files_dir), do: {:refused, "a beam with no valid sha"}
 
-  defp read_first([]), do: :none
-
+  # `sha` is checked by the caller.
   # sobelow_skip ["Traversal.FileModule"]
-  defp read_first([path | rest]) do
-    case File.read(path) do
-      {:ok, bytes} -> {:ok, bytes}
-      _ -> read_first(rest)
+  defp read_beam_blob(sha, files_dir) do
+    with {:error, _} <- File.read(Path.join(files_dir, sha)),
+         {:error, _} <- ArtifactStore.with_local(sha, &File.read/1) do
+      :none
     end
   end
 

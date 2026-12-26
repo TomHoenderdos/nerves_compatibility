@@ -114,3 +114,75 @@ defmodule Portal.Precompiled.ElfFactsTest do
              {:error, {:blob, String.duplicate("a", 64)}}
   end
 end
+
+defmodule Portal.Precompiled.ElfFactsStoreTest do
+  # Ingests into the shared catalog and changes application env.
+  use Portal.DataCase, async: false
+
+  alias Portal.ArtifactStore
+  alias Portal.Catalog
+  alias Portal.Catalog.{Ingestion, SystemResult}
+  alias Portal.Precompiled.ElfFacts
+  alias Portal.Test.{ArtifactRemoteEnv, FakeS3}
+
+  require Ash.Query
+
+  @moduletag :tmp_dir
+  @support Path.expand("../../support/fixtures/result.json", __DIR__)
+  @nif Path.expand("../../../../compatibility/test/fixtures/elf/nif_aarch64.so", __DIR__)
+
+  defp ingest!(dir, nif) do
+    sha = Base.encode16(:crypto.hash(:sha256, nif), case: :lower)
+    File.write!(Path.join(dir, sha), nif)
+
+    manifest = %{
+      "ebin" => [],
+      "priv" => [
+        %{"path" => "priv/nif.so", "sha256" => sha, "size" => byte_size(nif), "mode" => 33_261}
+      ]
+    }
+
+    result =
+      @support
+      |> File.read!()
+      |> Jason.decode!()
+      |> Map.merge(%{"run_id" => "elf-#{System.unique_integer([:positive])}"})
+      |> put_in(["systems", "nerves_system_rpi4", "beam_scan"], %{
+        "footprint" => %{"file_manifest" => manifest}
+      })
+
+    {:ok, run} =
+      Ingestion.ingest(result, %{
+        package: result["package"]["name"],
+        version: result["package"]["version"],
+        run_id: result["run_id"],
+        image_digest: "sha256:precompiled",
+        files_dir: dir,
+        scan_request_id: nil,
+        log: "log"
+      })
+
+    {run, sha}
+  end
+
+  test "ElfFacts.store_for reads an evicted ELF blob through the store", %{tmp_dir: dir} do
+    nif = File.read!(@nif)
+    {run, sha} = ingest!(dir, nif)
+
+    [result] =
+      SystemResult
+      |> Ash.Query.filter(run_id == ^run.id and system_pkg == "nerves_system_rpi4")
+      |> Ash.read!(domain: Catalog)
+
+    s = ArtifactRemoteEnv.put(:upload)
+    FakeS3.put_object(s, "files/" <> sha, nif)
+    ArtifactRemoteEnv.mark_verified(sha)
+    File.rm!(ArtifactStore.blob_path(sha))
+
+    assert {:ok, %{native: true, portable: true, elf_needs: needs}} =
+             ElfFacts.store_for(result.id)
+
+    assert Map.has_key?(needs, "libc.so.6")
+    refute File.exists?(ArtifactStore.blob_path(sha))
+  end
+end

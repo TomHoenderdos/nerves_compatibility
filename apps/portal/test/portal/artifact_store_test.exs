@@ -4,7 +4,7 @@ defmodule Portal.ArtifactStoreTest do
 
   alias Portal.ArtifactStore
   alias Portal.Catalog.Artifact
-  alias Portal.Test.{ArtifactRemoteEnv, QueryLog}
+  alias Portal.Test.{ArtifactRemoteEnv, FakeS3, QueryLog}
 
   setup %{tmp_dir: dir} do
     previous = Application.get_env(:portal, :artifact_store)
@@ -288,6 +288,130 @@ defmodule Portal.ArtifactStoreTest do
       refute ArtifactStore.reuse?(sha)
       assert ArtifactStore.verified?(sha)
       assert ArtifactStore.local?(write_local(new_sha()))
+    end
+  end
+
+  describe "fetch-through" do
+    defp stored_row(bytes, byte_size \\ nil) do
+      sha = Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+      Artifact
+      |> Ash.Changeset.for_create(:upsert, %{
+        sha256: sha,
+        byte_size: byte_size || byte_size(bytes),
+        disk_path: ArtifactStore.blob_path(sha)
+      })
+      |> Ash.create!(domain: Portal.Catalog)
+
+      ArtifactRemoteEnv.mark_verified(sha)
+      sha
+    end
+
+    defp bucket_only(s, bytes) do
+      sha = stored_row(bytes)
+      FakeS3.put_object(s, "files/" <> sha, bytes)
+      sha
+    end
+
+    defp store_files do
+      case File.ls(ArtifactStore.path()) do
+        {:ok, files} -> files
+        {:error, :enoent} -> []
+      end
+    end
+
+    test "with_local gives the store path of a local blob" do
+      s = ArtifactRemoteEnv.put(:serve)
+      sha = stored_row("local")
+      File.mkdir_p!(ArtifactStore.path())
+      File.write!(ArtifactStore.blob_path(sha), "local")
+
+      assert ArtifactStore.with_local(sha, & &1) == ArtifactStore.blob_path(sha)
+      assert FakeS3.requests(s) == []
+    end
+
+    test "with_local fetches a verified blob from the store into a staging file and removes it after" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = bucket_only(s, "remote bytes")
+
+      {path, bytes} = ArtifactStore.with_local(sha, &{&1, File.read!(&1)})
+
+      assert bytes == "remote bytes"
+      assert Path.dirname(path) == ArtifactStore.path()
+      assert Path.basename(path) =~ ~r/\A\.#{sha}-[0-9a-f]{32}\z/
+      assert store_files() == []
+    end
+
+    test "with_local removes the staging file when fun raises" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = bucket_only(s, "raises")
+
+      assert_raise RuntimeError, fn -> ArtifactStore.with_local(sha, fn _ -> raise "no" end) end
+      assert store_files() == []
+    end
+
+    test "with_local gives an empty file for the empty blob" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = bucket_only(s, "")
+
+      assert ArtifactStore.with_local(sha, &File.read/1) == {:ok, ""}
+      assert store_files() == []
+    end
+
+    test "a store body that does not hash to the sha is an error and leaves nothing" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = stored_row("expected")
+      FakeS3.put_object(s, "files/" <> sha, "tampered")
+
+      assert ArtifactStore.with_local(sha, fn _ -> flunk("read") end) ==
+               {:error, {:remote, :sha_mismatch}}
+
+      assert store_files() == []
+    end
+
+    test "with_local reads no more than the row's byte_size, or max_bytes" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = stored_row("longer than the row", 4)
+      FakeS3.put_object(s, "files/" <> sha, "longer than the row")
+
+      assert ArtifactStore.with_local(sha, & &1) == {:error, {:remote, :too_large}}
+      assert ArtifactStore.with_local(sha, &File.read!/1, max_bytes: 100) == "longer than the row"
+    end
+
+    test "a blob the store does not hold is :enoent, another failure is not" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = stored_row("absent")
+
+      assert ArtifactStore.with_local(sha, & &1) == {:error, :enoent}
+
+      FakeS3.set_fault(s, {:get, :status, 403})
+      assert {:error, {:remote, _}} = ArtifactStore.with_local(sha, & &1)
+      assert store_files() == []
+    end
+
+    test "without an endpoint a local miss is :enoent" do
+      s = ArtifactRemoteEnv.put(:upload)
+      sha = bucket_only(s, "unreachable")
+
+      Application.put_env(:portal, Portal.ArtifactStore.Remote, level: :evict)
+
+      assert ArtifactStore.with_local(sha, & &1) == {:error, :enoent}
+      assert ArtifactStore.with_local("../x", & &1) == {:error, :enoent}
+      assert FakeS3.requests(s) == []
+    end
+
+    test "size falls back to the row's byte_size for a verified bucket-only blob" do
+      ArtifactRemoteEnv.put(:upload)
+      sha = stored_row("row size", 4096)
+      assert ArtifactStore.size(sha) == 4096
+
+      File.mkdir_p!(ArtifactStore.path())
+      File.write!(ArtifactStore.blob_path(sha), "row size")
+      assert ArtifactStore.size(sha) == 8
+
+      assert ArtifactStore.size(row(new_sha(), false)) == nil
+      assert ArtifactStore.size(new_sha()) == nil
+      assert ArtifactStore.size("../x") == nil
     end
   end
 end

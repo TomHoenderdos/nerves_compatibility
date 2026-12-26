@@ -231,13 +231,21 @@ defmodule Portal.Catalog.ToolchainForeignPriv do
 
   defp read_blob(files_dir, sha, size) do
     case read_capped(Path.join(files_dir, sha), size) do
-      :enoent -> read_capped(ArtifactStore.blob_path(sha), size)
+      :enoent -> read_stored(sha, size)
       other -> other
     end
   end
 
-  # `path` is the files dir or the store joined with a validated SHA-256;
-  # at most one byte past `size` is read.
+  # A store that cannot answer now is retried like a miss.
+  defp read_stored(sha, size) do
+    case ArtifactStore.with_local(sha, &read_capped(&1, size)) do
+      {:error, _} -> :enoent
+      read -> read
+    end
+  end
+
+  # `path` is the files dir, or the store or staging path `with_local/3` gives,
+  # named by a validated SHA-256; at most one byte past `size` is read.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_capped(path, size) do
     with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),

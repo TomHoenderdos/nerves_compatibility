@@ -217,8 +217,16 @@ defmodule Portal.Catalog.ToolchainPriv do
   # are hashed again either way.
   defp read_blob(files_dir, sha, budget) do
     case read_capped(Path.join(files_dir, sha), budget) do
-      :enoent -> read_capped(ArtifactStore.blob_path(sha), budget) |> blob_or_refusal(sha)
+      :enoent -> read_stored(sha, budget) |> blob_or_refusal(sha)
       other -> blob_or_refusal(other, sha)
+    end
+  end
+
+  # A store that cannot answer now is retried like a miss, never a refusal.
+  defp read_stored(sha, budget) do
+    case ArtifactStore.with_local(sha, &read_capped(&1, budget)) do
+      {:error, _} -> :enoent
+      read -> read
     end
   end
 
@@ -229,7 +237,8 @@ defmodule Portal.Catalog.ToolchainPriv do
   defp blob_or_refusal(:over), do: StaticPriv.too_large()
   defp blob_or_refusal(_other), do: {:error, "ships priv files that could not be read", []}
 
-  # `path` is the files dir or the store joined with a validated SHA-256.
+  # `path` is the files dir, or the store or staging path `with_local/3` gives,
+  # named by a validated SHA-256.
   # sobelow_skip ["Traversal.FileModule"]
   defp read_capped(path, budget) do
     with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),

@@ -368,19 +368,23 @@ defmodule Portal.HostNative.Ingest do
     end)
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
   defp blob_head(files_dir, sha) do
-    [Path.join(files_dir, sha), ArtifactStore.blob_path(sha)]
-    |> Enum.find_value(:missing, fn path ->
-      with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
-           {:ok, head} when is_binary(head) <-
-             File.open(path, [:read, :binary], &IO.binread(&1, 4)) do
-        {:ok, head}
-      else
-        {:ok, :eof} -> {:ok, ""}
-        _ -> nil
-      end
-    end)
+    case read_head(Path.join(files_dir, sha)) || ArtifactStore.with_local(sha, &read_head/1) do
+      {:ok, head} -> {:ok, head}
+      _ -> :missing
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp read_head(path) do
+    with {:ok, %File.Stat{type: :regular}} <- File.lstat(path),
+         {:ok, head} when is_binary(head) <-
+           File.open(path, [:read, :binary], &IO.binread(&1, 4)) do
+      {:ok, head}
+    else
+      {:ok, :eof} -> {:ok, ""}
+      _ -> nil
+    end
   end
 
   defp read_priv(entries, files_dir) do
@@ -404,11 +408,8 @@ defmodule Portal.HostNative.Ingest do
   end
 
   # An earlier attempt may have moved the blob into the store; hashed either way.
-  # sobelow_skip ["Traversal.FileModule"]
   defp read_blob(files_dir, sha, budget) do
-    paths = [Path.join(files_dir, sha), ArtifactStore.blob_path(sha)]
-
-    case Enum.find_value(paths, &read_capped(&1, budget)) do
+    case read_capped(Path.join(files_dir, sha), budget) || read_stored(sha, budget) do
       {:ok, bytes} ->
         if StaticPriv.sha256(bytes) == sha,
           do: {:ok, bytes},
@@ -419,6 +420,13 @@ defmodule Portal.HostNative.Ingest do
 
       nil ->
         {:error, {:artifacts_unstaged, [sha]}}
+    end
+  end
+
+  defp read_stored(sha, budget) do
+    case ArtifactStore.with_local(sha, &read_capped(&1, budget)) do
+      {:error, _} -> nil
+      read -> read
     end
   end
 

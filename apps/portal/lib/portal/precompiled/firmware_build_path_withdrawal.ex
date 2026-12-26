@@ -363,11 +363,17 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
 
   defp blob(_file, state), do: {:error, state}
 
-  # sobelow_skip ["Traversal.FileModule"]
   defp read_blob(sha) do
-    with true <- ArtifactStore.present?(sha),
-         path = ArtifactStore.blob_path(sha),
-         {:ok, %File.Stat{size: size}} when size <= @max_blob <- File.stat(path),
+    case ArtifactStore.with_local(sha, &judge_blob/1) do
+      {verdict, size} when is_integer(size) -> {verdict, size}
+      {:error, _unreadable} -> {:error, 0}
+    end
+  end
+
+  # `path` is the one `ArtifactStore.with_local/3` gives.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp judge_blob(path) do
+    with {:ok, %File.Stat{size: size}} when size <= @max_blob <- File.stat(path),
          {:ok, bytes} <- File.read(path) do
       case holds_root?(bytes) do
         :hit -> {:hit, size}
@@ -386,15 +392,7 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
     |> Enum.sum()
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
-  defp blob_size(%{"sha256" => sha}) when is_binary(sha) do
-    with true <- ArtifactStore.valid_sha256?(sha),
-         {:ok, %File.Stat{size: size}} <- File.stat(ArtifactStore.blob_path(sha)) do
-      size
-    else
-      _ -> 0
-    end
-  end
+  defp blob_size(%{"sha256" => sha}) when is_binary(sha), do: ArtifactStore.size(sha) || 0
 
   defp blob_size(_file), do: 0
 

@@ -159,6 +159,9 @@ no bytes to give the CDN, so the CDN needs an origin override for `/files/*`
 only, pointing at the store's `files/` prefix. Everything else keeps the
 portal as its origin.
 
+The portal's own jobs that need the bytes of such a file download it into a
+temporary file, check its SHA256 and remove the file afterwards.
+
 At the edge, for `/files/*`:
 
 - Set these response headers, which the portal sets when it serves a file

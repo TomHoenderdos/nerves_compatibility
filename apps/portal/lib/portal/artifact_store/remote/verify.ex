@@ -134,11 +134,10 @@ defmodule Portal.ArtifactStore.Remote.Verify do
     end
   end
 
-  # The staging name is the GC's, so it also removes a crashed run's file.
+  # The staging path is the store joined with a sha from the ledger.
   # sobelow_skip ["Traversal.FileModule"]
   defp check(sha, size) do
-    suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
-    staged = Path.join(ArtifactStore.path(), ".#{sha}-#{suffix}")
+    staged = ArtifactStore.staging_path(sha)
 
     try do
       sha |> Remote.fetch(staged, fetch_opts(size)) |> judge(sha, size)
