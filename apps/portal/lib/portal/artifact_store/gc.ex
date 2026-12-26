@@ -29,7 +29,9 @@ defmodule Portal.ArtifactStore.Gc do
   the local copy of a named blob goes too when the ledger records a verified object
   store copy and its mtime is older than `evict_after_days` (14): the local store is
   then a hot cache, and the file stays servable through the object store. It goes by
-  the same rename, `lstat` and unlink, against that cutoff, and its row stays.
+  the same rename, `lstat` and unlink, against that cutoff, and its row stays. The
+  mark is read again after the rename: a blob whose mark was cleared meanwhile (a
+  verify that found its object bad) is renamed back.
   Manifests have no row, so they are never verified and never evicted. Only blobs the
   listing holds (older than `min_age_days`) are considered.
 
@@ -37,7 +39,7 @@ defmodule Portal.ArtifactStore.Gc do
   serves from the object store (`Config.serving?/0`): its batch memo re-checks only
   absent shas, so a manifest it remembers may still list an evicted file, which only
   a redirect can then serve. Otherwise a run asked to evict logs one warning and
-  evicts nothing.
+  evicts nothing. A queue setting it cannot read counts as rendering batches.
 
   `find` writes the names to a file on the store's disk, read back line by line and
   checked in batches: the store can hold millions of files, more than a port's
@@ -128,7 +130,7 @@ defmodule Portal.ArtifactStore.Gc do
   end
 
   defp eviction_allowed? do
-    if renders_batches?() and not Config.serving?() do
+    if Config.renders_batches?() and not Config.serving?() do
       Logger.warning(
         "artifact gc: eviction skipped: this node renders batches but does not serve " <>
           "from the object store"
@@ -137,21 +139,6 @@ defmodule Portal.ArtifactStore.Gc do
       false
     else
       true
-    end
-  end
-
-  # `Portal.Workers.PrecompiledBatch` runs on `:maintenance`; builders do not run it.
-  defp renders_batches? do
-    case :portal |> Application.get_env(Oban, []) |> Keyword.get(:queues) do
-      queues when is_list(queues) ->
-        case Keyword.get(queues, :maintenance, 0) do
-          limit when is_integer(limit) -> limit > 0
-          queue_opts when is_list(queue_opts) -> Keyword.get(queue_opts, :limit, 0) > 0
-          _ -> false
-        end
-
-      _ ->
-        false
     end
   end
 
@@ -292,7 +279,7 @@ defmodule Portal.ArtifactStore.Gc do
   defp remove_all(summary, shas, state) do
     {summary, removed} =
       Enum.reduce(shas, {summary, []}, fn sha, {acc, removed} ->
-        case remove(sha, state.cutoff, state) do
+        case remove(sha, state.cutoff, state, fn _sha -> true end) do
           {:removed, size} ->
             {%{acc | removed: acc.removed + 1, bytes: acc.bytes + size}, [sha | removed]}
 
@@ -321,10 +308,11 @@ defmodule Portal.ArtifactStore.Gc do
         do: {sha, size}
   end
 
-  # Rows stay: the object store copy still serves the file.
+  # Rows stay: the object store copy still serves the file. The mark is read
+  # again after the rename: a clear since `evictable/2` would leave no copy.
   defp evict_all(summary, evictable, state) do
     Enum.reduce(evictable, summary, fn {sha, _size}, acc ->
-      case remove(sha, state.evict_cutoff, state) do
+      case remove(sha, state.evict_cutoff, state, &ArtifactStore.verified?/1) do
         {:removed, size} ->
           %{acc | evicted: acc.evicted + 1, evicted_bytes: acc.evicted_bytes + size}
 
@@ -339,8 +327,9 @@ defmodule Portal.ArtifactStore.Gc do
 
   # The store path is configured; the names are validated digests and a
   # random suffix.
+  # `still?` is asked after the rename, when no reuse can race it any more.
   # sobelow_skip ["Traversal.FileModule"]
-  defp remove(sha, cutoff, state) do
+  defp remove(sha, cutoff, state, still?) do
     path = Path.join(state.root, sha)
     held = Path.join(state.root, ".gc-#{sha}-#{suffix()}")
     state.before_rename.(sha)
@@ -348,6 +337,7 @@ defmodule Portal.ArtifactStore.Gc do
     with :ok <- File.rename(path, held),
          {:ok, %File.Stat{type: :regular, mtime: mtime, size: size}} when mtime < cutoff <-
            File.lstat(held, time: :posix),
+         true <- still?.(sha),
          :ok <- File.rm(held) do
       {:removed, size}
     else

@@ -400,6 +400,21 @@ defmodule Portal.ArtifactStore.GcTest do
       assert File.ls!(root) == [sha]
     end
 
+    # A verify clear between the check and the unlink would leave no copy.
+    test "a blob whose mark is cleared before the rename is put back", %{root: root} do
+      sha = member(root, "cleared mark", 15, true)
+
+      hook = fn ^sha ->
+        Repo.query!("UPDATE catalog_artifacts SET remote_verified_at = NULL WHERE sha256 = $1", [
+          sha
+        ])
+      end
+
+      assert %{evicted: 0, restored: 1} = run(root, evict: true, before_rename: hook)
+      assert File.read!(Path.join(root, sha)) == "cleared mark"
+      assert File.ls!(root) == [sha]
+    end
+
     test "dry_run counts evicted bytes and removes nothing", %{root: root} do
       sha = member(root, "dry eviction", 15, true)
       {:ok, before} = File.lstat(Path.join(root, sha), time: :posix)
@@ -426,6 +441,27 @@ defmodule Portal.ArtifactStore.GcTest do
       member(root, "fifteen days", 15, true)
 
       assert Gc.summary_line(run(root, evict: true)) =~ "evicted=1 evicted_bytes=12"
+    end
+
+    # Unreadable queues could hide a node that renders batches: refuse to evict.
+    for queues <- [nil, :not_a_list, [{"maintenance", 1}], [maintenance: :bad]] do
+      test "queues #{inspect(queues)} block eviction on a node that does not serve",
+           %{root: root} do
+        Application.put_env(
+          :portal,
+          Oban,
+          Keyword.put(Application.get_env(:portal, Oban, []), :queues, unquote(queues))
+        )
+
+        sha = member(root, "unreadable queues", 15, true)
+
+        {summary, log} =
+          with_log(fn -> Gc.run(root: root, now: now(), pause_ms: 0, evict: true) end)
+
+        assert %{evicted: 0} = summary
+        assert log =~ "eviction skipped"
+        assert File.exists?(Path.join(root, sha))
+      end
     end
   end
 end

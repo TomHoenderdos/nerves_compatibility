@@ -71,6 +71,36 @@ defmodule Portal.ArtifactStore.Remote.Config do
   @spec evicting?() :: boolean()
   def evicting?, do: level() == :evict
 
+  @doc """
+  Whether this node renders batches: it runs the `:maintenance` queue
+  (`Portal.Workers.PrecompiledBatch`), as the web host does and builders do
+  not. A queue setting it cannot read counts as true, the side that refuses
+  eviction.
+  """
+  @spec renders_batches?() :: boolean()
+  def renders_batches? do
+    case :portal |> Application.get_env(Oban, []) |> Keyword.get(:queues) do
+      queues when is_list(queues) ->
+        if Keyword.keyword?(queues),
+          do: maintenance?(Keyword.get(queues, :maintenance, 0)),
+          else: true
+
+      _ ->
+        true
+    end
+  end
+
+  defp maintenance?(limit) when is_integer(limit), do: limit > 0
+
+  defp maintenance?(queue_opts) when is_list(queue_opts) do
+    case Keyword.get(queue_opts, :limit) do
+      limit when is_integer(limit) -> limit > 0
+      _ -> true
+    end
+  end
+
+  defp maintenance?(_unreadable), do: true
+
   @doc "The connection for GETs: signed with the read-only secret when one is set."
   @spec read_conn(t()) :: t()
   def read_conn(%__MODULE__{read_secret_key: nil} = cfg), do: cfg
