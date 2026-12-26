@@ -9,14 +9,17 @@ defmodule Portal.Precompiled.Batches do
   Rendering every package every batch took longer than the 15-minute schedule. So
   a batch remembers, per package, its row fingerprint
   (`Portal.Catalog.precompiled_fingerprints/0`, read before and after the renders
-  and kept only when both agree), the manifest sha it stored, and the blobs this
-  host lacked. The next batch reuses the sha when the fingerprint is equal, none of
-  those blobs has arrived, and the stored manifest still hashes to its name. Equal
-  inputs give equal bytes. The memo is in this node's memory only, so the first
-  batch after a restart or deploy renders everything.
+  and kept only when both agree), the manifest sha it stored, and the blobs it
+  could not list (`Portal.ArtifactStore.present_set/1`). The next batch reuses the
+  sha when the fingerprint is equal, none of those blobs has become present, and
+  the stored manifest still hashes to its name. Equal inputs give equal bytes.
+  The memo is in this node's memory only, so the first batch after a restart or
+  deploy renders everything.
 
   The fingerprint covers every database input, the stream's manifest format
-  (`Portal.Precompiled.Stream.format/1`), a change count of the four settings
+  (`Portal.Precompiled.Stream.format/1`), whether this node serves from the
+  object store (`Portal.ArtifactStore.Remote.Config.serving?/0`, which decides
+  whether a bucket-only blob is listed), a change count of the four settings
   that decide inclusion, and the withheld list by value. Other inputs (store path,
   code) change only with a restart. Change the withheld list through config and a
   restart, not `Application.put_env/3` over rpc: toggling it within a batch could
@@ -53,6 +56,7 @@ defmodule Portal.Precompiled.Batches do
   require Ash.Query
   require Logger
   alias Portal.{ArtifactStore, Catalog, CgroupMemory}
+  alias Portal.ArtifactStore.Remote.Config
 
   alias Portal.Precompiled.{
     Batch,
@@ -284,7 +288,7 @@ defmodule Portal.Precompiled.Batches do
 
   defp remembered(name, fingerprint, memo) do
     with [{^name, ^fingerprint, sha, absent}] <- :ets.lookup(memo, name),
-         false <- Enum.any?(absent, &ArtifactStore.present?/1),
+         true <- Enum.empty?(ArtifactStore.present_set(absent)),
          true <- sha == nil or reusable?(sha) do
       {:ok, sha}
     else
@@ -420,8 +424,10 @@ defmodule Portal.Precompiled.Batches do
   defp store_release_index(nil), do: :ok
   defp store_release_index({_object, docs}), do: Portal.Catalog.ReleaseIndex.store_docs(docs)
 
-  # The stream's format is part of the fingerprint, so a format switch renders everything again.
-  defp fingerprints(stream), do: {Stream.format(stream), Catalog.precompiled_fingerprints()}
+  # The stream's format and serving mode are part of the fingerprint, so a format switch, or
+  # serving from the object store turning on or off, renders everything again.
+  defp fingerprints(stream),
+    do: {{Stream.format(stream), Config.serving?()}, Catalog.precompiled_fingerprints()}
 
   defp fingerprint({format, fingerprints}, name) do
     case Map.get(fingerprints, name) do

@@ -134,7 +134,7 @@ defmodule Portal.Precompiled.Manifests do
   """
   @spec decoded_size(String.t()) :: non_neg_integer() | nil
   def decoded_size(sha) do
-    with true <- ArtifactStore.present?(sha),
+    with true <- ArtifactStore.local?(sha),
          {:ok, head, size} <- read_head(ArtifactStore.blob_path(sha)) do
       decoded_size(head, size)
     else
@@ -335,9 +335,9 @@ defmodule Portal.Precompiled.Manifests do
 
   # The blob's bytes as stored, compressed or plain.
   # sobelow_skip ["Traversal.FileModule"]
-  # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.present?.
+  # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.local?.
   defp read_stored(sha) do
-    with true <- ArtifactStore.present?(sha),
+    with true <- ArtifactStore.local?(sha),
          {:ok, bytes} <- File.read(ArtifactStore.blob_path(sha)) do
       {:ok, bytes}
     else
@@ -347,7 +347,7 @@ defmodule Portal.Precompiled.Manifests do
 
   # A zstd frame header is at most 18 bytes.
   # sobelow_skip ["Traversal.FileModule"]
-  # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.present?.
+  # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.local?.
   defp read_head(path) do
     with {:ok, %File.Stat{size: size}} <- File.stat(path),
          {:ok, io} <- File.open(path, [:read, :binary]) do

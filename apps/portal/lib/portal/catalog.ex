@@ -1128,7 +1128,8 @@ defmodule Portal.Catalog do
   publish.
 
   Its builds are every publishable run result, and every passing, unrevoked
-  `Portal.Catalog.ToolchainBuild` whose files this host holds. A build
+  `Portal.Catalog.ToolchainBuild` whose files it can serve
+  (`Portal.ArtifactStore.present?/1`). A build
   without `elixir`, `otp`, `deps`, `package_checksum` or `compile_env` is
   left out: a client cannot match it. One build is kept per target,
   toolchain (`"<elixir minor>/<otp>"`), system version, dependency lock and
@@ -3764,7 +3765,7 @@ defmodule Portal.Catalog do
 
   # Everything a manifest is rendered from, read once: unrevoked runs and results (minus those
   # carried from a revoked run), published toolchain builds, the blobs each owns and which of
-  # them this host holds. Withheld closures (`Portal.Precompiled.Withheld`) and named config
+  # them can be served (`ArtifactStore.present_set/1`). Withheld closures (`Portal.Precompiled.Withheld`) and named config
   # variants without a served default are dropped here, before rendering.
   defp precompiled_sources(package_name) do
     case packages(package_name) do
@@ -3824,7 +3825,7 @@ defmodule Portal.Catalog do
           |> Map.merge(shas_by_deterministic_id)
           |> stored_shas()
 
-        present = MapSet.filter(stored, &ArtifactStore.present?/1)
+        present = ArtifactStore.present_set(stored)
 
         %{
           package_name: package.name,
@@ -4007,7 +4008,7 @@ defmodule Portal.Catalog do
   defp drop_foreign(list, true), do: list
   defp drop_foreign(list, _off), do: Enum.reject(list, &match?({{:foreign, _}, _}, &1))
 
-  # Each served sibling whose files this host holds, rendered as its build is (same lock,
+  # Each served sibling whose files can be served, rendered as its build is (same lock,
   # inputs and run) with its own files and `erl_compiler_options`; a pinned build's sibling is
   # `closure_only`. A firmware sibling is listed only beside the build that won its key.
   defp deterministic_builds(sources, listed) do
@@ -4196,7 +4197,7 @@ defmodule Portal.Catalog do
     end
   end
 
-  # A served host-native build whose files this host holds and a client can
+  # A served host-native build whose files can be served and a client can
   # match: its triple, NIF version, full OTP version and ELF needs known.
   # One per version, triple, toolchain and dependency lock, the newest.
   defp host_native_builds(sources) do

@@ -733,7 +733,8 @@ version, of every kind, and can hold one build per target *and* toolchain:
 
 What it lists:
 
-- Every passing run result of a target whose files are all on this host, the
+- Every passing run result of a target whose files can all be served (on
+  this host, or in the object store while the portal serves files from it), the
   newest per key (the last item of this list), so an older build under
   another toolchain stays listed.
 - Toolchain builds: a pure-BEAM package version built on a plain Elixir/OTP

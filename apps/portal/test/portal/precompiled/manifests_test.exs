@@ -45,6 +45,23 @@ defmodule Portal.Precompiled.ManifestsTest do
     assert Manifests.render_with_absent("no_such_package") == %{manifest: :none, absent: []}
   end
 
+  test "a verified bucket-only member is listed while serving and absent otherwise" do
+    name = "tc_bucket_#{System.unique_integer([:positive])}"
+    build = ingest_toolchain_build(name, "0.3.0")
+    [%{"sha256" => sha}] = build.file_manifest["ebin"]
+    {:ok, bytes} = Manifests.render(name)
+    File.rm!(ArtifactStore.blob_path(sha))
+    Portal.Test.ArtifactRemoteEnv.mark_verified(sha)
+
+    Portal.Test.ArtifactRemoteEnv.put(:serve)
+    assert %{manifest: {:ok, ^bytes}, absent: []} = Manifests.render_with_absent(name)
+
+    for {level, origins} <- [upload: "https://cdn.example", serve: nil] do
+      Portal.Test.ArtifactRemoteEnv.put(level, origins)
+      assert %{manifest: :none, absent: [^sha]} = Manifests.render_with_absent(name)
+    end
+  end
+
   test "store writes by sha256 and is idempotent" do
     {:ok, sha} = Manifests.store("hello")
     assert sha == Base.encode16(:crypto.hash(:sha256, "hello"), case: :lower)

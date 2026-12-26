@@ -8,9 +8,21 @@ defmodule Portal.ArtifactStore do
   goes through `reuse?/1`. `Portal.ArtifactStore.Gc` removes only blobs no
   membership, recent manifest ref, newest batch or system table names that
   nobody relied on for `min_age`, so a blob about to be referenced is never old.
+
+  A blob may also have a verified copy in the object store, recorded in the
+  ledger column `remote_verified_at` of `Portal.Catalog.Artifact`. `local?/1`
+  is the file on this host; `present?/1` and `present_set/1` decide what a
+  signed manifest may list, and count the remote copy only while
+  `Portal.ArtifactStore.Remote.Config.serving?/0`, when the files route can
+  send a client there. Reads of bytes go through `local?/1`.
   """
 
+  import Ecto.Query, only: [from: 2]
+
+  alias Portal.ArtifactStore.Remote.Config
   alias Portal.ArtifactStore.Zstd
+
+  @verified_chunk 10_000
 
   @max_frame Zstd.cap() + div(Zstd.cap(), 64)
 
@@ -34,15 +46,57 @@ defmodule Portal.ArtifactStore do
   end
 
   @doc """
-  Whether this host can serve the blob: a regular file in the store, not a
-  symlink. The file endpoint serves exactly these, and the precompiled manifest
-  lists only these, so the two cannot disagree.
+  Whether the blob is on this host: a regular file in the store, not a symlink.
   """
-  @spec present?(String.t()) :: boolean()
-  def present?(sha256) do
+  @spec local?(String.t()) :: boolean()
+  def local?(sha256) do
     valid_sha256?(sha256) and
       match?({:ok, %File.Stat{type: :regular}}, File.lstat(blob_path(sha256)))
   end
+
+  @doc """
+  Whether this host can serve the blob: `local?/1`, or a verified object store
+  copy while serving from it. The files route serves exactly these, and the
+  precompiled manifest lists only these, so the two cannot disagree. Reads no
+  row when not serving.
+  """
+  @spec present?(String.t()) :: boolean()
+  def present?(sha256), do: local?(sha256) or (Config.serving?() and verified?(sha256))
+
+  @doc "Whether the ledger records a verified object store copy of the blob."
+  @spec verified?(String.t()) :: boolean()
+  def verified?(sha256), do: MapSet.member?(verified_set([sha256]), sha256)
+
+  @doc "The shas among `shas` with a verified object store copy, one query per 10,000."
+  @spec verified_set(Enumerable.t()) :: MapSet.t()
+  def verified_set(shas) do
+    shas
+    |> Enum.filter(&valid_sha256?/1)
+    |> Enum.uniq()
+    |> Enum.chunk_every(@verified_chunk)
+    |> Enum.flat_map(fn chunk ->
+      Portal.Repo.all(
+        from(a in "catalog_artifacts",
+          where: a.sha256 in ^chunk and not is_nil(a.remote_verified_at),
+          select: a.sha256
+        )
+      )
+    end)
+    |> MapSet.new()
+  end
+
+  @doc "The shas among `shas` that are `present?/1`, with one ledger read per 10,000."
+  @spec present_set(Enumerable.t()) :: MapSet.t()
+  def present_set(shas) do
+    if Config.serving?() do
+      verified = verified_set(shas)
+      shas |> Enum.reject(&MapSet.member?(verified, &1)) |> local_set() |> MapSet.union(verified)
+    else
+      local_set(shas)
+    end
+  end
+
+  defp local_set(shas), do: shas |> Enum.filter(&local?/1) |> MapSet.new()
 
   @doc "Whether a blob name is a lowercase SHA256 digest, with no path components."
   def valid_sha256?(sha256) when is_binary(sha256), do: Regex.match?(~r/\A[0-9a-f]{64}\z/, sha256)
@@ -58,12 +112,13 @@ defmodule Portal.ArtifactStore do
   end
 
   @doc """
-  Whether a stored blob can be reused (`present?/1`), refreshing it when it
+  Whether a stored blob can be reused (`local?/1`), refreshing it when it
   can. A refresh the filesystem refuses (a blob another user owns) still
-  reuses it; a blob gone by then does not.
+  reuses it; a blob gone by then does not. A remote copy is never reused:
+  ingest staging needs the bytes on this host.
   """
   @spec reuse?(String.t()) :: boolean()
-  def reuse?(sha256), do: present?(sha256) and refresh(sha256) != {:error, :enoent}
+  def reuse?(sha256), do: local?(sha256) and refresh(sha256) != {:error, :enoent}
 
   # The path is the store joined with a validated digest.
   # sobelow_skip ["Traversal.FileModule"]

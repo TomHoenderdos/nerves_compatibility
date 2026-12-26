@@ -5,6 +5,10 @@ defmodule Portal.Catalog.Artifact do
 
   One row per distinct sha256: a blob is shared by every build that produced
   those bytes, so ownership lives in `Portal.Catalog.ArtifactMembership`.
+
+  `remote_verified_at` is the object store ledger: set once the blob was
+  uploaded and a HEAD confirmed its size and sha, cleared (and the clear
+  committed) before the object is deleted. NULL means no verified remote copy.
   """
 
   use Ash.Resource,
@@ -53,6 +57,12 @@ defmodule Portal.Catalog.Artifact do
 
     attribute :disk_path, :string do
       allow_nil?(false)
+      public?(true)
+    end
+
+    # Written only by raw SQL in `Portal.ArtifactStore.Remote*`; no action accepts it.
+    attribute :remote_verified_at, :utc_datetime_usec do
+      allow_nil?(true)
       public?(true)
     end
 

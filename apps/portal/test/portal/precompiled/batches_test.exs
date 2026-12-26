@@ -430,6 +430,24 @@ defmodule Portal.Precompiled.BatchesTest do
       assert second <= 10, "second batch ran #{second} queries"
     end
 
+    # Its member exists only in the object store: listed while serving, and a
+    # reused sha after serving stops would list a file the host cannot serve.
+    test "a batch rendered while serving is not reused after serving turns off" do
+      name = "tc_memo_serve_#{System.unique_integer([:positive])}"
+      build = ingest_toolchain_build(name, "0.1.0")
+      [%{"sha256" => sha}] = build.file_manifest["ebin"]
+      File.rm!(ArtifactStore.blob_path(sha))
+      Portal.Test.ArtifactRemoteEnv.mark_verified(sha)
+
+      Portal.Test.ArtifactRemoteEnv.put(:serve)
+      {:ok, b1} = Portal.BatchHooks.build_and_sign()
+      assert Map.has_key?(Batches.manifests(b1), name)
+
+      Portal.Test.ArtifactRemoteEnv.put(:upload)
+      {:ok, b2} = Portal.BatchHooks.build_and_sign()
+      refute Map.has_key?(Batches.manifests(b2), name)
+    end
+
     test "a revoked run drops out of the next batch" do
       run = ingest_with_artifact()
       name = run["package"]["name"]

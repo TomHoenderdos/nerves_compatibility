@@ -1,7 +1,10 @@
 defmodule Portal.ArtifactStoreTest do
-  use ExUnit.Case, async: false
+  # Changes application env.
+  use Portal.DataCase, async: false
 
   alias Portal.ArtifactStore
+  alias Portal.Catalog.Artifact
+  alias Portal.Test.{ArtifactRemoteEnv, QueryLog}
 
   setup %{tmp_dir: dir} do
     previous = Application.get_env(:portal, :artifact_store)
@@ -184,5 +187,107 @@ defmodule Portal.ArtifactStoreTest do
     assert Enum.all?(results, &match?({:ok, {:ok, _}}, &1))
     assert File.read!(ArtifactStore.blob_path(sha)) == bytes
     assert File.ls!(ArtifactStore.path()) == [sha]
+  end
+
+  describe "with the object store" do
+    defp new_sha, do: :crypto.strong_rand_bytes(32) |> Base.encode16(case: :lower)
+
+    defp row(sha, verified?) do
+      Artifact
+      |> Ash.Changeset.for_create(:upsert, %{
+        sha256: sha,
+        byte_size: 4,
+        disk_path: ArtifactStore.blob_path(sha)
+      })
+      |> Ash.create!(domain: Portal.Catalog)
+
+      if verified?, do: ArtifactRemoteEnv.mark_verified(sha)
+      sha
+    end
+
+    defp write_local(sha) do
+      File.mkdir_p!(ArtifactStore.path())
+      File.write!(ArtifactStore.blob_path(sha), "blob")
+      sha
+    end
+
+    test "present? is a local regular file when not serving, whatever the ledger says" do
+      ArtifactRemoteEnv.put(:upload)
+      sha = row(new_sha(), true)
+      refute ArtifactStore.present?(sha)
+      write_local(sha)
+      assert ArtifactStore.present?(sha)
+    end
+
+    test "present? counts a verified row while serving" do
+      ArtifactRemoteEnv.put(:serve)
+      verified = row(new_sha(), true)
+      assert ArtifactStore.present?(verified)
+      # Ingest staging needs the bytes here, so a bucket-only blob is never reused.
+      refute ArtifactStore.reuse?(verified)
+      refute ArtifactStore.present?(row(new_sha(), false))
+      refute ArtifactStore.present?(new_sha())
+    end
+
+    test "present? at serve with no content origin is local only" do
+      ArtifactRemoteEnv.put(:serve, nil)
+      sha = row(new_sha(), true)
+      refute ArtifactStore.present?(sha)
+      assert ArtifactStore.present?(write_local(row(new_sha(), true)))
+    end
+
+    test "present? and present_set read no row when not serving" do
+      ArtifactRemoteEnv.put(:upload)
+      shas = for _ <- 1..5, do: row(new_sha(), true)
+
+      {_, queries} =
+        QueryLog.capture(fn ->
+          Enum.each(shas, &ArtifactStore.present?/1)
+          ArtifactStore.present_set(shas)
+        end)
+
+      assert queries == []
+    end
+
+    test "present_set asks the database once for all shas" do
+      ArtifactRemoteEnv.put(:serve)
+      shas = for n <- 1..50, do: row(new_sha(), rem(n, 2) == 0)
+
+      {set, queries} = QueryLog.capture(fn -> ArtifactStore.present_set(shas) end)
+
+      assert length(QueryLog.selects(queries, "catalog_artifacts")) == 1
+      assert MapSet.size(set) == 25
+    end
+
+    test "present_set equals the present? of each sha" do
+      local = write_local(row(new_sha(), false))
+      verified = row(new_sha(), true)
+      both = write_local(row(new_sha(), true))
+      neither = row(new_sha(), false)
+      no_row = new_sha()
+      shas = [local, verified, both, neither, no_row, "../#{no_row}", String.upcase(both)]
+
+      for {level, expected} <- [upload: [local, both], serve: [local, verified, both]] do
+        ArtifactRemoteEnv.put(level)
+        set = ArtifactStore.present_set(shas)
+        assert set == MapSet.new(expected), inspect(level)
+        assert set == shas |> Enum.filter(&ArtifactStore.present?/1) |> MapSet.new()
+        assert set == ArtifactStore.present_set(MapSet.new(shas))
+      end
+    end
+
+    test "local? stays false for a symlink even when verified", %{dir: dir} do
+      ArtifactRemoteEnv.put(:serve)
+      sha = row(new_sha(), true)
+      target = Path.join(dir, "target")
+      File.write!(target, "blob")
+      File.mkdir_p!(ArtifactStore.path())
+      File.ln_s!(target, ArtifactStore.blob_path(sha))
+
+      refute ArtifactStore.local?(sha)
+      refute ArtifactStore.reuse?(sha)
+      assert ArtifactStore.verified?(sha)
+      assert ArtifactStore.local?(write_local(new_sha()))
+    end
   end
 end
