@@ -133,6 +133,15 @@ purge or evict a manifest or file blob:
   in front of this API must never evict a `/files/<sha256>`,
   `*/manifests/by-sha/<sha256>.json` or `/systems/by-sha/<sha256>.json` object
   it has ever served: an older, still-fresh client's batch may still name it.
+- **Local copies of files the object store holds.** At level `evict`
+  (`NCC_ARTIFACT_S3=evict`, section 7) the same nightly run also removes the
+  local copy of a file the object store holds a verified copy of, once nothing
+  has used it for 14 days. The file stays servable: `/files/<sha256>` redirects
+  to the content origin for it, and its ledger row stays. A builder evicts with
+  no endpoint or key; the web host, which renders the batches, evicts only
+  while it serves from the object store, and otherwise logs a warning and
+  keeps every copy. Manifests are never in the object store, so they are never
+  evicted.
 - **Old batches and old manifests.** The portal keeps signed batches for 7 days
   (`Portal.Workers.BatchRetention`, the newest always kept). The by-sha routes
   do not read the batches: they serve a sha a batch named

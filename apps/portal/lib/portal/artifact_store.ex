@@ -16,6 +16,10 @@ defmodule Portal.ArtifactStore do
   `Portal.ArtifactStore.Remote.Config.serving?/0`, when the files route can
   send a client there. Readers of bytes go through `with_local/3`, which
   fetches a blob this host does not hold into a staging file.
+
+  Once its object store copy is verified, a blob's local file is a hot cache:
+  at level `evict`, `Gc` removes it after 14 days unused and keeps its row,
+  and the file stays servable through the object store.
   """
 
   import Ecto.Query, only: [from: 2]

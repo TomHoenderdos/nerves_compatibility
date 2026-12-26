@@ -1,6 +1,7 @@
 defmodule Portal.ArtifactStore.Gc do
   @moduledoc """
-  Removes the blobs of this node's `Portal.ArtifactStore` that nothing serves or reads.
+  Removes the blobs of this node's `Portal.ArtifactStore` that nothing serves or reads,
+  and at level `evict` the local copies of blobs the object store holds verified.
   Run nightly by `Portal.Workers.ArtifactGc` on every node that holds a store.
 
   Ingestion stages every blob a build hands over, but only the package's own files get
@@ -24,6 +25,20 @@ defmodule Portal.ArtifactStore.Gc do
   bucket GC's (`Portal.ArtifactStore.Remote.Gc`), which deletes the object first.
   `.gc-*` leftovers of a crashed run and old staging files are cleaned up.
 
+  With `evict: true` (level `evict`, `Portal.ArtifactStore.Remote.Config.evicting?/0`)
+  the local copy of a named blob goes too when the ledger records a verified object
+  store copy and its mtime is older than `evict_after_days` (14): the local store is
+  then a hot cache, and the file stays servable through the object store. It goes by
+  the same rename, `lstat` and unlink, against that cutoff, and its row stays.
+  Manifests have no row, so they are never verified and never evicted. Only blobs the
+  listing holds (older than `min_age_days`) are considered.
+
+  A node that renders batches (it runs the `:maintenance` queue) evicts only while it
+  serves from the object store (`Config.serving?/0`): its batch memo re-checks only
+  absent shas, so a manifest it remembers may still list an evicted file, which only
+  a redirect can then serve. Otherwise a run asked to evict logs one warning and
+  evicts nothing.
+
   `find` writes the names to a file on the store's disk, read back line by line and
   checked in batches: the store can hold millions of files, more than a port's
   messages could be checked. A run stops when its time budget is spent; the next night
@@ -34,11 +49,13 @@ defmodule Portal.ArtifactStore.Gc do
 
   import Ecto.Query, only: [from: 2]
   alias Portal.ArtifactStore
+  alias Portal.ArtifactStore.Remote.Config
   alias Portal.Precompiled.Stream, as: Streams
   alias Portal.Repo
 
   @default_min_age_days 2
   @default_manifest_keep_days 8
+  @evict_after_days 14
   # `last_named_at` is bumped only when this old, so it can trail the newest batch by as much.
   @named_lag_s 6 * 3_600
   @default_budget_ms :timer.hours(2)
@@ -75,6 +92,8 @@ defmodule Portal.ArtifactStore.Gc do
           restored: non_neg_integer(),
           bytes: non_neg_integer(),
           rows_deleted: non_neg_integer(),
+          evicted: non_neg_integer(),
+          evicted_bytes: non_neg_integer(),
           leftovers_removed: non_neg_integer(),
           stopped_by_budget: boolean()
         }
@@ -89,14 +108,51 @@ defmodule Portal.ArtifactStore.Gc do
   One pass over the store. Options: `:root` (the store), `:mode` (`:on` or
   `:dry_run`, which counts what would go and changes nothing),
   `:min_age_days` (1 or more), `:manifest_keep_days` (1 or more), `:budget_ms`, `:batch_size`, `:pause_ms`,
-  `:now` (posix seconds). `:before_rename` is a test hook called with each
+  `:now` (posix seconds), `:evict` (default `false`) and `:evict_after_days`
+  (1 or more, default 14). `:before_rename` is a test hook called with each
   sha just before its rename.
   """
   @spec run(keyword()) :: summary()
   def run(opts \\ []) do
     days = days!(opts, :min_age_days, @default_min_age_days)
     keep_days = days!(opts, :manifest_keep_days, @default_manifest_keep_days)
-    collect(days, keep_days, opts)
+    evict_days = days!(opts, :evict_after_days, @evict_after_days)
+
+    evict =
+      case Keyword.get(opts, :evict, false) do
+        evict when is_boolean(evict) -> evict and eviction_allowed?()
+        _ -> raise ArgumentError, "evict must be a boolean"
+      end
+
+    collect(days, keep_days, Keyword.merge(opts, evict: evict, evict_after_days: evict_days))
+  end
+
+  defp eviction_allowed? do
+    if renders_batches?() and not Config.serving?() do
+      Logger.warning(
+        "artifact gc: eviction skipped: this node renders batches but does not serve " <>
+          "from the object store"
+      )
+
+      false
+    else
+      true
+    end
+  end
+
+  # `Portal.Workers.PrecompiledBatch` runs on `:maintenance`; builders do not run it.
+  defp renders_batches? do
+    case :portal |> Application.get_env(Oban, []) |> Keyword.get(:queues) do
+      queues when is_list(queues) ->
+        case Keyword.get(queues, :maintenance, 0) do
+          limit when is_integer(limit) -> limit > 0
+          queue_opts when is_list(queue_opts) -> Keyword.get(queue_opts, :limit, 0) > 0
+          _ -> false
+        end
+
+      _ ->
+        false
+    end
   end
 
   defp days!(opts, key, default) do
@@ -114,6 +170,8 @@ defmodule Portal.ArtifactStore.Gc do
       mode: Keyword.get(opts, :mode, :on),
       min_age_minutes: days * 24 * 60,
       cutoff: now - days * 86_400,
+      evict: Keyword.fetch!(opts, :evict),
+      evict_cutoff: now - Keyword.fetch!(opts, :evict_after_days) * 86_400,
       named_since:
         DateTime.to_naive(DateTime.from_unix!(now - keep_days * 86_400 - @named_lag_s)),
       newest_named: newest_named(),
@@ -131,6 +189,8 @@ defmodule Portal.ArtifactStore.Gc do
       restored: 0,
       bytes: 0,
       rows_deleted: 0,
+      evicted: 0,
+      evicted_bytes: 0,
       leftovers_removed: 0,
       stopped_by_budget: false
     }
@@ -182,6 +242,7 @@ defmodule Portal.ArtifactStore.Gc do
   def summary_line(s) do
     "mode=#{s.mode} scanned=#{s.scanned} eligible=#{s.eligible} removed=#{s.removed} " <>
       "restored=#{s.restored} bytes=#{s.bytes} rows_deleted=#{s.rows_deleted} " <>
+      "evicted=#{s.evicted} evicted_bytes=#{s.evicted_bytes} " <>
       "leftovers_removed=#{s.leftovers_removed} stopped_by_budget=#{s.stopped_by_budget}"
   end
 
@@ -201,7 +262,8 @@ defmodule Portal.ArtifactStore.Gc do
     staging = for {:staging, name} <- entries, do: name
 
     referenced = referenced(blobs ++ Enum.map(leftovers, &elem(&1, 0)), state)
-    eligible = Enum.reject(blobs, &MapSet.member?(referenced, &1))
+    {kept, eligible} = Enum.split_with(blobs, &MapSet.member?(referenced, &1))
+    evictable = evictable(kept, state)
 
     summary = %{
       summary
@@ -211,11 +273,17 @@ defmodule Portal.ArtifactStore.Gc do
 
     case state.mode do
       :dry_run ->
-        %{summary | bytes: summary.bytes + Enum.sum_by(eligible, &blob_size(state.root, &1))}
+        %{
+          summary
+          | bytes: summary.bytes + Enum.sum_by(eligible, &blob_size(state.root, &1)),
+            evicted: summary.evicted + length(evictable),
+            evicted_bytes: summary.evicted_bytes + Enum.sum_by(evictable, &elem(&1, 1))
+        }
 
       :on ->
         summary
         |> remove_all(eligible, state)
+        |> evict_all(evictable, state)
         |> clean_leftovers(leftovers, referenced, state)
         |> clean_staging(staging, state)
     end
@@ -224,7 +292,7 @@ defmodule Portal.ArtifactStore.Gc do
   defp remove_all(summary, shas, state) do
     {summary, removed} =
       Enum.reduce(shas, {summary, []}, fn sha, {acc, removed} ->
-        case remove(sha, state) do
+        case remove(sha, state.cutoff, state) do
           {:removed, size} ->
             {%{acc | removed: acc.removed + 1, bytes: acc.bytes + size}, [sha | removed]}
 
@@ -239,16 +307,46 @@ defmodule Portal.ArtifactStore.Gc do
     %{summary | rows_deleted: summary.rows_deleted + delete_rows(removed, state.root)}
   end
 
+  # Named blobs with a verified object store copy, unused since the eviction
+  # cutoff, with their sizes.
+  defp evictable(_shas, %{evict: false}), do: []
+
+  defp evictable(shas, state) do
+    verified = ArtifactStore.verified_set(shas)
+
+    for sha <- shas,
+        MapSet.member?(verified, sha),
+        size = old_size(state.root, sha, state.evict_cutoff),
+        size != nil,
+        do: {sha, size}
+  end
+
+  # Rows stay: the object store copy still serves the file.
+  defp evict_all(summary, evictable, state) do
+    Enum.reduce(evictable, summary, fn {sha, _size}, acc ->
+      case remove(sha, state.evict_cutoff, state) do
+        {:removed, size} ->
+          %{acc | evicted: acc.evicted + 1, evicted_bytes: acc.evicted_bytes + size}
+
+        :restored ->
+          %{acc | restored: acc.restored + 1}
+
+        :skipped ->
+          acc
+      end
+    end)
+  end
+
   # The store path is configured; the names are validated digests and a
   # random suffix.
   # sobelow_skip ["Traversal.FileModule"]
-  defp remove(sha, state) do
+  defp remove(sha, cutoff, state) do
     path = Path.join(state.root, sha)
     held = Path.join(state.root, ".gc-#{sha}-#{suffix()}")
     state.before_rename.(sha)
 
     with :ok <- File.rename(path, held),
-         {:ok, %File.Stat{type: :regular, mtime: mtime, size: size}} when mtime < state.cutoff <-
+         {:ok, %File.Stat{type: :regular, mtime: mtime, size: size}} when mtime < cutoff <-
            File.lstat(held, time: :posix),
          :ok <- File.rm(held) do
       {:removed, size}
@@ -351,6 +449,14 @@ defmodule Portal.ArtifactStore.Gc do
     case File.lstat(Path.join(root, sha)) do
       {:ok, %File.Stat{type: :regular, size: size}} -> size
       _ -> 0
+    end
+  end
+
+  # sobelow_skip ["Traversal.FileModule"]
+  defp old_size(root, sha, cutoff) do
+    case File.lstat(Path.join(root, sha), time: :posix) do
+      {:ok, %File.Stat{type: :regular, mtime: mtime, size: size}} when mtime < cutoff -> size
+      _ -> nil
     end
   end
 

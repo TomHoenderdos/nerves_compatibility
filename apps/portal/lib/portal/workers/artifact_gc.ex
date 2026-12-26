@@ -19,6 +19,13 @@ defmodule Portal.Workers.ArtifactGc do
   `min_age_days:` (`NCC_ARTIFACT_GC_MIN_AGE_DAYS`, default 2) is how long a
   blob must have gone unused. A run stops at `Gc.budget_ms/0` (2 h, under
   Lifeline's `rescue_after`) and the next night continues.
+
+  At object store level `evict` (`NCC_ARTIFACT_S3=evict`,
+  `Portal.ArtifactStore.Remote.Config.evicting?/0`) the run also evicts the
+  local copies of blobs the object store holds a verified copy of, once
+  unused for 14 days. A builder needs no endpoint or key for that; a node that
+  renders batches evicts only while it serves from the object store (see
+  `Portal.ArtifactStore.Gc`).
   """
 
   # Unique per queue over its incomplete states, like `Portal.Workers.Sweep`:
@@ -31,6 +38,7 @@ defmodule Portal.Workers.ArtifactGc do
   require Logger
 
   alias Portal.ArtifactStore.Gc
+  alias Portal.ArtifactStore.Remote.Config
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
@@ -45,7 +53,8 @@ defmodule Portal.Workers.ArtifactGc do
         {:ok,
          Gc.run(
            mode: mode,
-           min_age_days: Keyword.get(config, :min_age_days, Gc.default_min_age_days())
+           min_age_days: Keyword.get(config, :min_age_days, Gc.default_min_age_days()),
+           evict: Config.evicting?()
          )}
     end
   end

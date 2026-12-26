@@ -323,4 +323,109 @@ defmodule Portal.ArtifactStore.GcTest do
   test "refuses a minimum age under one day", %{root: root} do
     assert_raise ArgumentError, fn -> Gc.run(root: root, min_age_days: 0) end
   end
+
+  describe "eviction" do
+    # A builder's queues: it renders no batches, so eviction needs no serving.
+    setup do
+      previous = Application.get_env(:portal, Oban)
+      Application.put_env(:portal, Oban, Keyword.put(previous || [], :queues, builds: 1, node: 2))
+      on_exit(fn -> Application.put_env(:portal, Oban, previous) end)
+    end
+
+    defp member(root, bytes, days, verified?) do
+      sha = blob(root, bytes, now() - days * @day)
+      :ok = ArtifactMembership.insert_new(:toolchain_build_id, toolchain_build().id, [sha])
+
+      if verified?,
+        do:
+          Repo.query!(
+            "UPDATE catalog_artifacts SET remote_verified_at = now() WHERE sha256 = $1",
+            [sha]
+          )
+
+      sha
+    end
+
+    test "a verified member blob unused for 15 days is evicted and its row stays",
+         %{root: root} do
+      sha = member(root, "fifteen days", 15, true)
+
+      assert %{evicted: 1, evicted_bytes: 12, removed: 0, rows_deleted: 0} =
+               run(root, evict: true)
+
+      refute File.exists?(Path.join(root, sha))
+      assert row?(sha)
+      assert File.ls!(root) == []
+    end
+
+    test "a verified member blob unused for 13 days stays", %{root: root} do
+      sha = member(root, "thirteen days", 13, true)
+
+      assert %{evicted: 0, evicted_bytes: 0} = run(root, evict: true)
+      assert File.exists?(Path.join(root, sha))
+    end
+
+    test "an unverified member blob stays however old", %{root: root} do
+      sha = member(root, "unverified", 365, false)
+
+      assert %{evicted: 0} = run(root, evict: true)
+      assert File.exists?(Path.join(root, sha))
+    end
+
+    test "a manifest blob is never evicted", %{root: root} do
+      bytes = "a manifest with no row"
+      sha = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+      path = Path.join(root, sha)
+      File.write!(path, bytes)
+      File.touch!(path, now() - 30 * @day)
+      :ok = ManifestRefs.record(1, %{"pkg" => sha})
+
+      assert %{evicted: 0, removed: 0} = run(root, evict: true)
+      assert File.exists?(path)
+    end
+
+    test "eviction is off unless asked", %{root: root} do
+      sha = member(root, "not asked", 15, true)
+
+      assert %{evicted: 0} = run(root)
+      assert File.exists?(Path.join(root, sha))
+    end
+
+    test "a blob refreshed between the check and the rename is restored", %{root: root} do
+      sha = member(root, "refreshed", 15, true)
+      hook = fn ^sha -> File.touch!(Path.join(root, sha), now()) end
+
+      assert %{evicted: 0, restored: 1} = run(root, evict: true, before_rename: hook)
+      assert File.read!(Path.join(root, sha)) == "refreshed"
+      assert File.ls!(root) == [sha]
+    end
+
+    test "dry_run counts evicted bytes and removes nothing", %{root: root} do
+      sha = member(root, "dry eviction", 15, true)
+      {:ok, before} = File.lstat(Path.join(root, sha), time: :posix)
+
+      assert %{mode: :dry_run, evicted: 1, evicted_bytes: 12} =
+               run(root, evict: true, mode: :dry_run)
+
+      assert {:ok, ^before} = File.lstat(Path.join(root, sha), time: :posix)
+      assert row?(sha)
+    end
+
+    test "a custom eviction age applies", %{root: root} do
+      sha = member(root, "five days", 5, true)
+
+      assert %{evicted: 1} = run(root, evict: true, evict_after_days: 4)
+      refute File.exists?(Path.join(root, sha))
+    end
+
+    test "refuses an eviction age under one day", %{root: root} do
+      assert_raise ArgumentError, fn -> Gc.run(root: root, evict: true, evict_after_days: 0) end
+    end
+
+    test "the summary line names the evictions", %{root: root} do
+      member(root, "fifteen days", 15, true)
+
+      assert Gc.summary_line(run(root, evict: true)) =~ "evicted=1 evicted_bytes=12"
+    end
+  end
 end
