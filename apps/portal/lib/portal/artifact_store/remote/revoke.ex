@@ -3,23 +3,27 @@ defmodule Portal.ArtifactStore.Remote.Revoke do
   Takes a revoked builder's files out of the object store. Queued by
   `Portal.Builders.revoke/1` through `Portal.Workers.ArtifactRemoteRevoke`.
 
-  Candidates are the verified shas some build of the builder names in its
-  file manifest: a system result of one of its runs (or of a run carried from
-  one), the deterministic sibling of such a result or of one of its pinned
-  builds, or one of its pinned builds. Each candidate, in sha order:
+  Candidates are every sha some build of the builder names in its file
+  manifest, verified or not: a system result of one of its runs (or of a run
+  carried from one), the deterministic sibling of such a result or of one of
+  its pinned builds, or one of its pinned builds. Each candidate, in sha order,
+  stays when another build still publishes it
+  (`Portal.Catalog.published_sha256?/1`), counted in `kept_published`.
+  Otherwise:
 
-    1. stays when another build still publishes it
-       (`Portal.Catalog.published_sha256?/1`), counted in `kept_published`;
-    2. gets a local copy (`Portal.ArtifactStore.reuse?/1`, else
-       `Portal.ArtifactStore.Remote.restore/1`); a failed restore counts in
-       `failed` and leaves the sha alone, verified, for the next pass;
-    3. loses its ledger entry (`Remote.clear_verified/1`), committed;
-    4. is DELETEd, a slow-down waited out; the third in a row stops the run.
+    * a verified one gets a local copy (`Portal.ArtifactStore.reuse?/1`, else
+      `Portal.ArtifactStore.Remote.restore/2`; a failed restore counts in
+      `failed` and leaves the sha alone, verified, for the next pass), loses
+      its ledger entry (`Remote.clear_verified/1`), committed, and is DELETEd;
+    * an unverified one is only DELETEd (absent counts as deleted): an earlier
+      pass may have cleared it and then failed to delete it, or an upload may
+      never have been verified. Nothing serves it from the store.
 
-  A failed DELETE counts in `failed` and leaves the row cleared, so a later
-  pass no longer sees it; `Portal.ArtifactStore.Remote.Gc.sweep_orphans/1`
-  removes the object after a day. The CDN keeps cached copies until it is
-  purged: the run's log line says when that is safe (`failed=0`).
+  A slow-down is waited out; the third in a row stops the run
+  (`stopped_by_store`). A failed DELETE counts in `failed` and the next pass
+  sends it again, so `failed=0` means none of the builder's unpublished files
+  is left in the store. The CDN keeps cached copies until it is purged: the
+  run's log line says when that is safe (`failed=0`).
 
   Raises unless called inside `Remote.with_writer_lock/1`.
   """
@@ -55,9 +59,10 @@ defmodule Portal.ArtifactStore.Remote.Revoke do
     UNION
     SELECT m.sha256 FROM catalog_artifact_memberships m JOIN pinned p ON p.id = m.pinned_build_id
   )
-  SELECT a.sha256 FROM catalog_artifacts a JOIN member_shas t ON t.sha256 = a.sha256
-  WHERE a.remote_verified_at IS NOT NULL AND a.sha256 > $2
-  ORDER BY a.sha256 LIMIT $3
+  SELECT t.sha256, a.remote_verified_at IS NOT NULL
+  FROM member_shas t LEFT JOIN catalog_artifacts a ON a.sha256 = t.sha256
+  WHERE t.sha256 > $2
+  ORDER BY t.sha256 LIMIT $3
   """
 
   @type summary :: %{
@@ -120,47 +125,61 @@ defmodule Portal.ArtifactStore.Remote.Revoke do
     %{rows: rows} =
       Repo.query!(@candidates_sql, [st.builder, cursor, @batch], timeout: @query_timeout)
 
-    shas = List.flatten(rows)
-    summary = %{summary | candidates: summary.candidates + length(shas)}
-    summary = Enum.reduce_while(shas, summary, &step(&1, &2, st))
+    summary = %{summary | candidates: summary.candidates + length(rows)}
+    summary = Enum.reduce_while(rows, summary, &step(&1, &2, st))
 
-    if summary.stopped_by_store or length(shas) < @batch,
+    if summary.stopped_by_store or length(rows) < @batch,
       do: summary,
-      else: walk(List.last(shas), summary, st)
+      else: walk(rows |> List.last() |> hd(), summary, st)
   end
 
-  defp step(sha, summary, st) do
+  defp step([sha, verified?], summary, st) do
     if Catalog.published_sha256?(sha) do
       {:cont, bump(summary, :kept_published)}
     else
       started = now()
-      result = take_out(sha, st)
+      result = take_out(sha, verified? == true, st)
       Remote.pace(started, 2, st.max_rps, st.sleep)
       settle(result, summary)
     end
   end
 
-  defp take_out(sha, st) do
-    with {:ok, restored?} <- local_copy(sha) do
-      _ = Remote.clear_verified([sha])
+  defp take_out(sha, false, st), do: {delete(sha, st), false}
 
-      case Remote.delete_waiting(st.cfg, sha, st.sleep) do
-        :ok -> {:deleted, restored?}
-        {:error, :slow_down} -> {:stop, restored?}
-        {:error, _reason} -> {:delete_failed, restored?}
-      end
+  defp take_out(sha, true, st) do
+    case local_copy(sha, st) do
+      {:ok, restored?} ->
+        _ = Remote.clear_verified([sha])
+        {delete(sha, st), restored?}
+
+      {:error, :slow_down} ->
+        :restore_stopped
+
+      {:error, _reason} ->
+        :restore_failed
     end
   end
 
-  defp local_copy(sha) do
-    cond do
-      ArtifactStore.reuse?(sha) -> {:ok, false}
-      Remote.restore(sha) == :ok -> {:ok, true}
-      true -> :restore_failed
+  defp delete(sha, st) do
+    case Remote.delete_waiting(st.cfg, sha, st.sleep) do
+      :ok -> :deleted
+      {:error, :slow_down} -> :stop
+      {:error, _reason} -> :delete_failed
+    end
+  end
+
+  defp local_copy(sha, st) do
+    if ArtifactStore.reuse?(sha) do
+      {:ok, false}
+    else
+      with :ok <- Remote.restore(sha, sleep: st.sleep), do: {:ok, true}
     end
   end
 
   defp settle(:restore_failed, summary), do: {:cont, bump(summary, :failed)}
+
+  defp settle(:restore_stopped, summary),
+    do: {:halt, %{bump(summary, :failed) | stopped_by_store: true}}
 
   defp settle({outcome, restored?}, summary) do
     summary = if restored?, do: bump(summary, :restored), else: summary

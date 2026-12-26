@@ -188,6 +188,23 @@ defmodule Portal.ArtifactStore.RemoteTest do
     assert eventually(fn -> lock_holders() == [] end)
   end
 
+  # A refused connection (a server at its connection limit) is busy, not a
+  # crash, and leaves the caller as it was.
+  test "a lock connection that fails to connect is busy" do
+    log =
+      capture_log(fn ->
+        assert :busy =
+                 Remote.with_writer_lock(fn -> :ran end,
+                   connection: [hostname: "127.0.0.1", port: 1, socket_dir: nil, socket: nil]
+                 )
+      end)
+
+    assert log =~ "writer lock unreachable"
+    assert Process.info(self(), :trap_exit) == {:trap_exit, false}
+    refute_received {:EXIT, _, _}
+    assert {:ok, :ran} = Remote.with_writer_lock(fn -> :ran end)
+  end
+
   defp lock_holders do
     key = Remote.writer_lock()
 

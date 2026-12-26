@@ -150,11 +150,10 @@ purge or evict a manifest or file blob:
   Each deletes from the store every file of the builder that no other
   published build serves, after it brings a copy back to the portal. The
   objects are gone from the store, but the CDN keeps the copies it cached:
-  purge the CDN once both passes log `failed=0`. A failed restore stays for
-  the next pass. A failed delete leaves that object in the store, and no later
-  pass sees it: run `Portal.ArtifactStore.Remote.Gc.sweep_orphans/1` (inside
-  `Remote.with_writer_lock/1`; it keeps objects uploaded in the last day),
-  then purge.
+  purge the CDN once a pass logs `failed=0`. Every pass tries all of the
+  builder's unpublished files again, a failed restore or delete included, and
+  a pass with a failure is retried (three attempts), so `failed=0` means none
+  of them is left in the store.
 - **What the portal removes from the object store.** A nightly job
   (`Portal.Workers.ArtifactBucketGc`, the local collector's `NCC_ARTIFACT_GC`
   settings) deletes the stored files that no membership or system table names

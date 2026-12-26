@@ -198,6 +198,18 @@ defmodule Portal.ArtifactStore.Remote.GcTest do
     assert {:row, %NaiveDateTime{}} = row(missing)
   end
 
+  test "restore_missing waits out two slow-downs and stops at the third", %{s: s} = ctx do
+    verified!(s, "slow restore")
+    FakeS3.set_fault(s, {:get, :status, 503})
+
+    {summary, _log} = with_log(fn -> Remote.restore_missing(sleep: ctx.sleep, max_rps: 400) end)
+
+    assert %{restored: 0, failed: 1, stopped_by_store: true} = summary
+    assert_received {:slept, 1000}
+    assert_received {:slept, 1000}
+    refute_received {:slept, 1000}
+  end
+
   describe "the worker" do
     test "is off while the store is off" do
       ArtifactRemoteEnv.put(:off)

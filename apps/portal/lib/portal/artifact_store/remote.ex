@@ -153,7 +153,8 @@ defmodule Portal.ArtifactStore.Remote do
   @doc """
   Downloads the object of `sha256` into `dest` with the read connection,
   `{:ok, bytes}` only when the bytes hash to `sha256`; `dest` is gone on every
-  error. `opts`: `:max_bytes`, `:timeout_ms`.
+  error. `opts`: `:max_bytes`, `:timeout_ms`, and `slow_down: true`, which
+  turns a 503 into `{:error, {:slow_down, ms}}`.
   """
   @spec fetch(String.t(), Path.t(), keyword()) ::
           {:ok, non_neg_integer()} | {:error, :not_found | :sha_mismatch | term()}
@@ -164,7 +165,7 @@ defmodule Portal.ArtifactStore.Remote do
              Config.read_conn(cfg),
              key(sha256),
              dest,
-             Keyword.take(opts, [:max_bytes, :timeout_ms])
+             Keyword.take(opts, [:max_bytes, :timeout_ms, :slow_down])
            ) do
       if computed == sha256, do: {:ok, bytes}, else: remove(dest, {:error, :sha_mismatch})
     end
@@ -192,12 +193,30 @@ defmodule Portal.ArtifactStore.Remote do
   Fetches the object of `sha256` into a staging file and stores it with
   `ArtifactStore.put/3`, which checks the sha again and gives the blob a fresh
   mtime. Needs only a configured endpoint, not a level.
+
+  A 503 is waited out (its Retry-After, through `opts[:sleep]`) and the GET
+  sent again; the third in a row is `{:error, :slow_down}`, on which the
+  caller's run stops.
   """
-  @spec restore(String.t()) :: :ok | {:error, term()}
-  def restore(sha256) do
+  @spec restore(String.t(), keyword()) :: :ok | {:error, :slow_down | term()}
+  def restore(sha256, opts \\ []) do
     if ArtifactStore.valid_sha256?(sha256),
-      do: restore_valid(sha256),
+      do: restore_waiting(sha256, Keyword.get(opts, :sleep, &Process.sleep/1), 1),
       else: {:error, :invalid_sha256}
+  end
+
+  defp restore_waiting(sha256, sleep, attempt) do
+    case restore_valid(sha256) do
+      {:error, {:slow_down, _ms}} when attempt >= @slow_down_attempts ->
+        {:error, :slow_down}
+
+      {:error, {:slow_down, ms}} ->
+        sleep.(ms)
+        restore_waiting(sha256, sleep, attempt + 1)
+
+      other ->
+        other
+    end
   end
 
   # The staging path is the store joined with a validated digest and a random suffix.
@@ -222,7 +241,7 @@ defmodule Portal.ArtifactStore.Remote do
     max_bytes = row_size(sha256) || @fetch_max_bytes
     timeout_ms = 120_000 + div(max_bytes, 1_048_576) * 1_000
 
-    case fetch(sha256, staged, max_bytes: max_bytes, timeout_ms: timeout_ms) do
+    case fetch(sha256, staged, max_bytes: max_bytes, timeout_ms: timeout_ms, slow_down: true) do
       {:ok, _bytes} -> :ok
       {:error, :empty} when sha256 == @empty_sha -> File.write(staged, "")
       {:error, reason} -> {:error, reason}
@@ -240,17 +259,25 @@ defmodule Portal.ArtifactStore.Remote do
   Restores every blob with a verified object store copy that is not
   `ArtifactStore.local?/1`: the rollback from eviction, run by hand. Walks the
   verified rows in sha order, one GET at a time paced to `max_rps`, and stops
-  starting new ones once its budget is spent. Options: `:budget_ms` (1 h),
-  `:max_rps` (the configured one), and for tests `:sleep`.
+  starting new ones once its budget is spent, or at the third slow-down in a
+  row (`stopped_by_store`). Options: `:budget_ms` (1 h), `:max_rps` (the
+  configured one), and for tests `:sleep`.
   """
   @spec restore_missing(keyword()) :: %{
           scanned: non_neg_integer(),
           restored: non_neg_integer(),
           failed: non_neg_integer(),
-          stopped_by_budget: boolean()
+          stopped_by_budget: boolean(),
+          stopped_by_store: boolean()
         }
   def restore_missing(opts \\ []) do
-    summary = %{scanned: 0, restored: 0, failed: 0, stopped_by_budget: false}
+    summary = %{
+      scanned: 0,
+      restored: 0,
+      failed: 0,
+      stopped_by_budget: false,
+      stopped_by_store: false
+    }
 
     summary =
       case Config.config() do
@@ -269,7 +296,8 @@ defmodule Portal.ArtifactStore.Remote do
 
     Logger.info(
       "artifact remote restore: scanned=#{summary.scanned} restored=#{summary.restored} " <>
-        "failed=#{summary.failed} stopped_by_budget=#{summary.stopped_by_budget}"
+        "failed=#{summary.failed} stopped_by_budget=#{summary.stopped_by_budget} " <>
+        "stopped_by_store=#{summary.stopped_by_store}"
     )
 
     summary
@@ -287,6 +315,7 @@ defmodule Portal.ArtifactStore.Remote do
 
     case Enum.reduce_while(shas, summary, &restore_step(&1, &2, st)) do
       %{stopped_by_budget: true} = done -> done
+      %{stopped_by_store: true} = done -> done
       next when length(shas) < @restore_batch -> next
       next -> restore_from(List.last(shas), next, st)
     end
@@ -302,10 +331,20 @@ defmodule Portal.ArtifactStore.Remote do
 
       true ->
         started = now()
-        result = restore(sha)
+        result = restore(sha, sleep: st.sleep)
         pace(started, 1, st.max_rps, st.sleep)
-        key = if result == :ok, do: :restored, else: :failed
-        {:cont, %{summary | :scanned => summary.scanned + 1, key => summary[key] + 1}}
+        summary = %{summary | scanned: summary.scanned + 1}
+
+        case result do
+          :ok ->
+            {:cont, %{summary | restored: summary.restored + 1}}
+
+          {:error, :slow_down} ->
+            {:halt, %{summary | failed: summary.failed + 1, stopped_by_store: true}}
+
+          {:error, _reason} ->
+            {:cont, %{summary | failed: summary.failed + 1}}
+        end
     end
   end
 
@@ -354,11 +393,14 @@ defmodule Portal.ArtifactStore.Remote do
   a run that dies (a crash, an Oban kill) takes the connection and the lock
   with it. The connection never reconnects: a session that dropped has lost
   the lock, so a disconnect kills the connection's pool and, through the
-  link, the run. `fun`'s own queries go through the pool as usual.
+  link, the run. A connection that fails before the lock is taken is
+  `:busy`, not a crash. `fun`'s own queries go through the pool as usual.
+
+  `opts[:connection]` overrides the lock connection's options (tests).
   """
-  @spec with_writer_lock((-> result)) :: {:ok, result} | :busy when result: term()
-  def with_writer_lock(fun) do
-    case lock() do
+  @spec with_writer_lock((-> result), keyword()) :: {:ok, result} | :busy when result: term()
+  def with_writer_lock(fun, opts \\ []) do
+    case lock(Keyword.get(opts, :connection, [])) do
       {:ok, conn} ->
         Process.put(@lock_held, true)
 
@@ -396,7 +438,7 @@ defmodule Portal.ArtifactStore.Remote do
 
   # `pg_locks` through the pool first, so a busy tick opens no connection;
   # `pg_try_advisory_lock` still decides.
-  defp lock, do: if(held?(), do: :busy, else: take_lock())
+  defp lock(overrides), do: if(held?(), do: :busy, else: take_lock(overrides))
 
   defp held? do
     %{rows: [[held]]} =
@@ -415,23 +457,70 @@ defmodule Portal.ArtifactStore.Remote do
     held
   end
 
-  defp take_lock do
-    {:ok, conn} = Postgrex.start_link(lock_connection_opts())
+  # Exits are trapped until the lock is taken: a connection that dies before
+  # then is `:busy`; after it, the link kills the run.
+  defp take_lock(overrides) do
+    trapping = Process.flag(:trap_exit, true)
+    {:ok, conn} = Postgrex.start_link(Keyword.merge(lock_connection_opts(), overrides))
 
-    case Postgrex.query(conn, "SELECT pg_try_advisory_lock($1)", [@writer_lock], timeout: 15_000) do
+    result =
+      try do
+        Postgrex.query(conn, "SELECT pg_try_advisory_lock($1)", [@writer_lock], timeout: 15_000)
+      catch
+        :exit, reason -> {:error, {:exit, reason}}
+      end
+
+    case result do
       {:ok, %{rows: [[true]]}} ->
+        untrap(trapping)
         {:ok, conn}
 
       {:ok, _} ->
-        GenServer.stop(conn)
+        stop_quietly(conn)
+        untrap(trapping)
         :busy
 
       {:error, error} ->
-        Logger.warning("artifact remote: writer lock unreachable: #{Exception.message(error)}")
-        GenServer.stop(conn)
+        Logger.warning("artifact remote: writer lock unreachable: #{describe_error(error)}")
+        stop_quietly(conn)
+        untrap(trapping)
         :busy
     end
   end
+
+  # Stops the connection and takes its trapped exit, whatever it died of.
+  defp stop_quietly(conn) do
+    try do
+      GenServer.stop(conn)
+    catch
+      :exit, _ -> :ok
+    end
+
+    receive do
+      {:EXIT, ^conn, _reason} -> :ok
+    after
+      5_000 -> :ok
+    end
+  end
+
+  # Restores the flag, then acts on the exits trapped meanwhile as the
+  # untrapped process would have: a non-normal one ends it.
+  defp untrap(trapping) do
+    Process.flag(:trap_exit, trapping)
+    unless trapping, do: rethrow_exits()
+  end
+
+  defp rethrow_exits do
+    receive do
+      {:EXIT, _pid, :normal} -> rethrow_exits()
+      {:EXIT, _pid, reason} -> exit(reason)
+    after
+      0 -> :ok
+    end
+  end
+
+  defp describe_error(error) when is_exception(error), do: Exception.message(error)
+  defp describe_error({:exit, _reason}), do: "the connection exited"
 
   # An unlock that is not true means the session dropped mid-run.
   defp unlock(conn) do

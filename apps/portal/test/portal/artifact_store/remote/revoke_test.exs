@@ -132,9 +132,17 @@ defmodule Portal.ArtifactStore.Remote.RevokeTest do
     sha = member!(s, result_id, "revoked bytes")
     refute Catalog.published_sha256?(sha)
     refute ArtifactStore.local?(sha)
+    test = self()
+
+    FakeS3.on_delete(s, fn _key ->
+      send(test, {:deleting, verified_at(sha), ArtifactStore.local?(sha)})
+    end)
 
     assert %{candidates: 1, kept_published: 0, restored: 1, deleted: 1, failed: 0} =
              revoke!(builder.id)
+
+    # The DELETE came after the local copy and the committed clear.
+    assert_received {:deleting, nil, true}
 
     assert File.read!(ArtifactStore.blob_path(sha)) == "revoked bytes"
     assert verified_at(sha) == nil
@@ -204,6 +212,30 @@ defmodule Portal.ArtifactStore.Remote.RevokeTest do
     refute ArtifactStore.local?(sha)
   end
 
+  test "a failed DELETE in one pass is deleted by the next",
+       %{s: s, builder: builder, result_id: result_id} do
+    sha = member!(s, result_id, "delete refused once")
+    FakeS3.set_fault(s, {:delete, :status, 500})
+
+    assert %{candidates: 1, deleted: 0, failed: 1} = revoke!(builder.id)
+    assert verified_at(sha) == nil
+    assert object?(s, sha)
+
+    FakeS3.set_fault(s, nil)
+    assert %{candidates: 1, restored: 0, deleted: 1, failed: 0} = revoke!(builder.id)
+    refute object?(s, sha)
+  end
+
+  test "an unverified member object is deleted without a restore",
+       %{s: s, builder: builder, result_id: result_id} do
+    sha = member!(s, result_id, "never verified")
+    Repo.query!("UPDATE catalog_artifacts SET remote_verified_at = NULL WHERE sha256 = $1", [sha])
+
+    assert %{candidates: 1, restored: 0, deleted: 1, failed: 0} = revoke!(builder.id)
+    refute object?(s, sha)
+    refute ArtifactStore.local?(sha)
+  end
+
   test "a sha of another builder is not a candidate", %{s: s, builder: builder} do
     other = builder!("box-other")
     other_run = run!(other.id)
@@ -222,7 +254,9 @@ defmodule Portal.ArtifactStore.Remote.RevokeTest do
     test "is off while the store is off", %{builder: builder} do
       ArtifactRemoteEnv.put(:off)
       job = %Oban.Job{args: %{"builder_id" => builder.id, "pass" => 1}}
-      assert {:ok, :off} = ArtifactRemoteRevoke.perform(job)
+      {result, log} = with_log(fn -> ArtifactRemoteRevoke.perform(job) end)
+      assert {:ok, :off} = result
+      assert log =~ "builder=#{builder.id} skipped"
     end
 
     test "runs a pass under the lock", %{s: s, builder: builder, result_id: result_id} do
@@ -233,6 +267,17 @@ defmodule Portal.ArtifactStore.Remote.RevokeTest do
 
       assert {:ok, %{deleted: 1}} = result
       refute object?(s, sha)
+    end
+
+    test "errors when a pass has failures, so Oban tries again",
+         %{s: s, builder: builder, result_id: result_id} do
+      member!(s, result_id, "worker refused")
+      FakeS3.set_fault(s, {:delete, :status, 500})
+      job = %Oban.Job{args: %{"builder_id" => builder.id, "pass" => 1}}
+
+      {result, _log} = with_log(fn -> ArtifactRemoteRevoke.perform(job) end)
+
+      assert {:error, {:incomplete, %{failed: 1}}} = result
     end
   end
 end
