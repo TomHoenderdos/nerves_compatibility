@@ -221,6 +221,143 @@ defmodule Portal.Precompiled.ManifestsTest do
     end
   end
 
+  describe "compress_stored/1" do
+    alias Portal.Precompiled.ManifestRefs
+
+    @old 1_700_000_000
+
+    defp plain_manifest(extra \\ "") do
+      json = ~s({"format":3,"n":#{uniq()},"pad":") <> String.duplicate("p", 4096) <> ~s("})
+      name_blob(json <> extra)
+    end
+
+    # A blob written plain, named by a manifest ref, last relied on long ago.
+    defp name_blob(bytes, sha \\ nil) do
+      sha = sha || sha_of(bytes)
+      write_blob(sha, bytes)
+      File.touch!(ArtifactStore.blob_path(sha), @old)
+      :ok = ManifestRefs.record(1, %{"p#{uniq()}" => sha})
+      {sha, bytes}
+    end
+
+    defp stat(sha), do: File.stat!(ArtifactStore.blob_path(sha), time: :posix)
+
+    defp staging(sha), do: Path.wildcard("#{ArtifactStore.path()}/.#{sha}-*", match_dot: true)
+
+    defp compress_stored(opts \\ []),
+      do: Manifests.compress_stored(Keyword.merge([dry_run: false, pause_ms: 0], opts))
+
+    test "compresses plain manifests in place, keeps their mtime, and they read back intact" do
+      blobs = for _ <- 1..3, do: plain_manifest()
+      before = blobs |> Enum.map(fn {_, b} -> byte_size(b) end) |> Enum.sum()
+
+      summary = compress_stored(batch_size: 2)
+
+      assert %{scanned: 3, compressed: 3, skipped: 0, stopped_by_budget: false} = summary
+      assert summary.bytes_before == before
+
+      assert summary.bytes_after ==
+               blobs |> Enum.map(fn {sha, _} -> stat(sha).size end) |> Enum.sum()
+
+      assert summary.bytes_after < before
+
+      for {sha, bytes} <- blobs do
+        assert <<@zstd_magic, _::binary>> = File.read!(ArtifactStore.blob_path(sha))
+        assert stat(sha).mtime == @old
+        assert {:ok, ^bytes} = Manifests.read_intact(sha)
+        assert staging(sha) == []
+      end
+    end
+
+    test "skips blobs already zstd, blobs whose bytes do not hash to their name, and non-manifest blobs" do
+      json = ~s({"format":3,"done":#{uniq()}})
+      {zstd_sha, frame} = name_blob(Manifests.compress(json), sha_of(json))
+      {wrong_sha, wrong} = name_blob("not those bytes #{uniq()}", sha_of("#{uniq()}"))
+      missing = sha_of("missing #{uniq()}")
+      :ok = ManifestRefs.record(1, %{"missing" => missing})
+
+      # A published file blob: a membership, no manifest ref.
+      [%{"sha256" => file_sha}] =
+        ingest_toolchain_build("tc_compress_#{uniq()}", "0.3.0").file_manifest["ebin"]
+
+      file_bytes = File.read!(ArtifactStore.blob_path(file_sha))
+      file_inode = stat(file_sha).inode
+
+      assert %{scanned: 3, compressed: 0, skipped: 3, bytes_before: 0, bytes_after: 0} =
+               compress_stored()
+
+      assert File.read!(ArtifactStore.blob_path(zstd_sha)) == frame
+      assert File.read!(ArtifactStore.blob_path(wrong_sha)) == wrong
+      refute File.exists?(ArtifactStore.blob_path(missing))
+      assert File.read!(ArtifactStore.blob_path(file_sha)) == file_bytes
+      assert stat(file_sha).inode == file_inode
+    end
+
+    test "a blob the GC removed before the rename is not resurrected" do
+      {sha, _} = plain_manifest()
+
+      summary =
+        compress_stored(before_rename: fn ^sha -> File.rm!(ArtifactStore.blob_path(sha)) end)
+
+      assert %{scanned: 1, compressed: 0, skipped: 1} = summary
+      refute File.exists?(ArtifactStore.blob_path(sha))
+      assert staging(sha) == []
+    end
+
+    test "a refresh during the run keeps the newer mtime" do
+      {sha, _} = plain_manifest()
+
+      assert %{compressed: 1} =
+               compress_stored(
+                 before_rename: fn ^sha ->
+                   File.touch!(ArtifactStore.blob_path(sha), @old + 60)
+                 end
+               )
+
+      assert stat(sha).mtime == @old + 60
+    end
+
+    test "a failure before the rename leaves the plain blob and no staging file" do
+      {sha, bytes} = plain_manifest()
+
+      assert_raise RuntimeError, fn ->
+        compress_stored(before_rename: fn _ -> raise "boom" end)
+      end
+
+      assert File.read!(ArtifactStore.blob_path(sha)) == bytes
+      assert staging(sha) == []
+    end
+
+    test "a dry run counts and changes nothing" do
+      {sha, bytes} = plain_manifest()
+      inode = stat(sha).inode
+
+      assert %{scanned: 1, compressed: 1, skipped: 0, stopped_by_budget: false} =
+               summary = Manifests.compress_stored(pause_ms: 0)
+
+      assert summary.bytes_before == byte_size(bytes)
+      assert summary.bytes_after == byte_size(Manifests.compress(bytes))
+      assert File.read!(ArtifactStore.blob_path(sha)) == bytes
+      assert %{inode: ^inode, mtime: @old} = stat(sha)
+      assert staging(sha) == []
+    end
+
+    test "a spent budget stops before the next batch" do
+      blobs = for _ <- 1..2, do: plain_manifest()
+
+      assert %{scanned: 0, compressed: 0, stopped_by_budget: true} = compress_stored(budget_ms: 0)
+
+      assert %{scanned: 1, compressed: 1, stopped_by_budget: true} =
+               compress_stored(
+                 batch_size: 1,
+                 budget_ms: 200,
+                 before_rename: fn _ -> Process.sleep(300) end
+               )
+
+      assert Enum.count(blobs, fn {sha, bytes} -> stat(sha).size < byte_size(bytes) end) == 1
+    end
+  end
+
   test "packages_with_precompiled_files lists only packages with stored files" do
     result = ingest_with_artifact()
     assert result["package"]["name"] in Catalog.packages_with_precompiled_files()

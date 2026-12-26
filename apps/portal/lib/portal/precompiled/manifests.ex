@@ -9,8 +9,11 @@ defmodule Portal.Precompiled.Manifests do
   Stored as one zstd frame (`compress/1`) under the SHA-256 of the
   uncompressed bytes; blobs stored plain before that still read.
   """
+  require Logger
+  import Ecto.Query, only: [from: 2]
   alias Portal.{ArtifactStore, Catalog}
   alias Portal.ArtifactStore.Zstd
+  alias Portal.Precompiled.ManifestRef
 
   @formats [2, 3]
 
@@ -144,6 +147,138 @@ defmodule Portal.Precompiled.Manifests do
       false -> size
       {:ok, n} -> n
       :error -> nil
+    end
+  end
+
+  @doc """
+  One-off, run by an operator over rpc: compresses in place the manifest blobs
+  still stored plain, one at a time, and keeps each mtime. Only shas with a
+  `Portal.Precompiled.ManifestRef` whose bytes hash to their name are touched.
+  Options: `:dry_run` (default true) only counts, `:budget_ms` (30 min; run
+  again when `stopped_by_budget`), `:batch_size`, `:pause_ms`.
+  `:before_rename` is a test hook called with each sha.
+  """
+  @spec compress_stored(keyword()) :: %{
+          scanned: non_neg_integer(),
+          compressed: non_neg_integer(),
+          skipped: non_neg_integer(),
+          bytes_before: non_neg_integer(),
+          bytes_after: non_neg_integer(),
+          stopped_by_budget: boolean()
+        }
+  def compress_stored(opts \\ []) do
+    state = %{
+      dry_run?: Keyword.get(opts, :dry_run, true),
+      deadline:
+        System.monotonic_time(:millisecond) +
+          Keyword.get(opts, :budget_ms, :timer.minutes(30)),
+      batch_size: Keyword.get(opts, :batch_size, 500),
+      pause_ms: Keyword.get(opts, :pause_ms, 50),
+      before_rename: Keyword.get(opts, :before_rename, fn _sha -> :ok end)
+    }
+
+    summary =
+      compress_page("", state, %{
+        scanned: 0,
+        compressed: 0,
+        skipped: 0,
+        bytes_before: 0,
+        bytes_after: 0,
+        stopped_by_budget: false
+      })
+
+    Logger.info("manifest compression dry_run=#{state.dry_run?} #{inspect(summary)}")
+    summary
+  end
+
+  defp compress_page(after_sha, state, summary) do
+    query =
+      from(r in ManifestRef,
+        where: r.sha256 > ^after_sha,
+        distinct: true,
+        order_by: r.sha256,
+        limit: ^state.batch_size,
+        select: r.sha256
+      )
+
+    case Portal.Repo.all(query) do
+      [] ->
+        summary
+
+      shas ->
+        if System.monotonic_time(:millisecond) >= state.deadline do
+          %{summary | stopped_by_budget: true}
+        else
+          summary = Enum.reduce(shas, summary, &count_compressed(&1, state, &2))
+          Process.sleep(state.pause_ms)
+          compress_page(List.last(shas), state, summary)
+        end
+    end
+  end
+
+  defp count_compressed(sha, state, summary) do
+    summary = %{summary | scanned: summary.scanned + 1}
+
+    case compress_blob(sha, state) do
+      {:ok, before, now} ->
+        %{
+          summary
+          | compressed: summary.compressed + 1,
+            bytes_before: summary.bytes_before + before,
+            bytes_after: summary.bytes_after + now
+        }
+
+      :skipped ->
+        %{summary | skipped: summary.skipped + 1}
+    end
+  end
+
+  # Over the cap a frame would no longer read, so such a blob stays plain.
+  defp compress_blob(sha, state) do
+    with {:ok, bytes} <- read_stored(sha),
+         false <- Zstd.zstd?(bytes),
+         true <- byte_size(bytes) <= Zstd.cap() and sha256(bytes) == sha do
+      frame = compress(bytes)
+
+      case state.dry_run? || replace(sha, bytes, frame, state) do
+        ok when ok in [true, :ok] -> {:ok, byte_size(bytes), byte_size(frame)}
+        :skipped -> :skipped
+      end
+    else
+      _ -> :skipped
+    end
+  end
+
+  # The staging name is one the GC cleans up after a crashed run.
+  # sobelow_skip ["Traversal.FileModule"]
+  # Paths are the store joined with a validated sha and a random suffix.
+  defp replace(sha, bytes, frame, state) do
+    suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
+    staged = Path.join(ArtifactStore.path(), ".#{sha}-#{suffix}")
+    dest = ArtifactStore.blob_path(sha)
+
+    try do
+      with :ok <- File.write(staged, frame),
+           {:ok, written} <- File.read(staged),
+           {:ok, ^bytes} <- Zstd.decode(written),
+           :ok <- File.chmod(staged, 0o644),
+           :ok <- state.before_rename.(sha),
+           # Read just before the rename: a blob the GC took stays gone, and a
+           # refresh made meanwhile is kept.
+           {:ok, %File.Stat{type: :regular, mtime: mtime}} <- File.lstat(dest, time: :posix),
+           :ok <- File.touch(staged, mtime),
+           :ok <- File.rename(staged, dest) do
+        :ok
+      else
+        {:error, :enoent} ->
+          :skipped
+
+        other ->
+          Logger.warning("manifest compression skipped #{sha}: #{inspect(other, limit: 5)}")
+          :skipped
+      end
+    after
+      File.rm(staged)
     end
   end
 
