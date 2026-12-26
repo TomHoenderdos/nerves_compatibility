@@ -47,11 +47,12 @@ Status codes:
 The manifest bytes whose SHA256 a signed batch named in `manifests`.
 Content-addressed: the URL never changes meaning, so the response is
 `cache-control: public, max-age=31536000, immutable` with the quoted SHA256
-as `etag` (`304` on `If-None-Match`). Any sha a batch has named in
-`manifests` as a document of the current `format` (see "Manifest") stays
-servable, so a client holding an older (still fresh) batch can fetch what it
-names; a sha that batches named only as a document of another format answers
-`404`. A batch that lists `content` origins (see
+as `etag` (`304` on `If-None-Match`). A sha stays servable while a batch named
+it in `manifests`, as a document of the current `format` (see "Manifest"), in
+the last 8 days, and while the newest batch names it, so a client holding an
+older (still fresh) batch can fetch what it names. An older manifest may be
+removed and then answers `404`, as does a sha that batches named only as a
+document of another format. A batch that lists `content` origins (see
 `batch.json`) is the signal that this path exists, at the source and at each
 content origin; the reference client tries each content origin, then the
 source's by-sha path, then the per-name path, and keeps only bytes that hash
@@ -490,8 +491,9 @@ nothing is archived. No client needs an older batch: the reference client
 refuses a batch issued more than 24 hours ago (see "Trust" below), so an
 old batch is audit material only, such as the `batch_sequence` a client
 records for an installed dependency. Deleting a batch removes only that
-batch: the manifests it named in the current format stay servable by their
-SHA-256 (`manifests/by-sha/`), and the files they list are served as before.
+batch. The files its manifests list are served as before. A manifest is kept by
+SHA-256 (`manifests/by-sha/`) while a batch named it in the last 8 days, which
+covers every batch still listed here, or the newest batch names it.
 
 Same `etag`, `304` and `cache-control` as `batch.json`; a `404` carries
 `cache-control: no-store`.

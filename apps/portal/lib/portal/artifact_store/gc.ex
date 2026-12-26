@@ -11,8 +11,10 @@ defmodule Portal.ArtifactStore.Gc do
 
     * its name is a sha256 and it is a regular file, not a symlink;
     * its mtime is older than `min_age_days` (mtime means "last relied on");
-    * no membership, `precompiled_manifest_refs` row or `precompiled_system_tables`
-      row names it.
+    * no membership or `precompiled_system_tables` row names it;
+    * it is no manifest to keep: no `precompiled_manifest_refs` row with a
+      `last_named_at` in the last `manifest_keep_days` days (plus the six hours that
+      column may lag), and the newest batch of neither stream names it.
 
   Each one is renamed to `.gc-<sha>-<rand>` and `lstat`ed there: an mtime newer than
   the cutoff means a reuse refreshed it just before the rename, so it is renamed back;
@@ -28,10 +30,15 @@ defmodule Portal.ArtifactStore.Gc do
 
   require Logger
 
+  import Ecto.Query, only: [from: 2]
   alias Portal.ArtifactStore
+  alias Portal.Precompiled.Stream, as: Streams
   alias Portal.Repo
 
   @default_min_age_days 2
+  @default_manifest_keep_days 8
+  # `last_named_at` is bumped only when this old, so it can trail the newest batch by as much.
+  @named_lag_s 6 * 3_600
   @default_budget_ms :timer.hours(2)
   @default_batch_size 1_000
   @default_pause_ms 100
@@ -46,7 +53,9 @@ defmodule Portal.ArtifactStore.Gc do
   @referenced """
   SELECT s FROM unnest($1::text[]) AS t(s)
   WHERE EXISTS (SELECT 1 FROM catalog_artifact_memberships m WHERE m.sha256 = t.s)
-     OR EXISTS (SELECT 1 FROM precompiled_manifest_refs r WHERE r.sha256 = t.s)
+     OR EXISTS (SELECT 1 FROM precompiled_manifest_refs r
+                WHERE r.sha256 = t.s AND r.last_named_at >= $2::timestamp)
+     OR t.s = ANY($3::text[])
      OR EXISTS (SELECT 1 FROM precompiled_system_tables y WHERE y.sha256 = t.s)
   """
 
@@ -77,19 +86,25 @@ defmodule Portal.ArtifactStore.Gc do
   @doc """
   One pass over the store. Options: `:root` (the store), `:mode` (`:on` or
   `:dry_run`, which counts what would go and changes nothing),
-  `:min_age_days` (1 or more), `:budget_ms`, `:batch_size`, `:pause_ms`,
+  `:min_age_days` (1 or more), `:manifest_keep_days` (1 or more), `:budget_ms`, `:batch_size`, `:pause_ms`,
   `:now` (posix seconds). `:before_rename` is a test hook called with each
   sha just before its rename.
   """
   @spec run(keyword()) :: summary()
   def run(opts \\ []) do
-    case Keyword.get(opts, :min_age_days, @default_min_age_days) do
-      days when is_integer(days) and days >= 1 -> collect(days, opts)
-      _ -> raise ArgumentError, "min_age_days must be an integer of 1 or more"
+    days = days!(opts, :min_age_days, @default_min_age_days)
+    keep_days = days!(opts, :manifest_keep_days, @default_manifest_keep_days)
+    collect(days, keep_days, opts)
+  end
+
+  defp days!(opts, key, default) do
+    case Keyword.get(opts, key, default) do
+      days when is_integer(days) and days >= 1 -> days
+      _ -> raise ArgumentError, "#{key} must be an integer of 1 or more"
     end
   end
 
-  defp collect(days, opts) do
+  defp collect(days, keep_days, opts) do
     now = Keyword.get_lazy(opts, :now, fn -> System.os_time(:second) end)
 
     state = %{
@@ -97,6 +112,9 @@ defmodule Portal.ArtifactStore.Gc do
       mode: Keyword.get(opts, :mode, :on),
       min_age_minutes: days * 24 * 60,
       cutoff: now - days * 86_400,
+      named_since:
+        DateTime.to_naive(DateTime.from_unix!(now - keep_days * 86_400 - @named_lag_s)),
+      newest_named: newest_named(),
       now: now,
       deadline: System.monotonic_time(:millisecond) + Keyword.get(opts, :budget_ms, budget_ms()),
       pause_ms: Keyword.get(opts, :pause_ms, @default_pause_ms),
@@ -128,6 +146,18 @@ defmodule Portal.ArtifactStore.Gc do
     Logger.info("artifact gc: " <> summary_line(summary))
     summary
   end
+
+  # Kept whatever the ref's age: a signer outage must not retire the current manifests.
+  defp newest_named do
+    for stream <- [:official, :beta],
+        payload <- [newest_payload(Streams.resource(stream))],
+        payload != nil,
+        sha <- Map.values(JSON.decode!(payload)["manifests"]),
+        do: sha
+  end
+
+  defp newest_payload(resource),
+    do: Repo.one(from(b in resource, order_by: [desc: b.sequence], limit: 1, select: b.payload))
 
   # The list is the one `listing/1` wrote into the store.
   # sobelow_skip ["Traversal.FileModule"]
@@ -166,7 +196,7 @@ defmodule Portal.ArtifactStore.Gc do
     leftovers = for {:leftover, sha, name} <- entries, do: {sha, name}
     staging = for {:staging, name} <- entries, do: name
 
-    referenced = referenced(blobs ++ Enum.map(leftovers, &elem(&1, 0)))
+    referenced = referenced(blobs ++ Enum.map(leftovers, &elem(&1, 0)), state)
     eligible = Enum.reject(blobs, &MapSet.member?(referenced, &1))
 
     summary = %{
@@ -290,12 +320,12 @@ defmodule Portal.ArtifactStore.Gc do
   defp restored_leftover(acc, :restored), do: %{acc | restored: acc.restored + 1}
   defp restored_leftover(acc, :skipped), do: acc
 
-  defp referenced([]), do: MapSet.new()
+  defp referenced([], _state), do: MapSet.new()
 
-  # The statement is a module constant; the shas are a bound parameter.
+  # The statement is a module constant; its values are bound parameters.
   # sobelow_skip ["SQL.Query"]
-  defp referenced(shas) do
-    %{rows: rows} = Repo.query!(@referenced, [shas])
+  defp referenced(shas, state) do
+    %{rows: rows} = Repo.query!(@referenced, [shas, state.named_since, state.newest_named])
     MapSet.new(rows, fn [sha] -> sha end)
   end
 

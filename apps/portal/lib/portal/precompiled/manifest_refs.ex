@@ -4,7 +4,8 @@ defmodule Portal.Precompiled.ManifestRefs do
   `Portal.Precompiled.ManifestRef`. A batch records every sha it names in one
   statement (`unnest`), so the batch's query count does not grow with the
   catalog. On conflict a row keeps the sequence of the first batch that named
-  it and only moves `last_named_at`, when that is over six hours old.
+  it and only moves `last_named_at`, when that is over six hours old. A named
+  blob is kept while a batch named it in the last 8 days.
 
   Shas named only by batches signed before this table existed are not here;
   a client asking for one by sha gets a 404 and falls back to the per-name

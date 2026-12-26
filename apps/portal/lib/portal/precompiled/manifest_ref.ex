@@ -8,8 +8,10 @@ defmodule Portal.Precompiled.ManifestRef do
   shape the portal does not write now (the format is config). Both streams
   write here; a row names no stream. Written by
   `Portal.Precompiled.ManifestRefs.record/2` in the transaction that inserts
-  the batch (of either stream) naming it. Never deleted; the only column a
-  later batch updates is `last_named_at`, at most once per six hours.
+  the batch (of either stream) naming it. Rows are never deleted; the only column
+  a later batch updates is `last_named_at`, at most once per six hours. The blob
+  is kept while a batch named it in the last 8 days, or the newest batch of a
+  stream names it; after that `Portal.ArtifactStore.Gc` may remove it.
   """
   use Ash.Resource, domain: Portal.Precompiled, data_layer: AshPostgres.DataLayer
 

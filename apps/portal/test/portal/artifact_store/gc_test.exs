@@ -5,7 +5,7 @@ defmodule Portal.ArtifactStore.GcTest do
 
   alias Portal.ArtifactStore.Gc
   alias Portal.Catalog.{Artifact, ArtifactMembership, Ingestion, ToolchainBuild}
-  alias Portal.Precompiled.{ManifestRefs, SystemAbi}
+  alias Portal.Precompiled.{Batch, BetaBatch, ManifestRefs, SystemAbi}
   alias Portal.Repo
 
   @moduletag :tmp_dir
@@ -126,6 +126,78 @@ defmodule Portal.ArtifactStore.GcTest do
 
     for sha <- [member, manifest, table], do: assert(File.exists?(Path.join(root, sha)))
     refute File.exists?(Path.join(root, loose))
+  end
+
+  @day 86_400
+
+  # A manifest blob whose ref a batch last named `age` seconds ago.
+  defp named_manifest(root, bytes, age) do
+    sha = blob(root, bytes, old())
+    :ok = ManifestRefs.record(1, %{"pkg" => sha})
+    at = (now() - age) |> DateTime.from_unix!() |> DateTime.to_naive()
+
+    Repo.query!("UPDATE precompiled_manifest_refs SET last_named_at = $2 WHERE sha256 = $1", [
+      sha,
+      at
+    ])
+
+    sha
+  end
+
+  defp batch_row(resource, sequence, sha) do
+    resource
+    |> Ash.Changeset.for_create(:create, %{
+      sequence: sequence,
+      issued_at: DateTime.utc_now(),
+      expires_at: DateTime.utc_now(),
+      payload: JSON.encode!(%{"manifests" => %{"pkg" => sha}}),
+      signatures: [],
+      manifest_count: 1
+    })
+    |> Ash.create!(domain: Portal.Precompiled)
+  end
+
+  test "a manifest no batch named in the keep window goes", %{root: root} do
+    sha = named_manifest(root, "stale manifest", 9 * @day)
+
+    assert %{removed: 1} = run(root)
+    refute File.exists?(Path.join(root, sha))
+  end
+
+  test "a manifest a batch named inside the keep window stays", %{root: root} do
+    sha = named_manifest(root, "recent manifest", 7 * @day)
+
+    assert %{removed: 0} = run(root)
+    assert File.exists?(Path.join(root, sha))
+  end
+
+  # last_named_at is bumped at most every six hours, so the window is that much longer.
+  test "the keep window allows for the lag of last_named_at", %{root: root} do
+    inside = named_manifest(root, "8 days 3 hours", 8 * @day + 3 * 3_600)
+    outside = named_manifest(root, "8 days 7 hours", 8 * @day + 7 * 3_600)
+
+    assert %{removed: 1} = run(root)
+    assert File.exists?(Path.join(root, inside))
+    refute File.exists?(Path.join(root, outside))
+  end
+
+  test "a manifest the newest batch of a stream names stays, however old its ref",
+       %{root: root} do
+    official = named_manifest(root, "official", 30 * @day)
+    beta = named_manifest(root, "beta", 30 * @day)
+    superseded = named_manifest(root, "superseded", 30 * @day)
+
+    batch_row(Batch, 1, superseded)
+    batch_row(Batch, 2, official)
+    batch_row(BetaBatch, 1, beta)
+
+    assert %{removed: 1} = run(root)
+    for sha <- [official, beta], do: assert(File.exists?(Path.join(root, sha)))
+    refute File.exists?(Path.join(root, superseded))
+  end
+
+  test "refuses a manifest keep window under one day", %{root: root} do
+    assert_raise ArgumentError, fn -> Gc.run(root: root, manifest_keep_days: 0) end
   end
 
   test "symlinks and names that are not a sha are left alone", %{root: root, tmp_dir: dir} do

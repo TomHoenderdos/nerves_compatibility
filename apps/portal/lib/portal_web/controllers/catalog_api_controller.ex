@@ -208,7 +208,8 @@ defmodule PortalWeb.CatalogApiController do
     summary: "Precompiled manifest by SHA-256",
     description:
       "The manifest bytes a signed batch named with this SHA-256 in `manifests`. " <>
-        "Content-addressed and immutable, so caches and content origins may keep it forever.",
+        "Content-addressed and immutable, so caches and content origins may keep it forever. " <>
+        "The origin keeps it while a batch named it in the last 8 days, or the newest batch names it.",
     parameters: [sha: @by_sha_param],
     responses: [
       ok: {"The manifest", "application/json", Manifest, headers: @etag_header},
