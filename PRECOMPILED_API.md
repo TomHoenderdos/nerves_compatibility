@@ -139,6 +139,10 @@ Returns artifact content by SHA256.
 Example: `/api/precompiled/files/96b613f9050e8e3fba6639d9695a65386c699ccac6608d2e972f9e25a4fc81a7`
 
 Response: binary file content with `content-type: application/octet-stream`.
+The route may instead answer `302` (`cache-control: no-store`) to
+`<origin>/files/<sha256>` on a content origin the signed batch lists, when the
+file is held only by the object store behind it: follow `location` and check
+the bytes against the SHA256 as for any other download.
 
 Every file is served as a download, whatever its bytes: a package's priv files
 are published too, and one can be HTML or SVG. The response carries
@@ -155,6 +159,7 @@ was missing after it arrives.
 Status codes:
 
 - `200` — file found
+- `302` — the file is on a content origin: follow `location`
 - `304` — `If-None-Match` names the current bytes
 - `404` — no published file with that SHA256
 

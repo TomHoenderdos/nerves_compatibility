@@ -21,6 +21,7 @@ defmodule Portal.ArtifactStore.Remote do
   alias Portal.ArtifactStore
   alias Portal.ArtifactStore.Remote.Config
   alias Portal.BuildCache.L2.Client
+  alias Portal.Precompiled.Content
   alias Portal.Repo
 
   require Logger
@@ -28,6 +29,22 @@ defmodule Portal.ArtifactStore.Remote do
   @writer_lock 7_431_002_917
   @stream_over 8 * 1024 * 1024
   @head_attempts 3
+
+  @doc """
+  Where the files route sends a client for a blob it does not send itself:
+  `files/<sha256>` on the first content origin, when this node serves from the
+  object store and the ledger has a verified copy. nil otherwise.
+  """
+  @spec redirect_url(String.t()) :: String.t() | nil
+  def redirect_url(sha256) do
+    with true <- Config.serving?() and ArtifactStore.verified?(sha256),
+         {:ok, [origin | _]} <-
+           Content.parse(Application.get_env(:portal, :precompiled_content_origins)) do
+      origin <> "/" <> key(sha256)
+    else
+      _ -> nil
+    end
+  end
 
   @doc "The object key of a blob."
   @spec key(String.t()) :: String.t()

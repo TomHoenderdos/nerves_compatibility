@@ -3,6 +3,7 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
   alias Portal.Catalog.Ingestion
   alias Portal.ArtifactStore
+  alias Portal.Test.ArtifactRemoteEnv
 
   import Portal.PrecompiledFixtures
   import PortalWeb.ApiSpecAssertions
@@ -461,6 +462,72 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     assert conn |> get("/api/precompiled/files/#{sha}") |> response(404)
     assert conn |> get("/api/precompiled/manifests/jason.json") |> json_response(404)
+  end
+
+  # The store tier: a file this host no longer has is fetched from a content origin.
+  describe "GET /api/precompiled/files/:sha256 with an object store" do
+    defp bucket_only_file do
+      sha = ingest_fixture_with_artifact()
+      File.rm!(ArtifactStore.blob_path(sha))
+      ArtifactRemoteEnv.mark_verified(sha)
+      sha
+    end
+
+    test "a published bucket-only file redirects to the first content origin while serving",
+         %{conn: conn} do
+      ArtifactRemoteEnv.put(:serve, "https://cdn.example,https://mirror.example")
+      sha = bucket_only_file()
+
+      conn = get(conn, "/api/precompiled/files/#{sha}")
+
+      assert response(conn, 302) == ""
+      assert get_resp_header(conn, "location") == ["https://cdn.example/files/#{sha}"]
+      assert get_resp_header(conn, "cache-control") == ["no-store"]
+      assert_documented_response(conn, "getFile")
+    end
+
+    test "a local file is sent, not redirected, while serving", %{conn: conn} do
+      ArtifactRemoteEnv.put(:serve)
+      sha = ingest_fixture_with_artifact()
+      ArtifactRemoteEnv.mark_verified(sha)
+
+      conn = get(conn, "/api/precompiled/files/#{sha}")
+
+      assert response(conn, 200) == File.read!(ArtifactStore.blob_path(sha))
+      assert get_resp_header(conn, "location") == []
+    end
+
+    test "at upload level a bucket-only file is 404", %{conn: conn} do
+      ArtifactRemoteEnv.put(:upload)
+      sha = bucket_only_file()
+
+      assert conn |> get("/api/precompiled/files/#{sha}") |> response(404)
+    end
+
+    test "while serving with no content origin a bucket-only file is 404", %{conn: conn} do
+      ArtifactRemoteEnv.put(:serve, nil)
+      sha = bucket_only_file()
+
+      assert conn |> get("/api/precompiled/files/#{sha}") |> response(404)
+    end
+
+    test "an unpublished verified file is 404", %{conn: conn} do
+      ArtifactRemoteEnv.put(:serve)
+      sha = bucket_only_file()
+      Portal.Repo.query!("DELETE FROM catalog_artifact_memberships")
+
+      assert conn |> get("/api/precompiled/files/#{sha}") |> response(404)
+    end
+
+    test "a content origin with a path keeps it", %{conn: conn} do
+      ArtifactRemoteEnv.put(:serve, "https://cdn.example/api/precompiled")
+      sha = bucket_only_file()
+
+      conn = get(conn, "/api/precompiled/files/#{sha}")
+
+      assert get_resp_header(conn, "location") ==
+               ["https://cdn.example/api/precompiled/files/#{sha}"]
+    end
   end
 
   # A partial entry is worse than none, so one missing file drops the whole

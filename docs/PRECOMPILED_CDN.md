@@ -151,3 +151,32 @@ Unset `NCC_PRECOMPILED_CONTENT_ORIGINS` and restart. The next batch has no
 `content`, and each client stops using the CDN at its next run, when it
 fetches that batch. Keep the zone serving for 24 hours afterwards: a client
 that cannot reach the portal may keep using a cached batch for up to a day.
+
+## 7. Files from an object store
+
+The portal may hold a file only in an S3-compatible object store. It then has
+no bytes to give the CDN, so the CDN needs an origin override for `/files/*`
+only, pointing at the store's `files/` prefix. Everything else keeps the
+portal as its origin.
+
+At the edge, for `/files/*`:
+
+- Set these response headers, which the portal sets when it serves a file
+  itself: `content-type: application/octet-stream`,
+  `x-content-type-options: nosniff`, `content-disposition: attachment`,
+  `content-security-policy: default-src 'none'; sandbox` and
+  `cache-control: public, max-age=31536000, immutable`.
+- Set the edge TTL to one year.
+- Never cache a 404 or a 5xx.
+- Do not use a permanent-cache feature.
+
+**The override must be live before `NCC_ARTIFACT_S3=serve`.** The portal then
+answers a file it no longer holds with a `302` to the first content origin. A
+CDN that still pulls `/files/*` from the portal gets that redirect back and
+loops: CDN, portal, `302`, CDN. Try the override on a test path first, then
+apply it to `/files/*`.
+
+If the CDN offers a fallback origin for the object store, it may point at the
+portal. A file not yet in the store is then served by the portal from its local
+copy. This cannot loop, because the portal redirects only files the store has
+verified.

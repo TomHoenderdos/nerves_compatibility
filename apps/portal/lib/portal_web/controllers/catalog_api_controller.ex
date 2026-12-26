@@ -484,7 +484,8 @@ defmodule PortalWeb.CatalogApiController do
       "The bytes of a file a published manifest lists. Content-addressed: check them " <>
         "against the digest you asked for. Immutable: served with a one-year `cache-control` " <>
         "and its SHA-256 as the `etag`. Always a download (`content-disposition: attachment`) " <>
-        "under a `sandbox` content security policy, whatever the bytes are.",
+        "under a `sandbox` content security policy, whatever the bytes are. A file held " <>
+        "by the object store answers `302` to a content origin instead.",
     parameters: [
       sha256: [
         in: :path,
@@ -498,37 +499,72 @@ defmodule PortalWeb.CatalogApiController do
         {"The file's bytes", "application/octet-stream", %Schema{type: :string, format: :binary},
          headers: @etag_header},
       not_modified: @not_modified,
+      found: %OpenApiSpex.Response{
+        description:
+          "The file is held by the object store: follow `location`, a content origin " <>
+            "the signed batch lists.",
+        headers: %{
+          "location" => %OpenApiSpex.Header{
+            description: "`<origin>/files/<sha256>`.",
+            schema: %Schema{type: :string}
+          }
+        }
+      },
       not_found: %OpenApiSpex.Response{
         description: "No published file with that digest. The body is the text `Not Found`."
       }
     ]
 
   # The path comes from the blob store and a validated digest, never params.
-  # `present?/1` rejects symlinks; `published_sha256?/1` withholds blobs of
+  # `local?/1` rejects symlinks; `published_sha256?/1` withholds blobs of
   # non-publishing or revoked builders. A priv file may be HTML or SVG, so it
   # is a sandboxed attachment with sniffing off.
+  # The redirect cannot loop only once the CDN serves `/files/*` from the store.
   # sobelow_skip ["Traversal.SendFile"]
   def precompiled_file(conn, %{"sha256" => sha256}) do
     with true <- Portal.ArtifactStore.valid_sha256?(sha256),
-         true <- Catalog.published_sha256?(sha256),
-         true <- Portal.ArtifactStore.present?(sha256) do
-      etag = PrecompiledHTTP.quote_sha(sha256)
-      conn = PrecompiledHTTP.put_validators(conn, etag, :immutable)
-
-      if PrecompiledHTTP.not_modified?(conn, etag) do
-        send_resp(conn, 304, "")
-      else
-        conn
-        |> put_resp_content_type("application/octet-stream")
-        |> put_resp_header("x-content-type-options", "nosniff")
-        |> put_resp_header("content-disposition", ~s(attachment; filename="#{sha256}"))
-        |> put_resp_header("content-security-policy", "default-src 'none'; sandbox")
-        |> send_file(200, Portal.ArtifactStore.blob_path(sha256))
-      end
+         true <- Catalog.published_sha256?(sha256) do
+      if Portal.ArtifactStore.local?(sha256),
+        do: send_blob(conn, sha256),
+        else: redirect_blob(conn, sha256)
     else
-      _ -> conn |> PrecompiledHTTP.no_store() |> send_resp(404, "Not Found")
+      _ -> file_not_found(conn)
     end
   end
+
+  # sobelow_skip ["Traversal.SendFile"]
+  defp send_blob(conn, sha256) do
+    etag = PrecompiledHTTP.quote_sha(sha256)
+    conn = PrecompiledHTTP.put_validators(conn, etag, :immutable)
+
+    if PrecompiledHTTP.not_modified?(conn, etag) do
+      send_resp(conn, 304, "")
+    else
+      conn
+      |> put_resp_content_type("application/octet-stream")
+      |> put_resp_header("x-content-type-options", "nosniff")
+      |> put_resp_header("content-disposition", ~s(attachment; filename="#{sha256}"))
+      |> put_resp_header("content-security-policy", "default-src 'none'; sandbox")
+      |> send_file(200, Portal.ArtifactStore.blob_path(sha256))
+    end
+  end
+
+  # Not cached: the file may be local again, or the origins may change.
+  defp redirect_blob(conn, sha256) do
+    case Portal.ArtifactStore.Remote.redirect_url(sha256) do
+      nil ->
+        file_not_found(conn)
+
+      url ->
+        conn
+        |> PrecompiledHTTP.no_store()
+        |> put_resp_header("location", url)
+        |> send_resp(302, "")
+    end
+  end
+
+  defp file_not_found(conn),
+    do: conn |> PrecompiledHTTP.no_store() |> send_resp(404, "Not Found")
 
   # An SVG for READMEs, outside `/api`.
   operation :badge, false
