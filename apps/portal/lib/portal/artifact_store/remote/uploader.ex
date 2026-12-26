@@ -4,18 +4,21 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   the published member blobs this host stores (`Portal.ArtifactStore.Remote.upload/3`).
 
   Candidates are rows with `remote_verified_at` NULL and at least one
-  membership, in sha order after a cursor, 200 at a time. A candidate whose
-  blob is not on this host counts as `missing_local`; one no published build
-  names (`Portal.Catalog.published_sha256?/1`) as `unpublished`; both stay
+  membership, in sha order after a cursor, 200 at a time. One query per batch
+  asks which of them a published build names
+  (`Portal.Catalog.published_sha256s/1`). A candidate whose blob is not on this
+  host counts as `missing_local`; one not published as `unpublished`; both stay
   pending for a later sweep. At the end of the table the sweep wraps once to
   the start, up to where it began, and the cursor it reached is kept in
   `:persistent_term` for the next run on this node.
 
-  Uploads run `concurrency` at a time, each chunk paced to two requests per
-  upload at `max_rps`. A slow-down is waited out and the same sha retried; the
-  third in a row stops the run (`stopped_by_store`), as do 20 failures in a
-  row. The run stops between chunks once its budget is spent
-  (`stopped_by_budget`). It logs one `artifact upload: ` line.
+  A batch's uploads run `concurrency` at a time, a new one starting as soon as
+  one completes, and completions are paced to two requests each at `max_rps`.
+  A slow-down is waited out and the same sha retried; the third in a row stops
+  the run (`stopped_by_store`), as do 20 failures in a row, in completion
+  order. No upload starts once the budget is spent (`stopped_by_budget`);
+  uploads already running finish. The cursor never passes a candidate the run
+  left unfinished. It logs one `artifact upload: ` line.
 
   Options: `:budget_ms` (15 min, at most 150 min), `:batch_size`
   (200), `:concurrency` (4), `:max_rps` (the configured one), `:limit` (most
@@ -37,6 +40,13 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   @max_budget_ms :timer.minutes(150)
   @max_slow_downs 3
   @max_failures 20
+  # Slots of the run's `flags`: why no further upload starts, the failures in a
+  # row, the uploads started.
+  @halt 1
+  @streak 2
+  @attempts 3
+  @halts %{0 => nil, 1 => :budget, 2 => :store, 3 => :limit}
+  @halt_codes %{budget: 1, store: 2, limit: 3}
 
   @candidates_sql """
   SELECT a.sha256 FROM catalog_artifacts a
@@ -118,17 +128,18 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
       start: start,
       pos: start,
       bound: nil,
-      attempts: 0,
-      streak: 0,
-      halt: nil
+      due: now(),
+      flags: :atomics.new(3, [])
     }
   end
 
   defp max_rps(%Config{max_rps: max_rps}), do: max_rps
   defp max_rps(nil), do: 100
 
-  defp finish(st),
-    do: %{st.summary | stopped_by_budget: st.halt == :budget, stopped_by_store: st.halt == :store}
+  defp finish(st) do
+    halt = halt(st)
+    %{st.summary | stopped_by_budget: halt == :budget, stopped_by_store: halt == :store}
+  end
 
   defp walk(st) do
     %{rows: rows} = Repo.query!(@candidates_sql, [st.pos, st.batch_size])
@@ -138,92 +149,90 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
     st = process(shas, st)
 
     cond do
-      st.halt -> st
+      halt(st) -> st
       at_end? and st.bound == nil and st.start != "" -> walk(%{st | pos: "", bound: st.start})
       at_end? -> st
       true -> walk(%{st | pos: List.last(shas)})
     end
   end
 
-  # Walks the batch in order, collecting `{sha, kind}` entries into a chunk
-  # (newest first) that runs once it holds as many uploads as one chunk may.
+  defp process([], st), do: st
+
   defp process(shas, st) do
-    {st, chunk} = Enum.reduce_while(shas, {st, []}, &step/2)
-    if chunk == [], do: st, else: run_chunk(chunk, st)
+    published = Catalog.published_sha256s(shas)
+    # The tasks take only what they need, not the whole state.
+    task = Map.take(st, ~w(cfg dry_run sleep upload_opts limit deadline flags)a)
+
+    {st, results} =
+      shas
+      |> Stream.take_while(fn _sha -> halt(st) == nil end)
+      |> Task.async_stream(
+        &{&1, attempt(&1, MapSet.member?(published, &1), task)},
+        max_concurrency: st.concurrency,
+        ordered: false,
+        # Each request has its own timeout, and a slow-down wait is capped.
+        timeout: :infinity
+      )
+      |> Enum.reduce({st, %{}}, fn {:ok, {sha, result}}, {st, results} ->
+        {record(result, st), Map.put(results, sha, result)}
+      end)
+
+    settle(shas, results, st)
   end
 
-  # Budget and limit are checked only before a chunk starts.
-  defp step(sha, {st, []}) do
-    case halt_reason(st) do
-      nil -> add(sha, st, [])
-      reason -> {:halt, {%{st | halt: reason}, []}}
-    end
-  end
-
-  defp step(sha, {st, chunk}), do: add(sha, st, chunk)
-
-  defp add(sha, st, chunk) do
-    st = bump(st, :scanned)
-    chunk = [{sha, classify(sha)} | chunk]
-
-    if uploads(chunk) >= chunk_cap(st),
-      do: chunk |> run_chunk(st) |> next(),
-      else: {:cont, {st, chunk}}
-  end
-
-  defp next(%{halt: nil} = st), do: {:cont, {st, []}}
-  defp next(st), do: {:halt, {st, []}}
-
-  defp halt_reason(st) do
+  # One candidate, in its own task.
+  defp attempt(sha, published?, task) do
     cond do
-      now() >= st.deadline -> :budget
-      st.limit && st.attempts >= st.limit -> :limit
-      true -> nil
-    end
-  end
-
-  defp chunk_cap(%{limit: nil} = st), do: st.concurrency
-  defp chunk_cap(st), do: max(min(st.concurrency, st.limit - st.attempts), 1)
-
-  defp uploads(chunk), do: Enum.count(chunk, &match?({_, :upload}, &1))
-
-  defp classify(sha) do
-    cond do
+      stopped?(task) -> :not_run
       not ArtifactStore.local?(sha) -> :missing_local
-      not Catalog.published_sha256?(sha) -> :unpublished
-      true -> :upload
+      not published? -> :unpublished
+      not claim?(task) -> :not_run
+      task.dry_run -> :dry_run
+      true -> tally(upload(sha, task, 0), task)
     end
   end
 
-  defp run_chunk(chunk, st) do
-    entries = Enum.reverse(chunk)
-    shas = for {sha, :upload} <- entries, do: sha
-    started = now()
-    results = Map.new(upload_all(shas, st))
-    st = %{st | attempts: st.attempts + length(shas)}
-
-    st = Enum.reduce(entries, {st, false}, &settle(&1, &2, results)) |> elem(0)
-
-    if shas != [] and not st.dry_run,
-      do: Remote.pace(started, 2 * length(shas), st.max_rps, st.sleep)
-
-    st
+  defp stopped?(task) do
+    cond do
+      halt(task) -> true
+      now() >= task.deadline -> stop(task, :budget)
+      task.limit && :atomics.get(task.flags, @attempts) >= task.limit -> stop(task, :limit)
+      true -> false
+    end
   end
 
-  defp upload_all(shas, %{dry_run: true}), do: Enum.map(shas, &{&1, :dry_run})
-
-  defp upload_all(shas, st) do
-    shas
-    |> Task.async_stream(&{&1, upload(&1, st, 0)},
-      max_concurrency: st.concurrency,
-      ordered: true,
-      timeout: :infinity
-    )
-    |> Enum.map(fn {:ok, result} -> result end)
+  # Counts an upload about to start, refusing the one past `limit`.
+  defp claim?(task) do
+    n = :atomics.add_get(task.flags, @attempts, 1)
+    if task.limit && n > task.limit, do: not stop(task, :limit), else: true
   end
 
-  defp upload(sha, st, slow_downs) do
-    case Remote.upload(st.cfg, sha, st.upload_opts) do
+  # In the task, so no upload starts after the one that stops the run.
+  defp tally({:ok, _} = result, task) do
+    :atomics.put(task.flags, @streak, 0)
+    result
+  end
+
+  defp tally({:error, _} = result, task) do
+    if :atomics.add_get(task.flags, @streak, 1) >= @max_failures, do: stop(task, :store)
+    result
+  end
+
+  defp tally({:stop, _} = result, task) do
+    stop(task, :store)
+    result
+  end
+
+  # The first reason stands. Always true, for `stopped?/1`.
+  defp stop(task, reason) do
+    _ = :atomics.compare_exchange(task.flags, @halt, 0, Map.fetch!(@halt_codes, reason))
+    true
+  end
+
+  defp halt(%{flags: flags}), do: Map.fetch!(@halts, :atomics.get(flags, @halt))
+
+  defp upload(sha, task, slow_downs) do
+    case Remote.upload(task.cfg, sha, task.upload_opts) do
       :ok ->
         {:ok, slow_downs}
 
@@ -231,35 +240,48 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
         {:stop, slow_downs + 1}
 
       {:error, {:slow_down, ms}} ->
-        st.sleep.(ms)
-        upload(sha, st, slow_downs + 1)
+        task.sleep.(ms)
+        upload(sha, task, slow_downs + 1)
 
       {:error, _reason} ->
         {:error, slow_downs}
     end
   end
 
-  # Folds one chunk entry into the run; `frozen` once a sha stopped unfinished,
-  # so the cursor never passes it.
-  defp settle({sha, kind}, {st, frozen}, results) do
-    {st, final?} =
-      case {kind, results[sha]} do
-        {:upload, :dry_run} -> {st, true}
-        {:upload, {:ok, n}} -> {st |> bump(:uploaded) |> slowed(n) |> Map.put(:streak, 0), true}
-        {:upload, {:error, n}} -> {st |> bump(:failed) |> slowed(n) |> failure(), true}
-        {:upload, {:stop, n}} -> {%{slowed(st, n) | halt: :store}, false}
-        {skipped, _} -> {bump(st, skipped), true}
-      end
+  # Counts one upload's outcome as it completes, then paces.
+  defp record({:ok, n}, st), do: st |> bump(:uploaded) |> slowed(n) |> pace()
+  defp record({:error, n}, st), do: st |> bump(:failed) |> slowed(n) |> pace()
+  defp record({:stop, n}, st), do: slowed(st, n)
+  defp record(_not_uploaded, st), do: st
 
-    frozen = frozen or not final?
-    st = if frozen, do: st, else: put_in(st.summary.cursor, sha)
-    {st, frozen}
+  # Holds the next upload back to two requests per completed one. Time the run
+  # fell behind is not made up in a burst.
+  defp pace(st) do
+    now = now()
+    if st.due > now, do: st.sleep.(st.due - now)
+    %{st | due: max(st.due, now) + div(2_000 + st.max_rps - 1, st.max_rps)}
   end
 
-  defp failure(st) do
-    st = %{st | streak: st.streak + 1}
-    if st.streak >= @max_failures, do: %{st | halt: :store}, else: st
+  # Counts the skipped candidates and moves the cursor, in sha order. From the
+  # first unfinished sha on, the cursor stays and skipped ones are not counted.
+  defp settle(shas, results, st) do
+    shas
+    |> Enum.reduce({st, false}, fn sha, {st, frozen} ->
+      result = Map.get(results, sha, :not_run)
+      frozen = frozen or result == :not_run or match?({:stop, _}, result)
+      st = count(result, frozen, st)
+      st = if frozen, do: st, else: put_in(st.summary.cursor, sha)
+      {st, frozen}
+    end)
+    |> elem(0)
   end
+
+  defp count(:not_run, _frozen, st), do: st
+
+  defp count(skipped, frozen, st) when skipped in [:missing_local, :unpublished],
+    do: if(frozen, do: st, else: st |> bump(:scanned) |> bump(skipped))
+
+  defp count(_upload, _frozen, st), do: bump(st, :scanned)
 
   defp slowed(st, n), do: update_in(st.summary.slowed_down, &(&1 + n))
   defp bump(st, key), do: update_in(st.summary[key], &(&1 + 1))

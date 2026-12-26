@@ -33,7 +33,8 @@ defmodule Portal.ArtifactStore.Remote do
   @writer_lock 7_431_002_917
   @lock_held {__MODULE__, :writer_lock_held}
   @stream_over 8 * 1024 * 1024
-  @head_attempts 3
+  @head_attempts 5
+  @head_retry_ms 250
   @slow_down_attempts 3
   @fetch_max_bytes 1024 * 1024 * 1024
   # The object client reports an empty body as an error.
@@ -64,8 +65,8 @@ defmodule Portal.ArtifactStore.Remote do
   @doc """
   Uploads the stored blob of `sha256` and, once a HEAD confirms its size and
   sha, records it in the ledger. A 503 comes back as `{:error, {:slow_down,
-  ms}}`, not retried here. A HEAD that finds nothing is asked again, 1 s apart,
-  three times in all. Test hooks: `opts[:before_head]` runs between the PUT
+  ms}}`, not retried here. A HEAD that finds nothing is asked again, 250 ms
+  apart, five times in all. Test hooks: `opts[:before_head]` runs between the PUT
   and the HEAD; `opts[:sleep]` replaces `Process.sleep/1`.
   """
   @spec upload(Config.t(), String.t(), keyword()) ::
@@ -113,7 +114,7 @@ defmodule Portal.ArtifactStore.Remote do
         {:error, :verify_failed}
 
       {:error, :not_found} when attempts > 1 ->
-        sleep.(1_000)
+        sleep.(@head_retry_ms)
         verify(cfg, sha256, size, sleep, attempts - 1)
 
       {:error, :not_found} ->

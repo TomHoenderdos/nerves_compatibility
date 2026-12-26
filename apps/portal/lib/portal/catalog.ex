@@ -3148,6 +3148,14 @@ defmodule Portal.Catalog do
   """
   @published_sha256_sql String.replace(@published_sha256_sql_template, "$W", "$2")
 
+  # The same predicate, asked of each sha of a list: `$1` the shas, `$2` the withheld list.
+  @published_sha256s_sql """
+  SELECT wanted.sha FROM unnest($1::text[]) AS wanted(sha)
+  WHERE EXISTS (
+  #{@published_sha256_sql_template |> String.replace("$1", "wanted.sha") |> String.replace("$W", "$2")}
+  )
+  """
+
   @doc """
   Whether some published build's file manifest names `sha256`: the blob
   endpoint serves only those. The same gate as `packages_with_precompiled_files/0`
@@ -3174,6 +3182,19 @@ defmodule Portal.Catalog do
   def published_sha256?(sha256) when is_binary(sha256) do
     %{rows: rows} = Portal.Repo.query!(@published_sha256_sql, [sha256, Withheld.packages()])
     rows != []
+  end
+
+  @doc """
+  The shas of `shas` for which `published_sha256?/1` is true, in one query.
+  """
+  @spec published_sha256s([String.t()]) :: MapSet.t(String.t())
+  # The SQL is a module constant; the digests and the withheld list are bound parameters.
+  # sobelow_skip ["SQL.Query"]
+  def published_sha256s([]), do: MapSet.new()
+
+  def published_sha256s(shas) when is_list(shas) do
+    %{rows: rows} = Portal.Repo.query!(@published_sha256s_sql, [shas, Withheld.packages()])
+    MapSet.new(rows, fn [sha] -> sha end)
   end
 
   @doc """

@@ -88,6 +88,18 @@ defmodule Portal.ArtifactStore.RemoteTest do
     assert verified_at(sha) == nil
   end
 
+  test "a HEAD that finds nothing is asked five times, 250 ms apart", %{s: s, cfg: cfg} do
+    sha = blob!("late")
+    FakeS3.set_fault(s, {:head, :status, 404})
+    test = self()
+    sleep = fn ms -> send(test, {:slept, ms}) end
+
+    assert {:error, :verify_failed} = Remote.upload(cfg, sha, sleep: sleep)
+    assert Enum.count(FakeS3.requests(s), &(inspect(&1) =~ "HEAD")) == 5
+    for _ <- 1..4, do: assert_received({:slept, 250})
+    refute_received {:slept, _}
+  end
+
   test "a 503 surfaces as slow_down and marks nothing", %{s: s, cfg: cfg} do
     sha = blob!("slow")
     FakeS3.set_fault(s, {:put, :slow_down, 2})

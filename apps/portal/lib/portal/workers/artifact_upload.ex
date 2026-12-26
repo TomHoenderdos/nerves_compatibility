@@ -10,8 +10,9 @@ defmodule Portal.Workers.ArtifactUpload do
   colours run the queue, so the lock is what keeps one run at a time.
 
   Optional args for a backfill run queued by hand, each an integer:
-  `"budget_ms"` (at most `Uploader.max_budget_ms/0`), `"max_rps"` (1..400) and
-  `"limit"` (most uploads). Any other value is ignored.
+  `"budget_ms"` (at most `Uploader.max_budget_ms/0`), `"max_rps"` (1..400),
+  `"limit"` (most uploads) and `"concurrency"` (1..32 uploads at a time). Any
+  other value is ignored.
   """
 
   # Unique over incomplete states: a run still going holds off the next tick.
@@ -23,7 +24,12 @@ defmodule Portal.Workers.ArtifactUpload do
   alias Portal.ArtifactStore.Remote
   alias Portal.ArtifactStore.Remote.{Config, Uploader}
 
-  @args [{"budget_ms", :budget_ms}, {"max_rps", :max_rps}, {"limit", :limit}]
+  @args [
+    {"budget_ms", :budget_ms},
+    {"max_rps", :max_rps},
+    {"limit", :limit},
+    {"concurrency", :concurrency}
+  ]
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
@@ -44,5 +50,6 @@ defmodule Portal.Workers.ArtifactUpload do
 
   # A zero budget or limit makes a run that uploads nothing; a zero rate cannot pace.
   defp valid?(:max_rps, value), do: is_integer(value) and value in 1..400
+  defp valid?(:concurrency, value), do: is_integer(value) and value in 1..32
   defp valid?(_key, value), do: is_integer(value) and value >= 0
 end

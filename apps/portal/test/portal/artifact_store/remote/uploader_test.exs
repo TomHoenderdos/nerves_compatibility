@@ -49,6 +49,14 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
 
   defp verified?(sha), do: ArtifactStore.verified?(sha)
 
+  defp stored?(s, count, tries) do
+    cond do
+      length(FakeS3.objects(s)) >= count -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && stored?(s, count, tries - 1)
+    end
+  end
+
   defp run!(ctx, opts \\ []) do
     {summary, _log} =
       with_log(fn ->
@@ -124,12 +132,12 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
     refute verified?(first) or verified?(second)
   end
 
-  test "a spent budget stops between chunks and keeps the cursor", ctx do
+  test "a spent budget stops between uploads and keeps the cursor", ctx do
     [first, second, third] = Enum.sort([published!(), published!(), published!()])
-    slow = [before_head: fn -> Process.sleep(60) end]
+    slow = [before_head: fn -> Process.sleep(600) end]
 
     assert %{uploaded: 1, stopped_by_budget: true, cursor: ^first} =
-             run!(ctx, concurrency: 1, budget_ms: 30, upload_opts: slow)
+             run!(ctx, concurrency: 1, budget_ms: 500, upload_opts: slow)
 
     assert :persistent_term.get(@cursor) == first
     assert verified?(first)
@@ -144,6 +152,38 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
 
     assert %{uploaded: 2} = run!(ctx, limit: 2, concurrency: 4)
     assert length(FakeS3.objects(ctx.s)) == 2
+  end
+
+  test "a slow upload holds back no sibling", ctx do
+    shas = for _ <- 1..4, do: published!()
+    calls = :atomics.new(1, [])
+    test = self()
+
+    # The first upload stays unfinished until all four objects are in the store.
+    hook = fn ->
+      if :atomics.add_get(calls, 1, 1) == 1,
+        do: send(test, {:siblings_done, stored?(ctx.s, 4, 250)})
+    end
+
+    assert %{uploaded: 4} = run!(ctx, concurrency: 2, upload_opts: [before_head: hook])
+    assert_received {:siblings_done, true}
+    assert Enum.all?(shas, &verified?/1)
+  end
+
+  test "completed uploads are paced to two requests each at max_rps", ctx do
+    for _ <- 1..4, do: published!()
+    started = System.monotonic_time(:millisecond)
+
+    # 100 ms an upload: the fourth completion is due 300 ms after the first.
+    assert %{uploaded: 4} = run!(ctx, sleep: &Process.sleep/1, max_rps: 20, concurrency: 4)
+    assert System.monotonic_time(:millisecond) - started >= 300
+  end
+
+  test "twenty failures in a row stop the run", ctx do
+    for _ <- 1..22, do: published!()
+    FakeS3.set_fault(ctx.s, {:put, :status, 500})
+
+    assert %{uploaded: 0, failed: 20, stopped_by_store: true} = run!(ctx, concurrency: 1)
   end
 
   test "dry_run counts candidates and uploads nothing", ctx do

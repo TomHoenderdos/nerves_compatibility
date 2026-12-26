@@ -92,6 +92,15 @@ defmodule Portal.Workers.ArtifactUploadTest do
     assert FakeS3.requests(s) == []
   end
 
+  test "concurrency from the args is passed on, 1..32" do
+    assert ArtifactUpload.opts(%{"concurrency" => 1}) == [concurrency: 1]
+    assert ArtifactUpload.opts(%{"concurrency" => 32}) == [concurrency: 32]
+
+    for bad <- [0, 33, "8", nil] do
+      assert ArtifactUpload.opts(%{"concurrency" => bad}) == []
+    end
+  end
+
   test "valid args become run options; others are ignored" do
     assert ArtifactUpload.opts(%{"budget_ms" => 0, "max_rps" => 7, "limit" => 3}) ==
              [budget_ms: 0, max_rps: 7, limit: 3]
