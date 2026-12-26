@@ -177,6 +177,14 @@ loops: CDN, portal, `302`, CDN. Try the override on a test path first, then
 apply it to `/files/*`.
 
 If the CDN offers a fallback origin for the object store, it may point at the
-portal. A file not yet in the store is then served by the portal from its local
-copy. This cannot loop, because the portal redirects only files the store has
-verified.
+portal. This is safe for a file not yet in the store: the portal has not
+verified it, so it serves its local copy or answers `404`.
+
+It is not safe for a verified file whose local copy was evicted and which the
+store cannot deliver (the object is lost, or a store error triggers the
+fallback). That request bounces between the CDN and the portal until the
+client's redirect limit stops it. The client gets an error, never wrong bytes,
+because it checks the SHA256. The verify report
+(`Portal.Workers.ArtifactRemoteVerify`) checks a sample of the verified files
+and clears the ledger mark of one whose object is missing or wrong. The
+operator then restores that file on the portal.
