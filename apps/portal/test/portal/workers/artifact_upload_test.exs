@@ -5,6 +5,8 @@ defmodule Portal.Workers.ArtifactUploadTest do
   import ExUnit.CaptureLog
   import Portal.PrecompiledFixtures
 
+  alias Portal.ArtifactStore
+  alias Portal.ArtifactStore.Remote
   alias Portal.ArtifactStore.Remote.Uploader
   alias Portal.Test.{ArtifactRemoteEnv, FakeS3}
   alias Portal.Workers.ArtifactUpload
@@ -50,11 +52,12 @@ defmodule Portal.Workers.ArtifactUploadTest do
     holder =
       spawn_link(fn ->
         {:ok, conn} = Postgrex.start_link(session_config())
-        Postgrex.query!(conn, "SELECT pg_advisory_lock($1)", [7_431_002_917])
+        Postgrex.query!(conn, "SELECT pg_advisory_lock($1)", [Remote.writer_lock()])
         send(test, :locked)
 
         receive do
-          :release -> Postgrex.query!(conn, "SELECT pg_advisory_unlock($1)", [7_431_002_917])
+          :release ->
+            Postgrex.query!(conn, "SELECT pg_advisory_unlock($1)", [Remote.writer_lock()])
         end
 
         send(test, :released)
@@ -67,17 +70,39 @@ defmodule Portal.Workers.ArtifactUploadTest do
     assert_receive :released, 5_000
   end
 
-  # A spent budget stops before the first chunk, so the args reach the run.
-  # No upload here: under the lock this process holds the sandbox connection,
-  # which the upload tasks would wait on.
-  test "runs the uploader with the args' budget" do
+  test "runs the uploader under the lock with the args' limit" do
     s = ArtifactRemoteEnv.put(:upload)
-    ingest_toolchain_build("au_#{System.unique_integer([:positive])}", "0.1.0")
+    shas = for _ <- 1..2, do: published!()
 
-    {result, _log} = with_log(fn -> perform(%{"budget_ms" => 0, "limit" => 5}) end)
+    {result, _log} =
+      with_log(fn -> perform(%{"limit" => 1, "max_rps" => 400, "budget_ms" => 60_000}) end)
+
+    assert {:ok, %{uploaded: 1, stopped_by_budget: false, stopped_by_store: false}} = result
+    assert [uploaded] = Enum.filter(shas, &ArtifactStore.verified?/1)
+    assert FakeS3.objects(s) == ["files/" <> uploaded]
+  end
+
+  test "a spent budget from the args uploads nothing" do
+    s = ArtifactRemoteEnv.put(:upload)
+    published!()
+
+    {result, _log} = with_log(fn -> perform(%{"budget_ms" => 0}) end)
 
     assert {:ok, %{uploaded: 0, stopped_by_budget: true}} = result
     assert FakeS3.requests(s) == []
+  end
+
+  test "valid args become run options; others are ignored" do
+    assert ArtifactUpload.opts(%{"budget_ms" => 0, "max_rps" => 7, "limit" => 3}) ==
+             [budget_ms: 0, max_rps: 7, limit: 3]
+
+    assert ArtifactUpload.opts(%{"budget_ms" => "60", "max_rps" => 0, "limit" => -1}) == []
+    assert ArtifactUpload.opts(%{"max_rps" => 401}) == []
+  end
+
+  defp published! do
+    build = ingest_toolchain_build("au_#{System.unique_integer([:positive])}", "0.1.0")
+    hd(build.file_manifest["ebin"])["sha256"]
   end
 
   # A second database session, outside the test's sandbox.

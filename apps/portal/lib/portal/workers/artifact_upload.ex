@@ -37,7 +37,8 @@ defmodule Portal.Workers.ArtifactUpload do
     end
   end
 
-  defp opts(args) do
+  @doc false
+  def opts(args) do
     for {name, key} <- @args, value = args[name], valid?(key, value), do: {key, value}
   end
 

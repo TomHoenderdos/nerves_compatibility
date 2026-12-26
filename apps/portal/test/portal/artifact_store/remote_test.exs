@@ -2,6 +2,8 @@ defmodule Portal.ArtifactStore.RemoteTest do
   # Changes application env and holds a Postgres advisory lock.
   use Portal.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Portal.ArtifactStore
   alias Portal.ArtifactStore.Remote
   alias Portal.ArtifactStore.Remote.Config
@@ -122,11 +124,12 @@ defmodule Portal.ArtifactStore.RemoteTest do
     holder =
       spawn_link(fn ->
         {:ok, conn} = Postgrex.start_link(session_config())
-        Postgrex.query!(conn, "SELECT pg_advisory_lock($1)", [7_431_002_917])
+        Postgrex.query!(conn, "SELECT pg_advisory_lock($1)", [Remote.writer_lock()])
         send(test, :locked)
 
         receive do
-          :release -> Postgrex.query!(conn, "SELECT pg_advisory_unlock($1)", [7_431_002_917])
+          :release ->
+            Postgrex.query!(conn, "SELECT pg_advisory_unlock($1)", [Remote.writer_lock()])
         end
 
         send(test, :released)
@@ -138,6 +141,48 @@ defmodule Portal.ArtifactStore.RemoteTest do
     send(holder, :release)
     assert_receive :released, 5_000
     assert {:ok, :ran} = Remote.with_writer_lock(fn -> :ran end)
+  end
+
+  # Not a pool checkout, whose deadline would drop the lock mid-run, and a
+  # holder that dies frees it.
+  test "with_writer_lock holds the lock on its own connection, which a crash frees" do
+    %{rows: [[repo_pid]]} = Repo.query!("SELECT pg_backend_pid()")
+
+    assert {:ok, holders} = Remote.with_writer_lock(fn -> lock_holders() end)
+    assert [holder] = holders
+    refute holder == repo_pid
+    assert lock_holders() == []
+
+    capture_log(fn ->
+      {pid, ref} =
+        spawn_monitor(fn -> Remote.with_writer_lock(fn -> raise "run crashed" end) end)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, {%RuntimeError{}, _}}, 5_000
+    end)
+
+    assert eventually(fn -> lock_holders() == [] end)
+    assert {:ok, :ran} = Remote.with_writer_lock(fn -> :ran end)
+  end
+
+  defp lock_holders do
+    key = Remote.writer_lock()
+
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND granted " <>
+          "AND classid = $1 AND objid = $2 AND objsubid = 1",
+        [Bitwise.bsr(key, 32), Bitwise.band(key, 0xFFFF_FFFF)]
+      )
+
+    List.flatten(rows)
+  end
+
+  defp eventually(fun, tries \\ 50) do
+    cond do
+      fun.() -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && eventually(fun, tries - 1)
+    end
   end
 
   test "pace sleeps the remainder of the request budget" do

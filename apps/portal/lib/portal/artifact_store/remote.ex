@@ -13,7 +13,8 @@ defmodule Portal.ArtifactStore.Remote do
   lists a sha whose only copy is going away.
 
   Every job that PUTs or DELETEs objects runs under `with_writer_lock/1`, one
-  Postgres session advisory lock shared by every node and colour, and keeps
+  Postgres session advisory lock (`writer_lock/0`) shared by every node and
+  colour, held on a connection of its own, and keeps
   its request rate at or under the configured `max_rps` with `pace/4`.
   """
 
@@ -21,6 +22,8 @@ defmodule Portal.ArtifactStore.Remote do
   alias Portal.ArtifactStore.Remote.Config
   alias Portal.BuildCache.L2.Client
   alias Portal.Repo
+
+  require Logger
 
   @writer_lock 7_431_002_917
   @stream_over 8 * 1024 * 1024
@@ -164,26 +167,93 @@ defmodule Portal.ArtifactStore.Remote do
   @spec delete(Config.t(), String.t()) :: :ok | {:error, term()}
   def delete(%Config{} = cfg, sha256), do: Client.delete(cfg, key(sha256), slow_down: true)
 
+  @doc "The writer lock's advisory lock key."
+  @spec writer_lock() :: pos_integer()
+  def writer_lock, do: @writer_lock
+
   @doc """
   Runs `fun` while holding the writer lock, `:busy` when another session
-  holds it. The lock lives on this process's checked-out connection, so a run
-  that dies frees it with its session.
+  holds it or the lock cannot be reached.
+
+  The lock lives on its own connection linked to the caller, outside the
+  pool: a pool checkout has a deadline that would drop the lock mid-run, and
+  a run that dies (a crash, an Oban kill) takes the connection and the lock
+  with it. `fun`'s own queries go through the pool as usual.
   """
   @spec with_writer_lock((-> result)) :: {:ok, result} | :busy when result: term()
   def with_writer_lock(fun) do
-    Repo.checkout(fn ->
-      case Repo.query!("SELECT pg_try_advisory_lock($1)", [@writer_lock]) do
-        %{rows: [[true]]} ->
-          try do
-            {:ok, fun.()}
-          after
-            Repo.query!("SELECT pg_advisory_unlock($1)", [@writer_lock])
-          end
+    case lock() do
+      {:ok, conn} ->
+        try do
+          {:ok, fun.()}
+        after
+          unlock(conn)
+        end
 
-        _ ->
-          :busy
-      end
-    end)
+      :busy ->
+        :busy
+    end
+  end
+
+  # `pg_locks` through the pool first, so a busy tick opens no connection;
+  # `pg_try_advisory_lock` still decides.
+  defp lock, do: if(held?(), do: :busy, else: take_lock())
+
+  defp held? do
+    %{rows: [[held]]} =
+      Repo.query!(
+        """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_locks
+          WHERE locktype = 'advisory' AND granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND classid = $1 AND objid = $2 AND objsubid = 1
+        )
+        """,
+        [Bitwise.bsr(@writer_lock, 32), Bitwise.band(@writer_lock, 0xFFFF_FFFF)]
+      )
+
+    held
+  end
+
+  defp take_lock do
+    {:ok, conn} = Postgrex.start_link(lock_connection_opts())
+
+    case Postgrex.query(conn, "SELECT pg_try_advisory_lock($1)", [@writer_lock], timeout: 15_000) do
+      {:ok, %{rows: [[true]]}} ->
+        {:ok, conn}
+
+      {:ok, _} ->
+        GenServer.stop(conn)
+        :busy
+
+      {:error, error} ->
+        Logger.warning("artifact remote: writer lock unreachable: #{Exception.message(error)}")
+        GenServer.stop(conn)
+        :busy
+    end
+  end
+
+  # An unlock that is not true means the session dropped mid-run.
+  defp unlock(conn) do
+    case Postgrex.query(conn, "SELECT pg_advisory_unlock($1)", [@writer_lock], timeout: 15_000) do
+      {:ok, %{rows: [[true]]}} -> :ok
+      _ -> Logger.warning("artifact remote: writer lock lost during the run")
+    end
+
+    GenServer.stop(conn)
+  end
+
+  @connection_keys ~w(hostname port username password database socket socket_dir ssl ssl_opts
+                      socket_options parameters connect_timeout handshake_timeout)a
+  # Short keepalives: a vanished client would keep the lock for ~2 h on Linux.
+  @keepalive [tcp_keepalives_idle: "60", tcp_keepalives_interval: "10", tcp_keepalives_count: "3"]
+
+  defp lock_connection_opts do
+    Repo.config()
+    |> Keyword.take(@connection_keys)
+    |> Keyword.update(:parameters, @keepalive, &Keyword.merge(&1, @keepalive))
+    |> Keyword.put(:pool_size, 1)
   end
 
   @doc """
