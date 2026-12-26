@@ -20,7 +20,8 @@ defmodule Portal.ArtifactStore.Gc do
   the cutoff means a reuse refreshed it just before the rename, so it is renamed back;
   otherwise it is unlinked. A reuse after the rename stores it again. The
   `catalog_artifacts` rows of removed blobs that still have no membership and no file
-  go too. `.gc-*` leftovers of a crashed run and old staging files are cleaned up.
+  go too, but not those of blobs with a verified object store copy: those rows are the
+  bucket GC's (`Portal.ArtifactStore.Remote.Gc`), which deletes the object first. `.gc-*` leftovers of a crashed run and old staging files are cleaned up.
 
   `find` writes the names to a file on the store's disk, read back line by line and
   checked in batches: the store can hold millions of files, more than a port's
@@ -61,6 +62,7 @@ defmodule Portal.ArtifactStore.Gc do
   @delete_rows """
   DELETE FROM catalog_artifacts a
   WHERE a.sha256 = ANY($1::text[])
+    AND a.remote_verified_at IS NULL
     AND NOT EXISTS (SELECT 1 FROM catalog_artifact_memberships m WHERE m.sha256 = a.sha256)
   """
 

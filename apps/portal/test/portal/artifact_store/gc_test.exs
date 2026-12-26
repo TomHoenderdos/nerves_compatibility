@@ -104,6 +104,20 @@ defmodule Portal.ArtifactStore.GcTest do
     assert File.ls!(root) == [".gc-list-4567ef01"]
   end
 
+  # Its row is the bucket GC's, which deletes the object before the row.
+  test "a verified row is not deleted by the local GC when its blob goes", %{root: root} do
+    sha = blob(root, "verified elsewhere", old())
+
+    Repo.query!(
+      "UPDATE catalog_artifacts SET remote_verified_at = now() WHERE sha256 = $1",
+      [sha]
+    )
+
+    assert %{removed: 1, rows_deleted: 0} = run(root)
+    refute File.exists?(Path.join(root, sha))
+    assert row?(sha)
+  end
+
   test "a blob used within the minimum age stays", %{root: root} do
     sha = blob(root, "young", young())
 

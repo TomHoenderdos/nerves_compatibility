@@ -327,6 +327,29 @@ defmodule Portal.BuildCache.L2.Client do
   defp walk_pages(_cfg, _prefix, _max, _token, acc, _fun, {limit, limit}), do: {:ok, acc, true}
 
   defp walk_pages(cfg, prefix, max, token, acc, fun, {page, limit}) do
+    case list_page(cfg, prefix, token, max_keys: max) do
+      {:ok, objects, next} ->
+        acc = fun.(objects, acc)
+
+        if next,
+          do: walk_pages(cfg, prefix, max, next, acc, fun, {page + 1, limit}),
+          else: {:ok, acc, false}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  One page of the objects under `prefix`, after the continuation `token` (nil
+  for the first), `opts[:max_keys]` (1000) at most, and the token of the next
+  page, nil at the end.
+  """
+  @spec list_page(conn(), String.t(), String.t() | nil, keyword()) ::
+          {:ok, [map()], String.t() | nil} | {:error, term()}
+  def list_page(cfg, prefix, token, opts \\ []) do
+    max = Keyword.get(opts, :max_keys, 1000)
+
     params =
       [{"list-type", "2"}, {"prefix", prefix}, {"max-keys", Integer.to_string(max)}] ++
         if(token, do: [{"continuation-token", token}], else: [])
@@ -339,11 +362,7 @@ defmodule Portal.BuildCache.L2.Client do
          end) do
       {:ok, %Req.Response{status: 200, body: body}} ->
         {objects, next} = parse_listing(body)
-        acc = fun.(objects, acc)
-
-        if next,
-          do: walk_pages(cfg, prefix, max, next, acc, fun, {page + 1, limit}),
-          else: {:ok, acc, false}
+        {:ok, objects, next}
 
       {:ok, %Req.Response{status: status}} ->
         {:error, {:status, status}}

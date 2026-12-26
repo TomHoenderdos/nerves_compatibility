@@ -16,6 +16,10 @@ defmodule Portal.ArtifactStore.Remote do
   Postgres session advisory lock (`writer_lock/0`) shared by every node and
   colour, held on a connection of its own, and keeps
   its request rate at or under the configured `max_rps` with `pace/4`.
+
+  `restore/1` brings a blob back from the object store into the local store,
+  and `restore_missing/1` does so for every verified blob this host lacks: the
+  way back from eviction. Neither PUTs nor DELETEs, so neither needs the lock.
   """
 
   alias Portal.ArtifactStore
@@ -27,8 +31,15 @@ defmodule Portal.ArtifactStore.Remote do
   require Logger
 
   @writer_lock 7_431_002_917
+  @lock_held {__MODULE__, :writer_lock_held}
   @stream_over 8 * 1024 * 1024
   @head_attempts 3
+  @slow_down_attempts 3
+  @fetch_max_bytes 1024 * 1024 * 1024
+  # The object client reports an empty body as an error.
+  @empty_sha "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  @restore_batch 1_000
+  @default_restore_budget_ms :timer.hours(1)
 
   @doc """
   Where the files route sends a client for a blob it does not send itself:
@@ -178,11 +189,157 @@ defmodule Portal.ArtifactStore.Remote do
   end
 
   @doc """
+  Fetches the object of `sha256` into a staging file and stores it with
+  `ArtifactStore.put/3`, which checks the sha again and gives the blob a fresh
+  mtime. Needs only a configured endpoint, not a level.
+  """
+  @spec restore(String.t()) :: :ok | {:error, term()}
+  def restore(sha256) do
+    if ArtifactStore.valid_sha256?(sha256),
+      do: restore_valid(sha256),
+      else: {:error, :invalid_sha256}
+  end
+
+  # The staging path is the store joined with a validated digest and a random suffix.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp restore_valid(sha256) do
+    staged = ArtifactStore.staging_path(sha256)
+    File.mkdir_p!(ArtifactStore.path())
+
+    try do
+      with :ok <- fetch_staged(sha256, staged),
+           {:ok, _stored} <- ArtifactStore.put(sha256, staged) do
+        :ok
+      end
+    after
+      remove(staged, :ok)
+    end
+  end
+
+  # `staged` is the staging path `restore_valid/1` made.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp fetch_staged(sha256, staged) do
+    max_bytes = row_size(sha256) || @fetch_max_bytes
+    timeout_ms = 120_000 + div(max_bytes, 1_048_576) * 1_000
+
+    case fetch(sha256, staged, max_bytes: max_bytes, timeout_ms: timeout_ms) do
+      {:ok, _bytes} -> :ok
+      {:error, :empty} when sha256 == @empty_sha -> File.write(staged, "")
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  defp row_size(sha256) do
+    case Repo.query!("SELECT byte_size FROM catalog_artifacts WHERE sha256 = $1", [sha256]) do
+      %{rows: [[size]]} when is_integer(size) -> size
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Restores every blob with a verified object store copy that is not
+  `ArtifactStore.local?/1`: the rollback from eviction, run by hand. Walks the
+  verified rows in sha order, one GET at a time paced to `max_rps`, and stops
+  starting new ones once its budget is spent. Options: `:budget_ms` (1 h),
+  `:max_rps` (the configured one), and for tests `:sleep`.
+  """
+  @spec restore_missing(keyword()) :: %{
+          scanned: non_neg_integer(),
+          restored: non_neg_integer(),
+          failed: non_neg_integer(),
+          stopped_by_budget: boolean()
+        }
+  def restore_missing(opts \\ []) do
+    summary = %{scanned: 0, restored: 0, failed: 0, stopped_by_budget: false}
+
+    summary =
+      case Config.config() do
+        {:ok, cfg} ->
+          st = %{
+            deadline: now() + Keyword.get(opts, :budget_ms, @default_restore_budget_ms),
+            max_rps: Keyword.get(opts, :max_rps, cfg.max_rps),
+            sleep: Keyword.get(opts, :sleep, &Process.sleep/1)
+          }
+
+          restore_from("", summary, st)
+
+        _ ->
+          summary
+      end
+
+    Logger.info(
+      "artifact remote restore: scanned=#{summary.scanned} restored=#{summary.restored} " <>
+        "failed=#{summary.failed} stopped_by_budget=#{summary.stopped_by_budget}"
+    )
+
+    summary
+  end
+
+  defp restore_from(cursor, summary, st) do
+    %{rows: rows} =
+      Repo.query!(
+        "SELECT sha256 FROM catalog_artifacts WHERE remote_verified_at IS NOT NULL " <>
+          "AND sha256 > $1 ORDER BY sha256 LIMIT $2",
+        [cursor, @restore_batch]
+      )
+
+    shas = List.flatten(rows)
+
+    case Enum.reduce_while(shas, summary, &restore_step(&1, &2, st)) do
+      %{stopped_by_budget: true} = done -> done
+      next when length(shas) < @restore_batch -> next
+      next -> restore_from(List.last(shas), next, st)
+    end
+  end
+
+  defp restore_step(sha, summary, st) do
+    cond do
+      now() >= st.deadline ->
+        {:halt, %{summary | stopped_by_budget: true}}
+
+      ArtifactStore.local?(sha) ->
+        {:cont, %{summary | scanned: summary.scanned + 1}}
+
+      true ->
+        started = now()
+        result = restore(sha)
+        pace(started, 1, st.max_rps, st.sleep)
+        key = if result == :ok, do: :restored, else: :failed
+        {:cont, %{summary | :scanned => summary.scanned + 1, key => summary[key] + 1}}
+    end
+  end
+
+  defp now, do: System.monotonic_time(:millisecond)
+
+  @doc """
   Deletes the object of `sha256`; absent counts as deleted. Callers clear the
   ledger (`clear_verified/1`) and commit that first.
   """
   @spec delete(Config.t(), String.t()) :: :ok | {:error, term()}
   def delete(%Config{} = cfg, sha256), do: Client.delete(cfg, key(sha256), slow_down: true)
+
+  @doc """
+  `delete/2`, a slow-down waited out (its Retry-After, through `sleep`) and the
+  DELETE sent again; the third slow-down in a row is `{:error, :slow_down}`,
+  on which the caller's run stops.
+  """
+  @spec delete_waiting(Config.t(), String.t(), (non_neg_integer() -> any())) ::
+          :ok | {:error, :slow_down | term()}
+  def delete_waiting(%Config{} = cfg, sha256, sleep), do: delete_waiting(cfg, sha256, sleep, 1)
+
+  defp delete_waiting(cfg, sha256, sleep, attempt) do
+    case delete(cfg, sha256) do
+      {:error, {:slow_down, _ms}} when attempt >= @slow_down_attempts ->
+        {:error, :slow_down}
+
+      {:error, {:slow_down, ms}} ->
+        sleep.(ms)
+        delete_waiting(cfg, sha256, sleep, attempt + 1)
+
+      other ->
+        other
+    end
+  end
 
   @doc "The writer lock's advisory lock key."
   @spec writer_lock() :: pos_integer()
@@ -195,20 +352,45 @@ defmodule Portal.ArtifactStore.Remote do
   The lock lives on its own connection linked to the caller, outside the
   pool: a pool checkout has a deadline that would drop the lock mid-run, and
   a run that dies (a crash, an Oban kill) takes the connection and the lock
-  with it. `fun`'s own queries go through the pool as usual.
+  with it. The connection never reconnects: a session that dropped has lost
+  the lock, so a disconnect kills the connection's pool and, through the
+  link, the run. `fun`'s own queries go through the pool as usual.
   """
   @spec with_writer_lock((-> result)) :: {:ok, result} | :busy when result: term()
   def with_writer_lock(fun) do
     case lock() do
       {:ok, conn} ->
+        Process.put(@lock_held, true)
+
         try do
           {:ok, fun.()}
         after
+          Process.delete(@lock_held)
           unlock(conn)
         end
 
       :busy ->
         :busy
+    end
+  end
+
+  @doc """
+  Raises unless the calling process runs inside `with_writer_lock/1` and
+  outside a database transaction: the guard of every run that DELETEs
+  objects, whose ledger clears must commit before each DELETE.
+  """
+  @spec writer_lock_held!() :: :ok
+  def writer_lock_held! do
+    cond do
+      not Process.get(@lock_held, false) ->
+        raise ArgumentError, "run this inside Remote.with_writer_lock/1"
+
+      # A ledger clear must commit before the DELETE it guards.
+      Repo.in_transaction?() ->
+        raise ArgumentError, "run this outside a database transaction"
+
+      true ->
+        :ok
     end
   end
 
@@ -271,6 +453,11 @@ defmodule Portal.ArtifactStore.Remote do
     |> Keyword.take(@connection_keys)
     |> Keyword.update(:parameters, @keepalive, &Keyword.merge(&1, @keepalive))
     |> Keyword.put(:pool_size, 1)
+    # A reconnected session would no longer hold the lock: a disconnect stops
+    # the connection, its pool supervisor does not restart it, and the pool's
+    # watcher then kills the pool process, which the link carries to the run.
+    |> Keyword.put(:backoff_type, :stop)
+    |> Keyword.put(:max_restarts, 0)
   end
 
   @doc """

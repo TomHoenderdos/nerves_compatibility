@@ -103,6 +103,18 @@ defmodule Portal.ObanConfigTest do
              Portal.ArtifactStore.Remote.Uploader.max_budget_ms() + :timer.minutes(5)
   end
 
+  # The bucket GC deletes objects, so it shares the uploader's one-slot queue
+  # and its writer lock.
+  test "the artifact bucket gc runs nightly on the uploader's queue" do
+    {_mod, cron} = plugin(Oban.Plugins.Cron)
+
+    assert {"31 6 * * *", Portal.Workers.ArtifactBucketGc} =
+             Enum.find(cron[:crontab], &match?({_e, Portal.Workers.ArtifactBucketGc}, &1))
+
+    assert Portal.Workers.ArtifactBucketGc.__opts__()[:queue] == :artifact_remote
+    assert Portal.Workers.ArtifactRemoteRevoke.__opts__()[:queue] == :artifact_remote
+  end
+
   # No node runs the shared `:ingest` queue any more, so a job put there
   # would wait forever.
   test "no worker defaults to the shared ingest queue" do

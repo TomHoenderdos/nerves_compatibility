@@ -78,6 +78,21 @@ defmodule Portal.Builders.RevokeTest do
     |> Ash.create!(domain: Builders)
   end
 
+  test "revoke queues the two remote cleanup passes", %{builder: builder} do
+    assert {:ok, _} = Builders.revoke(builder)
+
+    assert_enqueued(
+      worker: Portal.Workers.ArtifactRemoteRevoke,
+      args: %{builder_id: builder.id, pass: 1}
+    )
+
+    assert_enqueued(
+      worker: Portal.Workers.ArtifactRemoteRevoke,
+      args: %{builder_id: builder.id, pass: 2},
+      scheduled_at: {DateTime.add(DateTime.utc_now(), 3_600), delta: 60}
+    )
+  end
+
   test "revoking a builder revokes the pinned builds it made", %{builder: builder} do
     name = Portal.PinnedFixtures.unique()
     pins = Portal.PinnedFixtures.pins(name)

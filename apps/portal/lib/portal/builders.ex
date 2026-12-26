@@ -345,6 +345,8 @@ defmodule Portal.Builders do
   their requests errored -- and the affected packages (those failed
   leases' included) rebuilt on this host through `Portal.BulkRebuild` with
   `pin_local`, so the catalogue heals without routing to a remote builder.
+  After the commit it queues the removal of the builder's unpublished files
+  from the object store (`Portal.Workers.ArtifactRemoteRevoke`).
   """
   @spec revoke(Builder.t()) ::
           {:ok,
@@ -365,6 +367,7 @@ defmodule Portal.Builders do
       {requeued_ids, result} = Map.pop(result, :requeued_lease_ids)
       Enum.each(failed_ids, &Portal.Builders.Upload.cleanup/1)
       Enum.each(requeued_ids, &Leases.notify_queued/1)
+      :ok = Portal.Workers.ArtifactRemoteRevoke.enqueue(builder.id)
       {:ok, result}
     end
   end

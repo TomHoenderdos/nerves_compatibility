@@ -164,6 +164,30 @@ defmodule Portal.ArtifactStore.RemoteTest do
     assert {:ok, :ran} = Remote.with_writer_lock(fn -> :ran end)
   end
 
+  # A reconnected session would no longer hold the lock, so a second run
+  # could take it while this one carries on.
+  test "a dropped lock session stops the run instead of reconnecting without the lock" do
+    test = self()
+
+    capture_log(fn ->
+      {pid, ref} =
+        spawn_monitor(fn ->
+          Remote.with_writer_lock(fn ->
+            send(test, {:holding, lock_holders()})
+            Process.sleep(:infinity)
+          end)
+        end)
+
+      assert_receive {:holding, [backend]}, 5_000
+      Repo.query!("SELECT pg_terminate_backend($1)", [backend])
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, reason}, 5_000
+      refute reason == :normal
+    end)
+
+    assert eventually(fn -> lock_holders() == [] end)
+  end
+
   defp lock_holders do
     key = Remote.writer_lock()
 

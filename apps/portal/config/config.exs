@@ -215,7 +215,13 @@ config :portal, Oban,
        # lock. Does nothing while `NCC_ARTIFACT_S3` is `off` or no endpoint is
        # set. Carries `:artifact_remote`, the web host's one-slot queue beside
        # `:maintenance`, so a long run holds no other job's slot.
-       {"4,24,44 * * * *", Portal.Workers.ArtifactUpload}
+       {"4,24,44 * * * *", Portal.Workers.ArtifactUpload},
+       # Daily at 06:31 UTC, a minute no other entry here uses, after the
+       # web host's 04:26 local GC: delete the objects nothing names from the
+       # object store (`Portal.Workers.ArtifactBucketGc`), an hour a run under
+       # the writer lock. Follows `NCC_ARTIFACT_GC`; does nothing while
+       # `NCC_ARTIFACT_S3` is `off` or no endpoint is set. `:artifact_remote`.
+       {"31 6 * * *", Portal.Workers.ArtifactBucketGc}
      ]}
   ]
 
