@@ -14,7 +14,8 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
 
   A batch's uploads run `concurrency` at a time, a new one starting as soon as
   one completes, and completions are paced to two requests each at `max_rps`.
-  A slow-down is waited out and the same sha retried; the third in a row stops
+  A slow-down pauses every upload for its Retry-After, and the same sha is
+  retried; the third in a row stops
   the run (`stopped_by_store`), as do 20 failures in a row, in completion
   order. No upload starts once the budget is spent (`stopped_by_budget`);
   uploads already running finish. The cursor never passes a candidate the run
@@ -41,10 +42,11 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   @max_slow_downs 3
   @max_failures 20
   # Slots of the run's `flags`: why no further upload starts, the failures in a
-  # row, the uploads started.
+  # row, the uploads started, the monotonic ms before which none may PUT.
   @halt 1
   @streak 2
   @attempts 3
+  @resume 4
   @halts %{0 => nil, 1 => :budget, 2 => :store, 3 => :limit}
   @halt_codes %{budget: 1, store: 2, limit: 3}
 
@@ -113,6 +115,9 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   defp state(opts, cfg, start, dry_run) do
     budget = opts |> Keyword.get(:budget_ms, @default_budget_ms) |> max(0) |> min(@max_budget_ms)
     sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
+    flags = :atomics.new(4, [])
+    # Monotonic time may be negative, so 0 would be a pause.
+    :atomics.put(flags, @resume, now())
 
     %{
       summary: empty(start),
@@ -129,7 +134,7 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
       pos: start,
       bound: nil,
       due: now(),
-      flags: :atomics.new(3, [])
+      flags: flags
     }
   end
 
@@ -182,6 +187,9 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
 
   # One candidate, in its own task.
   defp attempt(sha, published?, task) do
+    # Before the checks: the run may stop or run out of budget meanwhile.
+    await_resume(task)
+
     cond do
       stopped?(task) -> :not_run
       not ArtifactStore.local?(sha) -> :missing_local
@@ -231,15 +239,39 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
 
   defp halt(%{flags: flags}), do: Map.fetch!(@halts, :atomics.get(flags, @halt))
 
+  # Waits out the run's pause. Again only if it was extended meanwhile, so an
+  # injected sleep that returns early cannot spin.
+  defp await_resume(task, waited \\ nil) do
+    resume = :atomics.get(task.flags, @resume)
+    wait = resume - now()
+
+    if resume != waited and wait > 0 do
+      task.sleep.(wait)
+      await_resume(task, resume)
+    end
+  end
+
+  # Moves the run's pause later, never earlier.
+  defp pause(flags, resume) do
+    current = :atomics.get(flags, @resume)
+
+    if resume > current and :atomics.compare_exchange(flags, @resume, current, resume) != :ok,
+      do: pause(flags, resume)
+  end
+
   defp upload(sha, task, slow_downs) do
+    await_resume(task)
+
     case Remote.upload(task.cfg, sha, task.upload_opts) do
       :ok ->
         {:ok, slow_downs}
 
-      {:error, {:slow_down, _ms}} when slow_downs + 1 >= @max_slow_downs ->
+      {:error, {:slow_down, ms}} when slow_downs + 1 >= @max_slow_downs ->
+        pause(task.flags, now() + ms)
         {:stop, slow_downs + 1}
 
       {:error, {:slow_down, ms}} ->
+        pause(task.flags, now() + ms)
         task.sleep.(ms)
         upload(sha, task, slow_downs + 1)
 

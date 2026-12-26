@@ -49,6 +49,14 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
 
   defp verified?(sha), do: ArtifactStore.verified?(sha)
 
+  defp seen?(ref, tries) do
+    cond do
+      :atomics.get(ref, 1) > 0 -> true
+      tries == 0 -> false
+      true -> Process.sleep(20) && seen?(ref, tries - 1)
+    end
+  end
+
   defp stored?(s, count, tries) do
     cond do
       length(FakeS3.objects(s)) >= count -> true
@@ -118,6 +126,38 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
     assert %{uploaded: 1, slowed_down: 1, stopped_by_store: false} = run!(ctx)
     assert_received {:slept, 1000}
     assert verified?(sha)
+  end
+
+  test "a 503 pauses every slot, not only its own", ctx do
+    for _ <- 1..6, do: published!()
+    FakeS3.set_fault(ctx.s, {:put, :slow_down_once, 1})
+    paused = :atomics.new(1, [])
+    test = self()
+
+    # Only the Retry-After waits are this long; pacing waits are a few ms.
+    sleep = fn
+      ms when ms > 500 ->
+        if :atomics.add_get(paused, 1, 1) == 1 do
+          Process.sleep(600)
+          send(test, {:puts_in_pause, length(FakeS3.put_headers(ctx.s))})
+          Process.sleep(ms - 600)
+        else
+          Process.sleep(ms)
+        end
+
+      ms ->
+        Process.sleep(ms)
+    end
+
+    # A sibling already uploading finishes only once the 503 has arrived.
+    hook = fn -> true = seen?(paused, 250) end
+
+    assert %{uploaded: 6, slowed_down: 1} =
+             run!(ctx, concurrency: 2, sleep: sleep, upload_opts: [before_head: hook])
+
+    # The refused PUT and at most the one already in flight.
+    assert_received {:puts_in_pause, puts}
+    assert puts <= 2
   end
 
   test "three slow-downs in a row stop the run with stopped_by_store", ctx do
