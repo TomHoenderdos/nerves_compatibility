@@ -234,6 +234,29 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     assert {last_named_at(a), last_named_at(c)} == before
   end
 
+  test "only rows whose value changes are written and counted" do
+    [a, c] = for ch <- ~w(a c), do: String.duplicate(ch, 64)
+    :ok = ManifestRefs.record(1, %{"a" => a, "c" => c}, 3)
+    insert_batch(Batch, 1, %{"a" => a}, 3)
+
+    assert %{updated: 2} = ManifestRefs.backfill_last_named(dry_run: false)
+    assert %{updated: 0} = ManifestRefs.backfill_last_named()
+    assert %{updated: 0} = ManifestRefs.backfill_last_named(dry_run: false)
+  end
+
+  test "the backfill gives up when it cannot lock the table" do
+    config = Portal.Repo.config() |> Keyword.delete(:pool) |> Keyword.put(:pool_size, 1)
+    {:ok, other} = Postgrex.start_link(config)
+    Postgrex.query!(other, "BEGIN", [])
+    Postgrex.query!(other, "LOCK TABLE precompiled_manifest_refs IN ROW EXCLUSIVE MODE", [])
+
+    assert {:error, %Postgrex.Error{postgres: %{code: :lock_not_available}}} =
+             ManifestRefs.backfill_last_named(dry_run: false, lock_timeout_ms: 100)
+
+    Postgrex.query!(other, "ROLLBACK", [])
+    GenServer.stop(other)
+  end
+
   defp insert_batch(resource, sequence, manifests, days_ago) do
     at = DateTime.add(DateTime.utc_now(), -days_ago, :day)
 

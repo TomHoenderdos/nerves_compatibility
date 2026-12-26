@@ -31,17 +31,26 @@ defmodule Portal.Precompiled.ManifestRefs do
   @started "SELECT clock_timestamp() AT TIME ZONE 'utc'"
 
   # A row no retained batch names falls back to its own inserted_at.
+  # Only rows whose value changes are written: fewer dead tuples and less WAL.
   @backfill """
   UPDATE precompiled_manifest_refs AS r
   SET last_named_at = COALESCE(n.at, r.inserted_at)
   FROM precompiled_manifest_refs AS x
   LEFT JOIN unnest($1::text[], $2::timestamp[]) AS n(sha256, at) ON n.sha256 = x.sha256
   WHERE r.sha256 = x.sha256 AND r.format = x.format AND r.last_named_at <= $3
+    AND r.last_named_at IS DISTINCT FROM COALESCE(n.at, r.inserted_at)
   """
 
   @backfill_count """
-  SELECT count(*) FROM precompiled_manifest_refs WHERE last_named_at <= $1
+  SELECT count(*) FROM precompiled_manifest_refs AS r
+  LEFT JOIN unnest($1::text[], $2::timestamp[]) AS n(sha256, at) ON n.sha256 = r.sha256
+  WHERE r.last_named_at <= $3
+    AND r.last_named_at IS DISTINCT FROM COALESCE(n.at, r.inserted_at)
   """
+
+  # Batch upserts lock rows in sha order, the backfill in join order: the table
+  # lock makes a batch wait instead of deadlocking.
+  @lock "LOCK TABLE precompiled_manifest_refs IN SHARE ROW EXCLUSIVE MODE"
 
   @current """
   SELECT sha256 FROM precompiled_manifest_refs WHERE format = $1 AND sha256 = ANY($2::text[])
@@ -75,13 +84,12 @@ defmodule Portal.Precompiled.ManifestRefs do
   `inserted_at` of the newest retained batch naming its sha, else to its own
   `inserted_at`. Rows bumped since the start keep their value. Run it over six
   hours after the column's migration, so that any batch naming a row bumps it.
-  `:dry_run` (default true) only counts.
+  `:dry_run` (default true) only counts. Batches wait while it writes. It gives
+  up with `{:error, _}` after `:lock_timeout_ms` (default 10 s) without the lock.
   """
-  @spec backfill_last_named(keyword()) :: %{
-          batches: non_neg_integer(),
-          named: non_neg_integer(),
-          updated: non_neg_integer()
-        }
+  @spec backfill_last_named(keyword()) ::
+          %{batches: non_neg_integer(), named: non_neg_integer(), updated: non_neg_integer()}
+          | {:error, term()}
   def backfill_last_named(opts \\ []) do
     %{rows: [[started_at]]} = Portal.Repo.query!(@started)
 
@@ -90,10 +98,19 @@ defmodule Portal.Precompiled.ManifestRefs do
 
     Keyword.get(opts, :before_update, fn -> :ok end).()
     dry_run? = Keyword.get(opts, :dry_run, true)
-    updated = apply_backfill(dry_run?, named, started_at)
-    result = %{batches: batches, named: map_size(named), updated: updated}
-    Logger.info("manifest refs backfill dry_run=#{dry_run?} #{inspect(result)}")
-    result
+    {shas, ats} = named |> Enum.sort() |> Enum.unzip()
+    params = [shas, ats, started_at]
+
+    case apply_backfill(dry_run?, params, Keyword.get(opts, :lock_timeout_ms, 10_000)) do
+      {:ok, updated} ->
+        result = %{batches: batches, named: map_size(named), updated: updated}
+        Logger.info("manifest refs backfill dry_run=#{dry_run?} #{inspect(result)}")
+        result
+
+      {:error, reason} ->
+        Logger.warning("manifest refs backfill failed: #{inspect(reason)}")
+        {:error, reason}
+    end
   end
 
   # A few rows per query: a payload is over 1 MB.
@@ -128,23 +145,34 @@ defmodule Portal.Precompiled.ManifestRefs do
     {count + 1, named}
   end
 
-  defp apply_backfill(true, _named, started_at) do
-    # sobelow_skip ["SQL.Query"]
-    # The statement is a module constant; the timestamp is a bound parameter.
-    %{rows: [[count]]} = Portal.Repo.query!(@backfill_count, [started_at], timeout: :infinity)
-    count
-  end
-
-  defp apply_backfill(false, named, started_at) do
-    {shas, ats} = named |> Enum.sort() |> Enum.unzip()
-
+  defp apply_backfill(true, params, _lock_timeout_ms) do
     # sobelow_skip ["SQL.Query"]
     # The statement is a module constant; shas and timestamps are bound parameters.
-    %{num_rows: count} =
-      Portal.Repo.query!(@backfill, [shas, ats, started_at], timeout: :infinity)
-
-    count
+    %{rows: [[count]]} = Portal.Repo.query!(@backfill_count, params, timeout: :infinity)
+    {:ok, count}
   end
+
+  defp apply_backfill(false, params, lock_timeout_ms) do
+    Portal.Repo.transaction(
+      fn ->
+        with {:ok, _} <- set_lock_timeout(lock_timeout_ms),
+             {:ok, _} <- Portal.Repo.query(@lock),
+             # sobelow_skip ["SQL.Query"]
+             # The statement is a module constant; shas and timestamps are bound parameters.
+             {:ok, %{num_rows: count}} <-
+               Portal.Repo.query(@backfill, params, timeout: :infinity) do
+          count
+        else
+          {:error, reason} -> Portal.Repo.rollback(reason)
+        end
+      end,
+      timeout: :infinity
+    )
+  end
+
+  # SET takes no bound parameter; set_config with is_local does.
+  defp set_lock_timeout(ms),
+    do: Portal.Repo.query("SELECT set_config('lock_timeout', $1, true)", ["#{ms}ms"])
 
   @doc """
   Which of `shas` a signed batch of either stream named as manifests of the
