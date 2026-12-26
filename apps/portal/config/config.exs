@@ -208,7 +208,14 @@ config :portal, Oban,
        # check an hour or more after the first
        # (`Portal.Workers.HostNativeOriginCheck`). HTTP to third parties, so
        # `:intake`, the web host's queue.
-       {"57 * * * *", Portal.Workers.HostNativeOriginCheck}
+       {"57 * * * *", Portal.Workers.HostNativeOriginCheck},
+       # Every 20 minutes at :04/:24/:44, minutes no other entry here uses:
+       # upload the published blobs the object store does not hold yet
+       # (`Portal.Workers.ArtifactUpload`), 15 minutes a run under a writer
+       # lock. Does nothing while `NCC_ARTIFACT_S3` is `off` or no endpoint is
+       # set. Carries `:artifact_remote`, the web host's one-slot queue beside
+       # `:maintenance`, so a long run holds no other job's slot.
+       {"4,24,44 * * * *", Portal.Workers.ArtifactUpload}
      ]}
   ]
 

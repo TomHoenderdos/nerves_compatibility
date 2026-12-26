@@ -87,6 +87,22 @@ defmodule Portal.ObanConfigTest do
     assert lifeline[:rescue_after] > Portal.ArtifactStore.Gc.budget_ms() + :timer.minutes(5)
   end
 
+  # The uploader sweeps pending blobs every 20 minutes on the web host's
+  # `:artifact_remote` queue; Lifeline must not rescue a run within its budget.
+  test "the artifact uploader runs every 20 minutes on its own queue" do
+    {_mod, cron} = plugin(Oban.Plugins.Cron)
+
+    assert {"4,24,44 * * * *", Portal.Workers.ArtifactUpload} =
+             Enum.find(cron[:crontab], &match?({_e, Portal.Workers.ArtifactUpload}, &1))
+
+    assert Portal.Workers.ArtifactUpload.__opts__()[:queue] == :artifact_remote
+
+    {_mod, lifeline} = plugin(Oban.Plugins.Lifeline)
+
+    assert lifeline[:rescue_after] >
+             Portal.ArtifactStore.Remote.Uploader.max_budget_ms() + :timer.minutes(5)
+  end
+
   # No node runs the shared `:ingest` queue any more, so a job put there
   # would wait forever.
   test "no worker defaults to the shared ingest queue" do

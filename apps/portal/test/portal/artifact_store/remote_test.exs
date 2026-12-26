@@ -1,0 +1,162 @@
+defmodule Portal.ArtifactStore.RemoteTest do
+  # Changes application env and holds a Postgres advisory lock.
+  use Portal.DataCase, async: false
+
+  alias Portal.ArtifactStore
+  alias Portal.ArtifactStore.Remote
+  alias Portal.ArtifactStore.Remote.Config
+  alias Portal.Test.{ArtifactRemoteEnv, FakeS3}
+
+  @moduletag :tmp_dir
+
+  setup %{tmp_dir: dir} do
+    previous = Application.get_env(:portal, :artifact_store)
+    Application.put_env(:portal, :artifact_store, path: Path.join(dir, "store"))
+    File.mkdir_p!(Path.join(dir, "store"))
+
+    on_exit(fn ->
+      if previous,
+        do: Application.put_env(:portal, :artifact_store, previous),
+        else: Application.delete_env(:portal, :artifact_store)
+    end)
+
+    s = ArtifactRemoteEnv.put(:upload)
+    {:ok, cfg} = Config.config()
+    %{s: s, cfg: cfg, dir: dir}
+  end
+
+  defp sha(bytes), do: :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+
+  # A stored blob with its catalog row, not yet verified.
+  defp blob!(bytes) do
+    sha = sha(bytes)
+    File.write!(ArtifactStore.blob_path(sha), bytes)
+
+    Repo.query!(
+      "INSERT INTO catalog_artifacts (id, sha256, byte_size, disk_path, inserted_at, updated_at) " <>
+        "VALUES (gen_random_uuid(), $1, $2, $3, now(), now())",
+      [sha, byte_size(bytes), ArtifactStore.blob_path(sha)]
+    )
+
+    sha
+  end
+
+  defp verified_at(sha) do
+    %{rows: [[at]]} =
+      Repo.query!("SELECT remote_verified_at FROM catalog_artifacts WHERE sha256 = $1", [sha])
+
+    at
+  end
+
+  test "upload PUTs files/<sha> with checksum, sha meta and octet-stream, then marks verified",
+       %{s: s, cfg: cfg} do
+    sha = blob!("blob-bytes")
+
+    assert Remote.key(sha) == "files/" <> sha
+    assert :ok = Remote.upload(cfg, sha)
+
+    assert {:ok, %{body: "blob-bytes", meta: %{"x-amz-meta-sha256" => ^sha}}} =
+             FakeS3.get_object(s, "files/" <> sha)
+
+    [headers] = FakeS3.put_headers(s)
+    assert headers["content-type"] == "application/octet-stream"
+
+    assert headers["x-amz-checksum-sha256"] ==
+             Base.encode64(:crypto.hash(:sha256, "blob-bytes"))
+
+    assert %NaiveDateTime{} = verified_at(sha)
+  end
+
+  test "a store that drops the meta header leaves the row unverified", %{s: s, cfg: cfg} do
+    sha = blob!("dropped-meta")
+    FakeS3.set_fault(s, {:put, :drop_meta})
+
+    assert {:error, :verify_failed} = Remote.upload(cfg, sha)
+    assert verified_at(sha) == nil
+  end
+
+  test "a HEAD that reports another size leaves the row unverified", %{s: s, cfg: cfg} do
+    sha = blob!("the full bytes")
+
+    before_head = fn ->
+      FakeS3.put_object(s, "files/" <> sha, "short", %{"x-amz-meta-sha256" => sha})
+    end
+
+    assert {:error, :verify_failed} = Remote.upload(cfg, sha, before_head: before_head)
+    assert verified_at(sha) == nil
+  end
+
+  test "a 503 surfaces as slow_down and marks nothing", %{s: s, cfg: cfg} do
+    sha = blob!("slow")
+    FakeS3.set_fault(s, {:put, :slow_down, 2})
+
+    assert {:error, {:slow_down, 2000}} = Remote.upload(cfg, sha)
+    assert verified_at(sha) == nil
+    assert FakeS3.objects(s) == []
+  end
+
+  test "fetch writes the bytes and checks the sha; a truncated body is sha_mismatch and leaves no file",
+       %{s: s, dir: dir} do
+    bytes = "fetched bytes, long enough to halve"
+    sha = sha(bytes)
+    FakeS3.put_object(s, "files/" <> sha, bytes, %{"x-amz-meta-sha256" => sha})
+    dest = Path.join(dir, "fetched")
+
+    assert {:ok, size} = Remote.fetch(sha, dest, max_bytes: 1_000)
+    assert size == byte_size(bytes)
+    assert File.read!(dest) == bytes
+
+    File.rm!(dest)
+    FakeS3.set_fault(s, {:get, :truncate})
+    assert {:error, :sha_mismatch} = Remote.fetch(sha, dest, max_bytes: 1_000)
+    refute File.exists?(dest)
+
+    FakeS3.set_fault(s, nil)
+    assert {:error, :not_found} = Remote.fetch(sha("absent"), dest, [])
+    refute File.exists?(dest)
+  end
+
+  test "with_writer_lock returns :busy while another process holds it" do
+    test = self()
+
+    holder =
+      spawn_link(fn ->
+        {:ok, conn} = Postgrex.start_link(session_config())
+        Postgrex.query!(conn, "SELECT pg_advisory_lock($1)", [7_431_002_917])
+        send(test, :locked)
+
+        receive do
+          :release -> Postgrex.query!(conn, "SELECT pg_advisory_unlock($1)", [7_431_002_917])
+        end
+
+        send(test, :released)
+      end)
+
+    assert_receive :locked, 5_000
+    assert :busy = Remote.with_writer_lock(fn -> :ran end)
+
+    send(holder, :release)
+    assert_receive :released, 5_000
+    assert {:ok, :ran} = Remote.with_writer_lock(fn -> :ran end)
+  end
+
+  test "pace sleeps the remainder of the request budget" do
+    test = self()
+    sleep = fn ms -> send(test, {:slept, ms}) end
+
+    assert :ok = Remote.pace(System.monotonic_time(:millisecond), 100, 100, sleep)
+    assert_received {:slept, ms}
+    assert ms in 995..1000
+
+    # A run already past its budget does not sleep.
+    assert :ok = Remote.pace(System.monotonic_time(:millisecond) - 5_000, 2, 100, sleep)
+    refute_received {:slept, _}
+  end
+
+  # A second database session, outside the test's sandbox.
+  defp session_config do
+    Repo.config()
+    |> Keyword.take([:hostname, :port, :username, :password, :database])
+    |> Keyword.put(:pool_size, 1)
+  end
+end
