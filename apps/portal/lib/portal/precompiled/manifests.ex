@@ -155,8 +155,9 @@ defmodule Portal.Precompiled.Manifests do
   still stored plain, one at a time, and keeps each mtime. Only shas with a
   `Portal.Precompiled.ManifestRef` whose bytes hash to their name are touched.
   Options: `:dry_run` (default true) only counts, `:budget_ms` (30 min; run
-  again when `stopped_by_budget`), `:batch_size`, `:pause_ms`.
-  `:before_rename` is a test hook called with each sha.
+  again when `stopped_by_budget`), `:batch_size`, `:pause_ms`. A full disk ends
+  the run (`stopped_by_full_disk`). `:before_rename` is a test hook called
+  with each sha.
   """
   @spec compress_stored(keyword()) :: %{
           scanned: non_neg_integer(),
@@ -164,7 +165,8 @@ defmodule Portal.Precompiled.Manifests do
           skipped: non_neg_integer(),
           bytes_before: non_neg_integer(),
           bytes_after: non_neg_integer(),
-          stopped_by_budget: boolean()
+          stopped_by_budget: boolean(),
+          stopped_by_full_disk: boolean()
         }
   def compress_stored(opts \\ []) do
     state = %{
@@ -184,7 +186,8 @@ defmodule Portal.Precompiled.Manifests do
         skipped: 0,
         bytes_before: 0,
         bytes_after: 0,
-        stopped_by_budget: false
+        stopped_by_budget: false,
+        stopped_by_full_disk: false
       })
 
     Logger.info("manifest compression dry_run=#{state.dry_run?} #{inspect(summary)}")
@@ -209,10 +212,23 @@ defmodule Portal.Precompiled.Manifests do
         if System.monotonic_time(:millisecond) >= state.deadline do
           %{summary | stopped_by_budget: true}
         else
-          summary = Enum.reduce(shas, summary, &count_compressed(&1, state, &2))
-          Process.sleep(state.pause_ms)
-          compress_page(List.last(shas), state, summary)
+          compress_shas(shas, state, summary)
         end
+    end
+  end
+
+  defp compress_shas(shas, state, summary) do
+    summary =
+      Enum.reduce_while(shas, summary, fn sha, acc ->
+        acc = count_compressed(sha, state, acc)
+        {if(acc.stopped_by_full_disk, do: :halt, else: :cont), acc}
+      end)
+
+    if summary.stopped_by_full_disk do
+      summary
+    else
+      Process.sleep(state.pause_ms)
+      compress_page(List.last(shas), state, summary)
     end
   end
 
@@ -230,6 +246,10 @@ defmodule Portal.Precompiled.Manifests do
 
       :skipped ->
         %{summary | skipped: summary.skipped + 1}
+
+      :full_disk ->
+        Logger.warning("manifest compression stopped on a full disk at #{sha}")
+        %{summary | skipped: summary.skipped + 1, stopped_by_full_disk: true}
     end
   end
 
@@ -242,7 +262,7 @@ defmodule Portal.Precompiled.Manifests do
 
       case state.dry_run? || replace(sha, bytes, frame, state) do
         ok when ok in [true, :ok] -> {:ok, byte_size(bytes), byte_size(frame)}
-        :skipped -> :skipped
+        stopped when stopped in [:skipped, :full_disk] -> stopped
       end
     else
       _ -> :skipped
@@ -258,7 +278,7 @@ defmodule Portal.Precompiled.Manifests do
     dest = ArtifactStore.blob_path(sha)
 
     try do
-      with :ok <- File.write(staged, frame),
+      with :ok <- File.write(staged, frame, [:sync]),
            {:ok, written} <- File.read(staged),
            {:ok, ^bytes} <- Zstd.decode(written),
            :ok <- File.chmod(staged, 0o644),
@@ -272,6 +292,9 @@ defmodule Portal.Precompiled.Manifests do
       else
         {:error, :enoent} ->
           :skipped
+
+        {:error, :enospc} ->
+          :full_disk
 
         other ->
           Logger.warning("manifest compression skipped #{sha}: #{inspect(other, limit: 5)}")

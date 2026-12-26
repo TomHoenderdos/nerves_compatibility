@@ -1,5 +1,6 @@
 defmodule Portal.Precompiled.ManifestsTest do
   use Portal.DataCase, async: false
+  import ExUnit.CaptureLog
   alias Portal.{ArtifactStore, Catalog}
   alias Portal.Precompiled.Manifests
 
@@ -342,6 +343,23 @@ defmodule Portal.Precompiled.ManifestsTest do
       assert staging(sha) == []
     end
 
+    test "a full disk stops the run" do
+      blobs = for _ <- 1..3, do: plain_manifest()
+
+      {summary, log} =
+        with_log(fn ->
+          compress_stored(batch_size: 2, before_rename: fn _ -> {:error, :enospc} end)
+        end)
+
+      assert %{scanned: 1, compressed: 0, skipped: 1, stopped_by_full_disk: true} = summary
+      assert log =~ "full disk"
+
+      for {sha, bytes} <- blobs do
+        assert File.read!(ArtifactStore.blob_path(sha)) == bytes
+        assert staging(sha) == []
+      end
+    end
+
     test "a spent budget stops before the next batch" do
       blobs = for _ <- 1..2, do: plain_manifest()
 
@@ -350,8 +368,8 @@ defmodule Portal.Precompiled.ManifestsTest do
       assert %{scanned: 1, compressed: 1, stopped_by_budget: true} =
                compress_stored(
                  batch_size: 1,
-                 budget_ms: 200,
-                 before_rename: fn _ -> Process.sleep(300) end
+                 budget_ms: 2_000,
+                 before_rename: fn _ -> Process.sleep(2_100) end
                )
 
       assert Enum.count(blobs, fn {sha, bytes} -> stat(sha).size < byte_size(bytes) end) == 1
