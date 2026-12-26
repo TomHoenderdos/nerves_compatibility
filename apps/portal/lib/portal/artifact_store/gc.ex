@@ -279,7 +279,7 @@ defmodule Portal.ArtifactStore.Gc do
   defp remove_all(summary, shas, state) do
     {summary, removed} =
       Enum.reduce(shas, {summary, []}, fn sha, {acc, removed} ->
-        case remove(sha, state.cutoff, state, fn _sha -> true end) do
+        case remove(sha, state.cutoff, state, &always/1) do
           {:removed, size} ->
             {%{acc | removed: acc.removed + 1, bytes: acc.bytes + size}, [sha | removed]}
 
@@ -348,6 +348,8 @@ defmodule Portal.ArtifactStore.Gc do
         restore(held, path)
     end
   end
+
+  defp always(_sha), do: true
 
   # Content-addressed: a copy stored under the name meanwhile holds the same
   # bytes, so overwriting it is harmless.
