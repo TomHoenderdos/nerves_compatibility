@@ -96,11 +96,33 @@ defmodule Portal.Precompiled.Manifests do
 
   @doc "Whether the store holds bytes under `sha` that hash to it."
   @spec intact?(String.t()) :: boolean()
-  def intact?(sha), do: match?({:ok, _}, read_intact(sha))
+  def intact?(sha) do
+    # Hashes a zstd blob as it streams out, never building the decoded binary.
+    case read_stored(sha) do
+      {:ok, bytes} ->
+        if Zstd.zstd?(bytes), do: Zstd.sha256(bytes) == {:ok, sha}, else: sha256(bytes) == sha
+
+      :error ->
+        false
+    end
+  end
 
   @doc "`bytes` as one zstd frame that records its content size."
   @spec compress(binary()) :: binary()
+  # :zstd.compress/1 raises on empty input; finishing a fresh context does not.
+  def compress("") do
+    {:ok, ctx} = :zstd.context(:compress)
+    empty_frame(ctx)
+  end
+
   def compress(bytes), do: bytes |> :zstd.compress() |> IO.iodata_to_binary()
+
+  defp empty_frame(ctx) do
+    {:done, out} = :zstd.finish(ctx, "")
+    IO.iodata_to_binary(out)
+  after
+    :zstd.close(ctx)
+  end
 
   @doc """
   The uncompressed size of the blob under `sha`: the frame header's content
@@ -146,12 +168,20 @@ defmodule Portal.Precompiled.Manifests do
 
   @doc "The uncompressed bytes stored under `sha`; a corrupt zstd blob is `:error`."
   @spec read(String.t()) :: {:ok, binary()} | :error
+  def read(sha) do
+    case read_stored(sha) do
+      {:ok, bytes} -> if Zstd.zstd?(bytes), do: Zstd.decode(bytes), else: {:ok, bytes}
+      :error -> :error
+    end
+  end
+
+  # The blob's bytes as stored, compressed or plain.
   # sobelow_skip ["Traversal.FileModule"]
   # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.present?.
-  def read(sha) do
+  defp read_stored(sha) do
     with true <- ArtifactStore.present?(sha),
          {:ok, bytes} <- File.read(ArtifactStore.blob_path(sha)) do
-      if Zstd.zstd?(bytes), do: Zstd.decode(bytes), else: {:ok, bytes}
+      {:ok, bytes}
     else
       _ -> :error
     end

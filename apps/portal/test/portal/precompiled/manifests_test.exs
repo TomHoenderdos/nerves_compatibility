@@ -110,6 +110,27 @@ defmodule Portal.Precompiled.ManifestsTest do
       assert Manifests.intact?(sha)
     end
 
+    test "a manifest larger than one 128 KiB stream chunk round-trips exactly" do
+      entries =
+        for n <- 1..6_000,
+            do: %{"path" => "ebin/m#{n}.beam", "sha256" => sha_of("#{uniq()}-#{n}")}
+
+      json = JSON.encode!(%{"format" => 3, "files" => entries})
+      assert byte_size(json) > 300 * 1024
+      sha = sha_of(json)
+
+      assert {:ok, ^sha} = Manifests.store(json)
+      assert <<@zstd_magic, _::binary>> = File.read!(ArtifactStore.blob_path(sha))
+
+      # Digests, not bytes: a failure printing 500 KB of JSON is no help.
+      assert {:ok, read} = Manifests.read(sha)
+      assert sha_of(read) == sha
+      assert {:ok, intact} = Manifests.read_intact(sha)
+      assert sha_of(intact) == sha
+      assert Manifests.intact?(sha)
+      assert Manifests.decoded_size(sha) == byte_size(json)
+    end
+
     test "a plain manifest stored before the change still reads and is intact", %{} do
       json = ~s({"format":2,"plain":#{uniq()}})
       sha = sha_of(json)

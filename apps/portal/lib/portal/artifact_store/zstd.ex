@@ -39,7 +39,8 @@ defmodule Portal.ArtifactStore.Zstd do
   @doc "The decoded bytes of a single frame."
   @spec decode(binary()) :: {:ok, binary()} | :error
   def decode(bytes) do
-    case fold(bytes, [], &[&2 | &1]) do
+    # [acc | out] keeps the 128 KiB chunks in stream order.
+    case fold(bytes, [], &[&1 | &2]) do
       {:ok, acc} -> {:ok, IO.iodata_to_binary(acc)}
       :error -> :error
     end

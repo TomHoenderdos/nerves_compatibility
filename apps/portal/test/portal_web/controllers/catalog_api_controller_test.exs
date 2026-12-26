@@ -1176,6 +1176,37 @@ defmodule PortalWeb.CatalogApiControllerTest do
 
     defp sha_of(body), do: Base.encode16(:crypto.hash(:sha256, body), case: :lower)
 
+    # Production manifests average over 128 KiB, one zstd stream chunk; the
+    # store compresses them, and both routes must serve the exact bytes.
+    test "a manifest larger than one zstd stream chunk is served exactly by name and by sha" do
+      name = "tc_big_#{System.unique_integer([:positive])}"
+
+      deps_lock =
+        for n <- 1..4_000, into: %{} do
+          {"dep_#{n}", %{"version" => "1.0.#{n}", "checksum" => sha_of("#{name}-#{n}")}}
+        end
+
+      ingest_toolchain_build(name, "0.3.0", deps_lock: deps_lock)
+      {:ok, batch} = Portal.BatchHooks.build_and_sign()
+      sha = Portal.Precompiled.Batches.manifests(batch)[name]
+      assert is_binary(sha)
+
+      on_disk = File.read!(ArtifactStore.blob_path(sha))
+      assert <<0x28, 0xB5, 0x2F, 0xFD, _::binary>> = on_disk
+      assert {:ok, decoded_size} = Portal.ArtifactStore.Zstd.content_size(on_disk)
+      assert decoded_size > 300 * 1024
+
+      by_name = build_conn() |> get("/api/precompiled/manifests/#{name}.json")
+      by_sha = build_conn() |> get("/api/precompiled/manifests/by-sha/#{sha}.json")
+
+      for resp <- [by_name, by_sha] do
+        body = response(resp, 200)
+        assert byte_size(body) == decoded_size
+        assert sha_of(body) == sha
+        assert get_resp_header(resp, "etag") == [~s("#{sha}")]
+      end
+    end
+
     test "a manifest by sha: the batch's bytes, immutable, 304 on its etag" do
       name = ingest_with_artifact()["package"]["name"]
       {:ok, batch} = Portal.BatchHooks.build_and_sign()
