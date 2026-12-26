@@ -4,13 +4,20 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   the published member blobs this host stores (`Portal.ArtifactStore.Remote.upload/3`).
 
   Candidates are rows with `remote_verified_at` NULL and at least one
-  membership, in sha order after a cursor, 200 at a time. One query per batch
-  asks which of them a published build names
-  (`Portal.Catalog.published_sha256s/1`). A candidate whose blob is not on this
-  host counts as `missing_local`; one not published as `unpublished`; both stay
-  pending for a later sweep. At the end of the table the sweep wraps once to
-  the start, up to where it began, and the cursor it reached is kept in
-  `:persistent_term` for the next run on this node.
+  membership, in sha order after a cursor, 200 at a time. A candidate whose
+  blob is not on this host counts as `missing_local`; of the others, one query
+  per batch asks which a published build names
+  (`Portal.Catalog.published_sha256s/1`), and one not published counts as
+  `unpublished`. Both stay pending for a later sweep. At the end of the table
+  the sweep wraps once to the start, up to where it began, and the cursor it
+  reached is kept in `:persistent_term` for the next run on this node.
+
+  Once the backfill is done the pending rows are mostly ones this host cannot
+  upload. So a run that walked every pending row and found none to upload
+  (nothing uploaded, failed or slowed down) makes this node skip the runs of
+  the next 50 minutes (`skipped_idle`, no query): a full pass about once an
+  hour instead of every tick. A new upload then waits up to that long. A run
+  given `skip_idle: false`, and a dry run, never skip.
 
   A batch's uploads run `concurrency` at a time, a new one starting as soon as
   one completes, and completions are paced to two requests each at `max_rps`.
@@ -24,8 +31,8 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   Options: `:budget_ms` (15 min, at most 150 min), `:batch_size`
   (200), `:concurrency` (4), `:max_rps` (the configured one), `:limit` (most
   uploads, none by default), `:after` (the cursor; the stored one, else `""`),
-  `:dry_run` (classifies candidates, uploads nothing, keeps no cursor), and
-  for tests `:sleep` and `:upload_opts`.
+  `:dry_run` (classifies candidates, uploads nothing, keeps no cursor),
+  `:skip_idle` (true), and for tests `:sleep` and `:upload_opts`.
   """
 
   require Logger
@@ -37,6 +44,8 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   alias Portal.Repo
 
   @cursor_key {__MODULE__, :cursor}
+  @idle_key {__MODULE__, :idle_since}
+  @idle_rescan_ms :timer.minutes(50)
   @default_budget_ms :timer.minutes(15)
   @max_budget_ms :timer.minutes(150)
   @max_slow_downs 3
@@ -66,6 +75,7 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
           slowed_down: non_neg_integer(),
           stopped_by_budget: boolean(),
           stopped_by_store: boolean(),
+          skipped_idle: boolean(),
           cursor: String.t()
         }
 
@@ -78,15 +88,37 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
     dry_run = Keyword.get(opts, :dry_run, false)
     start = Keyword.get_lazy(opts, :after, fn -> :persistent_term.get(@cursor_key, "") end)
 
-    summary =
-      case connection(dry_run) do
-        {:ok, cfg} -> opts |> state(cfg, start, dry_run) |> walk() |> finish()
-        :off -> empty(start)
+    if skip_idle?(opts, dry_run) do
+      Logger.info("artifact upload: skipped: the last full pass found nothing to upload")
+      %{empty(start) | skipped_idle: true}
+    else
+      {summary, idle?} =
+        case connection(dry_run) do
+          {:ok, cfg} -> opts |> state(cfg, start, dry_run) |> walk() |> finish()
+          :off -> {empty(start), false}
+        end
+
+      unless dry_run do
+        :persistent_term.put(@cursor_key, summary.cursor)
+        remember_idle(idle?)
       end
 
-    unless dry_run, do: :persistent_term.put(@cursor_key, summary.cursor)
-    Logger.info("artifact upload: " <> describe(summary, dry_run))
-    summary
+      Logger.info("artifact upload: " <> describe(summary, dry_run))
+      summary
+    end
+  end
+
+  defp skip_idle?(opts, dry_run) do
+    since = :persistent_term.get(@idle_key, nil)
+
+    not dry_run and Keyword.get(opts, :skip_idle, true) and since != nil and
+      now() - since < @idle_rescan_ms
+  end
+
+  defp remember_idle(true), do: :persistent_term.put(@idle_key, now())
+
+  defp remember_idle(false) do
+    if :persistent_term.get(@idle_key, nil) != nil, do: :persistent_term.erase(@idle_key)
   end
 
   defp connection(true), do: {:ok, nil}
@@ -108,6 +140,7 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
       slowed_down: 0,
       stopped_by_budget: false,
       stopped_by_store: false,
+      skipped_idle: false,
       cursor: start
     }
   end
@@ -133,6 +166,7 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
       start: start,
       pos: start,
       bound: nil,
+      full_pass: false,
       due: now(),
       flags: flags
     }
@@ -143,7 +177,13 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
 
   defp finish(st) do
     halt = halt(st)
-    %{st.summary | stopped_by_budget: halt == :budget, stopped_by_store: halt == :store}
+    summary = %{st.summary | stopped_by_budget: halt == :budget, stopped_by_store: halt == :store}
+
+    idle? =
+      st.full_pass and halt == nil and summary.uploaded == 0 and summary.failed == 0 and
+        summary.slowed_down == 0
+
+    {summary, idle?}
   end
 
   defp walk(st) do
@@ -156,7 +196,7 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
     cond do
       halt(st) -> st
       at_end? and st.bound == nil and st.start != "" -> walk(%{st | pos: "", bound: st.start})
-      at_end? -> st
+      at_end? -> %{st | full_pass: true}
       true -> walk(%{st | pos: List.last(shas)})
     end
   end
@@ -164,7 +204,10 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   defp process([], st), do: st
 
   defp process(shas, st) do
-    published = Catalog.published_sha256s(shas)
+    # Local first: a blob this host lacks costs no publication query.
+    local = Enum.filter(shas, &ArtifactStore.local?/1)
+    published = Catalog.published_sha256s(local)
+    local = MapSet.new(local)
     # The tasks take only what they need, not the whole state.
     task = Map.take(st, ~w(cfg dry_run sleep upload_opts limit deadline flags)a)
 
@@ -172,7 +215,7 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
       shas
       |> Stream.take_while(fn _sha -> halt(st) == nil end)
       |> Task.async_stream(
-        &{&1, attempt(&1, MapSet.member?(published, &1), task)},
+        &{&1, attempt(&1, MapSet.member?(local, &1), MapSet.member?(published, &1), task)},
         max_concurrency: st.concurrency,
         ordered: false,
         # Each request has its own timeout, and a slow-down wait is capped.
@@ -186,13 +229,15 @@ defmodule Portal.ArtifactStore.Remote.Uploader do
   end
 
   # One candidate, in its own task.
-  defp attempt(sha, published?, task) do
+  defp attempt(_sha, false = _local?, _published?, task),
+    do: if(stopped?(task), do: :not_run, else: :missing_local)
+
+  defp attempt(sha, true = _local?, published?, task) do
     # Before the checks: the run may stop or run out of budget meanwhile.
     await_resume(task)
 
     cond do
       stopped?(task) -> :not_run
-      not ArtifactStore.local?(sha) -> :missing_local
       not published? -> :unpublished
       not claim?(task) -> :not_run
       task.dry_run -> :dry_run

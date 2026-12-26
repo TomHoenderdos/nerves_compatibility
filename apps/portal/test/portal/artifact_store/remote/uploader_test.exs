@@ -12,14 +12,17 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
 
   @moduletag :tmp_dir
   @cursor {Uploader, :cursor}
+  @idle {Uploader, :idle_since}
 
   setup %{tmp_dir: dir} do
     previous = Application.get_env(:portal, :artifact_store)
     Application.put_env(:portal, :artifact_store, path: Path.join(dir, "store"))
     :persistent_term.erase(@cursor)
+    :persistent_term.erase(@idle)
 
     on_exit(fn ->
       :persistent_term.erase(@cursor)
+      :persistent_term.erase(@idle)
 
       if previous,
         do: Application.put_env(:portal, :artifact_store, previous),
@@ -224,6 +227,78 @@ defmodule Portal.ArtifactStore.Remote.UploaderTest do
     FakeS3.set_fault(ctx.s, {:put, :status, 500})
 
     assert %{uploaded: 0, failed: 20, stopped_by_store: true} = run!(ctx, concurrency: 1)
+  end
+
+  # Counts this process's queries while `fun` runs.
+  defp count_queries(fun) do
+    id = {__MODULE__, make_ref()}
+    me = self()
+
+    :ok =
+      :telemetry.attach(
+        id,
+        [:portal, :repo, :query],
+        fn _event, _measurements, _meta, pid -> if self() == pid, do: send(pid, {id, :query}) end,
+        me
+      )
+
+    try do
+      result = fun.()
+      {drain(id, 0), result}
+    after
+      :telemetry.detach(id)
+    end
+  end
+
+  defp drain(id, n) do
+    receive do
+      {^id, :query} -> drain(id, n + 1)
+    after
+      0 -> n
+    end
+  end
+
+  test "a candidate with no local copy costs no publication query", ctx do
+    for _ <- 1..3, do: File.rm!(ArtifactStore.blob_path(published!()))
+
+    # The candidates query alone.
+    assert {1, %{scanned: 3, missing_local: 3}} = count_queries(fn -> run!(ctx) end)
+  end
+
+  test "after a full pass with nothing to upload, the next ticks are skipped", ctx do
+    pending = unpublished!()
+
+    assert %{scanned: 1, unpublished: 1, skipped_idle: false} = run!(ctx)
+    assert {0, %{scanned: 0, skipped_idle: true}} = count_queries(fn -> run!(ctx) end)
+
+    # A dry run and a run told not to skip always walk.
+    assert %{scanned: 1, skipped_idle: false} = run!(ctx, dry_run: true)
+    assert %{scanned: 1, skipped_idle: false} = run!(ctx, skip_idle: false)
+
+    # The skip lasts under an hour.
+    :persistent_term.put(@idle, System.monotonic_time(:millisecond) - :timer.hours(1))
+    assert %{scanned: 1, skipped_idle: false} = run!(ctx)
+    refute verified?(pending)
+  end
+
+  test "a pass that uploads, fails or stops early is no reason to skip", ctx do
+    published!()
+    assert %{uploaded: 1} = run!(ctx)
+    assert :persistent_term.get(@idle, nil) == nil
+
+    [_first, _second] = [published!(), published!()]
+    slow = [before_head: fn -> Process.sleep(600) end]
+
+    assert %{stopped_by_budget: true} =
+             run!(ctx, concurrency: 1, budget_ms: 500, upload_opts: slow)
+
+    assert :persistent_term.get(@idle, nil) == nil
+
+    FakeS3.set_fault(ctx.s, {:put, :status, 500})
+    published!()
+    assert %{failed: failed} = run!(ctx)
+    assert failed > 0
+    assert :persistent_term.get(@idle, nil) == nil
   end
 
   test "dry_run counts candidates and uploads nothing", ctx do

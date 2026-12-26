@@ -12,7 +12,8 @@ defmodule Portal.Workers.ArtifactUpload do
   Optional args for a backfill run queued by hand, each an integer:
   `"budget_ms"` (at most `Uploader.max_budget_ms/0`), `"max_rps"` (1..400),
   `"limit"` (most uploads) and `"concurrency"` (1..32 uploads at a time). Any
-  other value is ignored.
+  other value is ignored. A job with args runs even while the uploader skips
+  idle ticks (`skip_idle: false`); a Cron tick has none.
   """
 
   # Unique over incomplete states: a run still going holds off the next tick.
@@ -33,8 +34,11 @@ defmodule Portal.Workers.ArtifactUpload do
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do
-    if Config.uploading?(), do: locked_run(opts(args)), else: {:ok, :off}
+    if Config.uploading?(), do: locked_run(run_opts(args)), else: {:ok, :off}
   end
+
+  defp run_opts(args) when map_size(args) == 0, do: []
+  defp run_opts(args), do: [{:skip_idle, false} | opts(args)]
 
   defp locked_run(opts) do
     case Remote.with_writer_lock(fn -> Uploader.run(opts) end) do

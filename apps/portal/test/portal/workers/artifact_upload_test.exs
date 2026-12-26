@@ -17,9 +17,11 @@ defmodule Portal.Workers.ArtifactUploadTest do
     previous = Application.get_env(:portal, :artifact_store)
     Application.put_env(:portal, :artifact_store, path: Path.join(dir, "store"))
     :persistent_term.erase({Uploader, :cursor})
+    :persistent_term.erase({Uploader, :idle_since})
 
     on_exit(fn ->
       :persistent_term.erase({Uploader, :cursor})
+      :persistent_term.erase({Uploader, :idle_since})
 
       if previous,
         do: Application.put_env(:portal, :artifact_store, previous),
@@ -80,6 +82,18 @@ defmodule Portal.Workers.ArtifactUploadTest do
     assert {:ok, %{uploaded: 1, stopped_by_budget: false, stopped_by_store: false}} = result
     assert [uploaded] = Enum.filter(shas, &ArtifactStore.verified?/1)
     assert FakeS3.objects(s) == ["files/" <> uploaded]
+  end
+
+  test "a job with args runs while the uploader skips idle ticks" do
+    ArtifactRemoteEnv.put(:upload)
+    :persistent_term.put({Uploader, :idle_since}, System.monotonic_time(:millisecond))
+    published!()
+
+    {tick, _log} = with_log(fn -> perform() end)
+    assert {:ok, %{skipped_idle: true}} = tick
+
+    {by_hand, _log} = with_log(fn -> perform(%{"max_rps" => 400}) end)
+    assert {:ok, %{uploaded: 1, skipped_idle: false}} = by_hand
   end
 
   test "a spent budget from the args uploads nothing" do
