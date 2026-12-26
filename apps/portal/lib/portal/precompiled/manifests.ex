@@ -5,8 +5,12 @@ defmodule Portal.Precompiled.Manifests do
   a fresh render. Rendered by a batch when the package's inputs changed
   (`Portal.Precompiled.Batches`), stored in `Portal.ArtifactStore` by hash,
   served from there.
+
+  Stored as one zstd frame (`compress/1`) under the SHA-256 of the
+  uncompressed bytes; blobs stored plain before that still read.
   """
   alias Portal.{ArtifactStore, Catalog}
+  alias Portal.ArtifactStore.Zstd
 
   @formats [2, 3]
 
@@ -62,9 +66,9 @@ defmodule Portal.Precompiled.Manifests do
   defp encode(manifest), do: {:ok, JSON.encode!(manifest)}
 
   @doc """
-  Stores `bytes` under their SHA-256 and returns it. A blob that already holds
-  exactly these bytes is left as it is; any other blob under that name is
-  replaced.
+  Stores `bytes` zstd-compressed under the SHA-256 of `bytes` and returns
+  it. A blob that already holds exactly these bytes, compressed or plain, is
+  left as it is; any other blob under that name is replaced.
   """
   @spec store(binary()) :: {:ok, String.t()} | {:error, term()}
   def store(bytes) do
@@ -94,6 +98,33 @@ defmodule Portal.Precompiled.Manifests do
   @spec intact?(String.t()) :: boolean()
   def intact?(sha), do: match?({:ok, _}, read_intact(sha))
 
+  @doc "`bytes` as one zstd frame that records its content size."
+  @spec compress(binary()) :: binary()
+  def compress(bytes), do: bytes |> :zstd.compress() |> IO.iodata_to_binary()
+
+  @doc """
+  The uncompressed size of the blob under `sha`: the frame header's content
+  size for a zstd blob, the file size for a plain one. `nil` when the blob is
+  absent or its frame unreadable.
+  """
+  @spec decoded_size(String.t()) :: non_neg_integer() | nil
+  def decoded_size(sha) do
+    with true <- ArtifactStore.present?(sha),
+         {:ok, head, size} <- read_head(ArtifactStore.blob_path(sha)) do
+      decoded_size(head, size)
+    else
+      _ -> nil
+    end
+  end
+
+  defp decoded_size(head, size) do
+    case Zstd.zstd?(head) && Zstd.content_size(head) do
+      false -> size
+      {:ok, n} -> n
+      :error -> nil
+    end
+  end
+
   defp sha256(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -104,8 +135,8 @@ defmodule Portal.Precompiled.Manifests do
     # `after`, not `rescue`: the staging file goes whatever the put does,
     # including an exit or throw. A put that succeeded has moved it already.
     try do
-      with :ok <- File.write(tmp, bytes),
-           {:ok, _} <- ArtifactStore.put(sha, tmp) do
+      with :ok <- File.write(tmp, compress(bytes)),
+           {:ok, _} <- ArtifactStore.put(sha, tmp, encoding: :zstd) do
         {:ok, sha}
       end
     after
@@ -113,13 +144,34 @@ defmodule Portal.Precompiled.Manifests do
     end
   end
 
+  @doc "The uncompressed bytes stored under `sha`; a corrupt zstd blob is `:error`."
   @spec read(String.t()) :: {:ok, binary()} | :error
   # sobelow_skip ["Traversal.FileModule"]
   # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.present?.
   def read(sha) do
-    if ArtifactStore.present?(sha),
-      do: File.read(ArtifactStore.blob_path(sha)) |> ok_or_error(),
-      else: :error
+    with true <- ArtifactStore.present?(sha),
+         {:ok, bytes} <- File.read(ArtifactStore.blob_path(sha)) do
+      if Zstd.zstd?(bytes), do: Zstd.decode(bytes), else: {:ok, bytes}
+    else
+      _ -> :error
+    end
+  end
+
+  # A zstd frame header is at most 18 bytes.
+  # sobelow_skip ["Traversal.FileModule"]
+  # Path comes from ArtifactStore.blob_path of a sha validated by ArtifactStore.present?.
+  defp read_head(path) do
+    with {:ok, %File.Stat{size: size}} <- File.stat(path),
+         {:ok, io} <- File.open(path, [:read, :binary]) do
+      try do
+        case IO.binread(io, 18) do
+          head when is_binary(head) -> {:ok, head, size}
+          _ -> {:ok, "", size}
+        end
+      after
+        File.close(io)
+      end
+    end
   end
 
   # sobelow_skip ["Traversal.FileModule"]
@@ -128,7 +180,4 @@ defmodule Portal.Precompiled.Manifests do
     _ = File.rm(path)
     :ok
   end
-
-  defp ok_or_error({:ok, bin}), do: {:ok, bin}
-  defp ok_or_error(_), do: :error
 end

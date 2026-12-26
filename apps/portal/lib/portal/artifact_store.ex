@@ -10,6 +10,10 @@ defmodule Portal.ArtifactStore do
   `min_age`, so a blob about to be referenced is never old.
   """
 
+  alias Portal.ArtifactStore.Zstd
+
+  @max_frame Zstd.cap() + div(Zstd.cap(), 64)
+
   require Record
   Record.defrecordp(:file_info, Record.extract(:file_info, from_lib: "kernel/include/file.hrl"))
 
@@ -75,19 +79,29 @@ defmodule Portal.ArtifactStore do
   refresh its mtime; a blob that is gone by then is `{:error, :source_missing}`.
   A digest mismatch returns `{:error, :checksum_mismatch}`.
 
+  `encoding: :zstd` stores a single zstd frame (`Portal.ArtifactStore.Zstd`)
+  under the SHA256 of its decoded bytes, and both checks hash those. The
+  default, `:identity`, hashes the bytes as stored and never decodes.
+
   Returns `{:ok, %{sha256:, disk_path:, byte_size:}}` or `{:error, reason}`.
   """
-  @spec put(String.t(), Path.t()) ::
+  @spec put(String.t(), Path.t(), keyword()) ::
           {:ok, %{sha256: String.t(), disk_path: Path.t(), byte_size: non_neg_integer()}}
           | {:error, term()}
-  def put(sha256, source_path) do
-    if valid_sha256?(sha256), do: put_blob(sha256, source_path), else: {:error, :invalid_sha256}
+  def put(sha256, source_path, opts \\ []) do
+    encoding = Keyword.get(opts, :encoding, :identity)
+
+    cond do
+      not valid_sha256?(sha256) -> {:error, :invalid_sha256}
+      encoding not in [:identity, :zstd] -> {:error, :invalid_encoding}
+      true -> put_blob(sha256, source_path, encoding)
+    end
   end
 
-  # The digest is validated in put/2; source_path comes from the runner's files
+  # The digest is validated in put/3; source_path comes from the runner's files
   # directory. Refuse symlinks before moving any worker-produced file to the host.
   # sobelow_skip ["Traversal.FileModule"]
-  defp put_blob(sha256, source_path) do
+  defp put_blob(sha256, source_path, encoding) do
     File.mkdir_p!(path())
     dest = blob_path(sha256)
 
@@ -96,10 +110,10 @@ defmodule Portal.ArtifactStore do
         {:error, :invalid_source}
 
       File.regular?(source_path) ->
-        publish(sha256, source_path, dest)
+        publish(sha256, source_path, dest, encoding)
 
       File.regular?(dest) ->
-        reuse(sha256, dest)
+        reuse(sha256, dest, encoding)
 
       true ->
         {:error, :source_missing}
@@ -109,9 +123,9 @@ defmodule Portal.ArtifactStore do
   # Refresh before verifying: a GC that renamed the blob away after this
   # refresh sees the new mtime and renames it back, so one retry covers the
   # instant it is not under its name.
-  defp reuse(sha256, dest) do
+  defp reuse(sha256, dest, encoding) do
     with refreshed when refreshed != {:error, :enoent} <- refresh_path(dest),
-         :ok <- verify_reused(dest, sha256) do
+         :ok <- verify_reused(dest, sha256, encoding) do
       {:ok, %{sha256: sha256, disk_path: dest, byte_size: file_size(dest)}}
     else
       {:error, :enoent} -> {:error, :source_missing}
@@ -119,11 +133,11 @@ defmodule Portal.ArtifactStore do
     end
   end
 
-  defp verify_reused(dest, sha256) do
-    case verify_digest(dest, sha256) do
+  defp verify_reused(dest, sha256, encoding) do
+    case verify_digest(dest, sha256, encoding) do
       {:error, :enoent} ->
         Process.sleep(50)
-        verify_digest(dest, sha256)
+        verify_digest(dest, sha256, encoding)
 
       other ->
         other
@@ -132,15 +146,15 @@ defmodule Portal.ArtifactStore do
 
   # Staging on the store filesystem makes publication one atomic rename, so
   # readers never see a partial copy. Paths come from the store and a validated
-  # digest; put_blob/2 checked source_path.
+  # digest; put_blob/3 checked source_path.
   # sobelow_skip ["Traversal.FileModule"]
-  defp publish(sha256, source_path, dest) do
+  defp publish(sha256, source_path, dest, encoding) do
     suffix = :crypto.strong_rand_bytes(16) |> Base.encode16(case: :lower)
     staged = Path.join(path(), ".#{sha256}-#{suffix}")
 
     try do
       with :ok <- File.cp(source_path, staged),
-           :ok <- verify_digest(staged, sha256),
+           :ok <- verify_digest(staged, sha256, encoding),
            :ok <- File.chmod(staged, 0o644),
            :ok <- File.rename(staged, dest) do
         _ = File.rm(source_path)
@@ -152,9 +166,9 @@ defmodule Portal.ArtifactStore do
   end
 
   # Hash in bounded chunks: native artifacts need not fit in the portal heap.
-  # Only store paths constructed in put_blob/2 and publish/3 reach this helper.
+  # Only store paths constructed in put_blob/3 and publish/4 reach this helper.
   # sobelow_skip ["Traversal.FileModule"]
-  defp verify_digest(file, expected) do
+  defp verify_digest(file, expected, :identity) do
     actual =
       file
       |> File.stream!(64 * 1024)
@@ -167,6 +181,20 @@ defmodule Portal.ArtifactStore do
     if actual == expected, do: :ok, else: {:error, :checksum_mismatch}
   rescue
     error in File.Error -> {:error, error.reason}
+  end
+
+  # A frame is never larger than the cap it may decode to plus block overhead.
+  # Same store paths as the clause above.
+  # sobelow_skip ["Traversal.FileModule"]
+  defp verify_digest(file, expected, :zstd) do
+    with {:ok, %File.Stat{size: size}} when size <= @max_frame <- File.stat(file),
+         {:ok, bytes} <- File.read(file),
+         {:ok, ^expected} <- Zstd.sha256(bytes) do
+      :ok
+    else
+      {:error, reason} -> {:error, reason}
+      _ -> {:error, :checksum_mismatch}
+    end
   end
 
   defp symlink?(path) do

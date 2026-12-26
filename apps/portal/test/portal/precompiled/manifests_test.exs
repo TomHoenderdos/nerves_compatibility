@@ -83,6 +83,123 @@ defmodule Portal.Precompiled.ManifestsTest do
     assert :error = Manifests.read_intact(String.duplicate("c", 64))
   end
 
+  describe "zstd storage" do
+    @zstd_magic <<0x28, 0xB5, 0x2F, 0xFD>>
+
+    defp sha_of(bytes), do: Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+
+    # The test store outlives a run; fresh bytes keep blobs of earlier runs out.
+    defp uniq, do: System.unique_integer([:positive]) + System.os_time()
+
+    defp write_blob(sha, bytes) do
+      File.mkdir_p!(ArtifactStore.path())
+      File.write!(ArtifactStore.blob_path(sha), bytes)
+    end
+
+    test "a stored manifest is zstd on disk and reads back as the original bytes" do
+      json = ~s({"format":3,"files":[) <> String.duplicate(~s("abc",), 200) <> ~s("#{uniq()}"]})
+      assert {:ok, sha} = Manifests.store(json)
+      assert sha == sha_of(json)
+
+      on_disk = File.read!(ArtifactStore.blob_path(sha))
+      assert <<@zstd_magic, _::binary>> = on_disk
+      assert byte_size(on_disk) < byte_size(json)
+
+      assert {:ok, ^json} = Manifests.read(sha)
+      assert {:ok, ^json} = Manifests.read_intact(sha)
+      assert Manifests.intact?(sha)
+    end
+
+    test "a plain manifest stored before the change still reads and is intact", %{} do
+      json = ~s({"format":2,"plain":#{uniq()}})
+      sha = sha_of(json)
+      tmp = Path.join(System.tmp_dir!(), "plain-#{System.unique_integer([:positive])}")
+      File.write!(tmp, json)
+      assert {:ok, _} = ArtifactStore.put(sha, tmp)
+
+      assert File.read!(ArtifactStore.blob_path(sha)) == json
+      assert {:ok, ^json} = Manifests.read(sha)
+      assert {:ok, ^json} = Manifests.read_intact(sha)
+      assert Manifests.intact?(sha)
+      assert {:ok, ^sha} = Manifests.store(json)
+      assert File.read!(ArtifactStore.blob_path(sha)) == json
+    end
+
+    test "a corrupt zstd blob reads as :error" do
+      json = ~s({"format":3,"corrupt":true})
+      sha = sha_of(json)
+      frame = Manifests.compress(json)
+
+      for bytes <- [
+            @zstd_magic <> :crypto.strong_rand_bytes(32),
+            @zstd_magic <> <<1, 2>>,
+            binary_part(frame, 0, byte_size(frame) - 3),
+            frame <> frame
+          ] do
+        write_blob(sha, bytes)
+        assert Manifests.read(sha) == :error
+        assert Manifests.read_intact(sha) == :error
+        refute Manifests.intact?(sha)
+      end
+    end
+
+    test "a frame over the cap or without a content size reads as :error" do
+      json = ~s({"format":3,"unsized":true})
+      sha = sha_of(json)
+
+      {:ok, ctx} = :zstd.context(:compress)
+      {:continue, head} = :zstd.stream(ctx, json)
+      {:done, tail} = :zstd.finish(ctx, "")
+      unsized = IO.iodata_to_binary([head, tail])
+      assert {:ok, %{frameContentSize: :undefined}} = :zstd.get_frame_header(unsized)
+      assert IO.iodata_to_binary(:zstd.decompress(unsized)) == json
+
+      write_blob(sha, unsized)
+      assert Manifests.read(sha) == :error
+      refute Manifests.intact?(sha)
+      assert Manifests.decoded_size(sha) == nil
+
+      over = 256 * 1024 * 1024 + 1
+      write_blob(sha, <<@zstd_magic, 0xE0, over::little-64, 0x01, 0x00, 0x00>>)
+
+      assert {:ok, %{frameContentSize: ^over}} =
+               :zstd.get_frame_header(File.read!(ArtifactStore.blob_path(sha)))
+
+      assert Manifests.read(sha) == :error
+      refute Manifests.intact?(sha)
+      assert Manifests.decoded_size(sha) == nil
+    end
+
+    test "store/1 of the same bytes twice keeps one blob and returns the same sha" do
+      json = ~s({"format":3,"twice":#{uniq()}})
+      before = File.ls!(ArtifactStore.path()) |> MapSet.new()
+
+      assert {:ok, sha} = Manifests.store(json)
+      {:ok, first} = File.stat(ArtifactStore.blob_path(sha))
+      assert {:ok, ^sha} = Manifests.store(json)
+      {:ok, second} = File.stat(ArtifactStore.blob_path(sha))
+
+      assert second.inode == first.inode
+      added = File.ls!(ArtifactStore.path()) |> MapSet.new() |> MapSet.difference(before)
+      assert MapSet.to_list(added) == [sha]
+    end
+
+    test "decoded_size/1 is the uncompressed size for both encodings" do
+      json = ~s({"format":3,"sized":") <> String.duplicate("z", 4096) <> ~s(#{uniq()}"})
+      assert {:ok, sha} = Manifests.store(json)
+      assert File.stat!(ArtifactStore.blob_path(sha)).size < byte_size(json)
+      assert Manifests.decoded_size(sha) == byte_size(json)
+
+      plain = ~s({"format":2,"plain_size":1})
+      plain_sha = sha_of(plain)
+      write_blob(plain_sha, plain)
+      assert Manifests.decoded_size(plain_sha) == byte_size(plain)
+
+      assert Manifests.decoded_size(String.duplicate("d", 64)) == nil
+      assert Manifests.decoded_size("not-a-sha") == nil
+    end
+  end
+
   test "packages_with_precompiled_files lists only packages with stored files" do
     result = ingest_with_artifact()
     assert result["package"]["name"] in Catalog.packages_with_precompiled_files()

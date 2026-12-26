@@ -354,16 +354,7 @@ defmodule Portal.Precompiled.Batches do
     for {name, sha} <- named,
         MapSet.member?(current, sha),
         into: %{},
-        do: {name, blob_size(sha)}
-  end
-
-  defp blob_size(sha) do
-    with true <- ArtifactStore.valid_sha256?(sha),
-         {:ok, %File.Stat{type: :regular, size: size}} <- File.lstat(ArtifactStore.blob_path(sha)) do
-      size
-    else
-      _ -> nil
-    end
+        do: {name, Manifests.decoded_size(sha)}
   end
 
   defp lanes, do: positive(:lanes, @lanes)

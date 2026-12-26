@@ -124,6 +124,51 @@ defmodule Portal.ArtifactStoreTest do
     assert File.read!(dest) == "expected bytes"
   end
 
+  test "put with encoding :zstd checks the digest of the decompressed content", %{dir: dir} do
+    bytes = ~s({"format":3,"zstd":true})
+    sha = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
+    compressed = bytes |> :zstd.compress() |> IO.iodata_to_binary()
+    source = Path.join(dir, "source")
+    File.write!(source, compressed)
+
+    assert {:ok, %{disk_path: dest}} = ArtifactStore.put(sha, source, encoding: :zstd)
+    assert File.read!(dest) == compressed
+    refute File.exists?(source)
+
+    # The reuse path checks the stored blob the same way.
+    assert {:ok, %{disk_path: ^dest}} = ArtifactStore.put(sha, source, encoding: :zstd)
+
+    # The default encoding never accepts a zstd-decoded match.
+    File.write!(source, compressed)
+    assert {:error, :checksum_mismatch} = ArtifactStore.put(sha, source)
+    assert {:error, :checksum_mismatch} = ArtifactStore.put(sha, Path.join(dir, "gone"))
+    assert File.read!(dest) == compressed
+  end
+
+  test "put with encoding :zstd refuses content whose decompressed sha differs", %{dir: dir} do
+    sha = :crypto.hash(:sha256, "expected") |> Base.encode16(case: :lower)
+    source = Path.join(dir, "source")
+
+    for bytes <- [
+          "other" |> :zstd.compress() |> IO.iodata_to_binary(),
+          "expected",
+          <<0x28, 0xB5, 0x2F, 0xFD>> <> :crypto.strong_rand_bytes(16)
+        ] do
+      File.write!(source, bytes)
+      assert {:error, :checksum_mismatch} = ArtifactStore.put(sha, source, encoding: :zstd)
+      refute File.exists?(ArtifactStore.blob_path(sha))
+    end
+
+    # A plain blob already stored is no zstd match either.
+    File.write!(ArtifactStore.blob_path(sha), "expected")
+
+    assert {:error, :checksum_mismatch} =
+             ArtifactStore.put(sha, Path.join(dir, "gone"), encoding: :zstd)
+
+    File.write!(source, "expected")
+    assert {:error, :invalid_encoding} = ArtifactStore.put(sha, source, encoding: :gzip)
+  end
+
   test "concurrent publishers produce a complete verified blob", %{dir: dir} do
     bytes = :binary.copy("artifact", 32_768)
     sha = :crypto.hash(:sha256, bytes) |> Base.encode16(case: :lower)
