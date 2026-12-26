@@ -238,7 +238,8 @@ defmodule Portal.Catalog.ToolchainForeignPriv do
 
   # A store that cannot answer now is retried like a miss.
   defp read_stored(sha, size) do
-    case ArtifactStore.with_local(sha, &read_capped(&1, size)) do
+    case ArtifactStore.with_local(sha, &read_capped(&1, size), max_bytes: size) do
+      {:error, {:remote, :too_large}} -> :unreadable
       {:error, _} -> :enoent
       read -> read
     end

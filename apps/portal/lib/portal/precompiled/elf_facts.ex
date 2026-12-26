@@ -147,7 +147,12 @@ defmodule Portal.Precompiled.ElfFacts do
   end
 
   # `sha` names a store blob; one over the ELF limit counts as native, not portable.
-  defp read_blob(sha), do: ArtifactStore.with_local(sha, &read_elf/1)
+  defp read_blob(sha) do
+    case ArtifactStore.with_local(sha, &read_elf/1, max_bytes: @max_elf) do
+      {:error, {:remote, :too_large}} -> {:ok, <<0x7F, "ELF">>}
+      read -> read
+    end
+  end
 
   # `path` is the one `ArtifactStore.with_local/3` gives.
   # sobelow_skip ["Traversal.FileModule"]

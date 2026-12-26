@@ -185,4 +185,15 @@ defmodule Portal.Precompiled.ElfFactsStoreTest do
     assert Map.has_key?(needs, "libc.so.6")
     refute File.exists?(ArtifactStore.blob_path(sha))
   end
+
+  test "an evicted blob over the ELF limit counts as native, not portable" do
+    s = ArtifactRemoteEnv.put(:upload)
+    over = :binary.copy(<<0>>, 64 * 1024 * 1024 + 1)
+    sha = ArtifactRemoteEnv.put_blob(s, over)
+
+    assert %{native: true, portable: false, needs: needs} =
+             ElfFacts.compute_stored([%{"path" => "priv/big", "sha256" => sha}])
+
+    assert needs == %{}
+  end
 end

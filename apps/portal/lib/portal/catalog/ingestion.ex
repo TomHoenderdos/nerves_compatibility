@@ -938,7 +938,7 @@ defmodule Portal.Catalog.Ingestion do
     )
     |> Enum.reduce_while({:ok, %{}, 0}, fn %{"path" => "ebin/" <> name} = entry,
                                            {:ok, acc, total} ->
-      case read_beam(entry, files_dir) do
+      case read_beam(entry, files_dir, @max_relocated_ebin_bytes - total) do
         {:ok, bytes} when total + byte_size(bytes) <= @max_relocated_ebin_bytes ->
           {:cont, {:ok, Map.put(acc, name, bytes), total + byte_size(bytes)}}
 
@@ -958,26 +958,30 @@ defmodule Portal.Catalog.Ingestion do
   # The run's files dir, else the store (a retry after staging moved it);
   # the sha is checked to be 64 hex digits.
   # sobelow_skip ["Traversal.FileModule"]
-  defp read_beam(%{"sha256" => sha}, files_dir) when is_binary(sha) do
+  defp read_beam(%{"sha256" => sha}, files_dir, budget) when is_binary(sha) do
     with true <- sha =~ ~r/\A[0-9a-f]{64}\z/,
-         {:ok, bytes} <- read_beam_blob(sha, files_dir) do
+         {:ok, bytes} <- read_beam_blob(sha, files_dir, budget) do
       if Base.encode16(:crypto.hash(:sha256, bytes), case: :lower) == sha,
         do: {:ok, bytes},
         else: {:refused, "a beam that does not hash to its sha"}
     else
       false -> {:refused, "a beam with no valid sha"}
       :none -> {:error, {:artifacts_unstaged, [sha]}}
+      :over -> {:refused, "its ebin is too large to check"}
     end
   end
 
-  defp read_beam(_entry, _files_dir), do: {:refused, "a beam with no valid sha"}
+  defp read_beam(_entry, _files_dir, _budget), do: {:refused, "a beam with no valid sha"}
 
   # `sha` is checked by the caller.
   # sobelow_skip ["Traversal.FileModule"]
-  defp read_beam_blob(sha, files_dir) do
-    with {:error, _} <- File.read(Path.join(files_dir, sha)),
-         {:error, _} <- ArtifactStore.with_local(sha, &File.read/1) do
-      :none
+  defp read_beam_blob(sha, files_dir, budget) do
+    with {:error, _} <- File.read(Path.join(files_dir, sha)) do
+      case ArtifactStore.with_local(sha, &File.read/1, max_bytes: budget) do
+        {:ok, bytes} -> {:ok, bytes}
+        {:error, {:remote, :too_large}} -> :over
+        {:error, _} -> :none
+      end
     end
   end
 

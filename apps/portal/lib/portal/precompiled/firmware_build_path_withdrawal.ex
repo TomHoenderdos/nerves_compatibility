@@ -364,7 +364,7 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawal do
   defp blob(_file, state), do: {:error, state}
 
   defp read_blob(sha) do
-    case ArtifactStore.with_local(sha, &judge_blob/1) do
+    case ArtifactStore.with_local(sha, &judge_blob/1, max_bytes: @max_blob) do
       {verdict, size} when is_integer(size) -> {verdict, size}
       {:error, _unreadable} -> {:error, 0}
     end

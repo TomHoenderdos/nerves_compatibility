@@ -795,4 +795,30 @@ defmodule Portal.Catalog.IngestionToolchainPrivTest do
       end
     end
   end
+
+  describe "a priv blob only the object store holds" do
+    defp bucket_only_priv(object) do
+      s = Portal.Test.ArtifactRemoteEnv.put(:upload)
+      name = unique()
+      data = "bucket only #{name}"
+      tarball = hex_tarball(%{"priv/data.json" => data})
+      Portal.Test.ArtifactRemoteEnv.put_blob(s, object || data, sha(data))
+      result = result(name, "beam", [{"priv/data.json", data}], sha(tarball))
+
+      opts =
+        opts(files_dir_with(["beam"]), {:ok, tarball}, {:ok, sha(tarball)})
+        |> Map.put(:package, name)
+
+      Portal.Catalog.ToolchainPriv.verify(result, result["toolchain_build"], opts)
+    end
+
+    test "is read through the store and checked" do
+      assert bucket_only_priv(nil) == :ok
+    end
+
+    test "over the priv budget is refused, not retried" do
+      over = :binary.copy(<<0>>, Compatibility.StaticPriv.max_bytes() + 1)
+      assert bucket_only_priv(over) == {:refused, "ships more than 10 MiB of priv files"}
+    end
+  end
 end

@@ -354,6 +354,19 @@ defmodule Portal.Precompiled.FirmwareBuildPathWithdrawalTest do
     assert next == first.id
   end
 
+  test "an evicted blob over the read limit is unreadable, never clean or withdrawn" do
+    bytes = beam(FxFwEvictedBig, "/work/proj/deps_rpi4/fx/lib")
+    firmware_run!("1.4.1", bytes)
+    toolchain_build!("1.4.1", @baked)
+
+    s = ArtifactRemoteEnv.put(:upload)
+    evict!(s, bytes)
+    ArtifactRemoteEnv.put_blob(s, :binary.copy(<<0>>, 64 * 1024 * 1024 + 1), sha(bytes))
+
+    assert {:dry_run, %{confirmed: [], clean: [], unreadable: [%{version: "1.4.1"}]}} =
+             Withdrawal.withdraw()
+  end
+
   test "bad options raise" do
     assert_raise ArgumentError, fn -> Withdrawal.withdraw(limit: 0) end
     assert_raise ArgumentError, fn -> Withdrawal.withdraw(max_bytes: -1) end

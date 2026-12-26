@@ -290,6 +290,80 @@ defmodule Portal.HostNativeTest do
       assert reason == "refused at ingest: ships a native file outside priv (ebin/libextra.so)"
     end
 
+    # An ingest whose `missing` blob is in the object store only, as `object`.
+    defp bucket_only_ingest(result, tarball, blobs, missing, object) do
+      s = Portal.Test.ArtifactRemoteEnv.put(:upload)
+      Portal.Test.ArtifactRemoteEnv.put_blob(s, object, sha(missing))
+      _ = File.rm(Portal.ArtifactStore.blob_path(sha(missing)))
+      name = result["package"]["name"]
+      Ingest.ingest(result, opts(name, files_dir(blobs -- [missing]), tarball))
+    end
+
+    defp with_extra_ebin(name, tarball, origins, bytes) do
+      update_in(
+        result(name, tarball, origins),
+        ["host_native_build", "file_manifest", "ebin"],
+        &[entry("ebin/libextra.so", bytes, 33_261) | &1]
+      )
+    end
+
+    test "an ebin file only the object store holds has its head read" do
+      {tarball, origins, blobs} = downloader()
+      extra = nif() <> "extra"
+      result = with_extra_ebin(unique(), tarball, origins, extra)
+
+      assert {:ok, %{status: :fail, reason: reason}} =
+               bucket_only_ingest(result, tarball, [extra | blobs], extra, extra)
+
+      assert reason == "refused at ingest: ships a native file outside priv (ebin/libextra.so)"
+    end
+
+    test "an ebin object over its manifest size is refused, not retried" do
+      {tarball, origins, blobs} = downloader()
+      extra = "small"
+      result = with_extra_ebin(unique(), tarball, origins, extra)
+
+      assert {:ok, %{status: :fail, reason: reason}} =
+               bucket_only_ingest(result, tarball, [extra | blobs], extra, extra <> "more")
+
+      assert reason ==
+               "refused at ingest: ships a file over its manifest size or 128 MiB (ebin/libextra.so)"
+    end
+
+    test "a priv file only the object store holds is read and judged" do
+      name = unique()
+      tarball = hex_tarball(%{})
+      blobs = ["{application,fx,[]}.", nif()]
+      s = Portal.Test.ArtifactRemoteEnv.put(:upload)
+      Portal.Test.ArtifactRemoteEnv.put_blob(s, nif())
+      _ = File.rm(Portal.ArtifactStore.blob_path(sha(nif())))
+
+      result =
+        put_in(result(name, tarball, []), ["host_native_build", "triple"], "x86_64-linux-gnu")
+
+      opts = opts(name, files_dir(blobs -- [nif()]), tarball, %{triple: "x86_64-linux-gnu"})
+
+      assert {:ok, %{status: :fail, reason: reason}} = Ingest.ingest(result, opts)
+      assert reason =~ "x86_64-linux-gnu cannot load (priv/native/libfx.so)"
+    end
+
+    test "a priv object over the priv budget is refused, not retried" do
+      name = unique()
+      tarball = hex_tarball(%{})
+      over = :binary.copy(<<0>>, 128 * 1024 * 1024 + 1)
+
+      assert {:ok, %{status: :fail, reason: reason}} =
+               bucket_only_ingest(
+                 result(name, tarball, []),
+                 tarball,
+                 ["{application,fx,[]}.", nif()],
+                 nif(),
+                 over
+               )
+
+      assert reason == "refused at ingest: ships more than 128 MiB of priv files"
+    end
+
     test "a could-not-judge names its cause, with no files" do
       name = unique()
       tarball = hex_tarball(%{})

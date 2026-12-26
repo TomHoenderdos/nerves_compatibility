@@ -355,12 +355,15 @@ defmodule Portal.HostNative.Ingest do
     |> Enum.reject(&String.starts_with?(&1["path"], "priv/"))
     |> Enum.sort_by(& &1["path"])
     |> Enum.reduce_while(:ok, fn entry, :ok ->
-      case blob_head(files_dir, entry["sha256"]) do
+      case blob_head(files_dir, entry["sha256"], entry["size"]) do
         {:ok, <<0x7F, "ELF", _::binary>>} ->
           {:halt, {:refused, "ships a native file outside priv (#{entry["path"]})"}}
 
         {:ok, _head} ->
           {:cont, :ok}
+
+        :over ->
+          {:halt, {:refused, "ships a file over its manifest size or 128 MiB (#{entry["path"]})"}}
 
         :missing ->
           {:halt, {:error, {:artifacts_unstaged, [entry["sha256"]]}}}
@@ -368,9 +371,14 @@ defmodule Portal.HostNative.Ingest do
     end)
   end
 
-  defp blob_head(files_dir, sha) do
-    case read_head(Path.join(files_dir, sha)) || ArtifactStore.with_local(sha, &read_head/1) do
+  # `size` is the container's word: here it only bounds a download.
+  defp blob_head(files_dir, sha, size) do
+    opts = [max_bytes: min(size, @max_priv_bytes)]
+
+    case read_head(Path.join(files_dir, sha)) ||
+           ArtifactStore.with_local(sha, &read_head/1, opts) do
       {:ok, head} -> {:ok, head}
+      {:error, {:remote, :too_large}} -> :over
       _ -> :missing
     end
   end
@@ -424,7 +432,8 @@ defmodule Portal.HostNative.Ingest do
   end
 
   defp read_stored(sha, budget) do
-    case ArtifactStore.with_local(sha, &read_capped(&1, budget)) do
+    case ArtifactStore.with_local(sha, &read_capped(&1, budget), max_bytes: max(budget, 1)) do
+      {:error, {:remote, :too_large}} -> :over
       {:error, _} -> nil
       read -> read
     end

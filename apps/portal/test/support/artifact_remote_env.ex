@@ -36,6 +36,14 @@ defmodule Portal.Test.ArtifactRemoteEnv do
     s
   end
 
+  @doc "Puts `bytes` in the stub as the object of `sha`, by default their own."
+  @spec put_blob(FakeS3.s(), binary(), String.t() | nil) :: String.t()
+  def put_blob(s, bytes, sha \\ nil) do
+    sha = sha || Base.encode16(:crypto.hash(:sha256, bytes), case: :lower)
+    FakeS3.put_object(s, "files/" <> sha, bytes)
+    sha
+  end
+
   @doc "Sets `remote_verified_at` on the row of `sha`, as a verified upload does."
   @spec mark_verified(String.t()) :: :ok
   def mark_verified(sha) do

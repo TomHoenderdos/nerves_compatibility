@@ -279,4 +279,31 @@ defmodule Portal.Catalog.IngestionForeignPrivTest do
     assert row.foreign_priv != nil
     assert ForeignPriv.counted(row) == []
   end
+
+  describe "an archive blob only the object store holds" do
+    setup do
+      s = Portal.Test.ArtifactRemoteEnv.put(:upload)
+      [vl, _] = F.entries()
+      files = F.files_dir!()
+      File.rm!(Path.join(files, vl["sha256"]))
+      _ = File.rm(Portal.ArtifactStore.blob_path(vl["sha256"]))
+      %{s: s, entry: vl, files: files, bytes: File.read!(F.archive("otp28", "Kino_VegaLite"))}
+    end
+
+    test "is read through the store", %{s: s, entry: entry, files: files, bytes: bytes} do
+      Portal.Test.ArtifactRemoteEnv.put_blob(s, bytes)
+
+      assert {:ok, [_ | _]} =
+               Portal.Catalog.ToolchainForeignPriv.archive_members(entry, F.ingest_opts(files))
+    end
+
+    test "over its entry's size is refused, not retried", %{s: s, files: files, bytes: bytes} do
+      Portal.Test.ArtifactRemoteEnv.put_blob(s, bytes <> "x", F.sha(bytes))
+
+      assert_refused(
+        Ingestion.ingest_toolchain(F.writer_result(), F.ingest_opts(files)),
+        "not the blob its entry names"
+      )
+    end
+  end
 end

@@ -1661,4 +1661,32 @@ defmodule Portal.Catalog.IngestionToolchainTest do
       refute in_backlog?(name)
     end
   end
+
+  describe "a relocation source beam only the object store holds" do
+    defp dependent_ingest(beam_object, deps \\ nil) do
+      s = Portal.Test.ArtifactRemoteEnv.put(:upload)
+      name = unique_name()
+      {sha, bytes} = beam = reloc_beam(name, deps)
+      priv = blob("priv-#{name}")
+      Portal.Test.ArtifactRemoteEnv.put_blob(s, beam_object || bytes, sha)
+
+      name
+      |> relocated_result(beam, priv, Portal.Test.RelocationFixtures.dependent_record())
+      |> put_in(["toolchain_build", "compile_observations"], %{
+        "trace_stats" => %{"relocate" => "dependencies"}
+      })
+      |> Ingestion.ingest_toolchain(opts(name, files_dir_with([priv, reloc_app(name)])))
+    end
+
+    test "is read through the store" do
+      assert {:ok, %ToolchainBuild{status: :fail} = tb} = dependent_ingest(nil, "/elsewhere/deps")
+      assert tb.reason =~ "not compiled from"
+    end
+
+    test "over the ebin budget is refused, not retried" do
+      over = :binary.copy(<<0>>, 256 * 1024 * 1024 + 1)
+      assert {:ok, %ToolchainBuild{status: :fail} = tb} = dependent_ingest(over)
+      assert tb.reason =~ "its ebin is too large to check"
+    end
+  end
 end
