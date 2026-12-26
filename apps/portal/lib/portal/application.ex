@@ -43,6 +43,7 @@ defmodule Portal.Application do
     with {:ok, pid} <- Supervisor.start_link(children, opts) do
       :ok = start_boot_egress_check()
       :ok = Portal.BuildCache.L2.log_state()
+      :ok = Portal.ArtifactStore.Remote.Config.log_state()
       {:ok, pid}
     end
   end

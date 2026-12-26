@@ -115,15 +115,19 @@ if portal_available? do
         end)
     end
 
-  # `reports` runs wherever `maintenance` does (the web host), without an
-  # OBAN_QUEUES change: both blue/green releases read one environment, and
-  # only a release with `Portal.Workers.ReportRequeue` adds the queue. Both
-  # branches above build a keyword list; anything else passes through.
+  # `reports` and `artifact_remote` (the artifact store's object store jobs)
+  # run wherever `maintenance` does (the web host), without an OBAN_QUEUES
+  # change: both blue/green releases read one environment, and only a release
+  # that has their workers adds the queues. Both branches above build a
+  # keyword list; anything else passes through.
   parsed_queues =
     if is_list(parsed_queues) and Keyword.keyword?(parsed_queues) and
-         Keyword.has_key?(parsed_queues, :maintenance) and
-         not Keyword.has_key?(parsed_queues, :reports),
-       do: parsed_queues ++ [reports: 1],
+         Keyword.has_key?(parsed_queues, :maintenance),
+       do:
+         parsed_queues ++
+           Enum.reject([reports: 1, artifact_remote: 1], fn {queue, _} ->
+             Keyword.has_key?(parsed_queues, queue)
+           end),
        else: parsed_queues
 
   # `host_native_<arch>` (`Portal.Workers.HostNativeBuild`, board #85) runs
@@ -190,6 +194,41 @@ if portal_available? do
   config :portal, Portal.ArtifactStore.Gc,
     mode: artifact_gc_mode,
     min_age_days: artifact_gc_min_age_days
+
+  # The artifact store's object store tier (`Portal.ArtifactStore.Remote.Config`):
+  # NCC_ARTIFACT_S3 is `off` (the default), `upload`, `serve` or `evict`; the
+  # endpoint unset means no bucket operation on this node.
+  artifact_remote_level =
+    case System.get_env("NCC_ARTIFACT_S3") do
+      nil ->
+        :off
+
+      value ->
+        case Portal.ArtifactStore.Remote.Config.parse_level(value) do
+          {:ok, level} ->
+            level
+
+          :error ->
+            raise "NCC_ARTIFACT_S3 must be off, upload, serve or evict, got: #{inspect(value)}"
+        end
+    end
+
+  # Requests per second the uploader, bucket GC and revocation stay under.
+  artifact_remote_max_rps =
+    case Integer.parse(System.get_env("NCC_ARTIFACT_S3_MAX_RPS", "100")) do
+      {rps, ""} when rps in 1..400 -> rps
+      _ -> raise "NCC_ARTIFACT_S3_MAX_RPS must be a whole number from 1 to 400"
+    end
+
+  config :portal, Portal.ArtifactStore.Remote,
+    level: artifact_remote_level,
+    endpoint: System.get_env("NCC_ARTIFACT_S3_ENDPOINT"),
+    bucket: System.get_env("NCC_ARTIFACT_S3_BUCKET"),
+    region: System.get_env("NCC_ARTIFACT_S3_REGION"),
+    access_key: System.get_env("NCC_ARTIFACT_S3_ACCESS_KEY"),
+    secret_key: System.get_env("NCC_ARTIFACT_S3_SECRET_KEY"),
+    read_secret_key: System.get_env("NCC_ARTIFACT_S3_READ_SECRET_KEY"),
+    max_rps: artifact_remote_max_rps
 
   # One path, or several separated by commas; Portal.Precompiled.Keys
   # splits it when the keys are read (nothing of the portal is loaded yet here).

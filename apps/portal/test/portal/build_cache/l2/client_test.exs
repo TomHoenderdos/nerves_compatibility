@@ -136,6 +136,139 @@ defmodule Portal.BuildCache.L2.ClientTest do
   # The pool hands out a kept-alive connection the server has since closed;
   # the first request on it fails with `:closed` before a byte is sent. A
   # proxy in front of the stub closes its first connection right after
+  describe "object store options" do
+    defp source(tmp, body) do
+      path = Path.join(tmp, "src")
+      File.write!(path, body)
+      {path, :crypto.hash(:sha256, body) |> Base.encode16(case: :lower)}
+    end
+
+    test "put with checksum sends a checksum the store accepts and octet-stream content type", %{
+      s: s,
+      cfg: cfg,
+      tmp: tmp
+    } do
+      {src, sha} = source(tmp, "hello")
+
+      assert :ok =
+               Client.put(cfg, "files/k", src, sha,
+                 checksum: true,
+                 content_type: "application/octet-stream"
+               )
+
+      assert {:ok, %{body: "hello"}} = FakeS3.get_object(s, "files/k")
+      assert [headers] = FakeS3.put_headers(s)
+      assert headers["content-type"] == "application/octet-stream"
+      assert headers["x-amz-checksum-sha256"] == Base.encode64(:crypto.hash(:sha256, "hello"))
+    end
+
+    test "a checksum that does not match the body is refused and nothing is stored", %{
+      s: s,
+      cfg: cfg,
+      tmp: tmp
+    } do
+      {src, _sha} = source(tmp, "hello")
+      other = :crypto.hash(:sha256, "other") |> Base.encode16(case: :lower)
+
+      assert {:error, {:status, 400}} = Client.put(cfg, "files/k", src, other, checksum: true)
+      assert FakeS3.objects(s) == []
+    end
+
+    test "put above stream_over streams the file and the store gets the same bytes", %{
+      s: s,
+      cfg: cfg,
+      tmp: tmp
+    } do
+      body = :crypto.strong_rand_bytes(20_000)
+      {src, sha} = source(tmp, body)
+
+      assert :ok = Client.put(cfg, "files/k", src, sha, stream_over: 1_000, checksum: true)
+      assert {:ok, %{body: ^body}} = FakeS3.get_object(s, "files/k")
+
+      assert [%{"x-amz-content-sha256" => "UNSIGNED-PAYLOAD", "content-length" => "20000"}] =
+               FakeS3.put_headers(s)
+    end
+
+    test "a 503 with slow_down is {:slow_down, ms} from Retry-After, capped at 60 s", %{
+      s: s,
+      cfg: cfg,
+      tmp: tmp
+    } do
+      {src, sha} = source(tmp, "x")
+
+      for {seconds, ms} <- [{2, 2_000}, {999, 60_000}, {"soon", 1_000}] do
+        FakeS3.set_fault(s, {:put, :slow_down, seconds})
+
+        assert {:error, {:slow_down, ^ms}} =
+                 Client.put(cfg, "files/k", src, sha, slow_down: true)
+      end
+
+      FakeS3.put_object(s, "files/k", "x")
+      FakeS3.set_fault(s, {:head, :status, 503})
+      assert {:error, {:slow_down, 1_000}} = Client.head(cfg, "files/k", slow_down: true)
+
+      FakeS3.set_fault(s, {:get, :status, 503})
+      dst = Path.join(tmp, "dst")
+      assert {:error, {:slow_down, 1_000}} = Client.get(cfg, "files/k", dst, slow_down: true)
+      refute File.exists?(dst)
+
+      FakeS3.set_fault(s, {:delete, :status, 503})
+      assert {:error, {:slow_down, 1_000}} = Client.delete(cfg, "files/k", slow_down: true)
+    end
+
+    test "a 503 without slow_down is still {:status, 503}", %{s: s, cfg: cfg, tmp: tmp} do
+      {src, sha} = source(tmp, "x")
+      FakeS3.set_fault(s, {:put, :slow_down, 2})
+      assert {:error, {:status, 503}} = Client.put(cfg, "files/k", src, sha)
+
+      FakeS3.set_fault(s, {:head, :status, 503})
+      assert {:error, {:status, 503}} = Client.head(cfg, "files/k")
+    end
+
+    test "slow_down_once answers one 503 and then stores; drop_meta stores without meta", %{
+      s: s,
+      cfg: cfg,
+      tmp: tmp
+    } do
+      {src, sha} = source(tmp, "x")
+      FakeS3.set_fault(s, {:put, :slow_down_once, 3})
+
+      assert {:error, {:slow_down, 3_000}} =
+               Client.put(cfg, "files/k", src, sha, slow_down: true)
+
+      assert :ok = Client.put(cfg, "files/k", src, sha, slow_down: true)
+
+      FakeS3.set_fault(s, {:put, :drop_meta})
+      assert :ok = Client.put(cfg, "files/m", src, sha)
+      assert {:ok, %{body: "x", meta: meta}} = FakeS3.get_object(s, "files/m")
+      assert meta == %{}
+    end
+
+    test "count walks every page and keeps no keys", %{s: s, cfg: cfg} do
+      for i <- 1..2_500, do: FakeS3.put_object(s, "files/#{i}", "ab")
+      FakeS3.put_object(s, "other/1", "abc")
+
+      assert {:ok, %{objects: 2_500, bytes: 5_000}, false} =
+               Client.count(cfg, "files/", max_keys: 1000)
+
+      assert {:ok, %{objects: 2_000, bytes: 4_000}, true} =
+               Client.count(cfg, "files/", max_keys: 1000, max_pages: 2)
+
+      FakeS3.set_fault(s, {:list, :status, 500})
+      assert {:error, {:status, 500}} = Client.count(cfg, "files/", [])
+    end
+
+    test "artifact_env names the stub for the artifact store settings", %{s: s} do
+      env = FakeS3.artifact_env(s, :serve)
+      assert env[:level] == :serve
+
+      assert {:ok, %{bucket: "ncc-test"} = conn} =
+               Portal.ArtifactStore.Remote.Config.config(env)
+
+      assert {:error, :not_found} = Client.head(conn, "files/none")
+    end
+  end
+
   # accepting it and forwards every later one.
   test "delete removes the object, signed, and a missing one is ok too", %{s: s, cfg: cfg} do
     FakeS3.put_object(s, "slug/k.tar.gz", "hello")

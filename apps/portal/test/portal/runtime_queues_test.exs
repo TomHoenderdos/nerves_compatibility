@@ -30,7 +30,8 @@ defmodule Portal.RuntimeQueuesTest do
   end
 
   test "a node that runs maintenance also runs reports" do
-    assert queues("intake:5,maintenance:1") == [intake: 5, maintenance: 1, reports: 1]
+    assert queues("intake:5,maintenance:1") ==
+             [intake: 5, maintenance: 1, reports: 1, artifact_remote: 1]
   end
 
   test "a node without maintenance does not run reports" do
@@ -38,6 +39,15 @@ defmodule Portal.RuntimeQueuesTest do
   end
 
   test "an explicit reports limit is kept" do
-    assert queues("maintenance:1,reports:3") == [maintenance: 1, reports: 3]
+    assert queues("maintenance:1,reports:3") ==
+             [maintenance: 1, reports: 3, artifact_remote: 1]
+  end
+
+  test "a node that runs maintenance runs artifact_remote with limit 1" do
+    assert queues(nil)[:artifact_remote] == 1
+  end
+
+  test "a build node without maintenance has no artifact_remote queue" do
+    refute Keyword.has_key?(queues("node:2,builds:1"), :artifact_remote)
   end
 end

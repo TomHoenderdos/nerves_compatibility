@@ -1,0 +1,156 @@
+defmodule Portal.ArtifactStore.Remote.Config do
+  @moduledoc """
+  The artifact store's object store tier: connection settings and level,
+  from `config :portal, Portal.ArtifactStore.Remote` (which
+  `config/runtime.exs` fills from the `NCC_ARTIFACT_S3*` env).
+
+  Levels are ordered `off < upload < serve < evict`, each including the
+  previous. No endpoint means no bucket operation on this node; `evict` alone
+  needs none, so a node without keys can evict. An endpoint with a required
+  value missing is an error, logged at boot and then treated as no endpoint.
+  """
+
+  require Logger
+
+  # Nothing that names the store or opens it reaches a log through `inspect`.
+  @derive {Inspect,
+           except: [:endpoint, :bucket, :region, :access_key, :secret_key, :read_secret_key]}
+  @enforce_keys [:endpoint, :bucket, :region, :access_key, :secret_key]
+  defstruct [
+    :endpoint,
+    :bucket,
+    :region,
+    :access_key,
+    :secret_key,
+    read_secret_key: nil,
+    max_rps: 100
+  ]
+
+  @type t :: %__MODULE__{
+          endpoint: String.t(),
+          bucket: String.t(),
+          region: String.t(),
+          access_key: String.t(),
+          secret_key: String.t(),
+          read_secret_key: String.t() | nil,
+          max_rps: pos_integer()
+        }
+
+  @levels [:off, :upload, :serve, :evict]
+  @type level :: :off | :upload | :serve | :evict
+
+  @spec config(keyword()) :: {:ok, t()} | :off | {:error, String.t()}
+  def config(env \\ app_env()) do
+    case present(env[:endpoint]) do
+      nil -> :off
+      endpoint -> build(endpoint, env)
+    end
+  end
+
+  @spec level(keyword()) :: level()
+  def level(env \\ app_env()), do: env[:level] || :off
+
+  @spec parse_level(String.t() | nil) :: {:ok, level()} | :error
+  def parse_level(nil), do: {:ok, :off}
+
+  def parse_level(value) do
+    case Enum.find(@levels, &(Atom.to_string(&1) == value)) do
+      nil -> :error
+      level -> {:ok, level}
+    end
+  end
+
+  @spec uploading?() :: boolean()
+  def uploading?, do: level() != :off and match?({:ok, _}, config())
+
+  @spec serving?() :: boolean()
+  def serving?, do: level() in [:serve, :evict] and uploading?() and content_origin?()
+
+  @spec evicting?() :: boolean()
+  def evicting?, do: level() == :evict
+
+  @doc "The connection for GETs: signed with the read-only secret when one is set."
+  @spec read_conn(t()) :: t()
+  def read_conn(%__MODULE__{read_secret_key: nil} = cfg), do: cfg
+  def read_conn(%__MODULE__{read_secret_key: key} = cfg), do: %{cfg | secret_key: key}
+
+  @spec log_state() :: :ok
+  def log_state do
+    env = app_env()
+    level = level(env)
+    endpoint = if present(env[:endpoint]), do: "set", else: "unset"
+    Logger.info("artifact remote: level=#{level} endpoint=#{endpoint}")
+
+    with {:error, msg} <- config(env), do: Logger.error(msg)
+
+    if level in [:serve, :evict] and not serving?() do
+      Logger.warning(
+        "artifact remote: level=#{level} but this node does not serve from the object store " <>
+          "(needs a complete endpoint and a valid content origin)"
+      )
+    end
+
+    :ok
+  end
+
+  defp app_env, do: Application.get_env(:portal, Portal.ArtifactStore.Remote, [])
+
+  # `parse/1`, not `origins/0`: that one logs an invalid setting on every call.
+  defp content_origin? do
+    match?(
+      {:ok, [_ | _]},
+      Portal.Precompiled.Content.parse(Application.get_env(:portal, :precompiled_content_origins))
+    )
+  end
+
+  defp build(endpoint, env) do
+    with {:ok, endpoint} <- parse_endpoint(endpoint),
+         {:ok, bucket} <- required(env, :bucket, "NCC_ARTIFACT_S3_BUCKET"),
+         {:ok, access_key} <- required(env, :access_key, "NCC_ARTIFACT_S3_ACCESS_KEY"),
+         {:ok, secret_key} <- required(env, :secret_key, "NCC_ARTIFACT_S3_SECRET_KEY") do
+      {:ok,
+       %__MODULE__{
+         endpoint: endpoint,
+         bucket: bucket,
+         region: present(env[:region]) || "us-east-1",
+         access_key: access_key,
+         secret_key: secret_key,
+         read_secret_key: present(env[:read_secret_key]),
+         max_rps: env[:max_rps] || 100
+       }}
+    end
+  end
+
+  defp required(env, key, var) do
+    case present(env[key]) do
+      nil -> {:error, "artifact remote: #{var} is required when the endpoint is set"}
+      value -> {:ok, value}
+    end
+  end
+
+  # The rules of `Portal.BuildCache.L2.Config`; the error never echoes the URL,
+  # which may hold credentials.
+  defp parse_endpoint(url) do
+    case URI.new(url) do
+      {:ok,
+       %URI{scheme: scheme, host: host, path: path, query: nil, userinfo: nil, fragment: nil}}
+      when scheme in ["http", "https"] and is_binary(host) and host != "" and
+             path in [nil, "", "/"] ->
+        {:ok, String.trim_trailing(url, "/")}
+
+      _ ->
+        {:error,
+         "artifact remote: the endpoint (NCC_ARTIFACT_S3_ENDPOINT) must be http(s)://host[:port] " <>
+           "with no credentials, path, query or fragment"}
+    end
+  end
+
+  defp present(value) when is_binary(value) do
+    case String.trim(value) do
+      "" -> nil
+      trimmed -> trimmed
+    end
+  end
+
+  defp present(_), do: nil
+end

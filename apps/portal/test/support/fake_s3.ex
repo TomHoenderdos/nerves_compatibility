@@ -1,12 +1,14 @@
 defmodule Portal.Test.FakeS3 do
   @moduledoc """
-  An in-process S3 stub for the L2 build cache tests: Bandit on an ephemeral
+  An in-process S3 stub for the L2 build cache and artifact store tests: Bandit on an ephemeral
   loopback port plus an Agent holding the objects, the fault and the request
   log. Both are linked to the caller, so ExUnit stops them with the test.
 
   The stub verifies every request's SigV4 signature with
   `Portal.Test.FakeS3.SigV4`, which shares no code with Req's signer. A client
-  that signs wrongly gets a 403, as it would from the real store.
+  that signs wrongly gets a 403, as it would from the real store. A PUT whose
+  `x-amz-checksum-sha256` does not match its body gets 400 `BadDigest` and
+  stores nothing.
 
   Faults (`set_fault/2`), one at a time:
 
@@ -17,6 +19,10 @@ defmodule Portal.Test.FakeS3 do
       `x-amz-meta-sha256` does not match what arrived.
     * `{:get, :status, n}`, `{:put, :status, n}`, `{:list, :status, n}`,
       `{:delete, :status, n}` answer that operation with status `n`.
+    * `{:head, :status, n}` answers a HEAD with status `n`.
+    * `{:put, :slow_down, seconds}` answers a PUT 503 with `Retry-After`;
+      `{:put, :slow_down_once, seconds}` does so once, then clears itself.
+    * `{:put, :drop_meta}` stores the body without its meta.
     * `{:put, :hang}` holds a PUT for 5 s before answering, a store that
       accepted the connection and stopped responding.
     * `{:list, :repeat_first}` answers the first listing page twice: its
@@ -50,7 +56,15 @@ defmodule Portal.Test.FakeS3 do
   def start(_opts \\ []) do
     {:ok, agent} =
       Agent.start_link(fn ->
-        %{objects: %{}, fault: nil, on_get: nil, on_list: nil, on_delete: nil, requests: []}
+        %{
+          objects: %{},
+          fault: nil,
+          on_get: nil,
+          on_list: nil,
+          on_delete: nil,
+          requests: [],
+          put_headers: []
+        }
       end)
 
     plug_opts = %{
@@ -94,6 +108,19 @@ defmodule Portal.Test.FakeS3 do
      }}
   end
 
+  @doc "The artifact store's application env pointing at this stub, at `level`."
+  @spec artifact_env(s(), atom()) :: keyword()
+  def artifact_env(s, level) do
+    [
+      endpoint: s.endpoint,
+      bucket: s.bucket,
+      region: s.region,
+      access_key: s.access_key,
+      secret_key: s.secret_key,
+      level: level
+    ]
+  end
+
   @doc """
   Stores an object directly. `meta` maps full `x-amz-meta-*` header names to
   values; `opts[:last_modified]` (a `DateTime`) dates it, default now.
@@ -133,6 +160,10 @@ defmodule Portal.Test.FakeS3 do
 
   @doc "Every request the stub saw, oldest first, listing GETs included."
   def requests(%{agent: agent}), do: agent |> Agent.get(& &1.requests) |> Enum.reverse()
+
+  @doc "The request headers of every PUT that passed signature checks, oldest first."
+  def put_headers(%{agent: agent}),
+    do: agent |> Agent.get(& &1.put_headers) |> Enum.reverse()
 end
 
 defmodule Portal.Test.FakeS3.Plug do
@@ -190,30 +221,34 @@ defmodule Portal.Test.FakeS3.Plug do
   defp route(conn, _opts), do: error(conn, 400, "InvalidRequest")
 
   defp object(conn, %{agent: agent}, "PUT", key) do
-    case fault(agent) do
+    headers = Map.new(conn.req_headers)
+    Agent.update(agent, &%{&1 | put_headers: [headers | &1.put_headers]})
+
+    case take_put_fault(agent) do
       {:put, :status, n} ->
         error(conn, n, "InternalError")
+
+      {:put, slow, seconds} when slow in [:slow_down, :slow_down_once] ->
+        conn |> put_resp_header("retry-after", to_string(seconds)) |> error(503, "SlowDown")
 
       {:put, :hang} ->
         Process.sleep(5_000)
         error(conn, 503, "SlowDown")
 
-      _ ->
-        body = conn.assigns.body
-        meta = for {"x-amz-meta-" <> _ = name, v} <- conn.req_headers, into: %{}, do: {name, v}
-        Agent.update(agent, &put_in(&1, [:objects, key], FakeS3.new_object(body, meta)))
-        etag = Base.encode16(:crypto.hash(:md5, body), case: :lower)
-
-        conn |> put_resp_header("etag", ~s("#{etag}")) |> send_resp(200, "")
+      fault ->
+        store(conn, agent, key, fault)
     end
   end
 
   defp object(conn, %{agent: agent}, "HEAD", key) do
-    case Agent.get(agent, &Map.get(&1.objects, key)) do
-      nil ->
+    case {fault(agent), Agent.get(agent, &Map.get(&1.objects, key))} do
+      {{:head, :status, n}, _} ->
+        send_resp(conn, n, "")
+
+      {_, nil} ->
         send_resp(conn, 404, "")
 
-      %{body: body, meta: meta} ->
+      {_, %{body: body, meta: meta}} ->
         conn
         |> put_meta(meta)
         |> put_resp_header("content-length", Integer.to_string(byte_size(body)))
@@ -259,6 +294,32 @@ defmodule Portal.Test.FakeS3.Plug do
   end
 
   defp object(conn, _opts, _method, _key), do: error(conn, 400, "InvalidRequest")
+
+  # A one-shot fault is taken and cleared in one step.
+  defp take_put_fault(agent) do
+    Agent.get_and_update(agent, fn
+      %{fault: {:put, :slow_down_once, _} = fault} = st -> {fault, %{st | fault: nil}}
+      st -> {st.fault, st}
+    end)
+  end
+
+  defp store(conn, agent, key, fault) do
+    body = conn.assigns.body
+    checksum = Base.encode64(:crypto.hash(:sha256, body))
+
+    case get_req_header(conn, "x-amz-checksum-sha256") do
+      [sent] when sent != checksum ->
+        error(conn, 400, "BadDigest")
+
+      _ ->
+        meta = for {"x-amz-meta-" <> _ = name, v} <- conn.req_headers, into: %{}, do: {name, v}
+        meta = if fault == {:put, :drop_meta}, do: %{}, else: meta
+        Agent.update(agent, &put_in(&1, [:objects, key], FakeS3.new_object(body, meta)))
+        etag = Base.encode16(:crypto.hash(:md5, body), case: :lower)
+
+        conn |> put_resp_header("etag", ~s("#{etag}")) |> send_resp(200, "")
+    end
+  end
 
   defp list(conn, %{agent: agent}, q) do
     if fun = Agent.get(agent, & &1.on_list), do: fun.(q["prefix"])
