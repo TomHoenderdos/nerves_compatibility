@@ -6,8 +6,8 @@ defmodule Portal.ArtifactStore do
   A blob's mtime means "last relied on": `put/2` publishes a fresh file or
   refreshes the one it reuses, and every other path that reuses a stored blob
   goes through `reuse?/1`. `Portal.ArtifactStore.Gc` removes only blobs no
-  membership, manifest ref or system table names that nobody relied on for
-  `min_age`, so a blob about to be referenced is never old.
+  membership, recent manifest ref, newest batch or system table names that
+  nobody relied on for `min_age`, so a blob about to be referenced is never old.
   """
 
   alias Portal.ArtifactStore.Zstd

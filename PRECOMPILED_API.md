@@ -492,8 +492,8 @@ refuses a batch issued more than 24 hours ago (see "Trust" below), so an
 old batch is audit material only, such as the `batch_sequence` a client
 records for an installed dependency. Deleting a batch removes only that
 batch. The files its manifests list are served as before. A manifest is kept by
-SHA-256 (`manifests/by-sha/`) while a batch named it in the last 8 days, which
-covers every batch still listed here, or the newest batch names it.
+SHA-256 (`manifests/by-sha/`) while a batch named it in the last 8 days, or while
+the newest batch names it. A retention backlog can list older batches too.
 
 Same `etag`, `304` and `cache-control` as `batch.json`; a `404` carries
 `cache-control: no-store`.

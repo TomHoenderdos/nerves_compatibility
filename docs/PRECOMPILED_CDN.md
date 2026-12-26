@@ -137,7 +137,8 @@ purge or evict a manifest or file blob:
   (`Portal.Workers.BatchRetention`, the newest always kept). The by-sha routes
   do not read the batches: they serve a sha a batch named
   (`precompiled_manifest_refs`) for as long as its bytes are stored, which is at
-  least 8 days after the last batch that named it, longer than batches are kept.
+  least 8 days after the last batch that named it, so for every batch
+  inserted in the last 8 days. A retention backlog can list older batches.
   After that a recorded `manifest_sha256` may answer `404`, and the client
   falls back as it would without a content origin.
 - **Purging is only for taking bytes off the CDN outright** — for example on
