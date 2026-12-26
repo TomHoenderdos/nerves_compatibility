@@ -144,13 +144,16 @@ defmodule Portal.ArtifactStore.GcTest do
     sha
   end
 
-  defp batch_row(resource, sequence, sha) do
+  defp batch_row(resource, sequence, sha),
+    do: batch_row_payload(resource, sequence, %{"manifests" => %{"pkg" => sha}})
+
+  defp batch_row_payload(resource, sequence, payload) do
     resource
     |> Ash.Changeset.for_create(:create, %{
       sequence: sequence,
       issued_at: DateTime.utc_now(),
       expires_at: DateTime.utc_now(),
-      payload: JSON.encode!(%{"manifests" => %{"pkg" => sha}}),
+      payload: JSON.encode!(payload),
       signatures: [],
       manifest_count: 1
     })
@@ -194,6 +197,14 @@ defmodule Portal.ArtifactStore.GcTest do
     assert %{removed: 1} = run(root)
     for sha <- [official, beta], do: assert(File.exists?(Path.join(root, sha)))
     refute File.exists?(Path.join(root, superseded))
+  end
+
+  test "a newest batch without manifests names none", %{root: root} do
+    sha = named_manifest(root, "stale", 30 * @day)
+    batch_row_payload(Batch, 1, %{})
+
+    assert %{removed: 1} = run(root)
+    refute File.exists?(Path.join(root, sha))
   end
 
   test "refuses a manifest keep window under one day", %{root: root} do

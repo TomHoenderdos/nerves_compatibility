@@ -55,7 +55,6 @@ defmodule Portal.ArtifactStore.Gc do
   WHERE EXISTS (SELECT 1 FROM catalog_artifact_memberships m WHERE m.sha256 = t.s)
      OR EXISTS (SELECT 1 FROM precompiled_manifest_refs r
                 WHERE r.sha256 = t.s AND r.last_named_at >= $2::timestamp)
-     OR t.s = ANY($3::text[])
      OR EXISTS (SELECT 1 FROM precompiled_system_tables y WHERE y.sha256 = t.s)
   """
 
@@ -148,11 +147,13 @@ defmodule Portal.ArtifactStore.Gc do
   end
 
   # Kept whatever the ref's age: a signer outage must not retire the current manifests.
+  # Matched here, not in SQL: the set is too large to send with every chunk.
   defp newest_named do
     for stream <- [:official, :beta],
         payload <- [newest_payload(Streams.resource(stream))],
         payload != nil,
-        sha <- Map.values(JSON.decode!(payload)["manifests"]),
+        sha <- Map.values(JSON.decode!(payload)["manifests"] || %{}),
+        into: MapSet.new(),
         do: sha
   end
 
@@ -325,8 +326,9 @@ defmodule Portal.ArtifactStore.Gc do
   # The statement is a module constant; its values are bound parameters.
   # sobelow_skip ["SQL.Query"]
   defp referenced(shas, state) do
-    %{rows: rows} = Repo.query!(@referenced, [shas, state.named_since, state.newest_named])
-    MapSet.new(rows, fn [sha] -> sha end)
+    %{rows: rows} = Repo.query!(@referenced, [shas, state.named_since])
+    newest = Enum.filter(shas, &MapSet.member?(state.newest_named, &1))
+    MapSet.new(Enum.map(rows, fn [sha] -> sha end) ++ newest)
   end
 
   defp delete_rows([], _root), do: 0
