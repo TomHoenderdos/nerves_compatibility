@@ -130,6 +130,30 @@ defmodule Portal.Precompiled.ManifestRefsTest do
              )
   end
 
+  test "recording sets last_named_at on a new row" do
+    sha = String.duplicate("5", 64)
+    :ok = ManifestRefs.record(1, %{"a" => sha}, 3)
+    assert_named_now(sha)
+  end
+
+  test "a later batch bumps last_named_at older than six hours, and keeps first_sequence" do
+    sha = String.duplicate("6", 64)
+    :ok = ManifestRefs.record(1, %{"a" => sha}, 3)
+    age_last_named_at(sha, 7)
+    :ok = ManifestRefs.record(2, %{"a" => sha}, 3)
+    assert_named_now(sha)
+    assert [1, _] = ref_row(sha)
+  end
+
+  test "a later batch within six hours leaves last_named_at alone" do
+    sha = String.duplicate("7", 64)
+    :ok = ManifestRefs.record(1, %{"a" => sha}, 3)
+    age_last_named_at(sha, 5)
+    [_, aged] = ref_row(sha)
+    :ok = ManifestRefs.record(2, %{"a" => sha}, 3)
+    assert [1, ^aged] = ref_row(sha)
+  end
+
   test "an empty batch records nothing and does not fail" do
     assert :ok = ManifestRefs.record(1, %{})
   end
@@ -147,5 +171,29 @@ defmodule Portal.Precompiled.ManifestRefsTest do
   test "malformed input is never named" do
     refute ManifestRefs.named?("not-a-sha")
     refute ManifestRefs.named?(String.duplicate("A", 64))
+  end
+
+  defp ref_row(sha) do
+    %{rows: [row]} =
+      Portal.Repo.query!(
+        "SELECT first_sequence, last_named_at FROM precompiled_manifest_refs WHERE sha256 = $1",
+        [sha]
+      )
+
+    row
+  end
+
+  defp age_last_named_at(sha, hours) do
+    Portal.Repo.query!(
+      "UPDATE precompiled_manifest_refs " <>
+        "SET last_named_at = (now() AT TIME ZONE 'utc') - make_interval(hours => $2) " <>
+        "WHERE sha256 = $1",
+      [sha, hours]
+    )
+  end
+
+  defp assert_named_now(sha) do
+    [_, at] = ref_row(sha)
+    assert abs(NaiveDateTime.diff(NaiveDateTime.utc_now(), at)) <= 5
   end
 end

@@ -3,8 +3,8 @@ defmodule Portal.Precompiled.ManifestRefs do
   Which stored blobs are manifests a signed batch named; see
   `Portal.Precompiled.ManifestRef`. A batch records every sha it names in one
   statement (`unnest`), so the batch's query count does not grow with the
-  catalog. Conflicts do nothing: a row keeps the sequence of the first batch
-  that named it.
+  catalog. On conflict a row keeps the sequence of the first batch that named
+  it and only moves `last_named_at`, when that is over six hours old.
 
   Shas named only by batches signed before this table existed are not here;
   a client asking for one by sha gets a 404 and falls back to the per-name
@@ -15,10 +15,12 @@ defmodule Portal.Precompiled.ManifestRefs do
   alias Portal.Precompiled.{ManifestRef, Manifests}
 
   @insert """
-  INSERT INTO precompiled_manifest_refs (sha256, format, first_sequence, inserted_at)
-  SELECT s, $2::bigint, $3, (now() AT TIME ZONE 'utc')
+  INSERT INTO precompiled_manifest_refs
+    (sha256, format, first_sequence, inserted_at, last_named_at)
+  SELECT s, $2::bigint, $3, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')
   FROM unnest($1::text[]) AS t(s)
-  ON CONFLICT (sha256, format) DO NOTHING
+  ON CONFLICT (sha256, format) DO UPDATE SET last_named_at = EXCLUDED.last_named_at
+  WHERE precompiled_manifest_refs.last_named_at < EXCLUDED.last_named_at - interval '6 hours'
   """
 
   @current """
@@ -33,7 +35,8 @@ defmodule Portal.Precompiled.ManifestRefs do
   """
   @spec record(pos_integer(), %{String.t() => String.t()}, 2 | 3) :: :ok | {:error, term()}
   def record(sequence, manifests, format \\ Manifests.format()) when is_integer(sequence) do
-    case manifests |> Map.values() |> Enum.uniq() do
+    # Sorted so two streams' batches lock shared rows in one order.
+    case manifests |> Map.values() |> Enum.uniq() |> Enum.sort() do
       [] ->
         :ok
 

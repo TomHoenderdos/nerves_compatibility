@@ -8,13 +8,15 @@ defmodule Portal.Precompiled.ManifestRef do
   shape the portal does not write now (the format is config). Both streams
   write here; a row names no stream. Written by
   `Portal.Precompiled.ManifestRefs.record/2` in the transaction that inserts
-  the batch (of either stream) naming it; never updated or deleted.
+  the batch (of either stream) naming it. Never deleted; the only column a
+  later batch updates is `last_named_at`, at most once per six hours.
   """
   use Ash.Resource, domain: Portal.Precompiled, data_layer: AshPostgres.DataLayer
 
   postgres do
     table("precompiled_manifest_refs")
     repo(Portal.Repo)
+    migration_defaults(last_named_at: ~S|fragment("(now() AT TIME ZONE 'utc')")|)
   end
 
   actions do
@@ -26,5 +28,7 @@ defmodule Portal.Precompiled.ManifestRef do
     attribute(:format, :integer, primary_key?: true, allow_nil?: false, public?: true)
     attribute(:first_sequence, :integer, allow_nil?: false, public?: true)
     create_timestamp(:inserted_at)
+
+    attribute(:last_named_at, :utc_datetime_usec, allow_nil?: false, public?: true)
   end
 end
