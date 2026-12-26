@@ -10,6 +10,8 @@ defmodule Portal.ArtifactStore.Remote.Config do
   value missing is an error, logged at boot and then treated as no endpoint.
   """
 
+  import Portal.BuildCache.L2.Config, only: [parse_endpoint: 1, present: 1]
+
   require Logger
 
   # Nothing that names the store or opens it reaches a log through `inspect`.
@@ -83,7 +85,8 @@ defmodule Portal.ArtifactStore.Remote.Config do
 
     with {:error, msg} <- config(env), do: Logger.error(msg)
 
-    if level in [:serve, :evict] and not serving?() do
+    # A node with no endpoint (a keyless builder at `evict`) is not meant to serve.
+    if endpoint == "set" and level in [:serve, :evict] and not serving?() do
       Logger.warning(
         "artifact remote: level=#{level} but this node does not serve from the object store " <>
           "(needs a complete endpoint and a valid content origin)"
@@ -104,7 +107,7 @@ defmodule Portal.ArtifactStore.Remote.Config do
   end
 
   defp build(endpoint, env) do
-    with {:ok, endpoint} <- parse_endpoint(endpoint),
+    with {:ok, endpoint} <- checked_endpoint(endpoint),
          {:ok, bucket} <- required(env, :bucket, "NCC_ARTIFACT_S3_BUCKET"),
          {:ok, access_key} <- required(env, :access_key, "NCC_ARTIFACT_S3_ACCESS_KEY"),
          {:ok, secret_key} <- required(env, :secret_key, "NCC_ARTIFACT_S3_SECRET_KEY") do
@@ -128,29 +131,12 @@ defmodule Portal.ArtifactStore.Remote.Config do
     end
   end
 
-  # The rules of `Portal.BuildCache.L2.Config`; the error never echoes the URL,
-  # which may hold credentials.
-  defp parse_endpoint(url) do
-    case URI.new(url) do
-      {:ok,
-       %URI{scheme: scheme, host: host, path: path, query: nil, userinfo: nil, fragment: nil}}
-      when scheme in ["http", "https"] and is_binary(host) and host != "" and
-             path in [nil, "", "/"] ->
-        {:ok, String.trim_trailing(url, "/")}
-
-      _ ->
-        {:error,
-         "artifact remote: the endpoint (NCC_ARTIFACT_S3_ENDPOINT) must be http(s)://host[:port] " <>
-           "with no credentials, path, query or fragment"}
+  # The error never echoes the URL, which may hold credentials.
+  defp checked_endpoint(url) do
+    with :error <- parse_endpoint(url) do
+      {:error,
+       "artifact remote: the endpoint (NCC_ARTIFACT_S3_ENDPOINT) must be http(s)://host[:port] " <>
+         "with no credentials, path, query or fragment"}
     end
   end
-
-  defp present(value) when is_binary(value) do
-    case String.trim(value) do
-      "" -> nil
-      trimmed -> trimmed
-    end
-  end
-
-  defp present(_), do: nil
 end

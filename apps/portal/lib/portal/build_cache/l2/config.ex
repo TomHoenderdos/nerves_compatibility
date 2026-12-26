@@ -45,7 +45,7 @@ defmodule Portal.BuildCache.L2.Config do
   end
 
   defp build(endpoint, env) do
-    with {:ok, endpoint} <- parse_endpoint(endpoint),
+    with {:ok, endpoint} <- checked_endpoint(endpoint),
          {:ok, bucket} <- required(env, :bucket, "NCC_BUILD_CACHE_S3_BUCKET"),
          {:ok, access_key} <- required(env, :access_key, "NCC_BUILD_CACHE_S3_ACCESS_KEY"),
          {:ok, secret_key} <- required(env, :secret_key, "NCC_BUILD_CACHE_S3_SECRET_KEY") do
@@ -102,10 +102,23 @@ defmodule Portal.BuildCache.L2.Config do
     end
   end
 
-  # No userinfo (credentials belong in the access and secret key, and an
-  # endpoint carrying them would be logged at boot) and no fragment. The
-  # error never echoes the URL, which may hold exactly those credentials.
-  defp parse_endpoint(url) do
+  # The error never echoes the URL, which may hold credentials.
+  defp checked_endpoint(url) do
+    with :error <- parse_endpoint(url) do
+      {:error,
+       "build cache L2: the endpoint (NCC_BUILD_CACHE_S3_ENDPOINT) must be http(s)://host[:port] " <>
+         "with no credentials, path, query or fragment"}
+    end
+  end
+
+  @doc """
+  An S3 endpoint as `http(s)://host[:port]`, any trailing slash trimmed.
+  `:error` for anything else: userinfo (credentials belong in the access and
+  secret key, and an endpoint is logged at boot by the build cache), a path, a
+  query or a fragment. Shared with the artifact store's object store settings.
+  """
+  @spec parse_endpoint(String.t()) :: {:ok, String.t()} | :error
+  def parse_endpoint(url) do
     case URI.new(url) do
       {:ok,
        %URI{scheme: scheme, host: host, path: path, query: nil, userinfo: nil, fragment: nil}}
@@ -114,9 +127,7 @@ defmodule Portal.BuildCache.L2.Config do
         {:ok, String.trim_trailing(url, "/")}
 
       _ ->
-        {:error,
-         "build cache L2: the endpoint (NCC_BUILD_CACHE_S3_ENDPOINT) must be http(s)://host[:port] " <>
-           "with no credentials, path, query or fragment"}
+        :error
     end
   end
 
@@ -150,12 +161,14 @@ defmodule Portal.BuildCache.L2.Config do
       end
   end
 
-  defp present(value) when is_binary(value) do
+  @doc "A setting trimmed, or nil when it is blank or not a string."
+  @spec present(term()) :: String.t() | nil
+  def present(value) when is_binary(value) do
     case String.trim(value) do
       "" -> nil
       trimmed -> trimmed
     end
   end
 
-  defp present(_), do: nil
+  def present(_), do: nil
 end

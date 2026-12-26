@@ -188,4 +188,15 @@ defmodule Portal.ArtifactStore.Remote.ConfigTest do
     put(@env ++ [level: :serve])
     assert capture_log(fn -> Config.log_state() end) =~ "[warning]"
   end
+
+  test "log_state is only the info line for a node at evict without an endpoint" do
+    log_info()
+    origins("https://cdn.example")
+    put(level: :evict)
+
+    log = capture_log(fn -> Config.log_state() end)
+    assert log =~ "artifact remote: level=evict endpoint=unset"
+    refute log =~ "[warning]"
+    refute log =~ "[error]"
+  end
 end
