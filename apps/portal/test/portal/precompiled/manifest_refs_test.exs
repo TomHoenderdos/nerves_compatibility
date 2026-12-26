@@ -2,7 +2,7 @@ defmodule Portal.Precompiled.ManifestRefsTest do
   use Portal.DataCase, async: false
   @moduletag :tmp_dir
   import Portal.PrecompiledFixtures
-  alias Portal.Precompiled.{Batches, ManifestRefs, Manifests}
+  alias Portal.Precompiled.{Batch, Batches, BetaBatch, ManifestRefs, Manifests}
 
   @artifact_sha "ce51ace18fbd3f0295b9df8305b6655ac8a5c609a2a5995cc852610f55637651"
 
@@ -172,6 +172,101 @@ defmodule Portal.Precompiled.ManifestRefsTest do
     refute ManifestRefs.named?("not-a-sha")
     refute ManifestRefs.named?(String.duplicate("A", 64))
   end
+
+  test "backfill sets last_named_at to the newest retained batch naming the sha" do
+    [a, b, c] = for ch <- ~w(a b c), do: String.duplicate(ch, 64)
+    :ok = ManifestRefs.record(1, %{"a" => a, "b" => b, "c" => c}, 3)
+    older = insert_batch(Batch, 1, %{"a" => a, "b" => b}, 3)
+    newer = insert_batch(Batch, 2, %{"a" => a}, 1)
+    own = age_inserted_at(c, 20)
+
+    assert %{batches: 2, named: 2, updated: 3} =
+             ManifestRefs.backfill_last_named(dry_run: false)
+
+    assert last_named_at(a) == newer
+    assert last_named_at(b) == older
+    assert last_named_at(c) == own
+  end
+
+  test "backfill reads both streams" do
+    d = String.duplicate("d", 64)
+    :ok = ManifestRefs.record(1, %{"d" => d}, 3)
+    at = insert_batch(BetaBatch, 1, %{"d" => d}, 2)
+
+    assert %{batches: 1, named: 1, updated: 1} =
+             ManifestRefs.backfill_last_named(dry_run: false)
+
+    assert last_named_at(d) == at
+  end
+
+  test "backfill reads every page of a stream" do
+    shas = for n <- 1..12, do: String.pad_leading("#{n}", 64, "0")
+
+    ats =
+      for {sha, n} <- Enum.with_index(shas, 1) do
+        :ok = ManifestRefs.record(n, %{"x" => sha}, 3)
+        insert_batch(Batch, n, %{"x" => sha}, 13 - n)
+      end
+
+    assert %{batches: 12, named: 12} = ManifestRefs.backfill_last_named(dry_run: false)
+    assert Enum.map(shas, &last_named_at/1) == ats
+  end
+
+  test "a row a batch bumped after the backfill started keeps its value" do
+    a = String.duplicate("a", 64)
+    :ok = ManifestRefs.record(1, %{"a" => a}, 3)
+    insert_batch(Batch, 1, %{"a" => a}, 3)
+    age_last_named_at(a, 7)
+
+    bump = fn -> :ok = ManifestRefs.record(2, %{"a" => a}, 3) end
+
+    assert %{updated: 0} = ManifestRefs.backfill_last_named(dry_run: false, before_update: bump)
+    assert_named_now(a)
+  end
+
+  test "a dry run writes nothing and reports counts" do
+    [a, c] = for ch <- ~w(a c), do: String.duplicate(ch, 64)
+    :ok = ManifestRefs.record(1, %{"a" => a, "c" => c}, 3)
+    insert_batch(Batch, 1, %{"a" => a}, 3)
+    before = {last_named_at(a), last_named_at(c)}
+
+    assert ManifestRefs.backfill_last_named() == %{batches: 1, named: 1, updated: 2}
+    assert {last_named_at(a), last_named_at(c)} == before
+  end
+
+  defp insert_batch(resource, sequence, manifests, days_ago) do
+    at = DateTime.add(DateTime.utc_now(), -days_ago, :day)
+
+    {1, _} =
+      Portal.Repo.insert_all(resource, [
+        %{
+          id: Ecto.UUID.generate(),
+          sequence: sequence,
+          issued_at: at,
+          expires_at: at,
+          payload: JSON.encode!(%{"manifests" => manifests}),
+          signatures: [],
+          manifest_count: map_size(manifests),
+          inserted_at: at
+        }
+      ])
+
+    DateTime.to_naive(at)
+  end
+
+  defp age_inserted_at(sha, days) do
+    %{rows: [[at]]} =
+      Portal.Repo.query!(
+        "UPDATE precompiled_manifest_refs " <>
+          "SET inserted_at = (now() AT TIME ZONE 'utc') - make_interval(days => $2) " <>
+          "WHERE sha256 = $1 RETURNING inserted_at",
+        [sha, days]
+      )
+
+    at
+  end
+
+  defp last_named_at(sha), do: sha |> ref_row() |> List.last()
 
   defp ref_row(sha) do
     %{rows: [row]} =

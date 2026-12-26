@@ -11,16 +11,36 @@ defmodule Portal.Precompiled.ManifestRefs do
   route, as it would without a content origin.
   """
   require Ash.Query
+  require Logger
+  import Ecto.Query, only: [from: 2]
   alias Portal.ArtifactStore
-  alias Portal.Precompiled.{ManifestRef, Manifests}
+  alias Portal.Precompiled.{ManifestRef, Manifests, Stream}
+
+  @page 5
 
   @insert """
   INSERT INTO precompiled_manifest_refs
     (sha256, format, first_sequence, inserted_at, last_named_at)
-  SELECT s, $2::bigint, $3, (now() AT TIME ZONE 'utc'), (now() AT TIME ZONE 'utc')
+  SELECT s, $2::bigint, $3, (now() AT TIME ZONE 'utc'), (clock_timestamp() AT TIME ZONE 'utc')
   FROM unnest($1::text[]) AS t(s)
   ON CONFLICT (sha256, format) DO UPDATE SET last_named_at = EXCLUDED.last_named_at
   WHERE precompiled_manifest_refs.last_named_at < EXCLUDED.last_named_at - interval '6 hours'
+  """
+
+  # clock_timestamp, as in @insert: a row bumped after this instant compares newer.
+  @started "SELECT clock_timestamp() AT TIME ZONE 'utc'"
+
+  # A row no retained batch names falls back to its own inserted_at.
+  @backfill """
+  UPDATE precompiled_manifest_refs AS r
+  SET last_named_at = COALESCE(n.at, r.inserted_at)
+  FROM precompiled_manifest_refs AS x
+  LEFT JOIN unnest($1::text[], $2::timestamp[]) AS n(sha256, at) ON n.sha256 = x.sha256
+  WHERE r.sha256 = x.sha256 AND r.format = x.format AND r.last_named_at <= $3
+  """
+
+  @backfill_count """
+  SELECT count(*) FROM precompiled_manifest_refs WHERE last_named_at <= $1
   """
 
   @current """
@@ -48,6 +68,82 @@ defmodule Portal.Precompiled.ManifestRefs do
           {:error, reason} -> {:error, reason}
         end
     end
+  end
+
+  @doc """
+  One-off, run by an operator over rpc: sets each row's `last_named_at` to the
+  `inserted_at` of the newest retained batch naming its sha, else to its own
+  `inserted_at`. Rows bumped since the start keep their value. Run it over six
+  hours after the column's migration, so that any batch naming a row bumps it.
+  `:dry_run` (default true) only counts.
+  """
+  @spec backfill_last_named(keyword()) :: %{
+          batches: non_neg_integer(),
+          named: non_neg_integer(),
+          updated: non_neg_integer()
+        }
+  def backfill_last_named(opts \\ []) do
+    %{rows: [[started_at]]} = Portal.Repo.query!(@started)
+
+    {batches, named} =
+      Enum.reduce([:official, :beta], {0, %{}}, &read_batches(Stream.resource(&1), 0, &2))
+
+    Keyword.get(opts, :before_update, fn -> :ok end).()
+    dry_run? = Keyword.get(opts, :dry_run, true)
+    updated = apply_backfill(dry_run?, named, started_at)
+    result = %{batches: batches, named: map_size(named), updated: updated}
+    Logger.info("manifest refs backfill dry_run=#{dry_run?} #{inspect(result)}")
+    result
+  end
+
+  # A few rows per query: a payload is over 1 MB.
+  defp read_batches(resource, after_sequence, acc) do
+    query =
+      from(b in resource,
+        where: b.sequence > ^after_sequence,
+        order_by: b.sequence,
+        limit: @page,
+        select: {b.sequence, b.payload, b.inserted_at}
+      )
+
+    case Portal.Repo.all(query) do
+      [] ->
+        acc
+
+      rows ->
+        {last, _, _} = List.last(rows)
+        read_batches(resource, last, Enum.reduce(rows, acc, &add_batch/2))
+    end
+  end
+
+  defp add_batch({_sequence, payload, inserted_at}, {count, named}) do
+    at = DateTime.to_naive(inserted_at)
+
+    named =
+      Enum.reduce(JSON.decode!(payload)["manifests"], named, fn {_name, sha}, acc ->
+        # A decoded string can point into the payload; the copy lets that go.
+        Map.update(acc, :binary.copy(sha), at, &Enum.max([&1, at], NaiveDateTime))
+      end)
+
+    {count + 1, named}
+  end
+
+  defp apply_backfill(true, _named, started_at) do
+    # sobelow_skip ["SQL.Query"]
+    # The statement is a module constant; the timestamp is a bound parameter.
+    %{rows: [[count]]} = Portal.Repo.query!(@backfill_count, [started_at], timeout: :infinity)
+    count
+  end
+
+  defp apply_backfill(false, named, started_at) do
+    {shas, ats} = named |> Enum.sort() |> Enum.unzip()
+
+    # sobelow_skip ["SQL.Query"]
+    # The statement is a module constant; shas and timestamps are bound parameters.
+    %{num_rows: count} =
+      Portal.Repo.query!(@backfill, [shas, ats, started_at], timeout: :infinity)
+
+    count
   end
 
   @doc """
